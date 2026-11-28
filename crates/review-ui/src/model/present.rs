@@ -177,7 +177,8 @@ impl RowKey {
     }
 
     /// Does what [`Self::find`] does in the rows of another snapshot, where the row's unit went
-    /// to `unit`, or nowhere: then only the same line of the same file is looked for.
+    /// to `unit`, or nowhere: then only the same line of the file at the key's path is looked
+    /// for, as the old unit's id may name another file's unit there.
     #[must_use]
     pub(crate) fn find_moved(
         self,
@@ -186,7 +187,7 @@ impl RowKey {
     ) -> Option<usize> {
         match unit {
             Some(unit) => self.with_unit(unit).find(layout),
-            None => self.find_line(layout),
+            None => self.line_in(layout, self.file_at_path(layout)),
         }
     }
 
@@ -194,14 +195,21 @@ impl RowKey {
     /// can, else of the key's file; `None` when the layout shows no such line.
     #[must_use]
     pub(crate) fn find_line(&self, layout: &Layout) -> Option<usize> {
-        let rows = &layout.rows;
-        let file = self.file_in(layout);
-        rows.iter()
+        layout
+            .rows
+            .iter()
             .find(|row| row.unit == self.unit && self.same_line(row))
-            .or_else(|| {
-                rows.iter()
-                    .find(|row| file == Some(row.file) && self.same_line(row))
-            })
+            .map(|row| row.source)
+            .or_else(|| self.line_in(layout, self.file_in(layout)))
+    }
+
+    /// The unified row of file section `file` of `layout` that shows the same line of code.
+    fn line_in(&self, layout: &Layout, file: Option<usize>) -> Option<usize> {
+        let file = file?;
+        layout
+            .rows
+            .iter()
+            .find(|row| row.file == file && self.same_line(row))
             .map(|row| row.source)
     }
 
@@ -226,20 +234,23 @@ impl RowKey {
         })
     }
 
-    /// The key's file section of `layout`: the one that has the key's unit, which follows a
-    /// rename, or else the one at the key's path.
+    /// The key's file section of `layout`, whose units are the key's snapshot's: the one that
+    /// has the key's unit, which follows a rename, or else the one at the key's path.
     fn file_in(&self, layout: &Layout) -> Option<usize> {
         layout
             .unit_rows
             .get(&self.unit)
             .and_then(|&row| layout.rows.get(row))
             .map(|row| row.file)
-            .or_else(|| {
-                layout
-                    .files
-                    .iter()
-                    .position(|section| section.path == self.path)
-            })
+            .or_else(|| self.file_at_path(layout))
+    }
+
+    /// The file section of `layout` at the key's path.
+    fn file_at_path(&self, layout: &Layout) -> Option<usize> {
+        layout
+            .files
+            .iter()
+            .position(|section| section.path == self.path)
     }
 }
 

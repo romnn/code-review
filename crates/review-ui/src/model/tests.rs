@@ -3923,6 +3923,80 @@ fn a_renamed_files_header_stays_at_the_top() {
     );
 }
 
+/// A line whose hunk a capture reverted is looked for only in its own file: the next capture
+/// may give the freed unit id to another file's hunk, whose file shows the same line number.
+#[test]
+fn a_reverted_hunks_line_is_not_found_in_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[
+            ("dir/a.rs", &two_hunks("1", "2")),
+            ("dir/b.rs", &two_hunks("3", "4")),
+        ],
+        &[
+            ("dir/a.rs", &two_hunks("one", "two")),
+            ("dir/b.rs", &two_hunks("three", "four")),
+        ],
+    );
+    let mut host = Host::open_with(review, hunks_apart());
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
+    let folder = folder_at(host.model(), "dir");
+    host.update(|model| model.tree_move_to(folder));
+    // A capture the review does not record, whose revision the next capture replaces.
+    std::fs::write(repo.join("dir/a.rs"), two_hunks("one", "two!")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    // A line of a.rs's second hunk, whose number b.rs's second hunk shows too.
+    let model = host.model();
+    let second = model.rows.hunks[1].unit;
+    let (top, number) = model
+        .rows
+        .rows
+        .iter()
+        .filter(|row| row.unit == second && row.kind() == rows::RowKind::Context)
+        .find_map(|row| Some((row.source, head(row)?)))
+        .expect("a.rs's second hunk shows a line around its change");
+    let screen = model.rows.screen_rows(top).start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen)));
+    settle(&mut host);
+
+    // Reverted, the hunk frees its unit id, which b.rs's first hunk takes.
+    std::fs::write(repo.join("dir/a.rs"), two_hunks("one", "2")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    let model = host.model();
+    let in_b = |row: &rows::Row| model.rows.files[row.file].path == "dir/b.rs";
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .any(|row| row.unit == second && in_b(row)),
+        "b.rs's first hunk takes the freed unit id"
+    );
+    let shown = model
+        .rows
+        .row_on_screen(scroll::whole_rows(model.diff_scroll.offset()))
+        .unwrap();
+    assert!(
+        !(in_b(shown) && head(shown) == Some(number)),
+        "b.rs's line {number} is another line"
+    );
+}
+
 /// A job queued on a capture reads it whatever the window shows meanwhile, and holds the review
 /// for as long as it waits: while it waits to read a PDF the capture staged, the window moves on
 /// two captures that stage other files, the PDF as it was, and closes, and another open finds
