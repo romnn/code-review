@@ -282,8 +282,9 @@ publish() {
     done
 }
 
-# One scene, a diff with an approved hunk, its note and a reformatted hunk shown, in every theme
-# and diff style.
+# One scene in every theme and diff style: a diff with its approved hunks shown and the open
+# hunk that rewrites a function selected, its wholly new lines beside lines it edited, so the
+# marks of changed words show.
 gallery() {
     local front_end=$1 file theme style config
     local script="$work/gallery.qa" launch="--demo"
@@ -295,7 +296,7 @@ gallery() {
             write_config "$config" "$theme" "$style" shown unified
             # Only the first launch builds the demo; the others reopen it.
             printf '%s\n' "launch $launch --config $config" "file src/engine.rs" "key 0" \
-                "key k k" "shot $theme-$style" >>"$script"
+                "shot $theme-$style" >>"$script"
             launch="--demo-revision 1"
         done
     done

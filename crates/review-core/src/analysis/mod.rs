@@ -292,6 +292,29 @@ fn changed_words<'a>(
     words
 }
 
+/// Returns how many characters of code `line` keeps outside its `changed` stretches: all but
+/// its whitespace and the code they cover.
+///
+/// A removed or an added line marks the words it changed only when it keeps some code, where
+/// the marks point out what changed among what stayed; on a line that keeps none, new or gone
+/// whole, its color already says that all of it changed.
+/// Count after narrowing the stretches to the words that differ: a comment is one token, which
+/// one changed word changes whole, but it keeps its other words.
+/// The stretches are bytes of `line` and do not overlap.
+#[must_use]
+pub fn kept_code(line: &str, changed: &[Range<usize>]) -> usize {
+    let code = |text: &str| {
+        text.chars()
+            .filter(|letter| !letter.is_whitespace())
+            .count()
+    };
+    let marked: usize = changed
+        .iter()
+        .map(|stretch| code(line.get(stretch.clone()).unwrap_or_default()))
+        .sum();
+    code(line).saturating_sub(marked)
+}
+
 /// One step of a chunk's edit script: a stretch of its removed text and the stretch of its added
 /// text that stands in its place. The steps cover both texts in order, byte for byte.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -521,4 +544,93 @@ pub(crate) fn hex_digest(bytes: &[u8]) -> String {
         write!(hex, "{byte:02x}").ok();
     }
     hex
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use color_eyre::eyre;
+    use indoc::indoc;
+
+    use super::{Chunk, kept_code};
+
+    /// The bytes of each of `words` in `line`, where it first occurs.
+    fn stretches(line: &str, words: &[&str]) -> Vec<Range<usize>> {
+        words
+            .iter()
+            .filter_map(|word| line.find(word).map(|at| at..at + word.len()))
+            .collect()
+    }
+
+    /// A line whose changes leave none of its code, or only whitespace, keeps nothing to mark
+    /// its changes against; one that keeps any code, if only a bracket, does.
+    #[test]
+    fn a_line_keeps_the_code_outside_its_changes() {
+        // A new line, changed whole.
+        let new = "    let verdict = check(&request);";
+        assert_eq!(
+            kept_code(new, &stretches(new, &["let verdict = check(&request);"])),
+            0
+        );
+        // Changes with only whitespace around and between them.
+        let spaced = "    impl Expectation {  ";
+        assert_eq!(
+            kept_code(spaced, &stretches(spaced, &["impl", "Expectation {"])),
+            0
+        );
+        // `Ok(Expectation` became `Self`, and the bracket stayed.
+        let edited = "        Self {";
+        assert_eq!(kept_code(edited, &stretches(edited, &["Self"])), 1);
+        // One argument inserted into a call that stayed: `call(first,` and `second);`.
+        let inserted = "call(first, third, second);";
+        assert_eq!(kept_code(inserted, &stretches(inserted, &[" third,"])), 19);
+    }
+
+    /// A comment is one token, which a changed word changes whole; narrowed to the words that
+    /// differ, it keeps the rest, so it marks those words.
+    #[test]
+    fn a_reworded_comment_keeps_its_other_words() {
+        let comment = "/// Returns the accounts that differ.";
+        assert_eq!(kept_code(comment, &stretches(comment, &[comment])), 0);
+        assert_eq!(
+            kept_code(
+                comment,
+                &stretches(comment, &["Returns", "accounts that differ"])
+            ),
+            7
+        );
+    }
+
+    /// A line split in two keeps code on both halves, so each marks the word it changed.
+    #[test]
+    fn both_halves_of_a_split_line_keep_code() -> eyre::Result<()> {
+        let new = indoc! {"
+            call(primary,
+                secondary);
+        "};
+        let chunks = Chunk::between("call(first, second);\n", new);
+        let [chunk] = chunks.as_slice() else {
+            eyre::bail!("one chunk: {chunks:?}");
+        };
+        let highlights = chunk.added_highlights();
+        let mut halves = Vec::new();
+        let mut start = 0;
+        for line in chunk.added.split_inclusive('\n') {
+            let content = line.trim_end_matches('\n');
+            let changed: Vec<Range<usize>> = highlights
+                .iter()
+                .filter(|word| start <= word.start && word.end <= start + content.len())
+                .map(|word| word.start - start..word.end - start)
+                .collect();
+            let words: Vec<&str> = changed
+                .iter()
+                .filter_map(|word| content.get(word.clone()))
+                .collect();
+            halves.push((words, kept_code(content, &changed)));
+            start += line.len();
+        }
+        assert_eq!(halves, [(vec!["primary"], 6), (vec!["secondary"], 2)]);
+        Ok(())
+    }
 }

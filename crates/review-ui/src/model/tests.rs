@@ -1490,6 +1490,109 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
     }
 }
 
+/// The words the demo's rewrite of `legacy_flush` changed show on a mark, and the text on it,
+/// as a terminal draws it, keeps a contrast of 3:1 in every built-in theme and diff style: the
+/// syntax colors on the selected hunk's lines and on the softer ones of a hunk not selected,
+/// and the red and green text of a style without syntax colors. A removed or added line's mark
+/// steps from the background its line is drawn on, the softer one too.
+#[test]
+fn marked_words_stay_readable() {
+    use crate::paint::code::{At, MARK_SHARE, code_cell};
+    use crate::paint::{Ink, Palette, composite, flatten};
+    use crate::theme::contrast;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    assert_eq!(host.model().hunk, 2, "the rewrite is the hunk to review");
+    let (themes, styles) = {
+        let settings = &host.model().settings;
+        (settings.themes.clone(), settings.styles.clone())
+    };
+    for theme in themes {
+        for style in &styles {
+            host.update(|model| {
+                let look = &mut model.settings.appearance.applied;
+                look.theme = Arc::new(theme.clone());
+                look.style = style.clone();
+            });
+            // With the tree focused, no hunk is the selected one.
+            for focus in [Action::FocusDiff, Action::FocusTree] {
+                host.dispatch(focus);
+                let model = host.model();
+                let palette = Palette::of(model);
+                let mut marked = 0;
+                for index in model.hunk_rows[2].clone() {
+                    let row = &model.rows.rows[index];
+                    let Some(cell) = row.cells().next() else {
+                        continue;
+                    };
+                    let at = At {
+                        row: index,
+                        file: row.file,
+                        column: Column::Whole,
+                    };
+                    let painted = code_cell(model, &palette, at, cell);
+                    let editor = palette.background.to_rgb();
+                    let ink = Ink {
+                        foreground: painted.text_color.unwrap_or(palette.text),
+                        background: painted
+                            .background
+                            .map_or(editor, |line| composite(editor, line)),
+                    };
+                    let flat = flatten(painted.shown.len(), &painted.layers, ink);
+                    // A removed or added line's mark steps from the background the line is
+                    // drawn on, the muted one of a hunk not selected, toward its sign.
+                    let sign = match cell.kind {
+                        rows::RowKind::Removed => Some(palette.removed_sign),
+                        rows::RowKind::Added => Some(palette.added_sign),
+                        _ => None,
+                    };
+                    let stepped = sign.map(|sign| {
+                        let line = painted.background.unwrap_or(palette.background);
+                        composite(editor, crate::theme::mix(line, sign, MARK_SHARE))
+                    });
+                    for word in &cell.highlights {
+                        for stretch in flat.iter().filter(|stretch| {
+                            stretch.range.start < word.end && word.start < stretch.range.end
+                        }) {
+                            let (text, mark) = (stretch.foreground.into(), stretch.background);
+                            assert_ne!(mark, ink.background, "{:?} shows its mark", cell.text);
+                            if let Some(stepped) = stepped {
+                                let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+                                assert!(
+                                    near(mark.r, stepped.r)
+                                        && near(mark.g, stepped.g)
+                                        && near(mark.b, stepped.b),
+                                    "{} {}: {:?} marks from its own line",
+                                    theme.name,
+                                    style.name,
+                                    cell.text,
+                                );
+                            }
+                            assert!(
+                                contrast(text, mark.into()) >= 2.99,
+                                "{} {}: {:?} in {:?}",
+                                theme.name,
+                                style.name,
+                                cell.text.get(stretch.range.clone()),
+                                cell.text,
+                            );
+                            marked += 1;
+                        }
+                    }
+                }
+                assert_ne!(
+                    marked, 0,
+                    "{} {}: the rewrite marks words",
+                    theme.name, style.name
+                );
+            }
+        }
+    }
+}
+
 /// The file view shows moved code at both ends of a move, in the move's color: the moved lines
 /// where they left, under their note, and where they arrived the lines the move kept, with its
 /// edits still removed and added.

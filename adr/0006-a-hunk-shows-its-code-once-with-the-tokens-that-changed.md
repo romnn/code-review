@@ -82,18 +82,33 @@ and the front ends paint it.
   deletion was made by one change on one old line that kept some of its code, has a place on one
   of the group's new lines, is at most 32 characters, and takes no more of its line than the code
   the line keeps; and every mark starts and ends between whole characters, so a deleted accent
-  never joins the letter before it. Inserted tokens are marked behind a stronger green, and a
-  deletion shows where it stood, struck out in red on a stronger red, in gray once its hunk is
-  approved (ADR 7), never copied, found, or painted over by a find match or a selection. Any other
-  group shows its old lines above its new ones. A line no kept code joins shows as a removed or
-  an added line of its own, as does a line of a group shown once that keeps no code and deletes
-  nothing. In a hunk where a group shows both versions, unmarked code reads as kept, so there a
-  line of its own marks all its code. The lines between two groups shown once, such groups and
-  lines of their own, form one block, old above new, so a rewrite whose few kept words tie its
-  lines into small groups reads as its old code and then its new code. The hunk above shows once, in seven rows.
+  never joins the letter before it. Inserted tokens are marked in green, and a deletion shows
+  where it stood, struck out in red on a stronger red, in gray once its hunk is approved (ADR 7),
+  never copied, found, or painted over by a find match or a selection. Any other group shows its
+  old lines above its new ones. A line no kept code joins shows as a removed or an added line of
+  its own, as does a line of a group shown once that keeps no code and deletes nothing. The
+  lines between two groups shown once, such groups and lines of their own, form one block, old
+  above new, so a rewrite whose few kept words tie its lines into small groups reads as its old
+  code and then its new code. The hunk above shows once, in seven rows.
 - **The marks are the edit.** In the one-copy view the inserted and deleted marks are drawn
   whatever `[diff] token_emphasis` says; the option keeps governing word marks on old and new
-  lines, which now are the same stronger shades, and is on by default.
+  lines, and is on by default.
+- **Marks say only what the line color cannot.** A removed or an added line marks the words it
+  changed only when some of its code, not whitespace alone, stays outside them, counted before
+  the line wraps. A line new or gone whole marks nothing: its sign and color already say that
+  all of it changed, so a block of new lines replacing one reads as plain new code, while an
+  edited line, such as `Ok(Expectation {` becoming `Self {`, marks what changed. review-core
+  counts the code a line keeps (`kept_code`) for every row that shows a chunk's lines. In the
+  unified and side-by-side rows the words are first narrowed to what differs, so a reworded
+  comment, one token, keeps its other words; the rows of a chunk beside a move count the
+  chunk's own token spans, so there such a comment marks nothing. Which groups show once is
+  decided first, from every word each line changed, so a line deleted whole never reads as one
+  that keeps code. A similarity threshold for line pairs was rejected: it would drop the
+  brace-only matches that tie an edited line to its old version.
+- **A mark is a subtle step.** It is the line's own background, as the diff style and a soft
+  unselected hunk leave it, moved a fifth of the way toward its sign's green or red, and the
+  code on it lifts toward the text color until it keeps a contrast of 3:1, so syntax colors stay
+  readable on it in every theme and style. Deleted text keeps its stronger red.
 - **Nothing changed is hidden.** Two checks hold: the edit script accounts for every byte of both
   sides in order, and, for every chunk of every demo revision, reading its rows back gives both
   sides byte for byte but the proven layout (leaving out what a line shown once inserted gives
@@ -134,6 +149,7 @@ and the front ends paint it.
 ## References
 
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
+- `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
 - `crates/review-core/src/syntax.rs` (leaf tokens, gap keys, wrap sites, the touching check)
 - `crates/review-ui/src/rows/once.rs` (groups, what shows once, the marks)
