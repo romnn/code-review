@@ -1051,11 +1051,11 @@ impl Model {
                 .hunk_rows
                 .get(hunk)
                 .and_then(|rows| self.rows.row_on_screen(rows.start))
-                .and_then(|row| RowKey::of(row).head()),
+                .and_then(RowKey::head_of),
             top: self
                 .rows
                 .row_on_screen(Anchor::at(offset).row)
-                .map(RowKey::of),
+                .map(|row| RowKey::of(&self.rows, row)),
             anchor: diff_anchor(&self.rows, offset).top,
             buffer: self
                 .buffer
@@ -1120,6 +1120,7 @@ impl Model {
                 .and_then(|hunk| carried(&hunk, old, view, moved));
             place.key = place
                 .key
+                .take()
                 .and_then(|key| follow(key.unit()).map(|unit| key.with_unit(unit)));
         }
 
@@ -1141,6 +1142,7 @@ impl Model {
 
         let top = was
             .top
+            .clone()
             .and_then(|key| {
                 let unit = moved.any(key.unit().index()).map(|index| view.id(index));
                 key.find_moved(unit, &self.rows)
@@ -1221,7 +1223,7 @@ impl Model {
                 let head = self
                     .rows
                     .row_on_screen(rows.start)
-                    .and_then(|row| RowKey::of(row).head())?;
+                    .and_then(RowKey::head_of)?;
                 Some((hunk, head.abs_diff(line)))
             })
             .min_by_key(|&(_, distance)| distance)

@@ -321,7 +321,7 @@ impl Model {
         // A remembered place is its row alone: a wrapped line shows from its start.
         let top = place
             .as_ref()
-            .map_or_else(super::present::Anchor::default, |place| match place.key {
+            .map_or_else(super::present::Anchor::default, |place| match &place.key {
                 Some(key) if place.view != self.presented.view => key
                     .find(&self.rows)
                     .map_or(place.top, |row| super::present::Anchor { row, ..place.top }),
@@ -353,7 +353,7 @@ impl Model {
             let key = self
                 .rows
                 .row_on_screen(super::present::Anchor::at(offset).row)
-                .map(super::present::RowKey::of);
+                .map(|row| super::present::RowKey::of(&self.rows, row));
             self.places.insert(
                 path,
                 Place {

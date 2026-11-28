@@ -86,26 +86,32 @@ impl DiffAnchor {
 }
 
 /// A diff row by what it shows rather than where it is, to find it again in rows laid out
-/// with other folds: its unit, and the head or base line of its code, or the reviewed unit and
-/// the line of the head it was reviewed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// with other folds: its file and unit, and the head or base line of its code, or the reviewed
+/// unit and the line of the head it was reviewed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RowKey {
     unit: review_core::UnitId,
+    /// The display path of the row's file: a line number names a line only in its file.
+    path: String,
+    line: Line,
+    /// Whether the row is a file's header in a diff of several files.
+    file_header: bool,
+}
+
+/// The line of code a row shows, by its numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Line {
     head: Option<usize>,
     base: Option<usize>,
     reviewed: Option<(review_core::UnitId, usize)>,
     /// Whether the line belongs to a nested diff, whose lines may be another file's.
     nested: bool,
-    /// Whether the row is a file's header in a diff of several files.
-    file_header: bool,
 }
 
-impl RowKey {
-    /// The key of `row`.
-    #[must_use]
-    pub(crate) fn of(row: &Row) -> Self {
+impl Line {
+    /// The line `row` shows.
+    fn of(row: &Row) -> Self {
         Self {
-            unit: row.unit,
             head: row
                 .cells()
                 .find_map(|cell| cell.head.as_ref().map(|head| head.line)),
@@ -121,29 +127,54 @@ impl RowKey {
                     RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame
                 )
             }),
+        }
+    }
+}
+
+impl RowKey {
+    /// The key of `row` of `layout`.
+    #[must_use]
+    pub(crate) fn of(layout: &Layout, row: &Row) -> Self {
+        Self {
+            unit: row.unit,
+            path: layout
+                .files
+                .get(row.file)
+                .map(|section| section.path.clone())
+                .unwrap_or_default(),
+            line: Line::of(row),
             file_header: row.kind() == RowKind::FileHeader,
         }
     }
 
     /// Whether `row` shows the same line of code.
-    fn same_line(self, row: &Row) -> bool {
-        let other = Self::of(row);
-        other.nested == self.nested
-            && ((self.head.is_some() && other.head == self.head)
-                || (self.base.is_some() && other.base == self.base)
-                || (self.reviewed.is_some() && other.reviewed == self.reviewed))
+    fn same_line(&self, row: &Row) -> bool {
+        let line = self.line;
+        let other = Line::of(row);
+        other.nested == line.nested
+            && ((line.head.is_some() && other.head == line.head)
+                || (line.base.is_some() && other.base == line.base)
+                || (line.reviewed.is_some() && other.reviewed == line.reviewed))
+    }
+
+    /// Whether `row` of `layout` belongs to the key's file.
+    fn in_file(&self, layout: &Layout, row: &Row) -> bool {
+        layout
+            .files
+            .get(row.file)
+            .is_some_and(|section| section.path == self.path)
     }
 
     /// The unit the row belongs to.
     #[must_use]
-    pub(crate) fn unit(self) -> review_core::UnitId {
+    pub(crate) fn unit(&self) -> review_core::UnitId {
         self.unit
     }
 
-    /// The head line the row shows, if it shows one.
+    /// The head line `row` shows, if it shows one.
     #[must_use]
-    pub(crate) fn head(self) -> Option<usize> {
-        self.head
+    pub(crate) fn head_of(row: &Row) -> Option<usize> {
+        Line::of(row).head
     }
 
     /// The same line as another unit's, for the rows of another snapshot, where the row's unit
@@ -154,7 +185,7 @@ impl RowKey {
     }
 
     /// Does what [`Self::find`] does in the rows of another snapshot, where the row's unit went
-    /// to `unit`, or nowhere: then only the same line is looked for.
+    /// to `unit`, or nowhere: then only the same line of the same file is looked for.
     #[must_use]
     pub(crate) fn find_moved(
         self,
@@ -162,31 +193,22 @@ impl RowKey {
         layout: &Layout,
     ) -> Option<usize> {
         match unit {
-            Some(unit) => Self { unit, ..self }.find(layout),
-            // Without the unit, a line number names no file among several.
-            None if several_files(layout) => None,
-            None => layout
-                .rows
-                .iter()
-                .find(|row| self.same_line(row))
-                .map(|row| row.source),
+            Some(unit) => self.with_unit(unit).find(layout),
+            None => self.find_line(layout),
         }
     }
 
     /// The unified row of `layout` that shows the same line of code, of the same unit when it
-    /// can, else of the unit's file; `None` when the layout shows no such line.
+    /// can, else of the unit's file or the key's; `None` when the layout shows no such line.
     #[must_use]
-    pub(crate) fn find_line(self, layout: &Layout) -> Option<usize> {
+    pub(crate) fn find_line(&self, layout: &Layout) -> Option<usize> {
         let rows = &layout.rows;
-        // A folder's diff has several files, whose line numbers mean other lines: without the
-        // unit, a line names no file among them.
         let file = self.file_in(layout);
-        let anywhere = !several_files(layout);
         rows.iter()
             .find(|row| row.unit == self.unit && self.same_line(row))
             .or_else(|| {
                 rows.iter().find(|row| {
-                    (file == Some(row.file) || (file.is_none() && anywhere)) && self.same_line(row)
+                    (file == Some(row.file) || self.in_file(layout, row)) && self.same_line(row)
                 })
             })
             .map(|row| row.source)
@@ -195,15 +217,16 @@ impl RowKey {
     /// The unified row of `layout` that shows the same line, as [`Self::find_line`] finds it;
     /// or else the header of the same unit.
     #[must_use]
-    pub(crate) fn find(self, layout: &Layout) -> Option<usize> {
+    pub(crate) fn find(&self, layout: &Layout) -> Option<usize> {
         let rows = &layout.rows;
-        // A file's header in a single file's diff is the unit's place, as below.
-        if self.file_header && several_files(layout) {
-            let file = self.file_in(layout);
-            return rows
+        // A file's header names its file; a single file's diff has none, so there the unit's
+        // place stands for it, as below.
+        if self.file_header
+            && let Some(header) = rows
                 .iter()
-                .find(|row| row.kind() == RowKind::FileHeader && Some(row.file) == file)
-                .map(|row| row.source);
+                .find(|row| row.kind() == RowKind::FileHeader && self.in_file(layout, row))
+        {
+            return Some(header.source);
         }
         self.find_line(layout).or_else(|| {
             rows.get(*layout.unit_rows.get(&self.unit)?)
@@ -212,22 +235,13 @@ impl RowKey {
     }
 
     /// The file section of `layout` that has the key's unit.
-    fn file_in(self, layout: &Layout) -> Option<usize> {
+    fn file_in(&self, layout: &Layout) -> Option<usize> {
         layout
             .unit_rows
             .get(&self.unit)
             .and_then(|&row| layout.rows.get(row))
             .map(|row| row.file)
     }
-}
-
-/// Whether `layout` is a diff of several files, such as a folder's, whose line numbers name no
-/// line without a file: it starts with a file's header, which one file's diff never has.
-fn several_files(layout: &Layout) -> bool {
-    layout
-        .rows
-        .first()
-        .is_some_and(|row| row.kind() == RowKind::FileHeader)
 }
 
 /// Where every list is, by row: the diff by its screen row in the rows the place was taken on,
@@ -446,7 +460,7 @@ impl Model {
         // Every list back at its row, within the new extent. Rows laid out with other folds
         // are other rows, so the diff's line is found again by what it showed.
         let top = before.row_on_screen(diff.row);
-        let source = match top.map(RowKey::of) {
+        let source = match top.map(|row| RowKey::of(&before, row)) {
             Some(key)
                 if self.folds.approved != approved
                     || self.policy() != policy
@@ -576,7 +590,7 @@ mod tests {
         let folded = lay_out(Approved::Folded);
 
         let unit = folded.hunks[1].unit;
-        let header = RowKey::of(&folded.rows[folded.unit_rows[&unit]]);
+        let header = RowKey::of(&folded, &folded.rows[folded.unit_rows[&unit]]);
         assert_eq!(header.find(&shown), Some(shown.unit_rows[&unit]));
 
         let added = shown
@@ -585,12 +599,12 @@ mod tests {
             .find(|row| row.unit == unit && row.kind() == RowKind::Added)
             .unwrap();
         assert_eq!(
-            RowKey::of(added).find(&shown),
+            RowKey::of(&shown, added).find(&shown),
             Some(added.source),
             "a line finds itself"
         );
         assert_eq!(
-            RowKey::of(added).find(&folded),
+            RowKey::of(&shown, added).find(&folded),
             Some(folded.unit_rows[&unit]),
             "a folded line gives way to its unit's header"
         );

@@ -515,7 +515,7 @@ impl Model {
         let key = self
             .rows
             .row_on_screen(super::present::Anchor::at(target).row)
-            .map(super::present::RowKey::of);
+            .map(|row| super::present::RowKey::of(&self.rows, row));
         self.rebuild();
         // Only the very hunk anchors: one found in its place, such as the whole unit after its
         // last change was approved, may start far from where the reviewer reads.

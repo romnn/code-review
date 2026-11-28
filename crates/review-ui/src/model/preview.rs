@@ -159,7 +159,10 @@ impl Model {
         let offset = self.diff_scroll.offset();
         let top = Anchor::at(offset);
         let old = Arc::clone(&self.rows);
-        let key = self.rows.row_on_screen(top.row).map(RowKey::of);
+        let key = self
+            .rows
+            .row_on_screen(top.row)
+            .map(|row| RowKey::of(&old, row));
         self.build_selected();
         if let Some(row) = key.and_then(|key| key.find(&self.rows)) {
             let top = DiffAnchor {
@@ -209,14 +212,15 @@ impl Model {
             let syntax = self.blobs.file_syntax(view, file);
             self.folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
         }
-        let units: Vec<Vec<UnitId>> = files
-            .iter()
-            .filter_map(|path| units.remove(path.as_str()))
-            .collect();
         // One file lays out as its own diff: a folder's header would only repeat its path.
         self.folds.single_file = units.len() == 1;
+        let units: Vec<UnitId> = files
+            .iter()
+            .filter_map(|path| units.remove(path.as_str()))
+            .flatten()
+            .collect();
         Some(rows::present(
-            rows::build(view, &units.concat(), &self.folds),
+            rows::build(view, &units, &self.folds),
             rows::Presentation {
                 view: DiffView::Hunks,
                 ..self.presented
@@ -250,7 +254,7 @@ impl Model {
         else {
             return false;
         };
-        let key = RowKey::of(target);
+        let key = RowKey::of(&old, target);
         // A row of a change names its unit, which may share a hunk here with others it does
         // not share in the file's own diff.
         let opened = target

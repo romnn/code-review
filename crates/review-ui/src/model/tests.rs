@@ -7623,6 +7623,77 @@ fn a_folders_diff_follows_the_filter() {
     assert_eq!(target, shown);
 }
 
+/// A filter that narrows a folder's diff to one file keeps a line of a file it hides from
+/// finding the same line number in the file left: a line number names a line only in its file.
+#[test]
+fn a_hidden_files_line_is_not_found_in_the_file_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        approved: crate::config::Approved::Shown,
+        ..hunks_apart()
+    };
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
+    let sections = |model: &Model| -> Vec<String> {
+        model
+            .rows
+            .files
+            .iter()
+            .map(|section| section.path.clone())
+            .collect()
+    };
+    let top_head = |model: &Model| {
+        let top = scroll::whole_rows(model.diff_scroll.offset());
+        model.rows.row_on_screen(top).and_then(head)
+    };
+    let folder = folder_at(host.model(), "config");
+    host.update(|model| model.tree_move_to(folder));
+    settle(&mut host);
+    let model = host.model();
+    assert_eq!(
+        sections(model),
+        ["config/rules.lua", "config/settings.json"]
+    );
+    // A line of the approved settings.json whose number rules.lua shows too.
+    let rows = &model.rows.rows;
+    let (top, number) = rows
+        .iter()
+        .filter(|row| row.file == 1)
+        .find_map(|row| {
+            let number = head(row)?;
+            let in_rules = rows
+                .iter()
+                .any(|other| other.file == 0 && head(other) == Some(number));
+            in_rules.then_some((row.source, number))
+        })
+        .expect("both files show a line of the same number");
+    let screen = model.rows.screen_rows(top).start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen)));
+    settle(&mut host);
+    assert_eq!(top_head(host.model()), Some(number));
+
+    host.dispatch(Action::ToggleNeedsReview);
+    settle(&mut host);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("config"));
+    assert_eq!(sections(model), ["config/rules.lua"]);
+    assert_ne!(
+        top_head(model),
+        Some(number),
+        "rules.lua's line of that number is another line"
+    );
+}
+
 /// Types `query` into the tree's `/` filter as the reviewer does, and keeps it with Enter;
 /// an empty query clears it.
 fn filter_tree(host: &mut Host, query: &str) {
