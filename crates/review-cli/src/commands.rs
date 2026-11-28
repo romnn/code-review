@@ -10,8 +10,8 @@ use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
 use review_core::github::{self, CheckoutPullRequest};
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
-    History, MarkVerdict, MoveId, Recorded, Repo, Review, ReviewKey, ReviewPolicy, ReviewTag,
-    ReviewTarget, RevisionNumber, RevisionView, Standing, Tagged, UnitId,
+    Capture, History, MarkVerdict, MoveId, Recorded, Repo, Review, ReviewKey, ReviewPolicy,
+    ReviewTag, ReviewTarget, RevisionNumber, RevisionView, Standing, Tagged, UnitId,
 };
 use serde::Serialize;
 
@@ -402,6 +402,8 @@ struct MarkOutput {
 pub struct MarkOptions<'a> {
     /// Unit and move IDs, followed by the verdict.
     pub args: &'a [String],
+    /// Whether to approve what the checkout's commits hold instead.
+    pub committed: bool,
     pub category: Option<Category>,
     pub files: &'a [String],
     /// The revision the caller saw, which marks of files and categories go on.
@@ -411,6 +413,7 @@ pub struct MarkOptions<'a> {
 pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
     let MarkOptions {
         args,
+        committed,
         category,
         files,
         revision,
@@ -419,6 +422,19 @@ pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
         .split_last()
         .ok_or_eyre("pass the units and a verdict")?;
     let verdict: MarkVerdict = verdict.parse().map_err(|err: String| eyre::eyre!(err))?;
+    if committed {
+        eyre::ensure!(
+            ids.is_empty(),
+            "--committed approves what the commits hold; pass no unit or move IDs"
+        );
+        eyre::ensure!(
+            verdict == MarkVerdict::Accepted,
+            "--committed only approves; pass `accepted`"
+        );
+        let review = context.load()?;
+        let marked = approve_committed(context, &review)?;
+        return print_marked(context, &review, verdict, marked);
+    }
     let review = context.load()?;
     let history = review.history()?;
     if !files.is_empty() || category.is_some() {
@@ -476,6 +492,27 @@ pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
         marked.extend(units);
     }
     print_marked(context, &review, verdict, marked)
+}
+
+/// Approves what the checkout's commits hold in a capture of it, as `gA` does in the apps,
+/// taken twice to be sure of it and against the base its pull request decides.
+fn approve_committed(context: &Context, review: &Review) -> eyre::Result<Vec<UnitId>> {
+    eyre::ensure!(
+        matches!(review.target(), ReviewTarget::Checkout { .. }),
+        "--committed approves in the review of the checkout, which commands act on without \
+         --review"
+    );
+    let pull_request = PullRequestLookup::default().find(review);
+    let captured = match review.confirmed_live_history(pull_request.as_slice())? {
+        Capture::Captured(captured) => captured,
+        Capture::Busy(busy) => eyre::bail!("git is busy: {busy}; try again when it finishes"),
+        Capture::Moved => {
+            eyre::bail!("the checkout kept changing while it was captured; try again")
+        }
+        Capture::Replaced => return Err(review_core::Error::CloneReplaced.into()),
+    };
+    let view = captured.history.current_view_under(context.policy)?;
+    Ok(review.approve_committed(&view, &captured.subject, &captured.filtered)?)
 }
 
 /// Returns the units of `category` in `view`.

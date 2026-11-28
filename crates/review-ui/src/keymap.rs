@@ -441,6 +441,15 @@ const DEFAULTS: &[Default] = &[
         None,
     ),
     (
+        "ApproveCommitted",
+        &["g shift-a"],
+        &[Area::Tree, Area::Diff],
+        "Review",
+        "approve committed changes",
+        None,
+        None,
+    ),
+    (
         "Refresh",
         &["r", "shift-r"],
         MODES,

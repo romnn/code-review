@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use review_core::{
     Counts, FileStatus, History, MarkVerdict, ObjectId, Review, ReviewPolicy, RevisionNumber,
-    RevisionView, ShownRun, Standing, UnitId, Verdict,
+    RevisionView, ShownRun, Standing, Subject, UnitId, Verdict,
 };
 
 use review_core::tree::{NodeKind, TreeNode};
@@ -73,20 +73,39 @@ pub enum Mark {
     /// The approval of one change of a unit that shows what changed since it was reviewed, as
     /// the job's history shows it.
     Run(ShownRun),
+    /// The approval of every unit the checkout's commits hold in the capture the job's
+    /// revision is; see [`Review::approve_committed`].
+    Committed {
+        /// What the capture was taken of.
+        subject: Box<Subject>,
+        /// The paths the capture kept at their staged version.
+        filtered: Vec<String>,
+    },
 }
 
 impl MarkJob {
-    /// Records the job with `review`, against the view it was resolved in.
+    /// Records the job with `review`, against the view it was resolved in, and returns how
+    /// many units it marked: those of [`Mark::Units`], the one of [`Mark::Run`], and those
+    /// [`Mark::Committed`] found committed and not marked yet.
     ///
     /// # Errors
     ///
     /// Returns the engine's refusal, such as for a revision no longer current or, for a
     /// change, one the review no longer shows.
-    pub fn save(&self, review: &Review) -> Result<(), review_core::Error> {
+    pub fn save(&self, review: &Review) -> Result<usize, review_core::Error> {
         let view = self.history.view(self.revision)?;
         match &self.mark {
-            Mark::Units { units, verdict } => review.mark(&view, units, *verdict),
-            Mark::Run(run) => review.approve_run(&view, run),
+            Mark::Units { units, verdict } => {
+                review.mark(&view, units, *verdict)?;
+                Ok(units.len())
+            }
+            Mark::Run(run) => {
+                review.approve_run(&view, run)?;
+                Ok(1)
+            }
+            Mark::Committed { subject, filtered } => {
+                Ok(review.approve_committed(&view, subject, filtered)?.len())
+            }
         }
     }
 }

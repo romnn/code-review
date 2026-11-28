@@ -107,6 +107,9 @@ actions! {
     ToggleFlag,
     /// Takes what the keys act on back to unreviewed.
     ResetReview,
+    /// Approves every unit of the checkout's capture on screen that its commits hold and the
+    /// working tree leaves as committed.
+    ApproveCommitted,
     /// Switches to a newer revision, or fetches one.
     Refresh,
     /// Asks whether to trust the checkout, or revokes trust in it.
@@ -299,6 +302,7 @@ impl Model {
             Action::ToggleApprove => self.review(MarkVerdict::Accepted),
             Action::ToggleFlag => self.review(MarkVerdict::Flagged),
             Action::ResetReview => self.review(MarkVerdict::Unseen),
+            Action::ApproveCommitted => self.approve_committed(),
             Action::Refresh => self.refresh(),
             Action::ToggleTrust => self.toggle_trust(),
             Action::TrustCheckout => self.grant_trust(),

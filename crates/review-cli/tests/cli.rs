@@ -834,6 +834,42 @@ fn file_marks_refuse_a_stale_revision() -> eyre::Result<()> {
     Ok(())
 }
 
+/// `cr mark --committed accepted` approves what the checkout's commits hold and leaves what
+/// its working tree adds; it takes no unit IDs, files, category, revision or other verdict.
+#[test]
+fn mark_committed_approves_what_the_commits_hold() -> eyre::Result<()> {
+    let repo_dir = repo_with_change(&[("a.txt", "a\n")], &[("a.txt", "b\n")])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    std::fs::write(repo.join("local.txt"), "local\n")?;
+
+    for refused in [
+        &["mark", "--committed", "--file", "a.txt", "accepted"][..],
+        &["mark", "--committed", "--category", "noise", "accepted"],
+        &["mark", "--committed", "--revision", "1", "accepted"],
+    ] {
+        let error = cr_fails(repo, data, refused)?;
+        assert!(error.contains("cannot be used with"), "{error}");
+    }
+    let error = cr_fails(repo, data, &["mark", "--committed", "u1-0000", "accepted"])?;
+    assert!(error.contains("pass no unit or move IDs"), "{error}");
+    let error = cr_fails(repo, data, &["mark", "--committed", "seen"])?;
+    assert!(error.contains("only approves"), "{error}");
+
+    let marked = cr_json(repo, data, &["mark", "--committed", "accepted"])?;
+    assert_eq!(marked["verdict"], "accepted");
+    assert_eq!(marked["marked"].as_array().map(Vec::len), Some(1));
+    let status = cr_json(repo, data, &["status"])?;
+    assert_eq!(status["total"]["units"], 2);
+    assert_eq!(status["total"]["accepted"], 1);
+    // Nothing committed is left to approve.
+    assert_eq!(
+        cr(repo, data, &["mark", "--committed", "accepted"])?,
+        "marked 0 units accepted\n"
+    );
+    Ok(())
+}
+
 /// `cr show` on a checkout in the middle of a merge records nothing and says why.
 #[test]
 fn show_refuses_a_busy_checkout() -> eyre::Result<()> {

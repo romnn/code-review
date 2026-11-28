@@ -605,7 +605,8 @@ fn overrides_rebind_and_unbind() {
 
     // A sequence on a key bound alone waits only when it comes later in the keymap than that
     // binding: `FirstHunk` comes before `ToggleApprove`, so space approves at once.
-    let matcher = defaults(&[("FirstHunk", &["space g"])]);
+    // With `ApproveCommitted` unbound as well, no sequence starts with `g` any more.
+    let matcher = defaults(&[("FirstHunk", &["space g"]), ("ApproveCommitted", &[])]);
     let mut keyboard = Keyboard::new(matcher, Area::Diff);
     assert_eq!(keyboard.outcome("g"), Outcome::Unclaimed);
     assert_eq!(

@@ -945,6 +945,13 @@ where the front end tells a repeat; in a terminal every key is a press
 every 30 seconds catches what a watch cannot see, walking the tree again every 5 minutes;
 `[review] live = false` turns it off.
 
+A reviewer who trusts a branch's commits approves them in one step and then follows only what
+is new: `gA` in the files or the diff of the checkout's review (`Review::approve_committed`)
+approves every unit of the capture on screen that the correspondence from its base against its
+`HEAD` links unchanged, at the same head path, and that no mark decides yet, with ordinary
+accepted marks; uncommitted, staged and later work stays open, and `O` shows just that
+([ADR 4](adr/0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)).
+
 Each capture also observes its subject (`Review::subject`): the branch checked out, or none when
 `HEAD` is detached; the commit `HEAD` is at, or none when its branch is unborn; the branch's
 pull request, which the caller looks up on its own with `github::for_checkout`, one bounded
@@ -1138,7 +1145,7 @@ thiserror, a hash crate, and tree-sitter with its grammars).
 | `cr open [pr-number \| pr-url \| base..head \| --worktree [ref]]` | Start or refresh a review; records a revision if anything changed and prints a summary. Without a target, the review of the checkout, as below. |
 | `cr status` | Counts per file and in total: new, changed since reviewed, reviewed, accepted, flagged, approved automatically, noise. |
 | `cr show [--unreviewed] [--step N] [--file PATH]` | Colored text rendering with moves collapsed and formatting-only units hidden behind counts, saying how many of them were approved automatically; unit IDs qualified with the review's tag, `u1-0000@3fa2b1c0`. On the review of the checkout, it first says what the capture is of (`#12 feat/x → origin/main`), how many filtered files it could not capture, and why nothing is to review when nothing is. |
-| `cr mark <unit@tag>... seen \| accepted \| flagged \| unseen` | Set review state; `--file PATH` and `--category` take the revision shown, `--revision N@tag`. |
+| `cr mark <unit@tag>... seen \| accepted \| flagged \| unseen` | Set review state; `--file PATH` and `--category` take the revision shown, `--revision N@tag`. `cr mark --committed accepted` approves what the checkout's commits hold in a confirmed capture of it, as `gA` does (see "Live updates"). |
 | `cr note <unit@tag> <text>` | Add a note. |
 | `cr export [--format md \| json]` | Numbered list of flagged and annotated units with `file:line`, unit ID and excerpt, for an agent. |
 | `cr walkthrough prompt \| import <file> \| show` | Agent-generated walkthroughs. |
