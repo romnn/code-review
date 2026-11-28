@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 
-use crate::config::Density;
+use crate::config::{Density, HunkPosition};
 use crate::scroll::{self, Animation};
 
 /// A turn of the wheel over a list, in rows, down when positive.
@@ -439,6 +439,27 @@ pub(crate) fn max_offset(count: usize, viewport: Option<f64>) -> f64 {
     (scroll::rows(count) - viewport.unwrap_or(0.0)).max(0.0)
 }
 
+/// The blank rows below the last of `count` rows that let it reach where `position` lands a
+/// hunk in a viewport `viewport` rows tall, as an editor scrolls past a file's end; none for
+/// rows that fit, which stay at the top, and none before the list is laid out.
+#[must_use]
+pub(crate) fn past_end(count: usize, viewport: Option<f64>, position: HunkPosition) -> usize {
+    let Some(height) = viewport else {
+        return 0;
+    };
+    let end = scroll::rows(count);
+    if end <= height {
+        return 0;
+    }
+    let last = end - 1.0;
+    let landing = match position {
+        HunkPosition::Margin => scroll::reading(height, last, scroll::READING_LINE),
+        HunkPosition::Center => scroll::centered(height, last, end, scroll::READING_LINE),
+    };
+    // Rounded up, so a viewport a fraction of a row taller still lets the row land.
+    scroll::whole_rows((landing - max_offset(count, viewport)).ceil())
+}
+
 /// `offset` kept within a list of `count` rows in a viewport `viewport` rows tall.
 #[must_use]
 pub(crate) fn clamp(offset: f64, count: usize, viewport: Option<f64>) -> f64 {
@@ -750,6 +771,20 @@ mod tests {
         list.request(Request::Top(3));
         list.lay_out(0, None, true, Instant::now());
         assert_eq!(list.request, None);
+    }
+
+    /// Rows past a viewport's end get blank rows below them, enough for the last row to land a
+    /// fifth down or in the middle; rows that fit, or have no viewport yet, get none.
+    #[test]
+    fn the_last_row_reaches_where_hunks_land() {
+        // The last row, 99, lands with 4 rows above it: 95, past the old end at 80.
+        assert_eq!(past_end(100, Some(20.0), HunkPosition::Margin), 15);
+        // In the middle, at 89, 9 past the old end.
+        assert_eq!(past_end(100, Some(20.0), HunkPosition::Center), 9);
+        // 96 is 15.5 past the old end at 80.5, rounded up to whole rows.
+        assert_eq!(past_end(100, Some(19.5), HunkPosition::Margin), 16);
+        assert_eq!(past_end(20, Some(20.0), HunkPosition::Margin), 0);
+        assert_eq!(past_end(100, None, HunkPosition::Margin), 0);
     }
 
     /// Centering stays within the list at both ends.

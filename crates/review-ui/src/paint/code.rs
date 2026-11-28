@@ -141,7 +141,8 @@ pub struct RulerMark {
 /// scrolling to it.
 #[must_use]
 pub fn ruler(model: &Model, palette: &Palette) -> Vec<RulerMark> {
-    let rows = crate::scroll::float(model.rows.screen.len());
+    // The track spans the blank rows past the diff's end too, as the scrollbar's thumb does.
+    let rows = crate::scroll::float(model.scroll_rows(crate::frame::List::Diff));
     if rows == 0.0 {
         return Vec::new();
     }

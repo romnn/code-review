@@ -114,7 +114,7 @@ impl Model {
         }
         let mut running = false;
         for list in List::ALL {
-            let count = self.list_rows(list);
+            let count = self.scroll_rows(list);
             let shown = self.list_shown(list);
             let viewport = grid.viewports.of(list);
             if let Some(scroll) = self.list_scroll_mut(list) {
@@ -142,6 +142,21 @@ impl Model {
                 .as_ref()
                 .map_or(0, |picker| picker.entries.len()),
             List::Settings => self.settings_line_count(),
+        }
+    }
+
+    /// The rows `list` scrolls through: its rows, and below the diff's the blank rows that let
+    /// its last row reach where hunks land, so a hunk at a file's end lands as every other
+    /// does; see [`frame::past_end`].
+    #[must_use]
+    pub fn scroll_rows(&self, list: List) -> usize {
+        let rows = self.list_rows(list);
+        match list {
+            List::Diff => {
+                let viewport = self.grid().viewports.diff;
+                rows + frame::past_end(rows, viewport, self.look().hunk_position)
+            }
+            List::Buffer | List::Tree | List::Picker | List::Settings => rows,
         }
     }
 
@@ -183,7 +198,7 @@ impl Model {
     /// Scrolls `list` by `delta` rows at once, within its rows: the wheel, and a selection
     /// dragged past the list's edge.
     pub fn scroll_list_by(&mut self, list: List, delta: f64) {
-        let count = self.list_rows(list);
+        let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
             scroll.scroll_by(delta, count, viewport);
@@ -222,7 +237,7 @@ impl Model {
         if !self.settings.mouse.scroll {
             return;
         }
-        let count = self.list_rows(list);
+        let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
             scroll.scroll_to(offset, count, viewport);
@@ -237,7 +252,7 @@ impl Model {
         if !self.settings.mouse.scroll {
             return;
         }
-        let count = self.list_rows(list);
+        let count = self.scroll_rows(list);
         let grid = self.grid();
         let viewport = grid.viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
@@ -300,7 +315,7 @@ impl Model {
         let viewport = self.grid().viewports.diff;
         self.diff_scroll.jump(frame::clamp(
             diff_offset(&self.rows, place),
-            self.rows.screen.len(),
+            self.scroll_rows(List::Diff),
             viewport,
         ));
     }

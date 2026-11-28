@@ -36,7 +36,7 @@ impl Model {
             self.diff_scroll.stop();
             self.diff_scroll.jump(crate::frame::clamp(
                 target,
-                self.rows.screen.len(),
+                self.scroll_rows(List::Diff),
                 viewport,
             ));
         }
@@ -74,7 +74,7 @@ impl Model {
         };
         Some(crate::frame::clamp(
             target,
-            self.rows.screen.len(),
+            self.scroll_rows(List::Diff),
             Some(viewport),
         ))
     }
@@ -562,7 +562,7 @@ impl Model {
     /// Starts or retargets the diff's eased scroll to `target` rows down, or jumps there in a
     /// front end that does not ease its scrolls.
     pub fn ease_diff_to(&mut self, target: f64) {
-        let rows = self.list_rows(List::Diff);
+        let rows = self.scroll_rows(List::Diff);
         let viewport = self.grid().viewports.diff;
         if self.settings.front_end.capabilities().smooth_scroll {
             self.diff_scroll
