@@ -1437,11 +1437,12 @@ it, muted, so it never reads as code.
   describes, with the line colors of
   [ADR 7](adr/0007-a-hunk-shows-its-review-state-in-its-bar.md): a line changed in place has a
   `~` and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
-  re-indented or rewrapped or not, and marks the tokens it inserted behind a
-  stronger green and the ones it deleted struck out in red where they stood; copying and find
-  skip the deleted text. Elsewhere a hunk shows its old lines above its new ones, and each line
-  marks the words it changed behind a stronger red or green, and a line deleted or added whole
-  in such a hunk all its code, unless `[diff] token_emphasis` is off.
+  re-indented or rewrapped or not, and marks the tokens it inserted in green and the ones it
+  deleted struck out in red where they stood; copying and find skip the deleted text. Elsewhere
+  a hunk shows its old lines above its new ones, and a line that keeps some of its code marks
+  the words it changed, unless `[diff] token_emphasis` is off, while a line deleted or added
+  whole marks nothing, since its color says so. A mark is a subtle step from the line's
+  background toward red or green, its code lifted to stay readable on it.
 - **Density.** The rows' spacing is its own setting, `[diff] density`: `compact`, a terminal's
   line height with each hunk and note right after the code before it; `normal` (the default),
   a little more line height, a blank row before each hunk and one above and below each note;

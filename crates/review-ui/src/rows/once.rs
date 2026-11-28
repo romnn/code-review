@@ -5,9 +5,11 @@
 //!
 //! Lines go together when kept code joins them, an old line with the new line its kept tokens
 //! went to, and when one change or whitespace change touches them: each group is a stretch of
-//! old lines and a stretch of new ones that no edit crosses. A line no kept code joins is a
-//! removed or an added line of its own. In a chunk where a group shows both versions, unmarked
-//! code reads as kept, so there such a line marks all its code.
+//! old lines and a stretch of new ones that no edit crosses.
+//! A line no kept code joins is a removed or an added line of its own.
+//!
+//! A removed or an added line marks the words it changed only when it keeps some code beside
+//! them: a line new or gone whole says so by its color alone.
 //!
 //! A group shows once only when the reviewer still sees everything that changed in it: it has
 //! no whitespace change the proof could not show means nothing; every deletion in it is short,
@@ -18,7 +20,7 @@
 
 use std::ops::Range;
 
-use review_core::analysis::{Chunk, EditKind};
+use review_core::analysis::{Chunk, EditKind, kept_code};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::moves;
@@ -57,47 +59,30 @@ pub(super) enum Shown {
 /// before it show on their own.
 pub(super) fn lines(chunk: &Chunk, once: bool) -> Vec<Shown> {
     let shape = Shape::of(chunk);
-    let groups: Vec<(Group, Option<Vec<Shown>>)> =
-        groups(chunk, &shape.old.lines, &shape.new.lines)
-            .into_iter()
-            .map(|group| {
-                let lines = once.then(|| shape.once_lines(&group)).flatten();
-                (group, lines)
-            })
-            .collect();
-    // In a chunk where a group shows both versions, unmarked code reads as kept, so a line of
-    // its own, changed whole, marks all its code.
-    let alone = if groups.iter().any(|(_, lines)| lines.is_none()) {
-        Mark::Whole
-    } else {
-        Mark::None
-    };
     let mut shown = Vec::new();
     // The block's old lines and new lines so far.
     let mut block = (Vec::new(), Vec::new());
     let (mut old_at, mut new_at) = (0, 0);
-    for (group, lines) in groups {
+    for group in groups(chunk, &shape.old.lines, &shape.new.lines) {
         block
             .0
-            .extend((old_at..group.old.start).map(|line| shape.removed(line, alone)));
+            .extend((old_at..group.old.start).map(|line| shape.removed(line)));
         block
             .1
-            .extend((new_at..group.new.start).map(|line| shape.added(line, alone)));
+            .extend((new_at..group.new.start).map(|line| shape.added(line)));
+        let lines = once.then(|| shape.once_lines(&group)).flatten();
         if lines.is_some() || !once {
             end_block(&mut shown, &mut block);
         }
         if let Some(lines) = lines {
             shown.extend(lines);
         } else {
-            block.0.extend(
-                group
-                    .old
-                    .clone()
-                    .map(|line| shape.removed(line, Mark::Words)),
-            );
+            block
+                .0
+                .extend(group.old.clone().map(|line| shape.removed(line)));
             block
                 .1
-                .extend(group.new.clone().map(|line| shape.added(line, Mark::Words)));
+                .extend(group.new.clone().map(|line| shape.added(line)));
             if !once {
                 end_block(&mut shown, &mut block);
             }
@@ -106,23 +91,12 @@ pub(super) fn lines(chunk: &Chunk, once: bool) -> Vec<Shown> {
     }
     block
         .0
-        .extend((old_at..shape.old.lines.count()).map(|line| shape.removed(line, alone)));
+        .extend((old_at..shape.old.lines.count()).map(|line| shape.removed(line)));
     block
         .1
-        .extend((new_at..shape.new.lines.count()).map(|line| shape.added(line, alone)));
+        .extend((new_at..shape.new.lines.count()).map(|line| shape.added(line)));
     end_block(&mut shown, &mut block);
     shown
-}
-
-/// What a removed or an added line marks.
-#[derive(Debug, Clone, Copy)]
-enum Mark {
-    /// Nothing.
-    None,
-    /// The words it changed, as a line of a group that shows both versions.
-    Words,
-    /// All its code, as a line of its own, changed whole, in a chunk with such a group.
-    Whole,
 }
 
 /// Shows `block`, its old lines above its new ones, and starts a new one.
@@ -200,9 +174,9 @@ impl<'a> Lines<'a> {
 /// One side of a chunk, worked out once for all its groups.
 struct Side<'a> {
     lines: Lines<'a>,
-    /// The words marked on each line, in the line's own bytes.
+    /// The words each line changed, in the line's own bytes.
     marks: Vec<Vec<Range<usize>>>,
-    /// The characters of code each line keeps: all but its whitespace and its marked words.
+    /// The characters of code each line keeps: all but its whitespace and the words it changed.
     kept: Vec<usize>,
     /// Whether a whitespace change touches each line.
     spaced: Vec<bool>,
@@ -220,22 +194,15 @@ impl<'a> Side<'a> {
                 marked.push(word.start - start..word.end - start);
             }
         }
-        let code = |text: &str| {
-            text.chars()
-                .filter(|letter| !letter.is_whitespace())
-                .count()
-        };
         // A line's marks do not overlap.
         let kept = marks
             .iter()
             .enumerate()
-            .map(|(line, marked): (usize, &Vec<Range<usize>>)| {
-                let content = lines.text.get(lines.content(line)).unwrap_or_default();
-                let marked: usize = marked
-                    .iter()
-                    .map(|word| code(content.get(word.clone()).unwrap_or_default()))
-                    .sum();
-                code(content).saturating_sub(marked)
+            .map(|(line, marked)| {
+                kept_code(
+                    lines.text.get(lines.content(line)).unwrap_or_default(),
+                    marked,
+                )
             })
             .collect();
         let mut whitespace = vec![false; lines.count()];
@@ -258,44 +225,35 @@ impl<'a> Side<'a> {
         self.marks.get(line).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// What line `line` marks, as `mark` asks. Changed words with only whitespace between them
-    /// mark as one run, which reads better than a box per word and hides nothing on a line that
-    /// shows whole; all its code is the code without the whitespace around it, as a changed word
-    /// starts at its code.
-    fn marked(&self, line: usize, mark: Mark) -> Vec<Range<usize>> {
+    /// What line `line` marks as a removed or an added line: nothing when it keeps no code, as a
+    /// line new or gone whole, and otherwise the words it changed.
+    /// Only the rows leave the words out: what a line keeps, and with it which groups show once,
+    /// counts every word it changed, so a line deleted whole never reads as kept.
+    /// Changed words with only whitespace between them mark as one run, which reads better than
+    /// a box per word and hides nothing on a line that shows whole.
+    fn marked(&self, line: usize) -> Vec<Range<usize>> {
+        if self.kept(line) == 0 {
+            return Vec::new();
+        }
         let content = self
             .lines
             .text
             .get(self.lines.content(line))
             .unwrap_or_default();
-        match mark {
-            Mark::None => Vec::new(),
-            Mark::Words => {
-                let mut runs: Vec<Range<usize>> = Vec::new();
-                for word in self.marks(line) {
-                    match runs.last_mut() {
-                        Some(last)
-                            if content
-                                .get(last.end..word.start)
-                                .is_some_and(|gap| gap.trim().is_empty()) =>
-                        {
-                            last.end = word.end;
-                        }
-                        _ => runs.push(word.clone()),
-                    }
+        let mut runs: Vec<Range<usize>> = Vec::new();
+        for word in self.marks(line) {
+            match runs.last_mut() {
+                Some(last)
+                    if content
+                        .get(last.end..word.start)
+                        .is_some_and(|gap| gap.trim().is_empty()) =>
+                {
+                    last.end = word.end;
                 }
-                runs
-            }
-            Mark::Whole => {
-                let start = content.len() - content.trim_start().len();
-                let end = content.trim_end().len();
-                if start < end {
-                    std::iter::once(start..end).collect()
-                } else {
-                    Vec::new()
-                }
+                _ => runs.push(word.clone()),
             }
         }
+        runs
     }
 
     fn kept(&self, line: usize) -> usize {
@@ -336,19 +294,19 @@ impl<'a> Shape<'a> {
         }
     }
 
-    /// Removed line `line`, marked as `mark` asks.
-    fn removed(&self, line: usize, mark: Mark) -> Shown {
+    /// Removed line `line`, with what it marks.
+    fn removed(&self, line: usize) -> Shown {
         Shown::Removed {
             line,
-            words: self.old.marked(line, mark),
+            words: self.old.marked(line),
         }
     }
 
-    /// Added line `line`, marked as `mark` asks.
-    fn added(&self, line: usize, mark: Mark) -> Shown {
+    /// Added line `line`, with what it marks.
+    fn added(&self, line: usize) -> Shown {
         Shown::Added {
             line,
-            words: self.new.marked(line, mark),
+            words: self.new.marked(line),
         }
     }
 
@@ -415,7 +373,7 @@ impl<'a> Shape<'a> {
             // A line that keeps no code and deletes nothing is a new line, as an added line
             // shows it.
             if new.kept(line) == 0 && ghosts.is_empty() {
-                shown.push(self.added(line, Mark::None));
+                shown.push(self.added(line));
                 continue;
             }
             let content = self
@@ -1104,8 +1062,9 @@ mod tests {
     }
 
     /// Groups that show both versions, and the lines between them, show as one block, old above
-    /// new, as a rewrite reads best; a line deleted whole among them marks all its code, so none
-    /// of it reads as kept.
+    /// new, as a rewrite reads best.
+    /// A line deleted whole among them marks nothing, as its color says it is gone, while the
+    /// lines that keep code mark what they changed.
     #[test]
     fn a_rewrite_shows_its_old_code_above_its_new_code() {
         let rewrite = chunk(&[
@@ -1121,10 +1080,38 @@ mod tests {
             shapes(&rewrite),
             [
                 "- x [verylongdeletedtext]",
-                "-     [removed line]",
+                "-     removed line",
                 "- y [anotherlongdeletion]",
                 "+ x [short]",
                 "+ y [tiny]"
+            ]
+        );
+    }
+
+    /// A line replaced by a block of new lines, its call moved into a `let` below a new comment,
+    /// marks nothing on the new comment, which its color says is new whole, and marks what
+    /// changed on the lines that keep some of its code.
+    #[test]
+    fn new_lines_mark_only_beside_kept_code() {
+        let before = indoc! {"
+            // Retry once.
+            let verdict ="};
+        let after = indoc! {"
+            ;
+            match verdict"};
+        let chunk = chunk(&[
+            (Changed, "match", before),
+            (Same, " check(request)", " check(request)"),
+            (Changed, "", after),
+            (Same, " {\n", " {\n"),
+        ]);
+        assert_eq!(
+            shapes(&chunk),
+            [
+                "- [match] check(request) {",
+                "+ // Retry once.",
+                "+ [let verdict =] check(request)[;]",
+                "+ [match verdict] {",
             ]
         );
     }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::config::{Approved, DiffLayout, DiffView};
 use crate::paint::display::display_width;
 use crate::syntax::FileSyntax;
-use review_core::analysis::{Chunk, FileUnit, UnitKind};
+use review_core::analysis::{Chunk, FileUnit, UnitKind, kept_code};
 use review_core::scope::breadcrumb;
 use review_core::{
     Changes, Collapse, Delta, LineEnding, LineRun, MoveView, NoteAttachment, Reopened,
@@ -1135,7 +1135,7 @@ impl Pusher<'_> {
                 }
             }
             let split = split_line_ending(line);
-            let line_highlights = highlights
+            let mut line_highlights: Vec<Range<usize>> = highlights
                 .iter()
                 .filter(|range| range.end > offset && range.start < offset + split.content.len())
                 .map(|range| {
@@ -1143,6 +1143,11 @@ impl Pusher<'_> {
                         ..(range.end - offset).min(split.content.len())
                 })
                 .collect();
+            // A line that keeps no code is new or gone whole, as its color says, so it marks
+            // nothing.
+            if kept_code(split.content, &line_highlights) == 0 {
+                line_highlights.clear();
+            }
             let position = head.map(|head| HeadLine {
                 path: head.path.clone(),
                 line: head.line + index,

@@ -245,10 +245,11 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     // Only the runs within what the screen row shows are built, so a long line that wraps
     // onto many screen rows is not styled whole for each of them.
     let bounds = shown.clone().unwrap_or(cell.text.len()..cell.text.len());
+    let mark = mark_style(model, cell, palette, approved, &ink);
     let syntax = if faded {
         Vec::new()
     } else {
-        syntax_layer(model, palette, at.file, cell, &bounds)
+        syntax_layer(model, palette, at.file, cell, mark, &bounds)
     };
     let mut layers = vec![syntax];
     if !approved {
@@ -256,7 +257,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     }
     // Under the find matches and the selection, which tint behind the text and leave deleted
     // text its red and its line.
-    layers.push(marks_layer(model, cell, palette, approved, &bounds));
+    layers.push(marks_layer(cell, palette, approved, mark, &bounds));
     if let Some(find) = model.search_of(Mode::Diff) {
         let current = find.current.and_then(|current| find.matches.get(current));
         layers.push(around_deleted(
@@ -482,7 +483,8 @@ pub fn syntax_runs(theme: &Theme, spans: &[Span], len: usize) -> Layer {
         .collect()
 }
 
-/// The syntax colors of a line of code, in a style with syntax colors.
+/// The syntax colors of a line of code, in a style with syntax colors, lifted to stay readable
+/// on the line and on the `mark` its changed words show on, if they show one.
 ///
 /// A style without them, as lazygit draws a diff, has none anywhere, only red and green
 /// changed lines.
@@ -492,6 +494,7 @@ fn syntax_layer(
     palette: &Palette,
     file: usize,
     cell: &Cell,
+    mark: Option<Style>,
     bounds: &Range<usize>,
 ) -> Layer {
     let style = &model.look().style;
@@ -531,8 +534,9 @@ fn syntax_layer(
         .map(shift)
         .collect();
     let mut layer = syntax_runs(model.theme(), &spans, cell.content_len);
-    // On a tinted line, dim colors such as comments lift toward the text color until they
-    // stay readable against the line's final background.
+    // On a tinted line or a mark, dim colors such as comments lift toward the text color until
+    // they stay readable against what is behind them: the line's final background, or the mark
+    // behind a changed word.
     let tint = match cell.kind {
         _ if style.background == Background::None => None,
         _ if cell.quiet => Some(palette.quiet_line),
@@ -543,15 +547,29 @@ fn syntax_layer(
         RowKind::Added | RowKind::NestedNew => Some(palette.added_line),
         _ => None,
     };
-    if let Some(tint) = tint {
-        for run in &mut layer {
+    let lift = |run: &mut Run, behind: Option<Hsla>| {
+        if let Some(behind) = behind {
             run.style.color = run
                 .style
                 .color
-                .map(|color| theme::legible(color, tint, palette.text));
+                .map(|color| theme::legible(color, behind, palette.text));
         }
+    };
+    let mark = mark.and_then(|mark| mark.background);
+    let marked = match mark {
+        Some(_) => overlapping(&cell.highlights, bounds, Range::clone),
+        None => &[],
+    };
+    if marked.is_empty() {
+        for run in &mut layer {
+            lift(run, tint);
+        }
+        return layer;
     }
-    layer
+    cut(layer, marked, |mut run, in_mark| {
+        lift(&mut run, if in_mark { mark } else { tint });
+        Some(run)
+    })
 }
 
 /// The words a move's edit changed, behind a stronger shade of the line's color, as delta marks
@@ -577,20 +595,57 @@ fn moved_edit_layer(cell: &Cell, palette: &Palette, bounds: &Range<usize>) -> La
 /// How strongly the words a move's edit changed show behind their text.
 const MOVED_EDIT_ALPHA: f32 = 0.4;
 
-/// How strongly a changed word shows behind its text.
-const MARK_ALPHA: f32 = 0.4;
+/// How far the mark behind a changed word moves from its line's background toward the line's
+/// sign color: a subtle step, which the syntax colors over it stay readable on.
+pub(crate) const MARK_SHARE: f32 = 0.18;
 
-/// The words a line changed, behind a stronger shade of red or green, as delta marks them. An
-/// edited line always marks the tokens it inserted and strikes out the ones it deleted, which
-/// never read as code, in red until approved and gray after; a removed or an added line marks
-/// its changed words when the look emphasizes them.
-fn marks_layer(
+/// How strongly deleted text on an edited line shows its color behind it.
+const DELETED_ALPHA: f32 = 0.4;
+
+/// How the words a line changed show, as delta marks them, or `None` when they show no marks.
+/// Their mark is a step from what the line's code stands on, as `ink` draws it, toward its
+/// sign's green or red; in a style without syntax colors, the line's text color lifts to stay
+/// readable on it.
+/// An edited line always marks the tokens it inserted until it is approved; a removed or an
+/// added line marks its changed words when the look emphasizes them.
+fn mark_style(
     model: &Model,
     cell: &Cell,
     palette: &Palette,
     approved: bool,
+    ink: &CellInk,
+) -> Option<Style> {
+    let sign = match cell.kind {
+        _ if approved => return None,
+        RowKind::Edited => palette.added_sign,
+        _ if cell.quiet || cell.moved || !model.look().token_emphasis => return None,
+        RowKind::Removed => palette.removed_sign,
+        RowKind::Added => palette.added_sign,
+        _ => return None,
+    };
+    let mark = theme::mix(
+        ink.background.unwrap_or(palette.background),
+        sign,
+        MARK_SHARE,
+    );
+    Some(Style {
+        color: ink
+            .text_color
+            .map(|color| theme::legible(color, mark, palette.text)),
+        ..Style::behind(mark)
+    })
+}
+
+/// The words a line changed, in their `mark` style, and an edited line's deleted text, struck
+/// out and never read as code, in red until approved and gray after.
+fn marks_layer(
+    cell: &Cell,
+    palette: &Palette,
+    approved: bool,
+    mark: Option<Style>,
     bounds: &Range<usize>,
 ) -> Layer {
+    let mut layer: Layer = Vec::new();
     if cell.kind == RowKind::Edited {
         // Deleted text keeps a tint when approved too: it is no code, and a deleted space, or
         // any deleted text in a terminal that draws no line through it, has no other cue.
@@ -601,39 +656,23 @@ fn marks_layer(
         };
         let deleted = Style {
             color: Some(color),
-            background: Some(color.alpha(MARK_ALPHA)),
+            background: Some(color.alpha(DELETED_ALPHA)),
             strikethrough: true,
             ..Style::default()
         };
-        let mut layer: Layer = within_bounds(&cell.deleted, bounds)
-            .map(|range| Run {
-                range: range.clone(),
-                style: deleted,
-            })
-            .collect();
-        if !approved {
-            layer.extend(within_bounds(&cell.highlights, bounds).map(|range| Run {
-                range: range.clone(),
-                style: Style::behind(palette.added_sign.alpha(MARK_ALPHA)),
-            }));
-        }
-        layer.sort_by_key(|run| run.range.start);
-        return layer;
-    }
-    let color = match cell.kind {
-        _ if approved || cell.quiet || cell.moved || !model.look().token_emphasis => {
-            return Vec::new();
-        }
-        RowKind::Removed => palette.removed_sign,
-        RowKind::Added => palette.added_sign,
-        _ => return Vec::new(),
-    };
-    within_bounds(&cell.highlights, bounds)
-        .map(|range| Run {
+        layer.extend(within_bounds(&cell.deleted, bounds).map(|range| Run {
             range: range.clone(),
-            style: Style::behind(color.alpha(MARK_ALPHA)),
-        })
-        .collect()
+            style: deleted,
+        }));
+    }
+    if let Some(style) = mark {
+        layer.extend(within_bounds(&cell.highlights, bounds).map(|range| Run {
+            range: range.clone(),
+            style,
+        }));
+    }
+    layer.sort_by_key(|run| run.range.start);
+    layer
 }
 
 /// The ranges of `ranges` that reach into `bounds`.
@@ -662,33 +701,70 @@ fn overlapping<'a, T>(
 
 /// `layer` apart from an edited line's `deleted` text, which is no code to find or select, so
 /// inside a match or a selection it keeps its own red and line.
-fn around_deleted(layer: Layer, deleted: &[std::ops::Range<usize>]) -> Layer {
+fn around_deleted(layer: Layer, deleted: &[Range<usize>]) -> Layer {
     if deleted.is_empty() {
         return layer;
     }
-    let mut parts = Vec::new();
-    for run in layer {
-        let mut start = run.range.start;
-        for range in deleted
+    cut(layer, deleted, |run, inside| (!inside).then_some(run))
+}
+
+/// `layer` cut where the sorted, disjoint `ranges` start and end, each piece passed through
+/// `piece` with whether it lies inside one of them, which restyles it or leaves it out.
+fn cut(
+    layer: Layer,
+    ranges: &[Range<usize>],
+    mut piece: impl FnMut(Run, bool) -> Option<Run>,
+) -> Layer {
+    let mut pieces = Vec::with_capacity(layer.len());
+    // The runs are sorted too, so a range that ends before one run starts ends before the
+    // next ones do.
+    let mut first = 0;
+    for Run { range: run, style } in layer {
+        while ranges
+            .get(first)
+            .is_some_and(|range| range.end <= run.start)
+        {
+            first += 1;
+        }
+        let mut start = run.start;
+        for range in ranges
+            .get(first..)
+            .unwrap_or_default()
             .iter()
-            .filter(|range| range.start < run.range.end && run.range.start < range.end)
+            .take_while(|range| range.start < run.end)
         {
             if start < range.start {
-                parts.push(Run {
-                    range: start..range.start,
-                    style: run.style,
-                });
+                pieces.extend(piece(
+                    Run {
+                        range: start..range.start,
+                        style,
+                    },
+                    false,
+                ));
             }
-            start = start.max(range.end);
+            let end = range.end.min(run.end);
+            if start.max(range.start) < end {
+                pieces.extend(piece(
+                    Run {
+                        range: start.max(range.start)..end,
+                        style,
+                    },
+                    true,
+                ));
+            }
+            start = start.max(end);
         }
-        if start < run.range.end {
-            parts.push(Run {
-                range: start..run.range.end,
-                style: run.style,
-            });
+        if start < run.end {
+            pieces.extend(piece(
+                Run {
+                    range: start..run.end,
+                    style,
+                },
+                false,
+            ));
         }
     }
-    parts
+    pieces
 }
 
 /// The find matches on row `row` in `column` that reach into `bounds`: the current one as a
