@@ -39,7 +39,7 @@ use review_core::{
 use super::buffer::Origin;
 use super::effects::{Because, Outcome, Subject};
 use super::live::read_new_texts;
-use super::live::{Opening, Replaced, causes, replaced_log};
+use super::live::{Opening, Replaced, causes, replaced};
 use super::pool::Lane;
 use super::pulls::Given;
 use super::sync::Tick;
@@ -225,13 +225,9 @@ pub(super) enum Unverified {
 }
 
 impl Unverified {
-    /// `err`, which ends the review when it says the log was replaced.
+    /// `err`, which ends the review when it says what the review was read from was replaced.
     fn of(err: &review_core::Error) -> Self {
-        if replaced_log(err) {
-            Self::Replaced(Replaced::Log)
-        } else {
-            Self::Failed(causes(err))
-        }
+        replaced(err).map_or_else(|| Self::Failed(causes(err)), Self::Replaced)
     }
 }
 
@@ -663,12 +659,18 @@ impl Model {
     /// frame in place of the pending view, when it is of `request`, the newest asked for and
     /// still given what the lookups found; a capture of a checkout that moved to another branch
     /// or upstream since its pull request was looked up is taken again once that is looked up.
+    ///
+    /// A verification that found the review replaced ends it even when superseded, as its
+    /// worker closed the language servers for good.
     pub(super) fn verified(&mut self, verified: Result<Box<Verified>, Unverified>, request: u64) {
         let Some(checking) = self
             .checking
             .as_mut()
             .filter(|checking| checking.comparing.is_some() && checking.request == request)
         else {
+            if let Err(Unverified::Replaced(replaced)) = verified {
+                self.stop(replaced, false);
+            }
             return;
         };
         match verified {

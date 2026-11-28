@@ -69,9 +69,9 @@ state.
   whole history never keeps what shows waiting for a worker: at worst it waits for another
   job that shows to end. A job that waits outside the app (for the working tree, a language
   server, or `gh` looking up a pull request, one at a time), a save, the jobs that stop the
-  engine or end the review in the window, and the watch on the grant, which must stop the
-  servers within its interval, each run on a thread of their own, which nothing in the pool
-  holds back.
+  engine or end the review in the window, a revocation, and the watch on the grant, which
+  must stop the servers within its interval, each run on a thread of their own, which nothing
+  in the pool holds back.
   The pool cancels nothing; a job that a newer request may supersede checks for itself whether
   it is still wanted, as a picker's search does before it lists the tree and again before it
   matches. The selected file's text, as a preview, has one read outstanding at a time, which
@@ -80,16 +80,16 @@ state.
   for a read of others. It looks the blob's size up first, so an oversized one, such as a
   large asset's, holds it only for that lookup, never while git streams its bytes.
 - **Nothing that blocks is dropped on the UI thread.** As the app quits, the job that stops the
-  engine kills the servers and lets go of the watch, and quitting waits for it as it waits for
-  saves. A job still running keeps the review, and a capture the watch, until it ends, so the
-  stop never waits for it. The watch starts outside its slot's lock and is installed
-  under it. The job that ends the review in a window whose log or clone was replaced and the
-  job that stops the engine both close the slot for good under the same lock, so a watch that
-  finishes starting after that is dropped by the job that started it. Its start, and each
-  change it saw, lands only while the review goes on in the window and the engine is not
-  stopping, so a late one arms no wait and no capture. Wherever the last holder of anything
-  that blocks lets go of it, as when the model is dropped, a job never runs or a review opens
-  after the app closed, it is dropped on a thread of its own.
+  engine closes the language servers' owner for good, stopping them, and lets go of the watch, and
+  quitting waits for it as it waits for saves. A job still running keeps the review, and a capture
+  the watch, until it ends, so the stop never waits for it. The watch starts outside its slot's lock
+  and is installed under it. The job that ends the review in a window whose log or clone was
+  replaced and the job that stops the engine both close the slot for good under the same lock, so a
+  watch that finishes starting after that is dropped by the job that started it. Its start, and each
+  change it saw, lands only while the review goes on in the window and the engine is not stopping,
+  so a late one arms no wait and no capture. Wherever the last holder of anything that blocks lets
+  go of it, as when the model is dropped, a job never runs or a review opens after the app closed,
+  it is dropped on a thread of its own.
 - **The driver takes no input once the app closes.** From the moment the engine starts to stop,
   `Driver::update`, the one way a front end changes the model, runs nothing and returns nothing,
   so no key, click, scroll or layout acts and nothing it would change goes unsaved; no capture
@@ -131,75 +131,115 @@ state.
   and write in the checkout. Decisions recorded for tools running in copies of the code, of the
   whole review, one snapshot or the checkout's copies, stay readable in the log and grant
   nothing.
-- **A lookup checks the disk before the question and after the answer.** The lookup job compares
-  the tree of the head the last frame showed with a capture of the working tree taken now, with
-  every filter off, recording and pinning nothing, refused while git is busy
-  (`Review::tree_on_disk`); the capture takes the path every capture takes, writing what it
-  needs into an object database of its own that reads the archive of the checkout's review and
-  goes with it, so it adds nothing to the archive and nothing to the checkout. Code that is not
-  on disk is refused before any server is asked, and on an untrusted checkout before the trust
-  question, so the reviewer never grants trust for a lookup that cannot run; an answer is
-  dropped when the disk, the view or the trust changed while it ran. The file asked about must hold on disk the
-  text on screen, so the cursor's line and column name the same bytes, which a file git keeps at
-  its staged version under a filter, or one a sparse checkout leaves off disk, need not. A
-  definition in a file of the snapshot on screen must hold on disk the text of its blob there, for
-  the same reason; one elsewhere, such as in the standard library, opens as read from disk. It
-  opens in the buffer on screen only when that buffer shows the same text.
+- **A lookup checks the disk before the question and after the answer.** One preflight runs
+  before the trust question on an untrusted checkout and again as the lookup starts, since the
+  disk may change while the question is open: the tree of the head the last frame showed must
+  be a capture of the working tree taken now, with every filter off, recording and pinning
+  nothing, refused while git is busy (`Review::tree_on_disk`); the capture takes the path every
+  capture takes, writing what it needs into an object database of its own that reads the
+  archive of the checkout's review and goes with it, so it adds nothing to the archive and
+  nothing to the checkout. The file asked about must have a language server configured and hold
+  on disk the text on screen, so the cursor's line and column name the same bytes, which a file
+  git keeps at its staged version under a filter, or one a sparse checkout leaves off disk, need
+  not. So code that is not on disk is refused before any server is asked, and on an untrusted
+  checkout before the trust question, so the reviewer never grants trust for a lookup that
+  cannot run; the question opens only if no other key came since the `g d` that asked for it,
+  so it never covers an overlay opened meanwhile. Once answered, the tree is checked again, and
+  an answer is dropped when the disk, the view or the trust changed while it ran. A definition
+  in a file of the snapshot on screen must hold on disk the text of its blob there, found by
+  that one path in the snapshot's tree and compared line by line before anything is built from
+  it; one elsewhere, such as in the standard library, opens as read from disk. It opens in the
+  buffer on screen only when that buffer shows the same text.
 - **A server outlives the captures and holds no text of the client's.** It keeps the index it
   built while the reviewer and agents edit. Each question opens the file with its text, which is
   its text on disk, and closes it once answered, so the server reads every file from disk again,
   through its own watch on the files, and never keeps text the file no longer has.
 - **Trust shows as one state, `Checking`, `Denied` or `Granted`,** which is `Checking` while a
-  decision is under way, and then nothing starts. While trust is read again, the last reading
-  stays, a grant shown dimmed as no longer current; a lookup meanwhile relies on the owner's
-  admission, which reads the stored grant itself.
-- **One owner decides whether a language server may run.** The engine's `Servers` hold the one
-  set of servers running in the checkout. Its one lock serializes the readings of trust, the
-  decisions on trust and the admission of lookups. Wherever trust is found denied there, by a
-  reading, a lookup, the watch on the grant or a revocation, every server stops in that same
-  operation, before the window hears of it. A reading of a view that is not the checkout's code,
-  such as an older revision, stops them the same way. The worker that finds the checkout replaced
-  by another clone, a capture or a lookup, stops them there, and so does the job that ends the
-  review in a window whose log or clone was replaced. A reading that no longer counts, of an
-  older epoch, reads nothing and changes nothing. No job stops servers later, so none can stop a
-  server started after it, except where the review ended and no lookup starts one any more.
-- **Stopping a server asks it to exit, then kills its process group.** It sends a `shutdown`
-  request and an `exit` notification and closes the server's input, and waits up to two seconds
-  for the server to exit, so a server stops what it started itself, as rust-analyzer stops the
-  commands it runs in process groups of their own. Then it kills the server's process group,
-  which holds the server and what it started there and left running, such as Cargo, build
-  scripts and proc macros, and reaps the server. Once it returns, the server and every process
-  of its group are gone; a process the server started outside its group and did not stop itself
-  is out of reach. The server is reaped only after its group is killed, so no other group that
-  takes its id is ever signalled.
+  decision is under way, and then nothing starts; only the decision's outcome ends it, so a
+  reading or the watch on the grant that lands meanwhile changes nothing shown. While trust is
+  read again, the last reading stays, a grant shown dimmed as no longer current; a lookup
+  meanwhile relies on the owner's admission, which reads the stored grant itself.
+- **One owner holds a language server's whole life.** The engine's `Servers` hold the one set of
+  servers running in the checkout, and only their transitions, under their one lock, start a
+  server, hand it to a lookup or stop one: a lookup's admission, which launches a server into the
+  set, and every operation that finds trust denied, closes the set or retires a server, which
+  takes servers out of the set and stops them before it returns. The lock is held for those and
+  for the readings of trust and the decisions they act on, never across a handshake or a
+  request.
+- **The owner is open or closed for good.** Any job that finds what the review was read from
+  replaced, the log or the clone, closes it as the job ends, before its outcome lands: a capture, a
+  mark, a fetch, the verification or a lookup. The outcome then ends the review in the window
+  whatever shows, even a verification superseded meanwhile. One reading of the outcome decides both,
+  so the window never goes on with an owner its job closed. The job that ends the review in the
+  window closes it before it lets go of the watch, and the job that stops the engine as the app
+  quits closes it too. A closed owner stops every server and admits nothing again, whatever
+  generation a lookup carries. A view that is not the checkout's code, such as an older revision,
+  stops the servers without closing it.
+- **One trust generation orders what counts.** The window and the owner share one counter. The
+  window moves it on with every decision, every other snapshot that shows, the end of the review
+  in the window and the quit; the owner moves it on itself wherever it finds trust denied, by a
+  reading, a lookup, the watch on the grant or a revocation, and as it closes, in the same
+  locked operation and before it stops any server, so every lookup or reading asked before
+  counts for nothing, whatever it was asked for. A reading or a lookup's answer lands only in the
+  generation it holds in: for a grant, the one from before it was read, or for a denial, the one
+  the owner moved on to, so the window still shows the denial and its message, and an answer
+  from before a revocation never lands, even after trust is granted again.
+- **A lookup is admitted by the owner alone.** Under the lock, before it finds or launches a
+  server, a lookup is refused once the owner closed or its generation no longer lasts, before
+  the stored grant is read, which may wait for another writer; then it is refused as denied when
+  trust is vetoed here or the stored grant no longer applies, as in another clone, and refused
+  if its generation moved on meanwhile. A launched server is in the set before the lock is
+  released; the handshake and the request run outside it. Once the server answered, the owner
+  reads the stored grant again, whatever generation the lookup was asked in: gone, as when
+  another window revoked it meanwhile, it is a denial found there, and the answer is dropped. A
+  server whose handshake failed, or whose input or output broke, leaves the set, and the next
+  lookup launches another; one that found nothing or failed a request stays.
+- **Stopping a server closes its gate, asks it to exit, then kills its process group.** A
+  server's process belongs to the owner alone; lookups ask it through a client whose messages
+  pass one gate on the server's input. The stop closes the gates of every server it stops
+  first, so no lookup's message reaches any of them afterwards, and a lookup waiting on one
+  fails at once as stopped; from then on the stop alone writes. A server whose handshake
+  ended, its `initialized` notification queued and noted under the gate's one lock, gets a
+  `shutdown` request, and once its answer came, which the thread reading its
+  output hands to the stop whoever holds the client, an `exit` notification and the end of its
+  input; one still in its handshake gets only the end of its input, since `shutdown` before
+  `initialize` is answered breaks the protocol. The stop waits for the server to exit, two
+  seconds at most for the answer and the exit together, so a server stops what it started
+  itself, as rust-analyzer stops the commands it runs in process groups of their own; a broken
+  input or output, or the deadline passing, goes straight on. Then it kills the server's process
+  group, which holds the server and what it started there and left running, such as Cargo,
+  build scripts and proc macros, and reaps the server. Once it returns, the server and every
+  process of its group are gone; a process the server started outside its group and did not
+  stop itself is out of reach. The server is reaped only after its group is killed, so no other
+  group that takes its id is ever signalled. Dropping a server stops nothing; only an owner
+  dropped without its stop, as when the app went before its engine's job ran, stops what it
+  held, on a thread of its own.
 - **A decision on trust is a save,** queued with the marks in their one ordered queue, which
   quitting waits for; once the app waits to quit, it takes no new one. One is under way at most,
   since trust is being checked until it is recorded, and the save queue keeps the snapshot on
   screen meanwhile. Its job records it and reads the trust that applies after it in the owner.
-  A revocation stops every server there, whether or not it was recorded, so the status line says
-  the revocation took effect only once none runs, even while a lookup still holds one. A
-  revocation that cannot be recorded stops a quit the reviewer waits for, as a failed mark does,
-  and the owner keeps trust denied, whatever is stored, until a grant is recorded.
+  A revocation takes effect at the key press all the same: a job of its own, apart from the save
+  queue, vetoes trust in the owner and stops every server, so no lookup exchanges another
+  message with them while marks queued before it are saved; only once it took effect does the
+  revocation join the save queue to be recorded, and quitting waits for both, so the status line
+  says the revocation took effect only once none runs, and one transition alone revokes. The
+  veto keeps trust denied here, whatever the log says, until a grant is recorded here, so a
+  revocation that cannot be recorded leaves the window untrusted, and it stops a quit the
+  reviewer waits for, as a failed mark does.
 - **Every snapshot that shows has its trust read again by the owner.** A capture or `R` shows
   the new diff at once, with the trust last read until the reading lands.
-- **While a server may run, the owner reads the grant every 30 seconds, whatever shows.** A
-  lookup arms the watch, and each reading that finds a server running arms the next. It reads
-  the grant and the clone through the checkout's review bound as the window opened, so it covers
-  a `--worktree` review too, and runs whether the window follows the disk or not, an overlay
-  holds captures back or git is busy. So a revocation in another window, or another clone at the
-  checkout's path, stops this window's servers within 30 seconds and the time they take to exit.
-- **A trust epoch orders what lands.** It moves on with every decision, every other snapshot
-  that shows and every denial the window takes in, and a reading or a lookup's answer lands only
-  in the epoch it was asked in, so an answer from before a revocation never lands, even after
-  trust is granted again.
-- **A lookup is admitted by its epoch and the stored grant.** Under the owner's lock, before it
-  finds or launches a server, a lookup whose epoch no longer counts is refused before the stored
-  grant is read, which may wait for another writer; then the grant is read, the clone checked,
-  and the epoch asked for again. A lookup of an epoch in which the owner found trust denied is
-  refused as denied. A launched server is in the set before the lock is released; the handshake
-  and the request run outside it. Once the server answers, the stored grant is read again: gone,
-  as when another window revoked it meanwhile, it stops the servers as a denial found anywhere
-  does, and the answer is dropped.
+- **The watch on the grant wakes every 30 seconds while the review is open with a checkout.**
+  Each wake asks the owner to read the grant only if a server is in the set, and an empty set
+  reads nothing; the next wake follows either way, so a server that starts long after the lookup
+  was asked is watched all the same. It reads the grant and the clone through the checkout's
+  review bound as the window opened, so it covers a `--worktree` review too, and runs whether
+  the window follows the disk or not, an overlay holds captures back or git is busy. So a
+  revocation in another window, or another clone at the checkout's path, stops this window's
+  servers within 30 seconds and the time they take to exit. While the app waits to quit, a wake
+  starts no read and only arms the next, which a quit that a failure stops goes on with; a read
+  that started before may still finish before the engine's stop takes the owner's lock to close
+  it. The wake ends for good once the owner closed or the engine
+  stopped, and never keeps the app from quitting.
 
 ## Consequences
 
@@ -275,7 +315,15 @@ state.
   windows, but a lock held across a process spawn in review-core stalls every other writer of
   the review, marks included.
 - **A resettable flag that a revocation sets and a launch reads.** Whoever resets it can let a
-  stale launch through; an epoch that only moves on cannot.
+  stale launch through; a generation that only moves on cannot.
+- **A floor of the owner's own beside the window's epoch.** Each side had to reconcile the
+  other's counter, and a denial found for a lookup the window had moved past was dropped with
+  the server still running; one generation that the operation finding the denial moves on
+  leaves nothing to reconcile.
+- **A server that stops as it leaves the set, or a second handle that stops it.** Dropping a map
+  entry hid a wait for a process, and a stop through a handle the lookup did not hold raced the
+  lookup's own writes; a gate both share, which the owner's explicit stop closes first, leaves
+  one writer once the stop begins.
 - **Retiring servers in a job of its own after a denial.** Retirement decided by a last-use epoch
   that reuse rewrites drew a race in two review rounds running: a process from before a denial
   survived it once a lookup reused it, and a late retirement stopped a server started after a new
@@ -301,7 +349,7 @@ state.
   (`Pool`, `Lane`)
 - `crates/review-ui/src/model/trust.rs`
 - `crates/review-ui/src/model/buffer.rs` (`go_to_definition`, `look_up`, `find_definition`)
-- `crates/review-ui/src/lsp.rs` (`LanguageServer`, `Stopper`)
+- `crates/review-ui/src/lsp.rs` (`LanguageServer`, `Client`, `stop`)
 - `crates/review-core/src/review/trust.rs` (`Review::trusted`, `Review::checkout_review`,
   `Review::tree_on_disk`)
 - `crates/review-ui/src/model/quit.rs`

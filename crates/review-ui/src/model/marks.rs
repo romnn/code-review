@@ -14,7 +14,7 @@ use review_core::{History, MarkVerdict, Recorded, ShownRun, UnitId};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::trust::Decision;
-use super::{Effect, Mode, Model, Quitting, SyncStep, live, overview, plural};
+use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, overview, plural};
 use crate::rows;
 use crate::state::{self, Mark, MarkJob};
 
@@ -288,10 +288,11 @@ impl Model {
         })
     }
 
-    /// How many saves are queued or saving, as the QA mode's state reports them.
+    /// How many saves are queued or saving, a revocation whose record joins them once it took
+    /// effect included, as the QA mode's state reports them.
     #[must_use]
     pub(crate) fn saves_waiting(&self) -> usize {
-        self.saves.len() + usize::from(self.saving)
+        self.saves.len() + usize::from(self.saving) + usize::from(self.revoking)
     }
 
     /// After approving a hunk, selects the next one in the file that needs the reviewer, as
@@ -401,34 +402,27 @@ impl Model {
 
     /// Takes in a saved (or refused) mark and starts the next save.
     pub(super) fn marked(&mut self, marked: Marked) {
-        let Marked {
-            job,
-            saved,
-            history,
-        } = marked;
-        self.saved(&job, saved, history);
+        self.saved(marked);
         self.next_save();
     }
 
     /// Takes in a saved (or refused) mark: the new history, the remaining pending verdicts,
     /// and the view derived again from the current selection.
-    fn saved(
-        &mut self,
-        job: &MarkJob,
-        saved: Result<(), review_core::Error>,
-        history: Result<History, review_core::Error>,
-    ) {
+    fn saved(&mut self, marked: Marked) {
         self.approving = None;
-        if saved.as_ref().err().is_some_and(live::replaced_log)
-            || history.as_ref().err().is_some_and(live::replaced_log)
-        {
-            if let Err(err) = &saved {
-                let what = what(&job.mark);
+        if let Some(replaced) = marked.replaced() {
+            if let Err(err) = &marked.saved {
+                let what = what(&marked.job.mark);
                 self.effect(Effect::Log(format!("could not record {what}: {err:#}")));
             }
-            self.stop(live::Replaced::Log, saved.is_err());
+            self.stop(replaced, marked.saved.is_err());
             return;
         }
+        let Marked {
+            job,
+            saved,
+            history,
+        } = marked;
         // Pending verdicts are exactly those of the marks still queued.
         self.pending.clear();
         for save in &self.saves {
@@ -581,12 +575,17 @@ impl Model {
     /// Takes in a fetch of the latest changes: the history it read, and whether it recorded a
     /// new revision.
     pub(super) fn refreshed(&mut self, refreshed: Refreshed) {
+        let replaced = refreshed.replaced();
         match refreshed.synced {
             Ok(Some(synced)) => self.sync.synced = Some(synced),
             Ok(None) => {}
             Err(err) => self.effect(Effect::Log(format!(
                 "could not read when the review synced: {err:#}"
             ))),
+        }
+        if let Some(replaced) = replaced {
+            self.stop(replaced, false);
+            return;
         }
         match (refreshed.recorded, refreshed.history) {
             (Ok(recorded), Ok(history)) => {
@@ -615,9 +614,6 @@ impl Model {
                 {
                     self.set_status("Up to date; no new revision.");
                 }
-            }
-            (Err(err), _) | (_, Err(err)) if live::replaced_log(&err) => {
-                self.stop(live::Replaced::Log, false);
             }
             (Err(err), _) | (_, Err(err)) => {
                 self.fail(format!("Could not refresh: {err}"));
@@ -685,6 +681,14 @@ pub(super) struct Marked {
     pub(super) history: Result<History, review_core::Error>,
 }
 
+impl Marked {
+    /// What the mark found replaced, which ends the review; see [`Outcome::replaced`].
+    pub(super) fn replaced(&self) -> Option<Replaced> {
+        (self.saved.as_ref().err().and_then(live::replaced))
+            .or_else(|| self.history.as_ref().err().and_then(live::replaced))
+    }
+}
+
 /// A fetch of the latest changes, with the review's history read after it.
 pub(super) struct Refreshed {
     /// The revision the fetch recorded or found current.
@@ -693,6 +697,14 @@ pub(super) struct Refreshed {
     pub(super) history: Result<History, review_core::Error>,
     /// When the review last synced, read after it.
     pub(super) synced: Result<Option<review_core::Synced>, review_core::Error>,
+}
+
+impl Refreshed {
+    /// What the fetch found replaced, which ends the review; see [`Outcome::replaced`].
+    pub(super) fn replaced(&self) -> Option<Replaced> {
+        (self.recorded.as_ref().err().and_then(live::replaced))
+            .or_else(|| self.history.as_ref().err().and_then(live::replaced))
+    }
 }
 
 /// What `mark` records, as a failure to record it names it.

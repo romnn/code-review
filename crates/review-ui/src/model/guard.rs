@@ -54,7 +54,8 @@ impl Model {
     }
 
     /// Does what the key `input` does; a key of another action ends a review key's press, and a
-    /// key other than a grant of trust the wait of a definition for that grant.
+    /// key other than a grant of trust the wait of a definition for that grant, before or while
+    /// its trust question shows.
     pub(super) fn act(&mut self, input: KeyInput) {
         if self
             .press
@@ -63,7 +64,7 @@ impl Model {
         {
             self.press = None;
         }
-        // A definition waiting for trust goes on only if the next key grants it.
+        // A definition waiting for trust asks for it and goes on only if no other key came.
         if input.action != Action::TrustCheckout {
             self.trust_resumes = None;
         }

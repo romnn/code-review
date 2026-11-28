@@ -3,16 +3,16 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 use review_core::{Changes, UnitId};
 
 use super::effects::{Outcome, Subject};
-use super::engine::{Parts, Servers};
+use super::engine::{Guarded, Parts, Servers};
 use super::pool::Lane;
+use super::trust::trust_of;
 use super::{DEFINITION_DEADLINE, Mode, Model, Trust};
 use crate::frame::Request;
-use crate::lsp::{self, LanguageServer};
+use crate::lsp::{self, LanguageServer, LspError};
 use crate::paint::display::DisplayLine;
 use crate::rows::FullText;
 use crate::scroll;
@@ -495,71 +495,76 @@ impl Model {
         else {
             return;
         };
-        // The answer lands only in the buffer, snapshot and trust epoch it was asked in.
+        // The answer lands only in the buffer, snapshot and trust generation it was asked in.
         let epoch = self.epoch();
         let lookup = Lookup {
             buffer: buffer.id,
             shown: self.shown,
             epoch,
         };
-        if self.trust == Trust::Denied {
-            // Asked only for code on disk, the reviewer never trusts the checkout for a lookup
-            // that could not run.
-            self.looking_up = true;
-            self.set_status("Checking the code on disk…");
-            self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
-                let checked = parts
-                    .review
-                    .snapshots()
-                    .tree_of(&head)
-                    .map_err(|err| Unanswered::Failed(err.to_string()))
-                    .and_then(|shown| on_disk(parts, &shown));
-                Outcome::OnDisk(checked)
-            });
-            return;
-        }
         let asking = Asking {
             head,
             path,
             lines: Arc::clone(&buffer.lines),
             cursor: buffer.cursor,
             epoch,
-            current: Arc::clone(&self.trust_epoch),
         };
         self.looking_up = true;
+        if self.trust == Trust::Denied {
+            // Asked only once the disk holds what shows, the reviewer never trusts the checkout
+            // for a lookup that could not run.
+            self.trust_resumes = Some(lookup);
+            self.set_status("Checking the code on disk…");
+            self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
+                let checked = tree_shown(parts, &asking.head)
+                    .and_then(|shown| preflight(parts, &asking, &shown))
+                    .map(drop);
+                Outcome::OnDisk(checked)
+            });
+            return;
+        }
         self.set_status("Looking up the definition; the language server may need to index first…");
         self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
             Outcome::Definition(look_up(parts, &asking))
         });
-        self.guard_servers();
     }
 
     /// Takes in whether the disk holds what shows, as an untrusted lookup asks before the trust
-    /// question: asks it, unless trust was granted meanwhile, or says why the lookup cannot run.
+    /// question: asks it, or looks the definition up if trust was granted meanwhile, unless
+    /// another key came first, or says why the lookup cannot run.
     pub(super) fn checked_on_disk(&mut self, checked: Result<(), Unanswered>) {
         match checked {
+            // Another key came first, which went on to something else.
+            Ok(()) if self.trust_resumes.is_none() => {}
             Ok(()) if self.trust == Trust::Denied => {
                 self.set_status("");
-                self.ask_trust(true);
+                self.overlay = Some(super::Overlay::Trust);
             }
             Ok(()) => self.go_to_definition(),
             Err(why) => self.definition_found(Err(why)),
         }
     }
 
-    /// Takes in the answer of a definition lookup for the buffer, revision and trust epoch that
-    /// show; trust found denied meanwhile shows as denied.
+    /// Takes in the answer of a definition lookup for the buffer, revision and trust generation
+    /// that show; trust found denied meanwhile shows as denied while that holds.
     pub(super) fn definition_found(&mut self, found: Result<Definition, Unanswered>) {
         match found {
             Ok(found) => self.show_definition(found),
-            Err(Unanswered::Denied) => {
-                self.take_trust(Trust::Denied);
-                self.fail(
-                    "Go to definition: trust in this checkout no longer applies, as when another \
-                     window revoked it, so its language servers stopped.",
-                );
+            Err(Unanswered::Denied(generation)) => {
+                let reading = super::engine::Reading {
+                    trust: Trust::Denied,
+                    generation,
+                };
+                if self.take_reading(reading) {
+                    self.fail(
+                        "Go to definition: trust in this checkout no longer applies, as when \
+                         another window revoked it, so its language servers stopped.",
+                    );
+                }
             }
-            Err(Unanswered::Stale) => self.fail(format!("Go to definition: {REVOKED_TRUST}")),
+            // Only a lookup that the end of the review refused lands so, and the end says why.
+            Err(Unanswered::Stale) => {}
+            Err(Unanswered::Replaced(replaced)) => self.stop(replaced, false),
             Err(Unanswered::Moved) => self.fail(
                 "Go to definition needs the code on disk, which no longer matches what shows; \
                  press r, then g d again.",
@@ -634,8 +639,8 @@ pub(super) struct Lookup {
     pub(super) buffer: u64,
     /// The generation of the snapshot shown; see [`Model::shown`].
     pub(super) shown: u64,
-    /// The trust epoch it was asked in, which a revocation, even one granted again since, has
-    /// moved on from; see the `trust` module.
+    /// The trust generation it was asked in, which a decision, even a revocation granted again
+    /// since, has moved on from; see the `trust` module.
     pub(super) epoch: u64,
 }
 
@@ -653,20 +658,19 @@ pub(super) struct Definition {
     pub(super) syntax: SideSyntax,
 }
 
-/// Why a definition lookup stopped: trust was revoked, or another snapshot shows, while it ran.
-const REVOKED_TRUST: &str = "trust was revoked or another snapshot shows, so no language server \
-                             runs";
-
 /// Why a definition lookup came back without a definition.
 #[derive(Debug)]
 pub(super) enum Unanswered {
-    /// Its trust epoch no longer counts: trust was decided, or another snapshot shows, so the
-    /// window moved its trust epoch on.
+    /// It no longer counts: its trust generation moved on, as trust was decided or another
+    /// snapshot shows, or the review ended.
     Stale,
-    /// Trust was found denied since the lookup started, and every language server stopped.
-    Denied,
+    /// Trust was found denied, and every language server stopped, in the trust generation this
+    /// holds, which the owner moved on to.
+    Denied(u64),
     /// The code on disk is not what shows, before the question or once it was answered.
     Moved,
+    /// What the review was read from was replaced, which ends the review.
+    Replaced(super::Replaced),
     /// Anything else, as the status line says it.
     Failed(String),
 }
@@ -681,10 +685,20 @@ struct Asking {
     lines: Arc<FullText>,
     /// The buffer's cursor.
     cursor: TextPos,
-    /// The trust epoch the lookup was asked in.
+    /// The trust generation the lookup was asked in.
     epoch: u64,
-    /// The window's trust epoch now.
-    current: Arc<AtomicU64>,
+}
+
+/// The file a lookup asks about, as the checkout holds it on disk.
+struct Source {
+    /// The checkout's root, canonical, since language servers answer with canonical paths.
+    root: std::path::PathBuf,
+    /// The file.
+    file: std::path::PathBuf,
+    /// The language server for it.
+    command: lsp::ServerCommand,
+    /// Its text on disk, which is the text on screen.
+    text: String,
 }
 
 /// The review of the checkout lookups run in.
@@ -695,123 +709,44 @@ fn checkout_of(parts: &Parts) -> Result<&review_core::Review, Unanswered> {
         .ok_or_else(|| Unanswered::Failed("this review has no code on disk".to_owned()))
 }
 
-/// Whether the checkout holds on disk the tree `shown` of the snapshot on screen, recording
-/// nothing; runs in the background.
-///
-/// A checkout that turns out to be another clone stops every language server here, as its
-/// code is not what was trusted.
-fn on_disk(parts: &Parts, shown: &review_core::ObjectId) -> Result<(), Unanswered> {
-    match checkout_of(parts)?.tree_on_disk() {
-        Ok(tree) if tree == *shown => Ok(()),
-        Ok(_) => Err(Unanswered::Moved),
-        Err(review_core::Error::CloneReplaced) => {
-            parts.servers.stop();
-            Err(Unanswered::Failed(
-                "this checkout was replaced by another clone; reopen cr to review it".to_owned(),
-            ))
-        }
-        Err(review_core::Error::GitBusy(busy)) => Err(Unanswered::Failed(format!(
-            "git is busy ({busy}); press g d again once it finishes"
-        ))),
-        Err(err) => Err(Unanswered::Failed(err.to_string())),
-    }
+/// The tree of the snapshot whose head is `head`, which the checkout must hold on disk.
+fn tree_shown(
+    parts: &Parts,
+    head: &review_core::ObjectId,
+) -> Result<review_core::ObjectId, Unanswered> {
+    parts
+        .review
+        .snapshots()
+        .tree_of(head)
+        .map_err(|err| Unanswered::Failed(err.to_string()))
 }
 
-/// Looks the definition up in the checkout, when it holds the code on screen, before the
-/// question and once it is answered (see [`on_disk`] and [`find_definition`]); runs in the
-/// background.
-fn look_up(parts: &Parts, asking: &Asking) -> Result<Definition, Unanswered> {
-    let failed = |err: &dyn std::fmt::Display| Unanswered::Failed(err.to_string());
-    let checkout = checkout_of(parts)?;
-    let root = checkout
+/// Checks that the checkout holds on disk what a lookup asks about, as it does before the trust
+/// question and again as the lookup starts, since the disk may change while the question is
+/// open: the tree `shown` of the snapshot on screen (see [`on_disk`]), and the file asked about
+/// (see [`source`]), which it returns; runs in the background.
+fn preflight(
+    parts: &Parts,
+    asking: &Asking,
+    shown: &review_core::ObjectId,
+) -> Result<Source, Unanswered> {
+    let root = checkout_of(parts)?
         .repo()
         .work_tree()
         .ok_or_else(|| Unanswered::Failed("the repository has no working tree".to_owned()))?;
-    let shown = parts
-        .review
-        .snapshots()
-        .tree_of(&asking.head)
-        .map_err(|err| failed(&err))?;
-    on_disk(parts, &shown)?;
-    let asked = Asked {
-        servers: &parts.servers,
-        epoch: asking.epoch,
-        current: &asking.current,
-        trusted: &|| checkout.trusted().unwrap_or_default(),
-    };
-    let found = find_definition(&asked, root, &asking.path, &asking.lines, asking.cursor)?;
-    as_in_snapshot(&parts.review, &asking.head, &found)?;
-    on_disk(parts, &shown)?;
-    Ok(found)
+    on_disk(parts, shown)?;
+    source(root, &asking.path, &asking.lines)
 }
 
-/// Refuses a definition in a file of the snapshot whose head is `head` that holds other text on
-/// disk than the snapshot does, as a file git keeps at its staged version under a filter can,
-/// though the tree on disk is the snapshot's: its line and column count in the text on disk.
-fn as_in_snapshot(
-    review: &review_core::Review,
-    head: &review_core::ObjectId,
-    found: &Definition,
-) -> Result<(), Unanswered> {
-    let failed = |err: review_core::Error| Unanswered::Failed(err.to_string());
-    let snapshots = review.snapshots();
-    let files = snapshots.tree_files(head).map_err(failed)?;
-    let Some(file) = files.into_iter().find(|file| file.path == found.path) else {
-        return Ok(());
-    };
-    match snapshots
-        .blob_reader()
-        .and_then(|mut reader| reader.read(&file.oid))
-    {
-        Ok(review_core::git::Blob::Content(bytes))
-            if FullText::new(&String::from_utf8_lossy(&bytes)).lines == found.lines.lines =>
-        {
-            Ok(())
-        }
-        Ok(review_core::git::Blob::Content(_)) => Err(Unanswered::Failed(format!(
-            "{} on disk is not what shows",
-            found.path
-        ))),
-        Ok(review_core::git::Blob::Oversized { .. }) => Err(Unanswered::Failed(format!(
-            "{} is too large to show",
-            found.path
-        ))),
-        Err(err) => Err(failed(err)),
-    }
-}
-
-/// What a definition lookup asks the language servers with.
-struct Asked<'a> {
-    servers: &'a Servers,
-    /// The trust epoch the lookup was asked in.
-    epoch: u64,
-    /// The window's trust epoch now.
-    current: &'a AtomicU64,
-    /// Whether the stored grant still applies.
-    trusted: &'a dyn Fn() -> bool,
-}
-
-/// Finds where the identifier at `cursor` in `path` (relative to `root`) is defined, starting a
-/// language server for `root` on first use while the servers admit the lookup (see
-/// [`Servers::admit`]), and reads that file.
+/// The file `path` of the checkout at `root` as it is on disk, which must hold the text
+/// `lines` and have a language server configured.
 ///
-/// The question counts only in the text `lines`, which the file must hold on disk, as the
-/// server reads it there; the server is told that text before every question, so an edit since
-/// the last one never leaves it answering about the old text.
-/// The handshake and the request run outside the servers' lock, with the server in the set,
-/// so a revocation meanwhile stops it there and the wait fails.
-/// A stored grant gone once the server answered, as when another window revoked it meanwhile,
-/// stops the servers as a lookup that finds it gone before does, and the answer is dropped.
-fn find_definition(
-    asked: &Asked<'_>,
-    root: &Path,
-    path: &str,
-    lines: &FullText,
-    cursor: TextPos,
-) -> Result<Definition, Unanswered> {
+/// The question counts only in the text on screen, as the cursor's line and column name its
+/// bytes, which a file git keeps at its staged version under a filter driver, or one a sparse
+/// checkout leaves off disk, need not hold even when the rest of the checkout does.
+fn source(root: &Path, path: &str, lines: &FullText) -> Result<Source, Unanswered> {
     let failed = Unanswered::Failed;
-    // Language servers answer with canonical paths, so the root must be canonical to strip it.
-    let root = &root
+    let root = root
         .canonicalize()
         .map_err(|err| failed(format!("cannot open {}: {err}", root.display())))?;
     let file = root.join(path);
@@ -819,44 +754,46 @@ fn find_definition(
         .ok_or_else(|| failed(format!("no language server is configured for {path}")))?;
     let text = std::fs::read_to_string(&file)
         .map_err(|err| failed(format!("cannot read {path}: {err}")))?;
-    // A file git keeps at its staged version under a filter driver, or one a sparse checkout
-    // leaves off disk, is not what shows even when the rest of the checkout is.
     if !text.lines().eq(lines.lines.iter().map(String::as_str)) {
         return Err(failed(format!("{path} on disk is not what shows")));
     }
-    let source = text
-        .lines()
-        .nth(cursor.row)
-        .ok_or_else(|| failed(format!("{path} has no line {}", cursor.row + 1)))?;
-    let position = lsp::Position {
-        line: cursor.row,
-        character: lsp::utf16_column(source, cursor.col.min(source.len())),
-    };
-    let server = asked.servers.admit(
-        asked.epoch,
-        asked.current,
-        asked.trusted,
-        command.program,
-        || LanguageServer::launch(&command, root).map_err(|err| err.to_string()),
-    )?;
-    let initialized = server.lock().initialize(root);
-    let answered = match initialized {
-        Ok(()) => server
-            .lock()
-            .definition(&file, &text, position, DEFINITION_DEADLINE),
-        Err(err) => {
-            asked.servers.forget(command.program, &server);
-            Err(err)
-        }
-    };
-    drop(server);
-    if !(asked.trusted)() {
-        asked
-            .servers
-            .check(asked.epoch, asked.current, true, || Trust::Denied);
-        return Err(Unanswered::Denied);
+    Ok(Source {
+        root,
+        file,
+        command,
+        text,
+    })
+}
+
+/// Whether the checkout holds on disk the tree `shown` of the snapshot on screen, recording
+/// nothing; runs in the background.
+fn on_disk(parts: &Parts, shown: &review_core::ObjectId) -> Result<(), Unanswered> {
+    match checkout_of(parts)?.tree_on_disk() {
+        Ok(tree) if tree == *shown => Ok(()),
+        Ok(_) => Err(Unanswered::Moved),
+        Err(review_core::Error::GitBusy(busy)) => Err(Unanswered::Failed(format!(
+            "git is busy ({busy}); press g d again once it finishes"
+        ))),
+        Err(err) => Err(super::live::replaced(&err)
+            .map_or_else(|| Unanswered::Failed(err.to_string()), Unanswered::Replaced)),
     }
-    let definition = answered.map_err(|err| failed(err.to_string()))?;
+}
+
+/// Looks the definition up in the checkout, when it holds what a lookup asks about (see
+/// [`preflight`] and [`find_definition`]), and reads that file, which must be what the snapshot
+/// holds there (see [`as_in_snapshot`]), while the checkout still holds the snapshot once it is
+/// answered; runs in the background.
+fn look_up(parts: &Parts, asking: &Asking) -> Result<Definition, Unanswered> {
+    let failed = Unanswered::Failed;
+    let shown = tree_shown(parts, &asking.head)?;
+    let source = preflight(parts, asking, &shown)?;
+    let checkout = checkout_of(parts)?;
+    let asked = Asked {
+        servers: &parts.servers,
+        epoch: asking.epoch,
+        trusted: &|| trust_of(Some(checkout)),
+    };
+    let definition = find_definition(&asked, &source, asking.cursor)?;
     let target = std::fs::read_to_string(&definition.path)
         .map_err(|err| failed(format!("cannot read {}: {err}", definition.path.display())))?;
     // In the root's canonical spelling, which the server's answer need not share: Windows
@@ -866,34 +803,142 @@ fn find_definition(
         .canonicalize()
         .unwrap_or_else(|_| definition.path.clone());
     // Inside the checkout, the path as the review names files, with `/` on every platform.
-    let shown = target_path.strip_prefix(root).map_or_else(
-        |_| target_path.display().to_string(),
-        |relative| {
-            relative
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/")
-        },
-    );
+    let inside = target_path.strip_prefix(&source.root).ok().map(|relative| {
+        relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    });
+    let path = inside
+        .clone()
+        .unwrap_or_else(|| target_path.display().to_string());
     // The answer counts only where the file read now has the line it names.
-    let target_line = target
-        .lines()
-        .nth(definition.position.line)
-        .ok_or_else(|| {
-            failed(format!(
-                "{shown} has no line {}, which the language server named",
-                definition.position.line + 1
-            ))
-        })?;
+    let line = definition.position.line;
+    let target_line = target.lines().nth(line).ok_or_else(|| {
+        failed(format!(
+            "{path} has no line {}, which the language server named",
+            line + 1
+        ))
+    })?;
     let column = lsp::byte_column(target_line, definition.position.character);
+    // A file outside the checkout, as in the standard library, opens as read from disk.
+    if let Some(inside) = &inside {
+        as_in_snapshot(&parts.review, &asking.head, inside, &target)?;
+    }
+    on_disk(parts, &shown)?;
     Ok(Definition {
-        syntax: crate::syntax::analyze(&shown, &target),
+        syntax: crate::syntax::analyze(&path, &target),
         lines: FullText::new(&target),
-        path: shown,
-        line: definition.position.line,
+        path,
+        line,
         column,
     })
+}
+
+/// Refuses a definition in the file `path` of the snapshot whose head is `head` when it holds
+/// `text` on disk, other than the snapshot does, as a file git keeps at its staged version
+/// under a filter can, though the tree on disk is the snapshot's: its line and column count in
+/// the text on disk.
+///
+/// It looks the one path, relative to the checkout, up in the snapshot's tree, and compares
+/// lines before anything is built from them; a file the snapshot does not hold stands.
+fn as_in_snapshot(
+    review: &review_core::Review,
+    head: &review_core::ObjectId,
+    path: &str,
+    text: &str,
+) -> Result<(), Unanswered> {
+    let failed = |err: review_core::Error| Unanswered::Failed(err.to_string());
+    let snapshots = review.snapshots();
+    let Some(blob) = snapshots.tree_file(head, path).map_err(failed)? else {
+        return Ok(());
+    };
+    match snapshots
+        .blob_reader()
+        .and_then(|mut reader| reader.read(&blob))
+    {
+        Ok(review_core::git::Blob::Content(bytes))
+            if String::from_utf8_lossy(&bytes).lines().eq(text.lines()) =>
+        {
+            Ok(())
+        }
+        Ok(review_core::git::Blob::Content(_)) => Err(Unanswered::Failed(format!(
+            "{path} on disk is not what shows"
+        ))),
+        Ok(review_core::git::Blob::Oversized { .. }) => {
+            Err(Unanswered::Failed(format!("{path} is too large to show")))
+        }
+        Err(err) => Err(failed(err)),
+    }
+}
+
+/// What a definition lookup asks the language servers with.
+struct Asked<'a> {
+    servers: &'a Servers,
+    /// The trust generation the lookup was asked in.
+    epoch: u64,
+    /// The trust the stored grant gives.
+    trusted: &'a dyn Fn() -> Trust,
+}
+
+/// Asks a language server for its root where the identifier at `cursor` in `source` is defined,
+/// starting one on first use while the servers admit the lookup (see [`Servers::admit`]).
+///
+/// The server is told the file's text before every question, so an edit since the last one
+/// never leaves it answering about the old text.
+/// The handshake and the request run outside the servers' lock, with the server in the set,
+/// so whatever stops the servers meanwhile stops it there and the wait fails.
+/// A server whose handshake failed, or whose input or output broke, leaves the set, so the next
+/// lookup launches another; one that found nothing or failed a request stays.
+/// Once the server answered, the servers read the stored grant again whatever generation the
+/// lookup was asked in, as the watch on the grant does (see [`Servers::guard`]), and a denial
+/// drops the answer.
+fn find_definition(
+    asked: &Asked<'_>,
+    source: &Source,
+    cursor: TextPos,
+) -> Result<lsp::Definition, Unanswered> {
+    let failed = Unanswered::Failed;
+    let Source {
+        root,
+        file,
+        command,
+        text,
+    } = source;
+    let line = text
+        .lines()
+        .nth(cursor.row)
+        .ok_or_else(|| failed(format!("{} has no line {}", file.display(), cursor.row + 1)))?;
+    let position = lsp::Position {
+        line: cursor.row,
+        character: lsp::utf16_column(line, cursor.col.min(line.len())),
+    };
+    let client = asked
+        .servers
+        .admit(asked.epoch, command.program, asked.trusted, || {
+            LanguageServer::launch(command, root).map_err(|err| err.to_string())
+        })?;
+    let initialized = client.lock().initialize(root);
+    let shaken = initialized.is_ok();
+    let answered = initialized.and_then(|()| {
+        client
+            .lock()
+            .definition(file, text, position, DEFINITION_DEADLINE)
+    });
+    let ended = matches!(answered, Err(LspError::Io(_) | LspError::Protocol(_)));
+    if !shaken || ended {
+        asked.servers.retire(command.program, &client);
+    }
+    drop(client);
+    match asked.servers.guard(asked.trusted) {
+        Guarded::Read(reading) if !reading.trust.granted() => {
+            return Err(Unanswered::Denied(reading.generation));
+        }
+        Guarded::Closed => return Err(Unanswered::Stale),
+        Guarded::Read(_) | Guarded::Idle => {}
+    }
+    answered.map_err(|err| failed(err.to_string()))
 }
 
 #[cfg(test)]
@@ -902,59 +947,112 @@ mod tests {
 
     use super::*;
 
-    /// What a lookup of the window's first trust epoch asks with, the stored grant applying as
-    /// `trusted` says.
-    fn asked<'a>(servers: &'a Servers, trusted: &'a dyn Fn() -> bool) -> Asked<'a> {
-        static CURRENT: AtomicU64 = AtomicU64::new(0);
-        Asked {
-            servers,
-            epoch: 0,
-            current: &CURRENT,
-            trusted,
-        }
-    }
-
     /// The text `lib.rs` holds in these tests, on disk and on screen alike.
     const LIB: &str = "fn a() {}\n";
 
     /// The cursor on `a` in [`LIB`].
     const ON_A: TextPos = TextPos { row: 0, col: 3 };
 
+    /// [`lsp::FAKE_SERVER`] as the language server, keeping its records and cues where it runs.
+    #[cfg(target_os = "linux")]
+    const FAKE: lsp::ServerCommand = lsp::ServerCommand {
+        program: "sh",
+        args: &["-c", lsp::FAKE_SERVER],
+        language_id: "rust",
+    };
+
+    /// `lib.rs` in `dir`, holding [`LIB`] on disk and on screen, asked about with `command`.
+    fn source_in(dir: &Path, command: lsp::ServerCommand) -> Source {
+        std::fs::write(dir.join("lib.rs"), LIB).unwrap();
+        let root = dir.canonicalize().unwrap();
+        Source {
+            file: root.join("lib.rs"),
+            root,
+            command,
+            text: LIB.to_owned(),
+        }
+    }
+
+    /// What a lookup of trust generation 0 asks with, the stored grant giving the trust
+    /// `trusted` reads.
+    fn asked<'a>(servers: &'a Servers, trusted: &'a dyn Fn() -> Trust) -> Asked<'a> {
+        Asked {
+            servers,
+            epoch: 0,
+            trusted,
+        }
+    }
+
+    /// The processes the fake server noted as it started in `dir`.
+    #[cfg(target_os = "linux")]
+    fn started(dir: &Path) -> Vec<String> {
+        let started = std::fs::read_to_string(dir.join("started")).unwrap();
+        started.lines().map(str::to_owned).collect()
+    }
+
     /// A stored grant gone once the language server answered, as when another window revoked
-    /// it while the lookup waited, drops the answer and stops the servers.
+    /// it while the lookup waited, drops the answer, stops the server and moves the trust
+    /// generation on, though a capture moved it on meanwhile, so the lookup no longer counts.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_revocation_while_the_server_answers_drops_the_answer() {
+    fn a_denial_found_once_the_server_answered_stops_it_whatever_the_generation() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lib.rs"), LIB).unwrap();
-        let servers = Servers::default();
-        // A server that ends at once, so it answers the handshake with a failure.
-        let answering = LanguageServer::stand_in("true", &[], dir.path()).unwrap();
-        drop(servers.insert("rust-analyzer", answering));
-        let other = servers.insert(
-            "gopls",
-            LanguageServer::stand_in("cat", &[], dir.path()).unwrap(),
-        );
-        let process = other.lock().process_id();
-        drop(other);
-        // The grant applies as the lookup is admitted, and is gone once the server answered.
+        let source = source_in(dir.path(), FAKE);
+        let answer = format!("{} 0", source.file.display());
+        std::fs::write(dir.path().join("answer"), answer).unwrap();
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let generation = Arc::new(AtomicU64::new(0));
+        let servers = Servers::new(Arc::clone(&generation));
+        // The grant applies as the lookup is admitted; once the server answered, a capture has
+        // shown and the grant is gone.
         let reads = std::cell::Cell::new(0);
         let trusted = || {
             reads.set(reads.get() + 1);
-            reads.get() == 1
+            if reads.get() == 1 {
+                Trust::Granted
+            } else {
+                generation.fetch_add(1, Ordering::SeqCst);
+                Trust::Denied
+            }
         };
-        let found = find_definition(
-            &asked(&servers, &trusted),
-            dir.path(),
-            "lib.rs",
-            &FullText::new(LIB),
-            ON_A,
+
+        let found = find_definition(&asked(&servers, &trusted), &source, ON_A);
+        assert!(
+            matches!(found, Err(Unanswered::Denied(2))),
+            "{:?}",
+            found.err()
         );
-        assert!(matches!(found, Err(Unanswered::Denied)));
+        assert_eq!(generation.load(Ordering::SeqCst), 2);
         assert_eq!(servers.len(), 0);
+        let received = std::fs::read_to_string(dir.path().join("received")).unwrap();
+        assert!(received.contains("textDocument/definition"), "{received}");
+        let [process] = started(dir.path()).try_into().unwrap();
         assert!(
             !Path::new(&format!("/proc/{process}")).exists(),
-            "a server still runs"
+            "the server still runs"
+        );
+    }
+
+    /// A server that can answer nothing more, as its process died after the handshake, leaves
+    /// the set, and the next lookup launches another.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_server_that_dies_is_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = source_in(dir.path(), FAKE);
+        std::fs::write(dir.path().join("dies"), "").unwrap();
+        let servers = Servers::new(Arc::default());
+        let look_up = || find_definition(&asked(&servers, &|| Trust::Granted), &source, ON_A);
+
+        assert!(matches!(look_up(), Err(Unanswered::Failed(_))));
+        assert_eq!(servers.len(), 0, "the dead server stays");
+        assert!(matches!(look_up(), Err(Unanswered::Failed(_))));
+        assert_eq!(
+            started(dir.path()).len(),
+            2,
+            "the next lookup reused the dead server"
         );
     }
 
@@ -963,16 +1061,14 @@ mod tests {
     #[test]
     fn no_server_starts_once_trust_is_revoked() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lib.rs"), LIB).unwrap();
-        let servers = Servers::default();
+        let rust = lsp::server_for(Path::new("lib.rs")).unwrap();
+        let servers = Servers::new(Arc::default());
         let found = find_definition(
-            &asked(&servers, &|| false),
-            dir.path(),
-            "lib.rs",
-            &FullText::new(LIB),
+            &asked(&servers, &|| Trust::Denied),
+            &source_in(dir.path(), rust),
             ON_A,
         );
-        assert!(matches!(found, Err(Unanswered::Denied)));
+        assert!(matches!(found, Err(Unanswered::Denied(1))));
         assert_eq!(servers.len(), 0);
     }
 
@@ -983,22 +1079,14 @@ mod tests {
     fn a_file_unlike_on_disk_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lib.rs"), LIB).unwrap();
-        let servers = Servers::default();
-        let found = find_definition(
-            &asked(&servers, &|| panic!("the stored grant is read")),
-            dir.path(),
-            "lib.rs",
-            &FullText::new(indoc! {"
-                // staged
-                fn a() {}
-            "}),
-            ON_A,
-        );
+        let staged = FullText::new(indoc! {"
+            // staged
+            fn a() {}
+        "});
+        let refused = source(dir.path(), "lib.rs", &staged).err();
         assert!(
-            matches!(&found, Err(Unanswered::Failed(why)) if why == "lib.rs on disk is not what shows"),
-            "{:?}",
-            found.err()
+            matches!(&refused, Some(Unanswered::Failed(why)) if why == "lib.rs on disk is not what shows"),
+            "{refused:?}"
         );
-        assert_eq!(servers.len(), 0);
     }
 }
