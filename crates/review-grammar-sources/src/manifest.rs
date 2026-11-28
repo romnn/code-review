@@ -77,10 +77,10 @@ pub struct Language {
     /// Helix's injection regex, matched against a whole name and ignoring case.
     #[serde(default)]
     pub injection_regex: Option<String>,
-    /// Extensions without their dot, such as `rs` or `js.map`.
+    /// Extensions without their dot, such as `rs` or `js.map`, `add`'s included.
     #[serde(default)]
     pub extensions: Vec<String>,
-    /// Whole file names, such as `Makefile`.
+    /// Whole file names, such as `Makefile`, `add`'s included.
     #[serde(default)]
     pub filenames: Vec<String>,
     /// Globs over the path, where `*` also crosses `/` and `?` matches one character.
@@ -97,9 +97,23 @@ pub struct Language {
     /// template produces; `None` for every other language.
     #[serde(default)]
     pub data: Option<TemplateData>,
-    /// What `task grammars:sync` leaves alone.
+    /// The fields `task grammars:sync` leaves alone, each one of [`LOCKABLE`].
     #[serde(default)]
-    pub locked: Locked,
+    pub locked: Vec<String>,
+    /// cr's own names, which reading folds into `extensions` and `filenames`.
+    #[serde(default)]
+    add: Additions,
+}
+
+/// cr's own detection names for a row, on top of Helix's, which `task grammars:sync` never
+/// touches.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Additions {
+    /// Extensions without their dot.
+    extensions: Vec<String>,
+    /// Whole file names.
+    filenames: Vec<String>,
 }
 
 /// Where a template language's grammar keeps the template's literal text.
@@ -118,22 +132,6 @@ pub enum Tier {
     TreeHouse,
     /// syntect, with a bat syntax.
     Bat,
-}
-
-/// What `task grammars:sync` leaves alone in a row.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub enum Locked {
-    /// The whole row when `true`, nothing when `false`.
-    All(bool),
-    /// These fields, each one of [`LOCKABLE`].
-    Fields(Vec<String>),
-}
-
-impl Default for Locked {
-    fn default() -> Self {
-        Self::All(false)
-    }
 }
 
 /// A grammar fetched at a pinned commit and compiled.
@@ -345,6 +343,12 @@ impl Manifest {
             {
                 grammar.name.clone_from(&language.name);
             }
+            let Additions {
+                extensions,
+                filenames,
+            } = std::mem::take(&mut language.add);
+            fold(&mut language.extensions, extensions);
+            fold(&mut language.filenames, filenames);
             let invalid = |problem| {
                 ParseError::Invalid(Error::Language {
                     name: language.name.clone(),
@@ -428,10 +432,10 @@ impl Language {
                 source: Box::new(source),
             })?;
         }
-        if let Locked::Fields(fields) = &self.locked
-            && let Some(field) = fields
-                .iter()
-                .find(|field| !LOCKABLE.contains(&field.as_str()))
+        if let Some(field) = self
+            .locked
+            .iter()
+            .find(|field| !LOCKABLE.contains(&field.as_str()))
         {
             return Err(Problem::LockedField(field.clone()));
         }
@@ -459,6 +463,16 @@ impl Grammar {
             return Err(Problem::NoSources);
         }
         Ok(())
+    }
+}
+
+/// Appends the names of `added` that `names` does not hold yet, such as one Helix has since
+/// adopted.
+fn fold(names: &mut Vec<String>, added: Vec<String>) {
+    for name in added {
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
 }
 

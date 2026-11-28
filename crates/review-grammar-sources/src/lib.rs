@@ -35,8 +35,7 @@ use std::path::{Path, PathBuf};
 
 pub use descriptor::Invalid;
 pub use manifest::{
-    Grammar, HELIX_GIT, LOCKABLE, Language, Locked, Manifest, PROOF, Problem, Queries,
-    TemplateData, Tier,
+    Grammar, HELIX_GIT, LOCKABLE, Language, Manifest, PROOF, Problem, Queries, TemplateData, Tier,
 };
 
 /// What to run when sources are missing, which every such error names.
