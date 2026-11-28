@@ -1216,8 +1216,11 @@ it, muted, so it never reads as code.
     the diff's keys only ever act on one file, and a folder's marks act on exactly the files its
     diff shows. `/` filters the tree as
     lazygit does: typing narrows it to the files whose path contains the query (and their
-    folders), Enter keeps the filter and returns to the list, Esc clears it. A filtered folder
-    cannot be marked as a whole, since it hides some of its files. Folded folders are saved with
+    folders), Enter keeps the filter and returns to the list, Esc clears it. `O` narrows the
+    tree to the files that still need review for the window's session, saying how many it
+    hides; a file approved under the cursor stays until the cursor leaves it. A filtered tree
+    shows its folders open, and a filtered folder cannot be marked as a whole, since it hides
+    some of its files. Folded folders are saved with
     the review whenever they change and fold again when it reopens, except folders the shown
     revision no longer has; the review opens at the first file that needs the reviewer outside
     them, and unfolds one only when every such file is folded away. Quitting saves where the

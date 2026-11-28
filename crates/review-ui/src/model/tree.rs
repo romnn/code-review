@@ -7,28 +7,81 @@ use std::sync::Arc;
 use review_core::UnitId;
 use review_core::tree::{NodeKind, TreeNode};
 
-use super::{Mode, Model, Place, file_paths};
-use crate::frame::Request;
+use super::{Mode, Model, Place};
+use crate::frame::{List, Request};
+use crate::scroll;
 use crate::state::{self, Progress};
 
+/// What a fold key says while a filter narrows the tree, whose folders all show open.
+const FOLDS_WHILE_FILTERED: &str = "Folders stay open while a filter narrows the tree.";
+
 impl Model {
-    /// The indices into the tree of the nodes not hidden by a folded folder, kept until the
-    /// tree or its folds change rather than recomputed for every frame.
+    /// The indices into the tree of the nodes not hidden by a folded folder or a filter, kept
+    /// until the tree, its folds or its filters change rather than recomputed for every frame.
     #[must_use]
     pub fn visible_tree(&self) -> Arc<Vec<usize>> {
         Arc::clone(&self.tree_visible)
     }
 
-    /// Recomputes the visible tree nodes; call it whenever the tree or its folds change.
+    /// Whether the tree shows only the files that still need review.
+    #[must_use]
+    pub fn needs_review(&self) -> bool {
+        self.needs_review
+    }
+
+    /// How many of the files the `/` filter keeps the tree hides while it shows only the files
+    /// that need review.
+    #[must_use]
+    pub fn review_hidden(&self) -> usize {
+        self.tree_hidden
+    }
+
+    /// Whether a filter narrows the tree, which then shows every folder that holds a file it
+    /// keeps open, whatever the folds.
+    pub(super) fn tree_filtered(&self) -> bool {
+        self.needs_review || self.filter_query().is_some()
+    }
+
+    /// The file the tree cursor keeps shown while the tree shows only the files that need
+    /// review: the file under the cursor, which stays though it is approved, until the cursor
+    /// leaves it.
+    fn held_file(&self) -> Option<String> {
+        if !self.needs_review {
+            return None;
+        }
+        self.tree_node()
+            .filter(|node| node.kind == NodeKind::File)
+            .map(|node| node.path.clone())
+    }
+
+    /// Recomputes the visible tree nodes, `held` among them however it stands, and counts the
+    /// files the review filter hides; see [`Self::reproject`].
     #[tracing::instrument(skip_all)]
-    pub(super) fn update_visible_tree(&mut self) {
-        self.tree_visible = Arc::new(self.compute_visible_tree());
+    fn update_visible_tree(&mut self, held: Option<&str>) {
+        let mut hidden = 0;
+        let visible = if self.tree_filtered() {
+            let needle = self.filter_query().map(str::to_ascii_lowercase);
+            state::filtered(&self.tree, |node| {
+                let matched = needle
+                    .as_deref()
+                    .is_none_or(|needle| state::matches_filter(&node.path, needle));
+                // The badges' own classification: only a file whose every unit is approved
+                // is done.
+                let kept = matched
+                    && (!self.needs_review
+                        || Progress::of(&node.counts).needs_attention()
+                        || held == Some(node.path.as_str()));
+                hidden += usize::from(matched && !kept);
+                kept
+            })
+        } else {
+            self.compute_visible_tree()
+        };
+        self.tree_visible = Arc::new(visible);
+        self.tree_hidden = hidden;
     }
 
     fn compute_visible_tree(&self) -> Vec<usize> {
-        if let Some(query) = self.filter_query() {
-            return state::filtered(&self.tree, query);
-        }
         let mut visible = Vec::new();
         let mut hidden_below: Option<usize> = None;
         for (index, node) in self.tree.iter().enumerate() {
@@ -44,6 +97,86 @@ impl Model {
             }
         }
         visible
+    }
+
+    /// Projects the tree again around `change`, which changes what it shows: the tree, its
+    /// folds or its filters, or with none, the node the cursor is on, which decides the file
+    /// it keeps.
+    ///
+    /// The cursor's node is resolved in the rows before, and the cursor goes back to it; when
+    /// a filter hides it, to the nearest file left, the following one on a tie; when a fold
+    /// does, to the folder that holds it.
+    /// It keeps its row on screen where the rows allow.
+    ///
+    /// With a filter before or after, the diff follows the cursor: in the files, the file it
+    /// lands on shows, and no file once no row is left; rows that show again start at the
+    /// first file.
+    pub(super) fn reproject(&mut self, change: impl FnOnce(&mut Self)) {
+        let filtered = self.tree_filtered();
+        let was = self.cursor_identity();
+        let before = self
+            .tree_cursor
+            .min(self.visible_tree().len().saturating_sub(1));
+        let held = self.held_file();
+        change(self);
+        self.update_visible_tree(held.as_deref());
+        self.restore_cursor(was.as_ref());
+        if was.is_some() {
+            let after = self
+                .tree_cursor
+                .min(self.visible_tree().len().saturating_sub(1));
+            self.scroll_list_by(List::Tree, scroll::rows(after) - scroll::rows(before));
+        }
+        if !filtered && !self.tree_filtered() {
+            return;
+        }
+        let Some(node) = self.tree_node() else {
+            self.show_no_file();
+            return;
+        };
+        let file = (node.kind == NodeKind::File).then(|| node.path.clone());
+        if self.mode == Mode::Tree
+            && let Some(path) = file
+            && self.selected.as_deref() != Some(path.as_str())
+        {
+            self.show_file(&path);
+        }
+    }
+
+    /// Puts the tree cursor on the visible node at `position`: when it leaves a file kept only
+    /// for it, the tree is projected again without that file, the node it lands on kept at its
+    /// row on screen.
+    pub(super) fn put_cursor(&mut self, position: usize) {
+        let kept = self.held_file().is_some()
+            && self
+                .tree_node()
+                .is_some_and(|node| !Progress::of(&node.counts).needs_attention());
+        let from = self.cursor_identity();
+        self.tree_cursor = position;
+        if kept && self.cursor_identity() != from {
+            self.reproject(|_| {});
+        }
+    }
+
+    /// Shows no file's diff, keeping where the reviewer was in the one that showed.
+    fn show_no_file(&mut self) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.remember_place();
+        self.folder = None;
+        self.wheel_momentum.stop();
+        self.selected = None;
+        self.selection = None;
+        self.hunk = 0;
+        self.build_selected();
+    }
+
+    /// `O`: shows only the files that still need review, or every file again with its folds;
+    /// turning it on keeps no file for the cursor, so only what needs review shows.
+    pub(super) fn toggle_needs_review(&mut self) {
+        self.reproject(|model| model.needs_review = !model.needs_review);
+        self.reveal_tree_cursor();
     }
 
     /// The index into the tree of the node under the tree cursor.
@@ -73,18 +206,22 @@ impl Model {
             node.kind == NodeKind::File && Progress::of(&node.counts).needs_attention()
         };
         let visible = self.visible_tree();
+        // A tree that shows only the files that need review keeps to the files it shows.
+        let anywhere = |want: fn(&&TreeNode) -> bool| {
+            self.tree.iter().find(want).filter(|_| !self.needs_review)
+        };
         let target = visible
             .iter()
             .filter_map(|&index| self.tree.get(index))
             .find(needs_attention)
-            .or_else(|| self.tree.iter().find(needs_attention))
+            .or_else(|| anywhere(needs_attention))
             .or_else(|| {
                 visible
                     .iter()
                     .filter_map(|&index| self.tree.get(index))
                     .find(|node| node.kind == NodeKind::File)
             })
-            .or_else(|| self.tree.iter().find(|node| node.kind == NodeKind::File))
+            .or_else(|| anywhere(|node| node.kind == NodeKind::File))
             .map(|node| node.path.clone());
         if let Some(path) = target {
             self.show_file(&path);
@@ -117,7 +254,7 @@ impl Model {
                 .get(index)
                 .is_some_and(|node| node.kind == NodeKind::File && node.path == path)
         }) {
-            self.tree_cursor = position;
+            self.put_cursor(position);
             self.reveal_tree_cursor();
         }
     }
@@ -126,9 +263,14 @@ impl Model {
     /// folders that hold it.
     fn reveal_in_tree(&mut self, path: &str) {
         let is_node = |node: &TreeNode| node.kind == NodeKind::File && node.path == path;
-        if !self.tree.iter().any(is_node) {
+        let Some(done) = self
+            .tree
+            .iter()
+            .find(|node| is_node(node))
+            .map(|node| !Progress::of(&node.counts).needs_attention())
+        else {
             return;
-        }
+        };
         let hidden = !self
             .visible_tree()
             .iter()
@@ -136,16 +278,23 @@ impl Model {
         if !hidden {
             return;
         }
-        if self.filter_query().is_some()
-            && !state::filtered(&self.tree, self.filter_query().unwrap_or_default())
-                .iter()
-                .any(|&index| self.tree.get(index).is_some_and(is_node))
-        {
-            self.filter = None;
-        }
-        self.tree_collapsed
-            .retain(|folder| !review_core::tree::is_under(path, folder));
-        self.update_visible_tree();
+        let unmatched = self
+            .filter_query()
+            .is_some_and(|query| !state::matches_filter(path, &query.to_ascii_lowercase()));
+        self.reproject(|model| {
+            if unmatched {
+                model.filter = None;
+            }
+            if done {
+                model.needs_review = false;
+            }
+            // Folds apply only to a tree no filter narrows.
+            if !model.tree_filtered() {
+                model
+                    .tree_collapsed
+                    .retain(|folder| !review_core::tree::is_under(path, folder));
+            }
+        });
     }
 
     /// Builds the selected file's diff at the place the reviewer left it.
@@ -236,11 +385,10 @@ impl Model {
     /// Moves the tree cursor to `position` among the visible nodes, showing the file it lands
     /// on.
     pub(super) fn tree_move_to(&mut self, position: usize) {
-        self.tree_cursor = position;
+        self.put_cursor(position);
         if let Some(node) = self.tree_node().filter(|node| node.kind == NodeKind::File) {
             let path = node.path.clone();
             self.show_file(&path);
-            self.tree_cursor = position;
         }
         self.reveal_tree_cursor();
     }
@@ -282,28 +430,35 @@ impl Model {
         else {
             return false;
         };
+        if self.tree_filtered() {
+            self.set_status(FOLDS_WHILE_FILTERED);
+            return true;
+        }
         let folded = close.unwrap_or(!self.folded(node));
         let path = node.path.clone();
         let folders: Vec<String> = node.directories().map(str::to_owned).collect();
-        if folded {
-            self.tree_collapsed.insert(path);
-        } else {
-            // Every folder of a chain unfolds with it, so none folds again when the chain
-            // parts.
-            for folder in &folders {
-                self.tree_collapsed.remove(folder);
+        self.reproject(|model| {
+            if folded {
+                model.tree_collapsed.insert(path);
+            } else {
+                // Every folder of a chain unfolds with it, so none folds again when the chain
+                // parts.
+                for folder in &folders {
+                    model.tree_collapsed.remove(folder);
+                }
             }
-        }
-        self.update_visible_tree();
+        });
         true
     }
 
     /// Whether `node` is a folded folder: one whose own fold, or a fold of any folder of its
-    /// chain, hides what it holds.
+    /// chain, hides what it holds; none is while a filter narrows the tree.
     #[must_use]
     pub fn folded(&self, node: &TreeNode) -> bool {
-        node.directories()
-            .any(|folder| self.tree_collapsed.contains(folder))
+        !self.tree_filtered()
+            && node
+                .directories()
+                .any(|folder| self.tree_collapsed.contains(folder))
     }
 
     /// `h`: folds an open folder, or moves to the parent folder.
@@ -324,7 +479,7 @@ impl Model {
                 .is_some_and(|node| node.depth + 1 == depth)
         });
         if let Some(parent) = parent {
-            self.tree_cursor = parent;
+            self.put_cursor(parent);
             self.reveal_tree_cursor();
         }
     }
@@ -399,7 +554,7 @@ impl Model {
         if !self.settings.mouse.navigate {
             return;
         }
-        self.tree_cursor = position;
+        self.put_cursor(position);
         let directory = self
             .tree
             .get(index)
@@ -408,7 +563,6 @@ impl Model {
             self.tree_fold(None);
         } else if let Some(path) = self.tree.get(index).map(|node| node.path.clone()) {
             self.show_file(&path);
-            self.tree_cursor = position;
             if clicks > 1 {
                 self.enter_mode(Mode::Diff);
             }
@@ -421,19 +575,22 @@ impl Model {
     /// Folds or unfolds every folder, keeping the cursor on its node or the folder that now
     /// holds it.
     pub(super) fn tree_fold_all(&mut self, close: bool) {
-        let cursor = self.cursor_identity();
-        if close {
-            self.tree_collapsed = self
-                .tree
-                .iter()
-                .filter(|node| node.kind == NodeKind::Directory)
-                .map(|node| node.path.clone())
-                .collect();
-        } else {
-            self.tree_collapsed.clear();
+        if self.tree_filtered() {
+            self.set_status(FOLDS_WHILE_FILTERED);
+            return;
         }
-        self.update_visible_tree();
-        self.restore_cursor(cursor);
+        self.reproject(|model| {
+            if close {
+                model.tree_collapsed = model
+                    .tree
+                    .iter()
+                    .filter(|node| node.kind == NodeKind::Directory)
+                    .map(|node| node.path.clone())
+                    .collect();
+            } else {
+                model.tree_collapsed.clear();
+            }
+        });
         self.reveal_tree_cursor();
     }
 
@@ -443,14 +600,38 @@ impl Model {
         self.tree_node().map(|node| (node.path.clone(), node.kind))
     }
 
-    /// Puts the tree cursor back on the node `identity` names, or, when a fold hides it, on the
-    /// innermost visible folder that holds it; never on a file that only shares a folder's path.
-    pub(super) fn restore_cursor(&mut self, identity: Option<(String, NodeKind)>) {
-        let Some((path, kind)) = identity else {
-            return;
-        };
+    /// Puts the tree cursor back on the node `identity` names, or, when a filter hides it, on
+    /// the nearest file left, or, when a fold hides it, on the innermost visible folder that
+    /// holds it; never on a file that only shares a folder's path.
+    /// Without a node, as when the rows before were none, it goes to the first file.
+    fn restore_cursor(&mut self, identity: Option<&(String, NodeKind)>) {
         let visible = self.visible_tree();
-        if let Some(position) = state::cursor_position(&self.tree, &visible, &path, kind) {
+        let first = || {
+            visible.iter().position(|&index| {
+                self.tree
+                    .get(index)
+                    .is_some_and(|node| node.kind == NodeKind::File)
+            })
+        };
+        let position = match identity {
+            None => first(),
+            Some((path, kind)) => {
+                // A filter shows every folder open, so a folder holding a node it hides is no
+                // place for the cursor.
+                let holder = |&position: &usize| {
+                    visible
+                        .get(position)
+                        .and_then(|&index| self.tree.get(index))
+                        .is_some_and(|node| {
+                            node.path != *path && review_core::tree::is_under(path, &node.path)
+                        })
+                };
+                state::cursor_position(&self.tree, &visible, path, *kind)
+                    .filter(|position| !self.tree_filtered() || !holder(position))
+                    .or_else(|| state::nearest_file(&self.tree, &visible, path, *kind))
+            }
+        };
+        if let Some(position) = position {
             self.tree_cursor = position;
         }
     }
@@ -466,12 +647,25 @@ impl Model {
     /// only wait for the approvals of their changes on the way does not.
     #[must_use]
     pub fn open_file_toward(&self, forward: bool) -> Option<String> {
-        let paths = file_paths(&self.tree);
-        let count = paths.len();
-        let here = self
-            .selected
-            .as_deref()
-            .and_then(|selected| paths.iter().position(|path| *path == selected));
+        // A tree that shows only the files that need review keeps to the files it shows.
+        let visible = self.visible_tree();
+        let files: Vec<&TreeNode> = if self.needs_review {
+            visible
+                .iter()
+                .filter_map(|&index| self.tree.get(index))
+                .filter(|node| node.kind == NodeKind::File)
+                .collect()
+        } else {
+            self.tree
+                .iter()
+                .filter(|node| node.kind == NodeKind::File)
+                .collect()
+        };
+        let count = files.len();
+        let selected = self.selected.as_deref();
+        let here = files
+            .iter()
+            .position(|node| Some(node.path.as_str()) == selected);
         let start = match (here, forward) {
             (Some(here), true) => here + 1,
             (Some(here), false) => here + count.saturating_sub(1),
@@ -486,17 +680,13 @@ impl Model {
                     (start + count - step) % count.max(1)
                 }
             })
-            .filter_map(|index| paths.get(index))
-            .find(|path| {
-                Some(**path) != self.selected.as_deref()
-                    && self
-                        .tree
-                        .iter()
-                        .find(|node| node.path == **path)
-                        .is_some_and(|node| Progress::of(&node.counts).needs_attention())
-                    && self.file_has_open_stop(path)
+            .filter_map(|index| files.get(index))
+            .find(|node| {
+                Some(node.path.as_str()) != selected
+                    && Progress::of(&node.counts).needs_attention()
+                    && self.file_has_open_stop(&node.path)
             })
-            .map(|path| (*path).to_owned())
+            .map(|node| node.path.clone())
     }
 
     /// Whether `path` has a unit the reviewer can still act on: one not approved, counting

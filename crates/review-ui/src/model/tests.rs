@@ -3117,8 +3117,9 @@ fn n_and_shift_n_step_through_the_visible_files() {
 
     // In the tree, past the folded `src/` from the file before it to the one after.
     host.update(|model| {
-        model.tree_collapsed.insert("src".to_owned());
-        model.update_visible_tree();
+        model.reproject(|model| {
+            model.tree_collapsed.insert("src".to_owned());
+        });
         model.tree_cursor = position(model, "scripts/release.sh");
     });
     host.dispatch(Action::NextFile);
@@ -3136,8 +3137,7 @@ fn n_and_shift_n_step_through_the_visible_files() {
     );
 
     // In the diff, the next and previous files show, each at its first open hunk.
-    host.update(|model| model.tree_collapsed.clear());
-    host.update(Model::update_visible_tree);
+    host.update(|model| model.reproject(|model| model.tree_collapsed.clear()));
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::NextFile);
@@ -3803,14 +3803,19 @@ fn worktree_review_of(
         assert!(output.status.success(), "git {args:?}: {output:?}");
     };
     git(&["init", "--quiet", "--initial-branch=main"]);
+    let write = |path: &str, content: &str| {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    };
     for (path, content) in base {
-        std::fs::write(repo.join(path), content).unwrap();
+        write(path, content);
     }
     git(&["add", "--all"]);
     git(&["commit", "--quiet", "-m", "base"]);
     git(&["checkout", "--quiet", "-b", "feature"]);
     for (path, content) in worktree {
-        std::fs::write(repo.join(path), content).unwrap();
+        write(path, content);
     }
     let review = Review::open(
         &dir.join("data"),
@@ -7587,14 +7592,7 @@ fn opening_a_folders_diff_opens_the_file_at_its_reading_line() {
 fn a_folders_diff_follows_the_filter() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
-    host.update(|model| {
-        model.filter = Some(super::Filter {
-            id: 0,
-            query: "src/engine".to_owned(),
-            editing: false,
-        });
-        model.apply_filter();
-    });
+    filter_tree(&mut host, "src/engine");
     let src = folder_at(host.model(), "src");
     host.update(|model| model.tree_move_to(src));
     let sections = |model: &Model| -> Vec<String> {
@@ -7608,10 +7606,7 @@ fn a_folders_diff_follows_the_filter() {
     assert_eq!(sections(host.model()), ["src/engine.rs"]);
 
     // Cleared, the filter leaves the cursor on the folder, whose diff shows all its files.
-    host.update(|model| {
-        model.filter = None;
-        model.apply_filter();
-    });
+    filter_tree(&mut host, "");
     assert_eq!(host.model().tree_node().unwrap().path, "src");
     let all = files_under(host.model(), "src");
     assert_eq!(sections(host.model()), all);
@@ -7626,6 +7621,395 @@ fn a_folders_diff_follows_the_filter() {
     shown.sort_unstable();
     target.sort_unstable();
     assert_eq!(target, shown);
+}
+
+/// Types `query` into the tree's `/` filter as the reviewer does, and keeps it with Enter;
+/// an empty query clears it.
+fn filter_tree(host: &mut Host, query: &str) {
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Filter, query));
+    host.update(|model| model.submit_field(Field::Filter));
+}
+
+/// The files the visible tree shows, in tree order.
+fn shown_files(model: &Model) -> Vec<String> {
+    model
+        .visible_tree()
+        .iter()
+        .map(|&index| &model.tree[index])
+        .filter(|node| node.kind == NodeKind::File)
+        .map(|node| node.path.clone())
+        .collect()
+}
+
+/// The tree's files, in tree order, that need review (`true`) or are done.
+fn files_needing_review(model: &Model, needing: bool) -> Vec<String> {
+    model
+        .tree
+        .iter()
+        .filter(|node| {
+            node.kind == NodeKind::File
+                && state::Progress::of(&node.counts).needs_attention() == needing
+        })
+        .map(|node| node.path.clone())
+        .collect()
+}
+
+/// The paths of the file sections the diff shows.
+fn sections(model: &Model) -> Vec<String> {
+    model
+        .rows
+        .files
+        .iter()
+        .map(|section| section.path.clone())
+        .collect()
+}
+
+/// `O` narrows the tree to the files that still need review, keeping their folders open
+/// whatever the folds, which fold keys leave alone, and counts the files it hides; `O` again
+/// shows every file with the folds as they were and the cursor where it was.
+#[test]
+fn the_tree_shows_only_the_files_that_need_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.dispatch(Action::TreeCollapse);
+    let folded = host.model().visible_tree();
+    let done = files_needing_review(host.model(), false);
+    assert!(
+        done.iter().any(|path| path.starts_with("src/")),
+        "the demo approved files of src/: {done:?}"
+    );
+
+    host.dispatch(Action::ToggleNeedsReview);
+    let model = host.model();
+    assert!(model.needs_review());
+    assert_eq!(shown_files(model), files_needing_review(model, true));
+    assert_eq!(model.review_hidden(), done.len());
+    assert!(model.tree_collapsed.contains("src"), "the fold is kept");
+    assert!(
+        shown_files(model)
+            .iter()
+            .any(|path| path.starts_with("src/")),
+        "the folded folder shows its files that need review"
+    );
+    assert_eq!(model.tree_node().unwrap().path, "src");
+    assert!(!model.folded(&model.tree[model.visible_tree()[model.tree_cursor]]));
+
+    // A fold key changes no saved fold while the tree is filtered, and says so.
+    host.dispatch(Action::Activate);
+    let model = host.model();
+    assert_eq!(
+        model.status,
+        "Folders stay open while a filter narrows the tree."
+    );
+    assert!(model.tree_collapsed.contains("src"));
+
+    host.dispatch(Action::ToggleNeedsReview);
+    let model = host.model();
+    assert!(!model.needs_review());
+    assert_eq!(model.visible_tree(), folded, "the folds show again");
+    assert_eq!(model.review_hidden(), 0);
+    assert_eq!(model.tree_node().unwrap().path, "src");
+
+    // A jump that clears `/` alone, `O` staying, keeps the saved fold of its folder.
+    host.dispatch(Action::ToggleNeedsReview);
+    filter_tree(&mut host, "tools/");
+    host.update(|model| model.show_file("src/engine.rs"));
+    let model = host.model();
+    assert_eq!(model.filter_query(), None);
+    assert!(model.needs_review());
+    assert!(model.tree_collapsed.contains("src"));
+}
+
+/// The review filter combines with `/`: the tree shows the files that match the query and need
+/// review, and counts the matching ones it hides.
+/// A jump to an approved file, as from the file finder, clears the review filter.
+#[test]
+fn the_review_filter_combines_with_the_path_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    filter_tree(&mut host, "SRC/");
+    host.dispatch(Action::ToggleNeedsReview);
+    let model = host.model();
+    let under_src = |paths: Vec<String>| -> Vec<String> {
+        paths
+            .into_iter()
+            .filter(|path| path.starts_with("src/"))
+            .collect()
+    };
+    assert_eq!(
+        shown_files(model),
+        under_src(files_needing_review(model, true))
+    );
+    let hidden = under_src(files_needing_review(model, false));
+    assert_ne!(hidden.len(), 0);
+    assert_eq!(model.review_hidden(), hidden.len());
+
+    // A jump to an approved file clears the review filter.
+    host.update(|model| model.show_file(&hidden[0]));
+    let model = host.model();
+    assert!(!model.needs_review());
+    assert_eq!(model.tree_node().unwrap().path, hidden[0]);
+}
+
+/// A file approved under the cursor stays, counted as shown, until the cursor leaves it: then
+/// it goes, and the cursor and the diff are on the file moved to; a refused mark brings the
+/// file back.
+#[cfg(unix)]
+#[test]
+fn an_approved_file_stays_until_the_cursor_leaves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleNeedsReview);
+    let hidden = host.model().review_hidden();
+    host.update(|model| model.show_file("android/LedgerBridge.java"));
+    host.settle();
+    host.dispatch(Action::ToggleApprove);
+    let shown =
+        |model: &Model| shown_files(model).contains(&"android/LedgerBridge.java".to_owned());
+    assert!(shown(host.model()), "the approved file stays");
+    assert_eq!(host.model().review_hidden(), hidden, "it counts as shown");
+
+    // Moved off before its mark is saved, it goes.
+    host.dispatch(Action::TreeDown);
+    let model = host.model();
+    assert!(!shown(model), "it goes");
+    assert_eq!(model.review_hidden(), hidden + 1);
+    assert_eq!(model.tree_node().unwrap().path, "android/Main.kt");
+    assert_eq!(model.selected.as_deref(), Some("android/Main.kt"));
+
+    // The engine refuses the mark, which brings the file back.
+    let data = data_dir(&host);
+    set_writable(&data, false);
+    host.settle();
+    set_writable(&data, true);
+    let model = host.model();
+    assert!(shown(model), "the refused mark brings it back");
+    assert_eq!(model.tree_node().unwrap().path, "android/Main.kt");
+    assert_eq!(sections(model), ["android/Main.kt"]);
+}
+
+/// Approves the file under the tree cursor, which shows, and saves the mark.
+fn approve_in_tree(host: &mut Host, path: &str) {
+    host.update(|model| model.show_file(path));
+    host.settle();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+}
+
+/// Rows that change above the cursor, as when files need review again, leave the cursor on its
+/// file at its row on screen.
+#[test]
+fn rows_changing_above_the_cursor_keep_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleNeedsReview);
+    host.update(|model| model.show_file("web/view.tsx"));
+    lay_out(&mut host);
+    let screen_row = |model: &Model| scroll::rows(model.tree_cursor) - model.tree_scroll.offset();
+    let row = screen_row(host.model());
+    assert!(host.model().tree_scroll.offset() > 0.0, "the tree scrolls");
+    let rows = host.model().visible_tree().len();
+
+    // The automatically approved files need review once marks alone decide.
+    host.update(|model| model.set_policy(review_core::ReviewPolicy::MARKS_ONLY));
+    let model = host.model();
+    assert!(model.visible_tree().len() > rows, "rows came back");
+    assert_eq!(model.tree_node().unwrap().path, "web/view.tsx");
+    assert!((screen_row(model) - row).abs() < f64::EPSILON);
+}
+
+/// A file approved under the cursor stays, with the review filter on, through a switch to a
+/// newer revision that keeps it approved and through `/` queries that match it, and goes with
+/// one that does not.
+#[test]
+fn an_approved_file_stays_through_revisions_and_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleNeedsReview);
+    approve_in_tree(&mut host, "android/Main.kt");
+    prepare(
+        &DemoPaths::under(dir.path()),
+        &fixture_dir(),
+        DemoRequest::UpTo(RevisionNumber::new(2).unwrap()),
+    )
+    .unwrap();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.snapshot.as_ref().unwrap().revision.get(), 2);
+    assert!(model.needs_review(), "the filter stays on");
+    assert!(
+        files_needing_review(model, false).contains(&"android/Main.kt".to_owned()),
+        "the approval carried over"
+    );
+    assert_eq!(model.tree_node().unwrap().path, "android/Main.kt");
+    assert_eq!(sections(model), ["android/Main.kt"]);
+
+    filter_tree(&mut host, "Main");
+    assert_eq!(host.model().tree_node().unwrap().path, "android/Main.kt");
+    filter_tree(&mut host, "android/");
+    assert_eq!(host.model().tree_node().unwrap().path, "android/Main.kt");
+    filter_tree(&mut host, "Ledger");
+    let model = host.model();
+    assert_eq!(shown_files(model), ["android/LedgerBridge.java"]);
+    assert_eq!(model.tree_node().unwrap().path, "android/LedgerBridge.java");
+    assert_eq!(sections(model), ["android/LedgerBridge.java"]);
+}
+
+/// A click on a folder below a file approved under the cursor lands on that folder, though the
+/// file goes from the rows above it; the folder's diff shows only its files that need review,
+/// and Space does not mark the folder whole, which would mark the hidden ones too.
+#[test]
+fn a_folder_clicked_shows_and_marks_only_the_files_that_need_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleNeedsReview);
+    approve_in_tree(&mut host, "android/Main.kt");
+    let model = host.model();
+    let position = folder_at(model, "src");
+    let index = model.visible_tree()[position];
+    host.update(|model| model.click_tree_row(position, index, 1));
+    host.settle();
+    let model = host.model();
+    assert!(!shown_files(model).contains(&"android/Main.kt".to_owned()));
+    assert_eq!(model.tree_node().unwrap().path, "src");
+    assert_eq!(model.folder(), Some("src"));
+    let wanted: Vec<String> = files_needing_review(model, true)
+        .into_iter()
+        .filter(|path| review_core::tree::is_under(path, "src"))
+        .collect();
+    assert_ne!(wanted.len(), files_under(model, "src").len());
+    assert_eq!(sections(model), wanted);
+
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert_eq!(model.pending.len(), 0, "nothing is marked");
+    assert!(model.status.starts_with("The tree hides approved files"));
+}
+
+/// Filters that leave no file show no diff and say why, and rows that show again come with the
+/// diff of the file under the cursor: after erasing a query that matched nothing, typed in the
+/// field as the reviewer does, or turning the review filter off.
+#[test]
+fn filters_that_leave_no_file_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    // No path holds a tilde.
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Filter, "~"));
+    assert_eq!(host.model().selected, None);
+    assert_eq!(
+        card(host.model()).map(|(title, _)| title).as_deref(),
+        Some("No files match the filter")
+    );
+    host.update(|model| model.edit_field(Field::Filter, ""));
+    host.update(|model| model.submit_field(Field::Filter));
+    host.settle();
+    let model = host.model();
+    let file = model.tree_node().unwrap();
+    assert_eq!(file.kind, NodeKind::File);
+    assert_eq!(sections(model), std::slice::from_ref(&file.path));
+
+    let done = files_needing_review(host.model(), false);
+    filter_tree(&mut host, &done[0]);
+    assert_eq!(host.model().selected.as_deref(), Some(done[0].as_str()));
+    host.dispatch(Action::ToggleNeedsReview);
+    let model = host.model();
+    assert!(model.visible_tree().is_empty());
+    assert_eq!(model.selected, None);
+    assert_eq!(model.rows.rows.len(), 0);
+    assert_eq!(
+        card(model).map(|(title, _)| title).as_deref(),
+        Some("No files match the filters")
+    );
+
+    // Off again, the cursor and the diff are back on the file they left.
+    host.dispatch(Action::ToggleNeedsReview);
+    host.settle();
+    let model = host.model();
+    assert_eq!(shown_files(model), [done[0].clone()]);
+    assert_eq!(model.tree_node().unwrap().path, done[0]);
+    assert_eq!(model.selected.as_deref(), Some(done[0].as_str()));
+    assert_eq!(sections(model), [done[0].clone()]);
+}
+
+/// Once no file needs review, the tree says so and the diff shows no file; when edits on disk
+/// make files need review again, the first of them is selected and shows at once, never one a
+/// stale cursor points at, though the file the cursor left is gone.
+#[test]
+fn an_empty_tree_comes_back_at_its_first_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["src/a.rs", "src/b.rs", "src/c.rs"];
+    let (before, after) = (two_hunks("1", "2"), two_hunks("one", "two"));
+    let base: Vec<(&str, &str)> = paths.iter().map(|&path| (path, before.as_str())).collect();
+    let worktree: Vec<(&str, &str)> = paths.iter().map(|&path| (path, after.as_str())).collect();
+    let (review, repo) = worktree_review_of(dir.path(), &base, &worktree);
+    let mut host = Host::open(review);
+    for path in paths {
+        approve_in_tree(&mut host, path);
+    }
+    host.dispatch(Action::ToggleNeedsReview);
+    let model = host.model();
+    assert!(model.visible_tree().is_empty());
+    assert_eq!(model.review_hidden(), 3);
+    assert_eq!(model.selected, None);
+    assert_eq!(
+        card(model).map(|(title, _)| title).as_deref(),
+        Some("No files need review")
+    );
+
+    // The cursor left c.rs, which is reverted and gone; a.rs and b.rs need review again.
+    std::fs::write(repo.join("src/c.rs"), &before).unwrap();
+    std::fs::write(repo.join("src/a.rs"), two_hunks("uno", "two")).unwrap();
+    std::fs::write(repo.join("src/b.rs"), two_hunks("uno", "two")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    let model = host.model();
+    assert_eq!(shown_files(model), ["src/a.rs", "src/b.rs"]);
+    assert_eq!(model.tree_node().unwrap().path, "src/a.rs");
+    assert_eq!(model.selected.as_deref(), Some("src/a.rs"));
+    assert_eq!(sections(model), ["src/a.rs"]);
+}
+
+/// An approved file the review filter hides comes back when an edit on disk changes it, and
+/// the reviewer stays on the file they were on.
+#[test]
+fn an_edited_approved_file_comes_back_beside_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (before, after) = (two_hunks("1", "2"), two_hunks("one", "two"));
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[("a.rs", &before), ("b.rs", &before)],
+        &[("a.rs", &after), ("b.rs", &after)],
+    );
+    let mut host = Host::open(review);
+    host.dispatch(Action::ToggleNeedsReview);
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.dispatch(Action::TreeDown);
+    host.settle();
+    let model = host.model();
+    assert_eq!(shown_files(model), ["b.rs"]);
+    assert_eq!(model.review_hidden(), 1);
+
+    edit_and_capture(&mut host, &repo, "uno", "two");
+    let model = host.model();
+    assert_eq!(
+        shown_files(model),
+        ["a.rs", "b.rs"],
+        "a.rs needs review again"
+    );
+    assert_eq!(model.review_hidden(), 0);
+    assert_eq!(model.selected.as_deref(), Some("b.rs"));
+    assert_eq!(model.tree_node().unwrap().path, "b.rs");
+    assert_eq!(sections(model), ["b.rs"]);
 }
 
 /// A folder's diff is the tree's alone: leaving the tree any other way opens a file, so the

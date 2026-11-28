@@ -491,7 +491,23 @@ fn empty_card(model: &Model, palette: &Palette) -> Option<StateCard> {
         if model.selected.is_some() {
             return None;
         }
-        return card("Nothing to show", "Pick a file on the left.".to_owned());
+        // The filters may leave no file to show.
+        let (title, detail) = match (model.filter_query(), model.needs_review()) {
+            _ if !model.visible_tree().is_empty() => {
+                ("Nothing to show", "Pick a file on the left.")
+            }
+            (Some(_), true) => (
+                "No files match the filters",
+                "Esc clears the / filter, and O shows every file.",
+            ),
+            (Some(_), false) => ("No files match the filter", "Esc clears it."),
+            (None, true) => (
+                "No files need review",
+                "Every file is approved; O shows them all.",
+            ),
+            (None, false) => ("Nothing to show", "Pick a file on the left."),
+        };
+        return card(title, detail.to_owned());
     }
     let record = model.view().and_then(|view| view.record().cloned());
     let detail = match (live.and_then(|live| live.subject), record) {

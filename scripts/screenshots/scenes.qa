@@ -26,6 +26,17 @@ state
 expect "mode":"Tree"
 shot tree
 
+# The files under src/ narrowed by O to those that still need review, with how many it hides.
+launch --demo --config target/screenshots/config/folded.toml
+key /
+key s r c /
+key enter
+key shift-o
+file src/engine.rs
+state
+expect "needs_review":3
+shot needs-review
+
 # Approved hunks folded to their headers: the diff opens at the first hunk that needs the
 # reviewer.
 launch --demo --config target/screenshots/config/folded.toml

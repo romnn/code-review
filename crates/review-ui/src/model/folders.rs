@@ -34,8 +34,9 @@ impl Model {
     /// Folds the saved folders of the shown tree, opens at the saved place when the shown
     /// revision still has it, and saves every later change of either.
     pub(super) fn restore_view_state(&mut self, saved: ViewState) {
-        self.tree_collapsed = restored(saved.collapsed.clone(), &self.tree);
-        self.update_visible_tree();
+        self.reproject(|model| {
+            model.tree_collapsed = restored(saved.collapsed.clone(), &model.tree);
+        });
         self.select_first_file();
         if let Some(place) = &saved.place {
             self.restore_place(place);

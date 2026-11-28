@@ -232,6 +232,55 @@ state
 expect "mode":"Diff"
 expect "hunk":1,"hunks"
 
+# O shows only the files that still need review, and combines with `/`: under web/, the
+# seen app.ts hides and the count says so.
+# A file approved there stays while the cursor is on it, counted as shown; j moves on, the
+# approved file goes, and the diff follows the cursor.
+key tab
+key /
+key w e b /
+key enter
+key shift-o
+state
+expect "selected":"web/images/badge.png","shown":"web/images/badge.png"
+expect "needs_review":1
+expect \{"path":"web/api.ts","kind":"File",[^}]*\},\{"path":"web/index.html"
+key space
+state
+expect \{"path":"web/images/badge.png","kind":"File","change":"A","progress":"Done"
+expect "needs_review":1
+key j
+state
+expect "selected":"web/images/chart.png","shown":"web/images/chart.png"
+expect "needs_review":2
+expect "tree":\[\{"path":"web","kind":"Directory",[^}]*\},\{"path":"web/images","kind":"Directory",[^}]*\},\{"path":"web/images/chart.png"
+shot 06b-needs-review
+# A folder's diff shows only its files that need review, and Space does not mark it whole.
+key k
+key space
+state
+expect "folder":"web/images"
+expect "rows":\[\{"row":0,"source":0,"kind":"FileHeader"
+expect "pending":0
+expect "status":"The tree hides approved files: mark files one by one
+# O again shows every file, the approved one too; Esc clears `/`, and Space takes the
+# approval back.
+key shift-o
+key escape
+state
+expect "needs_review":null
+expect "filter":null
+expect \{"path":"web/app.ts"
+file web/images/badge.png
+key space
+state
+expect "hunk_badges":\["Unreviewed"\]
+file src/engine.rs
+key 0
+state
+expect "mode":"Diff"
+expect "hunk":1,"hunks"
+
 # Overlays own the keyboard: review keys under them do nothing.
 key ?
 key space

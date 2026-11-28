@@ -18,15 +18,14 @@ use super::{Mode, Model};
 use crate::config::DiffView;
 use crate::rows::{self, Layout};
 use crate::scroll;
-use crate::state;
 
 /// A folder whose diff shows in place of a file's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FolderPreview {
     /// The folder's path in the tree.
     pub(super) path: String,
-    /// The files the preview shows, in tree order: the folder's files that the tree's filter
-    /// keeps, whether or not a folded folder hides them.
+    /// The files the preview shows, in tree order: the folder's files that the tree's filters
+    /// keep, whether or not a folded folder hides them.
     pub(super) files: Vec<String>,
 }
 
@@ -50,21 +49,25 @@ impl Model {
             .tree
             .iter()
             .position(|node| node.kind == NodeKind::Directory && node.path == path)?;
-        let kept: Option<HashSet<usize>> = self
-            .filter_query()
-            .map(|query| state::filtered(&self.tree, query).into_iter().collect());
         let depth = self.tree.get(index).map(|node| node.depth)?;
+        let end = (index + 1..self.tree.len())
+            .find(|&below| self.tree.get(below).is_none_or(|node| node.depth <= depth))
+            .unwrap_or(self.tree.len());
+        // A filtered tree shows its folders open, so it shows exactly the files it keeps.
+        let shown: Vec<usize> = if self.tree_filtered() {
+            let visible = self.visible_tree();
+            let start = visible.partition_point(|&shown| shown <= index);
+            let stop = visible.partition_point(|&shown| shown < end);
+            visible.get(start..stop).unwrap_or_default().to_vec()
+        } else {
+            (index + 1..end).collect()
+        };
         Some(
-            self.tree
-                .iter()
-                .enumerate()
-                .skip(index + 1)
-                .take_while(|(_, node)| node.depth > depth)
-                .filter(|(position, node)| {
-                    node.kind == NodeKind::File
-                        && kept.as_ref().is_none_or(|kept| kept.contains(position))
-                })
-                .map(|(_, node)| node.path.clone())
+            shown
+                .into_iter()
+                .filter_map(|shown| self.tree.get(shown))
+                .filter(|node| node.kind == NodeKind::File)
+                .map(|node| node.path.clone())
                 .collect(),
         )
     }

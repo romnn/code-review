@@ -53,6 +53,8 @@ actions! {
     CloseAllFolds,
     /// Unfolds every folder.
     OpenAllFolds,
+    /// Shows only the files that still need review, or every file again.
+    ToggleNeedsReview,
     /// Scrolls the diff a line down; the selected hunk follows the view.
     LineDown,
     /// Scrolls the diff a line up; the selected hunk follows the view.
@@ -249,6 +251,10 @@ impl Model {
     }
 
     /// Does what `action` does where the keyboard is now.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive dispatch over every action, an arm each, read top to bottom"
+    )]
     #[tracing::instrument(skip_all, fields(?action))]
     pub(super) fn perform(&mut self, action: Action) {
         if !self.settings.front_end.capabilities().allows(action) {
@@ -271,6 +277,7 @@ impl Model {
             },
             Action::CloseAllFolds => self.tree_fold_all(true),
             Action::OpenAllFolds => self.tree_fold_all(false),
+            Action::ToggleNeedsReview => self.toggle_needs_review(),
             Action::LineDown => self.scroll_diff_lines(1.0),
             Action::LineUp => self.scroll_diff_lines(-1.0),
             Action::CenterHunk => self.center_hunk(),

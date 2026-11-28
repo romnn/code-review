@@ -1202,6 +1202,36 @@ mod tests {
         }
     }
 
+    /// While the tree shows only the files that need review, the files row says so with how
+    /// many files it hides, as drawn: in full in the default pane, the count alone in a
+    /// narrower one, and its number alone in the narrowest.
+    #[test]
+    fn the_files_row_counts_what_the_review_filter_hides() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::ToggleNeedsReview);
+        let hidden = app.model().review_hidden().to_string();
+        for (width, drawn) in [
+            (160, vec!["Needs", "review", &hidden, "hidden"]),
+            (60, vec![&hidden, "hidden"]),
+            (36, vec![&hidden]),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            settle(&mut app, &receiver, &mut terminal);
+            // The files pane's progress row, left of the divider.
+            let row = screen(&terminal).swap_remove(1);
+            let pane = row.split('│').next().unwrap_or_default().to_owned();
+            assert_eq!(
+                pane.split_whitespace().collect::<Vec<_>>(),
+                drawn,
+                "{row:?}"
+            );
+        }
+    }
+
     /// The settings, which open while the review does, keep their keys in the bottom bar.
     #[test]
     fn settings_opened_while_loading_show_their_keys() {
