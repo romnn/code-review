@@ -222,7 +222,7 @@ impl RowKey {
 }
 
 /// Whether `layout` is a diff of several files, such as a folder's, whose line numbers name no
-/// line without a file: it starts with a file's header, however few files it has now.
+/// line without a file: it starts with a file's header, which one file's diff never has.
 fn several_files(layout: &Layout) -> bool {
     layout
         .rows

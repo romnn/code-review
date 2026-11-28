@@ -207,6 +207,14 @@ key tab
 state
 expect "mode":"Diff"
 expect "selected":"src/generated/schema.rs","shown":"src/generated/schema.rs","folder":null
+# A folder of one file shows that file's diff under the file's header alone, without the
+# folder's header repeating its path.
+key escape
+key k
+state
+expect "folder":"src/generated"
+expect "rows":\[\{"row":0,"source":0,"kind":"Spacer"
+shot 06-one-file-folder
 file src/engine.rs
 key 0
 state

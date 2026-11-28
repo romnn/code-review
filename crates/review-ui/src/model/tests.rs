@@ -8231,7 +8231,7 @@ fn switching_the_view_keeps_the_code_in_place() {
 fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), hunks_apart());
-    let folder = folder_at(host.model(), "src/generated");
+    let folder = folder_at(host.model(), "android");
     host.update(|model| model.tree_move_to(folder));
     let lines = |model: &Model| -> Vec<Option<usize>> {
         model
@@ -8243,12 +8243,56 @@ fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
             .collect()
     };
     let in_folder = lines(host.model());
-    assert_eq!(host.model().rows.files.len(), 1, "the folder has one file");
+    assert_eq!(host.model().rows.files.len(), 2, "the folder has two files");
     host.dispatch(Action::TreeDown);
-    assert_eq!(host.model().shown_file(), Some("src/generated/schema.rs"));
+    assert_eq!(host.model().shown_file(), Some("android/LedgerBridge.java"));
     lay_out(&mut host);
     assert!((host.model().diff_scroll.offset()).abs() < f64::EPSILON);
     assert_eq!(lines(host.model()), in_folder);
+}
+
+/// A folder's diff of one file shows only the file's header, as the file's own diff does,
+/// while a folder of two files keeps the folder's header with its count over their headers.
+#[test]
+fn a_folder_of_one_file_shows_only_the_files_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), hunks_apart());
+    let header = |model: &Model| {
+        let room = crate::paint::Room {
+            budget: 160.0,
+            cell: 1.0,
+            gap: 1.0,
+        };
+        let palette = crate::paint::Palette::of(model);
+        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
+    };
+    let file_headers = |model: &Model| {
+        model
+            .rows
+            .rows
+            .iter()
+            .filter(|row| row.kind() == rows::RowKind::FileHeader)
+            .count()
+    };
+
+    let folder = folder_at(host.model(), "src/generated");
+    host.update(|model| model.tree_move_to(folder));
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src/generated"));
+    let shown = header(model);
+    assert_eq!(shown.dir.text, "src/generated/");
+    assert_eq!(shown.name.text, "schema.rs");
+    assert!(!shown.details.text.contains("file"), "{:?}", shown.details);
+    assert_eq!(file_headers(model), 0);
+
+    let folder = folder_at(host.model(), "android");
+    host.update(|model| model.tree_move_to(folder));
+    let model = host.model();
+    assert_eq!(model.folder(), Some("android"));
+    let shown = header(model);
+    assert_eq!(shown.name.text, "android/");
+    assert_eq!(shown.details.text, "2 files");
+    assert_eq!(file_headers(model), 2);
 }
 
 /// The window over a working-tree review of `path`, a 60-line function accepted at one

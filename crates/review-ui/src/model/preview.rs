@@ -1,5 +1,6 @@
 //! A folder's diff: while the tree cursor is on a folder, the diff shows every change of the
-//! files it holds, each under its path, as lazygit shows a folder's diff.
+//! files it holds, each under its path, as lazygit shows a folder's diff; a folder of one file
+//! shows that file's diff under the file's header alone, as the file shows it.
 //!
 //! The preview is the tree's alone: the diff and the buffer act on one file, so whatever gives
 //! them the keys first opens the file under the preview's reading line, or under a click, at
@@ -171,8 +172,8 @@ impl Model {
 
     /// Lays out the diff of the folder at `path`: every unit of the files the tree shows of
     /// it, as file sections in tree order, in the hunks view whatever the view setting, so a
-    /// broad folder lays out fast and reads as its changes alone. `None` when the tree has no
-    /// such folder.
+    /// broad folder lays out fast and reads as its changes alone; one file lays out as the
+    /// file's own diff does. `None` when the tree has no such folder.
     pub(super) fn lay_out_folder(
         &mut self,
         view: &crate::rows::Source<'_>,
@@ -187,7 +188,6 @@ impl Model {
         self.folds.syntax.clear();
         self.folds.view = DiffView::Hunks;
         self.folds.layout = self.presented.layout;
-        self.folds.single_file = false;
         self.folds.pending.clone_from(&self.pending);
         let mut units: HashMap<&str, Vec<UnitId>> = HashMap::new();
         for file in &view.analysis().files {
@@ -209,13 +209,14 @@ impl Model {
             let syntax = self.blobs.file_syntax(view, file);
             self.folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
         }
-        let units: Vec<UnitId> = files
+        let units: Vec<Vec<UnitId>> = files
             .iter()
             .filter_map(|path| units.remove(path.as_str()))
-            .flatten()
             .collect();
+        // One file lays out as its own diff: a folder's header would only repeat its path.
+        self.folds.single_file = units.len() == 1;
         Some(rows::present(
-            rows::build(view, &units, &self.folds),
+            rows::build(view, &units.concat(), &self.folds),
             rows::Presentation {
                 view: DiffView::Hunks,
                 ..self.presented
