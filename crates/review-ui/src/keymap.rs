@@ -240,6 +240,15 @@ const DEFAULTS: &[Default] = &[
         None,
         None,
     ),
+    (
+        "ToggleNeedsReview",
+        &["shift-o"],
+        TREE,
+        "Files",
+        "show only the files that need review",
+        Some((5, "needs review")),
+        None,
+    ),
     // One file's diff.
     (
         "NextOpenHunk",

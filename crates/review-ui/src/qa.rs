@@ -177,7 +177,8 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
     answer.extend(entries.map(|(key, value)| (key.to_owned(), value)));
 }
 
-/// The tree, the buffer, the searches, the picker, the selection and the trust.
+/// The tree and its filters, the buffer, the searches, the picker, the selection and the
+/// trust.
 fn put_panes(answer: &mut Map<String, Value>, model: &Model, screen: &dyn Screen) {
     let mut collapsed: Vec<&str> = model.tree_collapsed.iter().map(String::as_str).collect();
     collapsed.sort_unstable();
@@ -188,6 +189,11 @@ fn put_panes(answer: &mut Map<String, Value>, model: &Model, screen: &dyn Screen
         ("buffer", buffer(model)),
         ("find", find(model)),
         ("filter", filter(model)),
+        // How many files the review filter hides while the tree shows only what needs review.
+        (
+            "needs_review",
+            json!(model.needs_review().then(|| model.review_hidden())),
+        ),
         ("picker", picker(model)),
         ("selection", selection(model)),
         ("selected_text", json!(model.selected_text())),

@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use review_core::tree::NodeKind;
-
 use super::{Filter, Find, Mode, Model};
 use crate::find::{self, Match, Spot};
 use crate::rows::{Body, Cell, Row};
@@ -76,43 +74,12 @@ impl Model {
             .filter(|query| !query.is_empty())
     }
 
-    /// Narrows the tree to the filter, keeping the cursor on its node when it still shows and
-    /// otherwise moving it to the first file that matches, whose diff then shows.
-    pub(super) fn apply_filter(&mut self) {
-        let cursor = self.cursor_identity();
-        self.update_visible_tree();
-        let visible = self.visible_tree();
-        let still_shown = cursor.as_ref().is_some_and(|(path, kind)| {
-            visible.iter().any(|&index| {
-                self.tree
-                    .get(index)
-                    .is_some_and(|node| node.path == *path && node.kind == *kind)
-            })
-        });
-        if still_shown {
-            self.restore_cursor(cursor);
-            return;
-        }
-        let first = visible.iter().find_map(|&index| {
-            self.tree
-                .get(index)
-                .filter(|node| node.kind == NodeKind::File)
-                .map(|node| node.path.clone())
-        });
-        match first {
-            Some(path) => self.show_file(&path),
-            None => self.tree_cursor = 0,
-        }
-    }
-
     /// Esc in the tree: clears the filter, keeping the cursor on its node.
     pub(super) fn clear_filter(&mut self) {
-        if self.filter.take().is_none() {
+        if self.filter.is_none() {
             return;
         }
-        let cursor = self.cursor_identity();
-        self.update_visible_tree();
-        self.restore_cursor(cursor);
+        self.reproject(|model| model.filter = None);
         self.reveal_tree_cursor();
     }
 
@@ -303,10 +270,7 @@ impl Model {
     /// Esc in a `/` bar: cancels the search, or the tree's filter.
     pub(super) fn close_find(&mut self) {
         if self.mode == Mode::Tree {
-            self.filter = None;
-            let cursor = self.cursor_identity();
-            self.update_visible_tree();
-            self.restore_cursor(cursor);
+            self.reproject(|model| model.filter = None);
             self.reveal_tree_cursor();
         } else {
             self.find = None;

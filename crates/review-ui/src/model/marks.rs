@@ -50,6 +50,11 @@ impl Model {
                 if node.kind == review_core::tree::NodeKind::Directory {
                     // A filtered folder shows only some of its files; marking it would mark
                     // the hidden ones.
+                    if self.needs_review {
+                        return Err("The tree hides approved files: mark files one by one, \
+                                    or press O to show them and mark the whole folder."
+                            .to_owned());
+                    }
                     if self.filter_query().is_some() {
                         return Err("The filter hides some of this folder's files: mark files \
                                     one by one, or clear the filter with Esc to mark the whole \
@@ -651,11 +656,15 @@ impl Model {
         self.rows = std::sync::Arc::new(rows::Layout::default());
         self.hunk_rows.clear();
         self.hunk = 0;
-        let previous = self.selected.take();
+        self.selected = None;
+        self.folder = None;
         self.refresh_tree();
-        match previous.filter(|path| state::is_file(&self.tree, path)) {
-            Some(path) => self.show_file(&path),
-            None => self.select_first_file(),
+        // The cursor stays on its node, or goes to the nearest file left: its file shows, and
+        // in the files, a folder previews.
+        match self.tree_node().map(|node| (node.kind, node.path.clone())) {
+            Some((review_core::tree::NodeKind::File, path)) => self.show_file(&path),
+            Some(_) if self.mode == Mode::Tree => {}
+            _ => self.select_first_file(),
         }
         let mode = match self.mode {
             _ if self.selected.is_none() => Mode::Tree,

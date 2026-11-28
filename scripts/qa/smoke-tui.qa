@@ -569,6 +569,19 @@ state
 expect "row_count":27,
 shot 15-compact
 
+# A narrow files pane still says the tree shows only what needs review, in short, beside the
+# counts.
+key shift-o
+resize 90x20
+state
+expect "needs_review":5
+expect "layout":\{"sidebar":22,
+shot 32-narrow-needs-review
+key shift-o
+resize 160x50
+state
+expect "needs_review":null
+
 # A terminal too narrow to give the file finder's query any cells still draws it, cursor and
 # all.
 resize 30x12

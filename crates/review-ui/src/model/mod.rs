@@ -457,8 +457,14 @@ pub struct Model {
     /// The folded folders, saved with the review by the folders' saver.
     pub tree_collapsed: HashSet<String>,
     folders: folders::Saver,
-    /// The visible tree nodes, from [`Self::update_visible_tree`].
+    /// The visible tree nodes, from [`Self::reproject`].
     tree_visible: Arc<Vec<usize>>,
+    /// Whether the tree shows only the files that still need review, a toggle of this window
+    /// alone, off whenever a window opens as the `/` filter is.
+    needs_review: bool,
+    /// The files the `/` filter keeps that [`Self::needs_review`] hides, counted with the
+    /// visible tree nodes.
+    tree_hidden: usize,
     /// The tree cursor, by position among the visible nodes.
     pub tree_cursor: usize,
     /// Where the tree is scrolled.
@@ -645,6 +651,8 @@ impl Model {
             tree_collapsed: HashSet::new(),
             folders: folders::Saver::default(),
             tree_visible: Arc::new(Vec::new()),
+            needs_review: false,
+            tree_hidden: 0,
             tree_cursor: 0,
             tree_scroll: ListScroll::default(),
             selected: None,
@@ -1113,7 +1121,8 @@ impl Model {
     }
 
     /// Recomputes the file tree from the shown revision and the pending marks, or before the
-    /// review is verified, from the files of its last recorded revision, which count nothing.
+    /// review is verified, from the files of its last recorded revision, which count nothing,
+    /// and projects it again with the cursor on its node; see [`Self::reproject`].
     #[tracing::instrument(skip_all)]
     fn refresh_tree(&mut self) {
         let files = match (self.view(), &self.checking) {
@@ -1121,11 +1130,11 @@ impl Model {
             (None, Some(checking)) => checking.files(),
             (None, None) => return,
         };
-        let cursor = self.cursor_identity();
-        self.tree = review_core::tree::file_tree(&files);
-        self.tree_cells = crate::paint::files::tree_cells(&self.tree, self.settings.shorten_chains);
-        self.update_visible_tree();
-        self.restore_cursor(cursor);
+        self.reproject(|model| {
+            model.tree = review_core::tree::file_tree(&files);
+            model.tree_cells =
+                crate::paint::files::tree_cells(&model.tree, model.settings.shorten_chains);
+        });
     }
 
     /// Lays out the selected file's diff after something it shows changed (marks, folds, text

@@ -91,6 +91,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `=` | The whole file, with vim motions and `gd` to go to definition |
 | `y`, right click | Copy the text selected with the mouse; `Y` copies the hunk's unit ID |
 | `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |
+| `O` | Show only the files that still need review |
 | `f`, `v` | The whole file around its changes, or each hunk apart |
 | `w` | Wrap long lines, or cut them and pan sideways |
 | `o` | On a changed image, tint the pixels that changed |

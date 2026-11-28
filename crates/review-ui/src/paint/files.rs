@@ -324,7 +324,8 @@ pub struct ProgressLine {
 }
 
 /// The files pane's two progress lines, files then hunks, with the parts that fit `room`; the
-/// hunks approved automatically fill the end of their bar in a quieter color.
+/// hunks approved automatically fill the end of their bar in a quieter color, and while the
+/// tree shows only the files that need review, the files line says so instead.
 ///
 /// Before the review state is checked, nothing counts, so each line says so instead, and
 /// before the review opens, each line is only its label.
@@ -358,8 +359,13 @@ pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [Progress
         auto,
         total,
     };
+    let files_line = if model.needs_review() {
+        needs_review_line(model.review_hidden(), room, palette)
+    } else {
+        progress_line(&line("files", files_done, 0, files), counts, parts, palette)
+    };
     [
-        progress_line(&line("files", files_done, 0, files), counts, parts, palette),
+        files_line,
         progress_line(
             &line("hunks", reviewed, model.auto_approved(), total),
             counts,
@@ -367,6 +373,27 @@ pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [Progress
             palette,
         ),
     ]
+}
+
+/// The files line while the tree shows only the files that need review: `Needs review` and how
+/// many files it hides, such as `14 hidden`, in place of the files' progress.
+/// The label makes way first, then all of the count but its number.
+fn needs_review_line(hidden: usize, room: Room, palette: &Palette) -> ProgressLine {
+    let label = "Needs review";
+    let cells = |text: &str| float(display_width(text)) * room.cell;
+    let full = format!("{hidden} hidden");
+    let count = if cells(&full) <= room.budget {
+        full
+    } else {
+        hidden.to_string()
+    };
+    let labeled = cells(label) + room.gap + cells(&count) <= room.budget;
+    ProgressLine {
+        label: labeled.then(|| Piece::new(label, palette.accent)),
+        bar: None,
+        counts: Piece::new(count, palette.text),
+        percent: None,
+    }
 }
 
 /// What one progress line counts.

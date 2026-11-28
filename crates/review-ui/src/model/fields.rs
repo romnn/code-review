@@ -117,12 +117,20 @@ impl Model {
     pub fn edit_field(&mut self, field: Field, text: &str) {
         match field {
             Field::Filter => {
-                let Some(filter) = self.filter.as_mut().filter(|filter| filter.query != text)
-                else {
+                if self
+                    .filter
+                    .as_ref()
+                    .is_none_or(|filter| filter.query == text)
+                {
                     return;
-                };
-                text.clone_into(&mut filter.query);
-                self.apply_filter();
+                }
+                // The tree narrows to the query, keeping the cursor on its node when it still
+                // shows and otherwise moving it to the nearest file that matches.
+                self.reproject(|model| {
+                    if let Some(filter) = &mut model.filter {
+                        text.clone_into(&mut filter.query);
+                    }
+                });
             }
             Field::Find => {
                 let Some(find) = self.find.as_mut().filter(|find| find.query != text) else {

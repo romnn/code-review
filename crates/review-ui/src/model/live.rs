@@ -1189,7 +1189,7 @@ impl Model {
                 .get(index)
                 .is_some_and(|node| node.kind == kind && node.path == path)
         }) {
-            self.tree_cursor = position;
+            self.put_cursor(position);
         }
     }
 

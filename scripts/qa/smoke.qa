@@ -662,6 +662,19 @@ resize 1600x1000
 state
 expect "viewport":\[[0-9.]+,618\.0,
 
+# A narrow files pane still says the tree shows only what needs review, in short, beside the
+# counts.
+key shift-o
+resize 700x1000
+state
+expect "needs_review":[0-9]+
+expect "layout":\{"sidebar":175\.0,
+shot 31-narrow-needs-review
+key shift-o
+resize 1600x1000
+state
+expect "needs_review":null
+
 # A mistake in one diff style costs only that style, and the window says so where the reviewer
 # looks, not only on stderr.
 launch --demo --config scripts/qa/broken-style.toml

@@ -150,17 +150,24 @@ pub fn folder_files(tree: &[TreeNode], folder: usize) -> Vec<&str> {
         .collect()
 }
 
-/// The nodes of `tree` a filter `query` keeps, as indices: the files whose path contains it,
-/// ignoring ASCII case, and the folders that hold them. Folds do not apply while filtering.
+/// Whether a file at `path` matches the tree's filter `needle`, the query in ASCII lowercase:
+/// its path contains it, ignoring ASCII case.
 #[must_use]
-pub fn filtered(tree: &[TreeNode], query: &str) -> Vec<usize> {
-    let needle = query.to_ascii_lowercase();
+pub fn matches_filter(path: &str, needle: &str) -> bool {
+    path.to_ascii_lowercase().contains(needle)
+}
+
+/// The nodes of `tree` that the tree's filters keep, as indices: the files `keep` keeps and
+/// the folders that hold them.
+/// It applies no folds.
+#[must_use]
+pub fn filtered(tree: &[TreeNode], mut keep: impl FnMut(&TreeNode) -> bool) -> Vec<usize> {
     let mut kept = Vec::new();
     // Walking backwards, the first node shallower than the last kept one is its folder.
     let mut wanted_above = 0;
     for (index, node) in tree.iter().enumerate().rev() {
         let keep = if node.kind == NodeKind::File {
-            node.path.to_ascii_lowercase().contains(&needle)
+            keep(node)
         } else {
             node.depth < wanted_above
         };
@@ -201,6 +208,30 @@ pub fn cursor_position(
                 })
             })
         })
+}
+
+/// Where in `visible` (indices into `tree`) the file nearest the node `path` of `kind` is, in
+/// tree order, the following one on a tie: where the cursor goes when a filter hides its node.
+/// `None` when the tree has no such node or `visible` no file.
+#[must_use]
+pub fn nearest_file(
+    tree: &[TreeNode],
+    visible: &[usize],
+    path: &str,
+    kind: NodeKind,
+) -> Option<usize> {
+    let at = tree
+        .iter()
+        .position(|node| node.kind == kind && node.path == path)?;
+    visible
+        .iter()
+        .enumerate()
+        .filter(|&(_, &index)| {
+            tree.get(index)
+                .is_some_and(|node| node.kind == NodeKind::File)
+        })
+        .min_by_key(|&(_, &index)| (index.abs_diff(at), index < at))
+        .map(|(position, _)| position)
 }
 
 /// Whether `path` is a file of `tree`; a selection survives a new revision only as the same
@@ -476,7 +507,8 @@ mod tests {
             file("top.rs"),
         ]);
         let shown = |query: &str| -> Vec<String> {
-            filtered(&tree, query)
+            let needle = query.to_ascii_lowercase();
+            filtered(&tree, |node| matches_filter(&node.path, &needle))
                 .into_iter()
                 .map(|index| tree[index].path.clone())
                 .collect()
@@ -541,6 +573,53 @@ mod tests {
         let holder = cursor_position(&tree, &hidden, "foo/bar.rs", NodeKind::File).unwrap();
         assert_eq!(tree[hidden[holder]].kind, NodeKind::Directory);
         assert_eq!(tree[hidden[holder]].path, "foo");
+    }
+
+    /// A node a filter hides sends the cursor to the nearest file left in tree order, the
+    /// following one when two are as near, never to a folder.
+    #[test]
+    fn a_hidden_node_sends_the_cursor_to_the_nearest_file() {
+        let file = |path: &str| FileStatus {
+            path: path.to_owned(),
+            counts: Counts {
+                units: 1,
+                new: 1,
+                ..Counts::default()
+            },
+            renamed_from: None,
+            change: review_core::FileChangeSummary::modified(),
+        };
+        // `a`, `a/x.rs`, `a/y.rs`, `a/z.rs`, `b`, `b/four.rs`, `top.rs`.
+        let tree = review_core::tree::file_tree(&[
+            file("a/x.rs"),
+            file("a/y.rs"),
+            file("a/z.rs"),
+            file("b/four.rs"),
+            file("top.rs"),
+        ]);
+        let shown = |paths: &[&str]| -> Vec<usize> {
+            (0..tree.len())
+                .filter(|&index| paths.contains(&tree[index].path.as_str()))
+                .collect()
+        };
+        let nearest = |visible: &[usize], path: &str, kind| {
+            nearest_file(&tree, visible, path, kind)
+                .map(|position| tree[visible[position]].path.clone())
+        };
+        // `a/y.rs` hidden between `a/x.rs` and `a/z.rs`, each one node away: the
+        // following file wins.
+        let visible = shown(&["a", "a/x.rs", "a/z.rs", "b", "b/four.rs", "top.rs"]);
+        assert_eq!(
+            nearest(&visible, "a/y.rs", NodeKind::File).as_deref(),
+            Some("a/z.rs")
+        );
+        // The folder `a` hidden with its files goes to the nearest file after it, past the
+        // folder `b`.
+        let visible = shown(&["b", "b/four.rs", "top.rs"]);
+        assert_eq!(
+            nearest(&visible, "a", NodeKind::Directory).as_deref(),
+            Some("b/four.rs")
+        );
     }
 
     /// A selected file resolves to exactly its own units, and only a file keeps a selection;
