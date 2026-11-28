@@ -292,6 +292,13 @@ impl Model {
             ));
             return;
         }
+        if let Some(why) = self.held_refusal() {
+            self.set_status(why);
+            return;
+        }
+        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
+        // of its key acts, whatever it shows.
+        self.revealed();
         if let Some(why) = self.refusal() {
             self.set_status(why);
             return;
@@ -513,11 +520,10 @@ impl Model {
         let mut failures = Vec::new();
         let mut committed = None;
         let unsaved = match (saved, &job.mark) {
-            (Ok(count), Mark::Committed { .. }) => {
-                committed = Some(count);
+            (Ok(count), _) => {
+                committed = count;
                 false
             }
-            (Ok(_), _) => false,
             // The rows are read again below, so the reviewer sees what the change is now; the
             // message says where it is, since Space has moved on from it.
             (Err(err @ review_core::Error::ChangedSinceShown { .. }), Mark::Run(run)) => {
@@ -772,8 +778,9 @@ impl Model {
 pub(super) struct Marked {
     /// The mark.
     pub(super) job: MarkJob,
-    /// Whether the engine recorded it.
-    pub(super) saved: Result<usize, review_core::Error>,
+    /// Whether the engine recorded it, with how many units the approval of what the commits
+    /// hold approved.
+    pub(super) saved: Result<Option<usize>, review_core::Error>,
     /// The history read after it.
     pub(super) history: Result<History, review_core::Error>,
 }

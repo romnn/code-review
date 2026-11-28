@@ -949,7 +949,9 @@ A reviewer who trusts a branch's commits approves them in one step and then foll
 is new: `gA` in the files or the diff of the checkout's review (`Review::approve_committed`)
 approves every unit of the capture on screen that the correspondence from its base against its
 `HEAD` links unchanged, at the same head path, and that no mark decides yet, with ordinary
-accepted marks; uncommitted, staged and later work stays open, and `O` shows just that
+accepted marks; uncommitted, staged and later work stays open. `O` then hides the files left
+fully approved, while a file with a committed and an uncommitted hunk stays, its committed hunk
+approved
 ([ADR 4](adr/0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)).
 
 Each capture also observes its subject (`Review::subject`): the branch checked out, or none when

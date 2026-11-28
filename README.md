@@ -88,7 +88,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `Space` | Approve or unapprove the hunk, file or folder |
 | `!` | Flag as needing review |
 | `u` | Back to unreviewed |
-| `gA` | In the checkout's review, approve every hunk its commits hold, then `O` shows what is new |
+| `gA` | In the checkout's review, approve every hunk its commits hold; `O` then hides the files left fully approved |
 | `=` | The whole file, with vim motions and `gd` to go to definition |
 | `y`, right click | Copy the text selected with the mouse; `Y` copies the hunk's unit ID |
 | `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |

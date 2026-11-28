@@ -84,28 +84,21 @@ pub enum Mark {
 }
 
 impl MarkJob {
-    /// Records the job with `review`, against the view it was resolved in, and returns how
-    /// many units it marked: those of [`Mark::Units`], the one of [`Mark::Run`], and those
-    /// [`Mark::Committed`] found committed and not marked yet.
+    /// Records the job with `review`, against the view it was resolved in; for
+    /// [`Mark::Committed`], returns how many units it found committed and not marked yet.
     ///
     /// # Errors
     ///
     /// Returns the engine's refusal, such as for a revision no longer current or, for a
     /// change, one the review no longer shows.
-    pub fn save(&self, review: &Review) -> Result<usize, review_core::Error> {
+    pub fn save(&self, review: &Review) -> Result<Option<usize>, review_core::Error> {
         let view = self.history.view(self.revision)?;
         match &self.mark {
-            Mark::Units { units, verdict } => {
-                review.mark(&view, units, *verdict)?;
-                Ok(units.len())
-            }
-            Mark::Run(run) => {
-                review.approve_run(&view, run)?;
-                Ok(1)
-            }
-            Mark::Committed { subject, filtered } => {
-                Ok(review.approve_committed(&view, subject, filtered)?.len())
-            }
+            Mark::Units { units, verdict } => review.mark(&view, units, *verdict).map(|()| None),
+            Mark::Run(run) => review.approve_run(&view, run).map(|()| None),
+            Mark::Committed { subject, filtered } => Ok(Some(
+                review.approve_committed(&view, subject, filtered)?.len(),
+            )),
         }
     }
 }

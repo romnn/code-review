@@ -6306,7 +6306,7 @@ fn feature_host(dir: &Path, top: &str, bottom: &str) -> (Host, std::path::PathBu
     (host, repo)
 }
 
-/// `g A` queues one save that approves what the commits hold, says how many units it
+/// `gA` queues one save that approves what the commits hold, says how many units it
 /// approved, and leaves a flag the reviewer set and the uncommitted file as they were; again,
 /// it finds nothing left to approve.
 #[test]
@@ -6346,7 +6346,7 @@ fn approving_what_is_committed_keeps_every_mark() {
     );
 }
 
-/// `g A` approves the capture the last frame showed, even with a newer one waiting for the
+/// `gA` approves the capture the last frame showed, even with a newer one waiting for the
 /// next frame, which then shows its edit as new beside the approval it carries.
 #[test]
 fn approving_what_is_committed_marks_the_capture_on_screen() {
@@ -6391,7 +6391,40 @@ fn approving_what_is_committed_marks_the_capture_on_screen() {
     assert_eq!(state_adding(model, "fn later"), review_core::UnitState::New);
 }
 
-/// `g A` queues nothing where nothing tells what is committed: in a review of a range or of
+/// A key bound to approving what is committed acts only on a fresh press: held from before
+/// the verified review showed, its repeats approve nothing, and so does a repeat of a press
+/// that acted.
+#[test]
+fn approving_what_is_committed_takes_a_fresh_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded, repo) = open_checkout(dir.path());
+    git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("committed top", "2")).unwrap();
+    git_in(&repo, &["commit", "--quiet", "-am", "feature"]);
+    let mut host = Host::opening(loaded, settings());
+    // Pressed while the review opens, which refuses it.
+    host.key(Action::ApproveCommitted, false);
+    assert_eq!(host.model().saves_waiting(), 0);
+    host.settle();
+
+    host.key(Action::ApproveCommitted, true);
+    let model = host.model();
+    assert_eq!(model.saves_waiting(), 0, "{}", model.status);
+    assert!(
+        model.status.starts_with("Not marked: the key is held down"),
+        "{}",
+        model.status
+    );
+
+    host.key(Action::ApproveCommitted, false);
+    assert_eq!(host.model().saves_waiting(), 1);
+    host.key(Action::ApproveCommitted, true);
+    assert_eq!(host.model().saves_waiting(), 1, "the repeat queues nothing");
+    host.settle();
+    assert_eq!(host.model().status, "Approved 1 unit the commits hold.");
+}
+
+/// `gA` queues nothing where nothing tells what is committed: in a review of a range or of
 /// the working tree against a ref, and in the checkout's review while its last recorded
 /// revision shows because git is busy.
 #[test]

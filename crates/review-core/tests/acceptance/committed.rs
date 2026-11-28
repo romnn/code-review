@@ -220,15 +220,23 @@ fn only_the_commits_renames_are_approved() -> eyre::Result<()> {
     let units = units(&review)?;
     // The working tree's rename takes the committed edit of `a.rs` along, so neither is the
     // commits'.
-    expect_that!(states_of(&units, "moved.rs"), each(eq(&UnitState::New)));
+    expect_that!(rename_of(&units, "moved.rs")?.state, eq(UnitState::New));
+    expect_that!(find(&units, "committed in a")?.state, eq(UnitState::New));
     expect_that!(accepted(&units, "committed in b")?, eq(true));
     expect_that!(find(&units, "local in b")?.state, eq(UnitState::New));
-    let rename = units
-        .iter()
-        .find(|unit| unit.path == "renamed.rs" && unit.unit.chunk().is_none())
-        .ok_or_eyre("no rename unit")?;
-    expect_that!(is_accepted(&rename.state), eq(true));
+    expect_that!(
+        is_accepted(&rename_of(&units, "renamed.rs")?.state),
+        eq(true)
+    );
     Ok(())
+}
+
+/// The unit of `units` that renames a file to `path`.
+fn rename_of<'a>(units: &'a [UnitSummary], path: &str) -> eyre::Result<&'a UnitSummary> {
+    units
+        .iter()
+        .find(|unit| unit.path == path && unit.unit.chunk().is_none())
+        .ok_or_eyre("no rename unit")
 }
 
 /// Code the commits delete and the working tree puts elsewhere is one move, whose deletion is
@@ -337,7 +345,10 @@ fn an_opaque_file_needs_the_same_bytes() -> eyre::Result<()> {
         states_of(&units, "doc.pdf"),
         elements_are![predicate(is_accepted)]
     );
-    expect_that!(states_of(&units, "data.bin"), each(eq(&UnitState::New)));
+    expect_that!(
+        states_of(&units, "data.bin"),
+        elements_are![eq(&UnitState::New)]
+    );
     Ok(())
 }
 
@@ -368,7 +379,10 @@ fn a_filtered_file_stays_open_even_when_the_capture_is_head() -> eyre::Result<()
     expect_that!(approve(&review, &captured)?.len(), eq(1));
     let units = units(&review)?;
     expect_that!(accepted(&units, "committed five")?, eq(true));
-    expect_that!(states_of(&units, "secret"), each(eq(&UnitState::New)));
+    expect_that!(
+        states_of(&units, "secret"),
+        elements_are![eq(&UnitState::New)]
+    );
     Ok(())
 }
 
