@@ -3871,6 +3871,58 @@ fn edit_and_capture(host: &mut Host, repo: &Path, top: &str, bottom: &str) {
     host.settle();
 }
 
+/// A file renamed within a folder whose diff shows keeps its header where it was: the line at
+/// the top follows the file's unit to its new path.
+#[test]
+fn a_renamed_files_header_stays_at_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[
+            ("dir/a.rs", &two_hunks("1", "2")),
+            ("dir/b.rs", &two_hunks("3", "4")),
+        ],
+        &[
+            ("dir/a.rs", &two_hunks("one", "two")),
+            ("dir/b.rs", &two_hunks("three", "four")),
+        ],
+    );
+    let mut host = Host::open_with(review, hunks_apart());
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    // The section whose header is at the top, and the path it was renamed from.
+    let top = |model: &Model| {
+        let row = model
+            .rows
+            .row_on_screen(scroll::whole_rows(model.diff_scroll.offset()))
+            .filter(|row| row.kind() == rows::RowKind::FileHeader)?;
+        let section = &model.rows.files[row.file];
+        Some((section.path.clone(), section.old_path.clone()))
+    };
+    let folder = folder_at(host.model(), "dir");
+    host.update(|model| model.tree_move_to(folder));
+    settle(&mut host);
+    assert_eq!(top(host.model()), Some(("dir/a.rs".to_owned(), None)));
+
+    std::fs::rename(repo.join("dir/a.rs"), repo.join("dir/c.rs")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    assert_eq!(host.model().folder(), Some("dir"));
+    assert_eq!(
+        top(host.model()),
+        Some(("dir/c.rs".to_owned(), Some("dir/a.rs".to_owned())))
+    );
+}
+
 /// A job queued on a capture reads it whatever the window shows meanwhile, and holds the review
 /// for as long as it waits: while it waits to read a PDF the capture staged, the window moves on
 /// two captures that stage other files, the PDF as it was, and closes, and another open finds

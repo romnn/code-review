@@ -157,14 +157,6 @@ impl RowKey {
                 || (line.reviewed.is_some() && other.reviewed == line.reviewed))
     }
 
-    /// Whether `row` of `layout` belongs to the key's file.
-    fn in_file(&self, layout: &Layout, row: &Row) -> bool {
-        layout
-            .files
-            .get(row.file)
-            .is_some_and(|section| section.path == self.path)
-    }
-
     /// The unit the row belongs to.
     #[must_use]
     pub(crate) fn unit(&self) -> review_core::UnitId {
@@ -199,7 +191,7 @@ impl RowKey {
     }
 
     /// The unified row of `layout` that shows the same line of code, of the same unit when it
-    /// can, else of the unit's file or the key's; `None` when the layout shows no such line.
+    /// can, else of the key's file; `None` when the layout shows no such line.
     #[must_use]
     pub(crate) fn find_line(&self, layout: &Layout) -> Option<usize> {
         let rows = &layout.rows;
@@ -207,9 +199,8 @@ impl RowKey {
         rows.iter()
             .find(|row| row.unit == self.unit && self.same_line(row))
             .or_else(|| {
-                rows.iter().find(|row| {
-                    (file == Some(row.file) || self.in_file(layout, row)) && self.same_line(row)
-                })
+                rows.iter()
+                    .find(|row| file == Some(row.file) && self.same_line(row))
             })
             .map(|row| row.source)
     }
@@ -222,9 +213,10 @@ impl RowKey {
         // A file's header names its file; a single file's diff has none, so there the unit's
         // place stands for it, as below.
         if self.file_header
+            && let Some(file) = self.file_in(layout)
             && let Some(header) = rows
                 .iter()
-                .find(|row| row.kind() == RowKind::FileHeader && self.in_file(layout, row))
+                .find(|row| row.kind() == RowKind::FileHeader && row.file == file)
         {
             return Some(header.source);
         }
@@ -234,13 +226,20 @@ impl RowKey {
         })
     }
 
-    /// The file section of `layout` that has the key's unit.
+    /// The key's file section of `layout`: the one that has the key's unit, which follows a
+    /// rename, or else the one at the key's path.
     fn file_in(&self, layout: &Layout) -> Option<usize> {
         layout
             .unit_rows
             .get(&self.unit)
             .and_then(|&row| layout.rows.get(row))
             .map(|row| row.file)
+            .or_else(|| {
+                layout
+                    .files
+                    .iter()
+                    .position(|section| section.path == self.path)
+            })
     }
 }
 
