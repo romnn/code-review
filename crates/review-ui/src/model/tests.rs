@@ -755,11 +755,11 @@ fn serve(
     host: &mut Host,
     program: &'static str,
     root: &Path,
-) -> (Arc<parking_lot::Mutex<crate::lsp::LanguageServer>>, u32) {
-    let server = crate::lsp::LanguageServer::stand_in("cat", &[], root).unwrap();
-    let process = server.process_id();
+) -> (Arc<parking_lot::Mutex<crate::lsp::Client>>, u32) {
+    let launched = crate::lsp::LanguageServer::stand_in("cat", &[], root).unwrap();
+    let process = launched.server.process_id();
     (
-        host.model().parts().servers.insert(program, server),
+        host.model().parts().servers.insert(program, launched),
         process,
     )
 }
@@ -836,6 +836,8 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     assert_eq!(host.model().status, "Revoking trust…");
     let revoked = host.run_newest_job();
     host.complete(revoked);
+    let recorded = host.run_newest_job();
+    host.complete(recorded);
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(
         host.model()
@@ -4445,7 +4447,7 @@ fn a_revocation_stops_lookups_at_the_key_press() {
 }
 
 /// A definition asked for before a revocation never lands, even once trust is granted again
-/// in the same buffer and snapshot: the trust epoch it was asked in is gone.
+/// in the same buffer and snapshot: the trust generation it was asked in is gone.
 #[test]
 fn a_definition_from_before_a_revocation_never_lands_after_a_regrant() {
     let dir = tempfile::tempdir().unwrap();
@@ -4812,6 +4814,8 @@ fn a_capture_that_read_trust_before_a_revocation_never_shows_it() {
     let revoked = host.run_newest_job();
     host.complete(capture);
     host.complete(revoked);
+    let recorded = host.run_newest_job();
+    host.complete(recorded);
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(host.model().live.as_ref().unwrap().has_waiting());
 
@@ -6566,6 +6570,59 @@ fn a_replaced_clone_stops_the_servers() {
     assert!(!host.model().looking_up, "a lookup runs");
 }
 
+/// A mark made after another clone took the checkout's place, before any capture or wake of
+/// the guard saw it, stops the language servers for good and ends the review, saying the mark
+/// was lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mark_on_a_replaced_clone_stops_the_servers_and_the_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    trust(&mut host);
+    let (held, process) = serve(&mut host, "rust-analyzer", dir.path());
+    drop(held);
+
+    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "again"]);
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleApprove);
+    assert!(!host.model().pending.is_empty(), "the mark shows at once");
+    let marked = host.run_newest_job();
+    assert_eq!(host.model().parts().servers.len(), 0);
+    assert!(stopped(process), "the server runs in another clone");
+    host.complete(marked);
+    let model = host.model();
+    assert_eq!(model.replaced(), Some(Replaced::Clone));
+    assert!(
+        model.pending.is_empty() && model.saves.is_empty(),
+        "the lost mark no longer shows as reviewed"
+    );
+    assert!(
+        model
+            .status
+            .starts_with("This checkout was replaced by another clone")
+            && model.status.contains("Marks not saved yet are lost."),
+        "{}",
+        model.status
+    );
+}
+
+/// A verification that found another clone in the checkout's place ends the review even when
+/// it lands after the review showed, as its worker closed the language servers for good.
+#[test]
+fn a_superseded_verification_that_found_the_clone_replaced_ends_the_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = checkout_host(dir.path());
+    let replaced = Err(super::pending::Unverified::Replaced(Replaced::Clone));
+    host.update(|model| model.verified(replaced, 0));
+    assert_eq!(host.model().replaced(), Some(Replaced::Clone));
+}
+
 /// `src/main.rs` of [`rust_checkout_host`]'s crate, calling `function` of `src/util.rs` at the
 /// same place whatever its name.
 fn calling(function: &str) -> String {
@@ -6681,59 +6738,23 @@ fn go_to_definition_runs_in_the_checkout() {
     host.dispatch(Action::ToggleBuffer);
     look_up(&mut host, 4);
     assert_eq!(host.model().parts().servers.len(), 1, "the server was kept");
-    host.model().parts().servers.stop();
+    host.model().parts().servers.close();
 }
 
-/// A shell script standing in for a language server, speaking just enough of the protocol: it
-/// answers the handshake and the request to exit, and answers every definition request with
-/// line `$2` of the file `$1`, but only once the directory `$3` holds `go`, after it put
-/// `asked` there.
-#[cfg(target_os = "linux")]
-const CUED_SERVER: &str = indoc! {r#"
-    target=$1 line=$2 markers=$3
-    reply() {
-        printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
-    }
-    while :; do
-        length=
-        while IFS= read -r header; do
-            header=$(printf %s "$header" | tr -d '\r')
-            [ -z "$header" ] && break
-            case $header in Content-Length:*) length=${header#Content-Length: } ;; esac
-        done
-        [ -n "$length" ] || exit 0
-        body=$(dd bs=1 count="$length" 2>/dev/null)
-        id=$(printf %s "$body" | sed -n 's/^{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
-        case $body in
-            *'"method":"initialize"'*)
-                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
-            *'"method":"textDocument/definition"'*)
-                : > "$markers/asked"
-                waited=0
-                while [ ! -e "$markers/go" ] && [ "$waited" -lt 6000 ]; do
-                    sleep 0.01
-                    waited=$((waited + 1))
-                done
-                at="{\"line\":$line,\"character\":0}"
-                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"uri\":\"file://$target\",\"range\":{\"start\":$at,\"end\":$at}}}" ;;
-            *'"method":"shutdown"'*)
-                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
-            *'"method":"exit"'*) exit 0 ;;
-        esac
-    done
-"#};
-
-/// Puts [`CUED_SERVER`] in the window's servers as the language server for Rust in `root`,
-/// answering with line `line` of the file `target` once `markers` holds `go`.
+/// Puts [`crate::lsp::FAKE_SERVER`] in the window's servers as the language server for Rust in
+/// `root`, with its records and cues in `markers`, answering with line `line` of the file
+/// `target` once `markers` holds `go`.
 #[cfg(target_os = "linux")]
 fn cued_server(host: &mut Host, root: &Path, target: &Path, line: usize, markers: &Path) {
-    let line = line.to_string();
+    std::fs::write(
+        markers.join("answer"),
+        format!("{} {line}", target.display()),
+    )
+    .unwrap();
     let args = [
         "-c",
-        CUED_SERVER,
-        "cued-server",
-        target.to_str().unwrap(),
-        &line,
+        crate::lsp::FAKE_SERVER,
+        "fake-server",
         markers.to_str().unwrap(),
     ];
     let server = crate::lsp::LanguageServer::stand_in("sh", &args, root).unwrap();
@@ -6845,6 +6866,30 @@ fn a_definition_in_a_file_unlike_the_snapshot_is_refused() {
     assert_eq!(model.buffer.as_ref().unwrap().title(), "a.rs");
 }
 
+/// A definition outside the checkout, as in the standard library, opens as read from disk, as
+/// the snapshot cannot hold it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_definition_outside_the_checkout_opens_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = live_host(dir.path());
+    let markers = dir.path().join("markers");
+    std::fs::create_dir(&markers).unwrap();
+    std::fs::write(markers.join("go"), "").unwrap();
+    let outside = dir.path().canonicalize().unwrap().join("library.rs");
+    std::fs::write(&outside, "pub fn library() {}\n").unwrap();
+    trust(&mut host);
+    buffer_on_a_name(&mut host);
+    cued_server(&mut host, &repo, &outside, 0, &markers);
+
+    host.dispatch(Action::GoToDefinition);
+    host.settle();
+    let model = host.model();
+    let path = outside.display().to_string();
+    assert_eq!(model.status, format!("{path}:1"));
+    assert_eq!(model.buffer.as_ref().unwrap().title(), path);
+}
+
 /// An untrusted lookup asks for trust only once the disk is found to hold what shows: on a
 /// view the disk moved past, it says why it cannot run and asks nothing.
 #[test]
@@ -6871,9 +6916,136 @@ fn an_untrusted_lookup_asks_for_trust_only_for_code_on_disk() {
     assert_eq!(host.model().overlay, Some(Overlay::Trust));
 }
 
-/// Fires the watch on the grant, as its time comes, and lands the reading it starts.
+/// An untrusted lookup on a file whose text on disk is not what shows, as one git keeps at its
+/// staged version under a filter driver while the tree on disk is the snapshot's, is refused
+/// before the trust question, which would grant trust for a lookup that cannot run.
+#[test]
+fn an_untrusted_lookup_on_a_file_unlike_on_disk_asks_for_no_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, _repo) = worktree_review_of(
+        dir.path(),
+        &[
+            ("a.rs", &two_hunks("1", "2")),
+            (".gitattributes", "util.rs filter=crypt\n"),
+            ("util.rs", "fn helper() {}\n"),
+        ],
+        &[
+            ("a.rs", &two_hunks("one", "two")),
+            (
+                "util.rs",
+                indoc! {"
+                    // edited, and kept at its staged version
+                    fn helper() {}
+                "},
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    // `util.rs`, which the snapshot holds unchanged, opens as a buffer of its text there.
+    let shown = host.model().shown;
+    host.complete(Completion {
+        subject: Subject::Shown(shown),
+        outcome: Box::new(Outcome::Unchanged(Unchanged {
+            path: "util.rs".to_owned(),
+            line: 0,
+            column: 3,
+            text: Some(rows::FullText::new("fn helper() {}\n")),
+            syntax: None,
+        })),
+    });
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "util.rs");
+
+    host.dispatch(Action::GoToDefinition);
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.overlay, None, "the trust question opened");
+    assert_eq!(
+        model.status,
+        "Go to definition: util.rs on disk is not what shows"
+    );
+}
+
+/// The trust question an untrusted lookup asks once the disk is found to hold what shows
+/// opens only if no other key came meanwhile: Help opened and closed while the disk is
+/// checked cancels it.
+#[test]
+fn a_key_while_the_disk_is_checked_cancels_the_trust_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    buffer_on_a_name(&mut host);
+    host.dispatch(Action::GoToDefinition);
+    host.dispatch(Action::ToggleHelp);
+    host.dispatch(Action::CloseOverlay);
+    let status = host.model().status.clone();
+
+    host.settle();
+    assert_eq!(host.model().overlay, None, "the trust question opened");
+    assert_eq!(
+        host.model().status,
+        status,
+        "the cancelled check said something"
+    );
+    assert!(!host.model().looking_up);
+}
+
+/// A lookup queued before the review ends in the window starts no language server, though it
+/// reaches the servers only after: neither once a capture found the review's log replaced,
+/// which closes their set before its outcome lands, nor once the app quits.
+#[test]
+fn a_lookup_queued_before_the_review_ends_starts_no_server() {
+    let queued = |host: &mut Host| {
+        trust(host);
+        buffer_on_a_name(host);
+        host.dispatch(Action::GoToDefinition);
+        host.jobs.pop_back().expect("the lookup waits")
+    };
+    let refused = |answered: &Completion| {
+        matches!(
+            &*answered.outcome,
+            Outcome::Definition(Err(super::buffer::Unanswered::Stale))
+        )
+    };
+
+    // Another log, shorter than the one a mark grew, which the capture finds; the grant lives
+    // in the checkout's log.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    host.dispatch(Action::NextHunk);
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    let lookup = queued(&mut host);
+    let log = host.review.dir().root().join("events.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let first = text.lines().next().unwrap();
+    std::fs::write(&log, format!("{first}\n")).unwrap();
+    host.update(|model| model.capture(false));
+    let captured = host.run_newest_job();
+    assert!(matches!(
+        &*captured.outcome,
+        Outcome::Captured(Err(super::live::Missed::Replaced(Replaced::Log)))
+    ));
+    let answered = lookup.run();
+    assert!(refused(&answered), "the lookup ran on");
+    assert_eq!(host.model().parts().servers.len(), 0);
+
+    // The quit, before the job that stops the engine runs.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    let lookup = queued(&mut host);
+    host.dispatch(Action::Quit);
+    while host.model().quitting != Quitting::Closing {
+        let saved = host.run_job();
+        host.complete(saved);
+    }
+    let answered = lookup.run();
+    assert!(refused(&answered), "the lookup ran on");
+    host.settle();
+    assert_eq!(host.quits, 1);
+}
+
+/// Wakes the watch on the grant, as its time comes, which queues its reading.
 #[cfg(target_os = "linux")]
-fn fire_guard(host: &mut Host) {
+fn wake_guard(host: &mut Host) {
     let position = host
         .clocks
         .iter()
@@ -6881,19 +7053,20 @@ fn fire_guard(host: &mut Host) {
         .expect("the watch on the grant is due");
     let tick = host.clocks.remove(position);
     host.complete(tick);
+}
+
+/// Wakes the watch on the grant, as its time comes, and lands the reading it starts.
+#[cfg(target_os = "linux")]
+fn fire_guard(host: &mut Host) {
+    wake_guard(host);
     host.settle();
 }
 
-/// Starts a lookup, which arms the watch on the grant, without running it, as a language
-/// server would start; returns the stand-in for that server, held by nothing, and its process.
+/// Stands a process in for rust-analyzer, as a lookup would start it, held by nothing;
+/// returns its process.
 #[cfg(target_os = "linux")]
 fn looked_up(host: &mut Host, root: &Path) -> u32 {
-    buffer_on_a_name(host);
-    host.dispatch(Action::GoToDefinition);
-    drop(host.jobs.pop_back());
-    host.update(|model| model.looking_up = false);
-    let (held, process) = serve(host, "rust-analyzer", root);
-    drop(held);
+    let (_, process) = serve(host, "rust-analyzer", root);
     process
 }
 
@@ -6918,7 +7091,6 @@ fn a_revocation_elsewhere_stops_the_servers_whatever_shows() {
     );
     trust(&mut host);
     let process = looked_up(&mut host, dir.path());
-    host.dispatch(Action::ToggleBuffer);
     host.dispatch(Action::ToggleHelp);
     assert_eq!(host.model().overlay, Some(Overlay::Help));
 
@@ -6935,12 +7107,117 @@ fn a_revocation_elsewhere_stops_the_servers_whatever_shows() {
         host.model().status
     );
     assert!(
-        !host
-            .clocks
+        host.clocks
             .iter()
             .any(|clock| matches!(*clock.outcome, Outcome::Tick(super::sync::Tick::Guard))),
-        "the watch goes on without a server"
+        "the watch ended"
     );
+}
+
+/// The watch on the grant wakes every period from the review's opening, reading nothing while
+/// no server runs, so a server that starts long after, as for a lookup slow to reach its
+/// launch, is still watched: another window's revocation stops it at the next wake.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_watch_on_the_grant_wakes_whatever_ran_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    trust(&mut host);
+
+    // Two wakes without a server read nothing, so the window does not learn of another
+    // window's revocation, which that window takes back.
+    checkout_review(&host).set_trusted(false).unwrap();
+    fire_guard(&mut host);
+    fire_guard(&mut host);
+    assert_eq!(host.model().trust, Trust::Granted, "a wake read the grant");
+    checkout_review(&host).set_trusted(true).unwrap();
+
+    // A lookup's server is admitted while the grant applies, then the grant goes.
+    let mut process = None;
+    let launch = || {
+        let launched = crate::lsp::LanguageServer::stand_in("cat", &[], dir.path());
+        process = launched
+            .as_ref()
+            .ok()
+            .map(|launched| launched.server.process_id());
+        launched.map_err(|err| err.to_string())
+    };
+    let parts = host.model().parts();
+    let read = || super::trust::trust_of(parts.checkout.as_ref());
+    let admitted = parts
+        .servers
+        .admit(host.model().epoch(), "rust-analyzer", read, launch);
+    assert!(admitted.is_ok(), "{:?}", admitted.err());
+    checkout_review(&host).set_trusted(false).unwrap();
+
+    fire_guard(&mut host);
+    assert!(stopped(process.unwrap()), "the server still runs");
+    assert_eq!(host.model().trust, Trust::Denied);
+}
+
+/// Trust found denied while a decision is under way, here by the watch on the grant after
+/// another window revoked it, stops the servers but leaves trust being checked: only the
+/// decision's outcome ends it, so no other decision starts meanwhile.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_denial_found_while_trust_is_decided_leaves_it_checking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    trust(&mut host);
+    let process = looked_up(&mut host, dir.path());
+    host.dispatch(Action::ToggleTrust);
+    checkout_review(&host).set_trusted(false).unwrap();
+
+    // The watch reads the grant before the revocation's own jobs run.
+    wake_guard(&mut host);
+    let guarded = host.run_newest_job();
+    assert!(matches!(&*guarded.outcome, Outcome::Guarded(_)));
+    host.complete(guarded);
+    assert!(stopped(process), "the server still runs");
+    assert_eq!(host.model().trust, Trust::Checking);
+    host.dispatch(Action::ToggleTrust);
+    assert_eq!(host.model().overlay, None, "another decision began");
+
+    host.settle();
+    assert_eq!(host.model().trust, Trust::Denied);
+}
+
+/// A revocation stops the language servers at once, in a job of its own, while its record
+/// waits in the save queue behind a mark being saved.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_revocation_stops_the_servers_before_it_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = live_host(dir.path());
+    trust(&mut host);
+    let process = looked_up(&mut host, dir.path());
+    host.dispatch(Action::NextHunk);
+    host.dispatch(Action::ToggleApprove);
+    host.dispatch(Action::ToggleTrust);
+    let recording = |host: &Host| {
+        host.model()
+            .saves
+            .iter()
+            .any(|save| matches!(save, super::marks::Save::Trust(_)))
+    };
+
+    // Only the revocation's own job is queued, not its record.
+    assert!(!recording(&host), "the record waits in the save queue");
+    let revoked = host.run_newest_job();
+    assert!(matches!(&*revoked.outcome, Outcome::Revoked));
+    assert!(stopped(process), "the server still runs");
+    assert!(
+        checkout_review(&host).trusted().unwrap(),
+        "the revocation was recorded"
+    );
+
+    // Once it took effect, its record joins the save queue, behind the mark.
+    host.complete(revoked);
+    assert!(recording(&host), "the record is not queued");
+    assert_eq!(host.model().trust, Trust::Checking);
+    host.settle();
+    assert_eq!(host.model().trust, Trust::Denied);
+    assert!(!checkout_review(&host).trusted().unwrap());
 }
 
 /// While git is busy in the checkout, no capture shows, and the watch on the grant still stops
@@ -10474,6 +10751,7 @@ fn stacked_checkout(dir: &Path, recorded: bool, on: &str) -> (Host, std::path::P
 
 /// Runs the waiting jobs, and those they start, landing each but those whose outcome `held`
 /// picks, which it returns unlanded in the order they ran, until no job waits.
+#[cfg(unix)]
 fn hold_back(host: &mut Host, held: impl Fn(&Outcome) -> bool) -> Vec<Completion> {
     let mut kept = Vec::new();
     while let Some(job) = host.jobs.pop_front() {
@@ -10488,12 +10766,14 @@ fn hold_back(host: &mut Host, held: impl Fn(&Outcome) -> bool) -> Vec<Completion
 }
 
 /// Whether `outcome` is a lookup of the pull request.
+#[cfg(unix)]
 fn pull_request_lookup(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::PullRequest(_))
 }
 
 /// The bottom bar's left side in the thirty cells both front ends keep for it, whatever the
 /// hints beside it take, so it never moves them.
+#[cfg(unix)]
 fn kept_bar(model: &Model) -> String {
     let label: String = crate::paint::bars::sync_label(
         model,
@@ -10511,6 +10791,7 @@ fn kept_bar(model: &Model) -> String {
 
 /// The header of #25's checkout once it shows: the branch, on `origin/main`, saying that its
 /// pull request targets `feat/a`.
+#[cfg(unix)]
 const REBASED: &str = "#7 feat/b · against origin/main · PR targets feat/a";
 
 /// Lands `completion`, a lookup the test held back or made up.

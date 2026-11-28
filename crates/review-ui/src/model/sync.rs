@@ -44,8 +44,8 @@ pub(super) enum Tick {
     /// The time for the periodic lookup of the checked-out branch's pull request; each lookup
     /// sets the next.
     PullRequest,
-    /// The time for the periodic reading of the grant while language servers may run; each
-    /// reading that finds one running sets the next.
+    /// The watch on the grant's wake, which reads it if a language server runs; it keeps itself
+    /// going while the review is open with a checkout, until the servers' owner closes.
     Guard,
     /// The end of the grace a comparison has before its place says it is decoding, for the
     /// wait with this number; see the `compare` module.

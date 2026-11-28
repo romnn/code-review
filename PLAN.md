@@ -1065,8 +1065,8 @@ a revocation, recorded or not, every server stops in that same operation, one in
 answering included, whose wait then fails, and they are asked to exit and then their process
 groups killed before the window hears of it; so they do once the checkout is another clone, in
 the capture, lookup or watch that finds it. A decision on trust is saved in the background, with the marks. A revocation also moves the
-window's trust epoch on at the key press, as every denial the window takes in does, and an answer
-lands only in the epoch it was asked in, so none from before a revocation lands
+trust generation on at the key press, as every denial the owner finds does, and an answer lands
+only in the generation it holds in, so none from before a revocation lands
 ([ADR 14](adr/0014-only-background-work-reaches-the-engine.md)).
 
 A capture is a synthetic commit no branch reaches, written into the review's archive, and nothing

@@ -852,6 +852,42 @@ impl Repo {
         })
     }
 
+    /// Returns the blob at `path` in the tree of `commit`, taking `path` literally, or `None`
+    /// when the tree holds no file there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails or prints output the engine cannot parse.
+    pub fn tree_file(&self, commit: &ObjectId, path: &str) -> Result<Option<ObjectId>, Error> {
+        let output = self.run([
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit.as_str(),
+            "--",
+            path,
+        ])?;
+        // `<mode> <type> <object>\t<path>`, for the one entry at `path`, if any.
+        let entry = output
+            .stdout
+            .split(|&byte| byte == 0)
+            .next()
+            .unwrap_or_default();
+        let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
+            return Ok(None);
+        };
+        let (meta, named) = entry.split_at(tab);
+        if named.get(1..) != Some(path.as_bytes()) {
+            return Ok(None);
+        }
+        let meta = String::from_utf8_lossy(meta);
+        match meta.split(' ').collect::<Vec<_>>().as_slice() {
+            [_, "blob", oid] => Ok(Some(ObjectId::parse(oid)?)),
+            _ => Ok(None),
+        }
+    }
+
     /// Lists every blob of the tree of `commit` (regular files and symlinks) with its object.
     /// Paths that are not valid UTF-8 are left out, since nothing could name them.
     ///

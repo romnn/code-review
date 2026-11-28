@@ -4,11 +4,16 @@
 //! It is written for this app rather than copied from Zed's `lsp` crate, which is asynchronous,
 //! tied to Zed's executor and handles far more of the protocol than the slice uses.
 //! Calls block, so front ends run them off the UI thread.
+//!
+//! A server has two halves: the [`LanguageServer`], its process, which one owner holds and
+//! alone stops ([`stop`]), and the [`Client`] that asks it questions, which lookups lock.
+//! Both write through one gate on the server's input, which the stop closes before anything
+//! else: from then on the stop alone writes, every send of the client fails with
+//! [`LspError::Stopped`], and so does a wait whose stream ended.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -55,73 +60,137 @@ pub enum LspError {
 /// How often a wait for the server looks whether it was stopped meanwhile.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// How long a server asked to exit may take before it is killed.
+/// How long a server asked to exit may take to answer `shutdown` and exit before it is killed.
 const EXIT_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The id of the `shutdown` request that asks a server to exit, which no other request takes:
 /// theirs start at 1.
 const SHUTDOWN_ID: i64 = 0;
 
-/// Stops a [`LanguageServer`] from another thread, without the lock of whoever uses it, as
-/// [`end`] does, and fails a wait for it, such as the `initialize` handshake, at once.
-#[derive(Clone)]
-pub struct Stopper {
-    child: Arc<Mutex<Option<Child>>>,
-    stopped: Arc<AtomicBool>,
-    outgoing: mpsc::Sender<Outgoing>,
+/// The way into a server's input, which its [`Client`] and its stop share.
+#[derive(Default)]
+struct Gate {
+    /// The writing thread's queue, until the stop takes it: from then on the stop alone
+    /// writes, and dropping it ends the server's input.
+    input: Option<mpsc::Sender<Vec<u8>>>,
+    /// Whether the `initialize` handshake is done, after which the stop asks the server to
+    /// shut down; before, `shutdown` would break the protocol.
+    initialized: bool,
+}
+
+/// A language server's process, which one owner holds and stops with [`stop`]; dropping it
+/// stops nothing.
+pub struct LanguageServer {
+    /// The server's process until it is reaped, which leads a process group of its own on Unix.
+    child: Child,
+    gate: Arc<Mutex<Gate>>,
+    /// The answer to the `shutdown` request, which the reading thread hands here, whoever holds
+    /// the client.
+    shut_down: mpsc::Receiver<()>,
+    /// How long the server may take to exit once asked before it is killed: [`EXIT_DEADLINE`],
+    /// or longer where a test lets the server decide when it exits.
     exit_deadline: Duration,
 }
 
-impl Stopper {
-    /// Stops the server and fails any wait for it, so once this returns the server is gone,
-    /// whoever still holds it; see [`end`].
-    pub fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        end(&mut self.child.lock(), &self.outgoing, self.exit_deadline);
-    }
+/// What asks a [`LanguageServer`] its questions, through the gate its stop closes.
+pub struct Client {
+    gate: Arc<Mutex<Gate>>,
+    /// Messages from the server, read on a thread of their own so every wait is bounded.
+    messages: mpsc::Receiver<Result<Value, LspError>>,
+    next_id: i64,
+    language_id: &'static str,
 }
 
-/// What the writing thread sends the server.
-enum Outgoing {
-    /// A framed message.
-    Message(Vec<u8>),
-    /// The end of the server's input, which tells it to exit.
-    Close,
+/// A server just started: its process, and the client that asks it.
+pub struct Launched {
+    /// The process, for its owner to stop.
+    pub server: LanguageServer,
+    /// The client, for lookups to ask with.
+    pub client: Client,
 }
 
-/// Stops the server and what it started, and reaps the server; the system reaps the others,
-/// which are not this process's children.
+/// A server whose gate the stop closed, with what the gate held.
+struct Closed {
+    server: LanguageServer,
+    gate: Gate,
+}
+
+/// Stops `servers` and what they started, and reaps them; the system reaps the others, which
+/// are not this process's children.
 ///
-/// It first asks the server to exit, with a `shutdown` request, an `exit` notification and the
-/// end of its input, and waits up to `exit_deadline` for it to exit, so it stops the
-/// processes it started outside its process group itself, as rust-analyzer stops the commands
-/// it runs in process groups of their own.
+/// Every server's gate closes first, so no client's message reaches any of them from then on;
+/// then each stops in turn.
+/// An initialized server is asked to exit with a `shutdown` request, then once it answered, an
+/// `exit` notification and the end of its input; one still in its handshake only by the end
+/// of its input.
+/// Then the stop waits for the server to exit, so it stops the processes it started outside
+/// its process group itself, as rust-analyzer stops the commands it runs in process groups of
+/// their own; one deadline covers the answer and the exit.
 /// Then it kills the server's process group, whatever is left of it, such as Cargo, build
 /// scripts and proc macros a server that ignored the request left running, or that it started
-/// and did not stop.
+/// and did not stop, at once when the server's input or output broke or the deadline passed.
 /// A process the server started outside its group and left running is out of reach.
-///
-/// The server leaves `child` only as it is reaped, after its group is killed, so the group's id
-/// stays the server's until then and no other group is ever signalled.
-fn end(child: &mut Option<Child>, outgoing: &mpsc::Sender<Outgoing>, exit_deadline: Duration) {
-    let Some(mut child) = child.take() else {
-        return;
-    };
-    let asked = [
-        json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }),
-        json!({ "jsonrpc": "2.0", "method": "exit" }),
-    ]
-    .iter()
-    .map(|message| Outgoing::Message(frame(message)))
-    .chain([Outgoing::Close])
-    .all(|message| outgoing.send(message).is_ok());
-    if asked {
-        // A deadline further off than an `Instant` reaches, as a test sets, waits for the exit.
-        let deadline = Instant::now().checked_add(exit_deadline);
-        while !exited(&mut child) && deadline.is_none_or(|deadline| Instant::now() < deadline) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+pub fn stop(servers: impl IntoIterator<Item = LanguageServer>) {
+    let closed: Vec<Closed> = servers
+        .into_iter()
+        .map(|server| {
+            let gate = std::mem::take(&mut *server.gate.lock());
+            Closed { server, gate }
+        })
+        .collect();
+    for closed in closed {
+        closed.end();
     }
+}
+
+impl Closed {
+    /// Asks the server to exit, waits for it, kills its process group and reaps it; see
+    /// [`stop`].
+    ///
+    /// The server is reaped only after its group is killed, so the group's id stays the
+    /// server's until then and no other group is ever signalled.
+    fn end(self) {
+        let Self {
+            server:
+                LanguageServer {
+                    mut child,
+                    shut_down,
+                    exit_deadline,
+                    ..
+                },
+            gate: Gate { input, initialized },
+        } = self;
+        let deadline = Instant::now() + exit_deadline;
+        // The input ends as `input` drops, after the messages queued before.
+        let asked =
+            input.is_some_and(|input| !initialized || ask_to_exit(&input, &shut_down, deadline));
+        if asked {
+            while !exited(&mut child) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        kill(child);
+    }
+}
+
+/// Asks an initialized server to exit through its `input`: sends `shutdown`, waits until
+/// `deadline` for the reading thread to hand over its answer, then sends `exit`; returns whether
+/// all of it went through.
+fn ask_to_exit(
+    input: &mpsc::Sender<Vec<u8>>,
+    shut_down: &mpsc::Receiver<()>,
+    deadline: Instant,
+) -> bool {
+    let send = |message: Value| input.send(frame(&message)).is_ok();
+    send(json!({ "jsonrpc": "2.0", "id": SHUTDOWN_ID, "method": "shutdown" }))
+        && shut_down
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+        && send(json!({ "jsonrpc": "2.0", "method": "exit" }))
+}
+
+/// Kills the server's process group and the server, and reaps the server, in that order.
+fn kill(mut child: Child) {
     #[cfg(unix)]
     {
         // The server leads a process group of its own, whose id is the server's.
@@ -244,48 +313,68 @@ pub struct Definition {
     pub position: Position,
 }
 
-/// A running language server for one workspace root.
-pub struct LanguageServer {
-    /// The server's process until it is reaped, which leads a process group of its own on Unix.
-    child: Arc<Mutex<Option<Child>>>,
-    /// Set once the server was stopped through a [`Stopper`].
-    stopped: Arc<AtomicBool>,
-    /// Whether the `initialize` handshake is done.
-    initialized: bool,
-    /// Messages to the server, written on a thread of their own, so a server that stops
-    /// reading never blocks a request past its deadline, nor dropping the server.
-    outgoing: mpsc::Sender<Outgoing>,
-    /// Messages from the server, read on a thread of their own so every wait is bounded.
-    messages: mpsc::Receiver<Result<Value, LspError>>,
-    next_id: i64,
-    language_id: &'static str,
-    /// How long the server may take to exit once asked before it is killed:
-    /// [`EXIT_DEADLINE`], unless a test waits for the exit with [`Duration::MAX`].
-    exit_deadline: Duration,
-}
-
 impl LanguageServer {
     /// Starts `command` in `root`, without the `initialize` handshake, which
-    /// [`Self::initialize`] completes; starting takes only as long as spawning the process.
+    /// [`Client::initialize`] completes; starting takes only as long as spawning the process.
     ///
     /// # Errors
     ///
     /// Returns an error when the server cannot start.
-    pub fn launch(command: &ServerCommand, root: &Path) -> Result<Self, LspError> {
+    pub fn launch(command: &ServerCommand, root: &Path) -> Result<Launched, LspError> {
         Self::spawn(command.program, command.args, root, command.language_id)
     }
 
-    /// Returns what stops this server from another thread.
-    #[must_use]
-    pub fn stopper(&self) -> Stopper {
-        Stopper {
-            child: Arc::clone(&self.child),
-            stopped: Arc::clone(&self.stopped),
-            outgoing: self.outgoing.clone(),
-            exit_deadline: self.exit_deadline,
-        }
+    /// Starts `program` in `root` with its reading and writing threads, before any handshake.
+    fn spawn(
+        program: &str,
+        args: &[&str],
+        root: &Path,
+        language_id: &'static str,
+    ) -> Result<Launched, LspError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // The server leads a process group of its own, so stopping it stops what it started.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|source| LspError::Spawn {
+            command: program.to_owned(),
+            source,
+        })?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(LspError::Protocol("server has no stdio pipes".to_owned()));
+        };
+        let (sender, messages) = mpsc::channel();
+        let (answered, shut_down) = mpsc::channel();
+        std::thread::spawn(move || read_messages(BufReader::new(stdout), &sender, &answered));
+        let (input, to_write) = mpsc::channel();
+        std::thread::spawn(move || write_messages(stdin, &to_write));
+        let gate = Arc::new(Mutex::new(Gate {
+            input: Some(input),
+            initialized: false,
+        }));
+        Ok(Launched {
+            server: Self {
+                child,
+                gate: Arc::clone(&gate),
+                shut_down,
+                exit_deadline: EXIT_DEADLINE,
+            },
+            client: Client {
+                gate,
+                messages,
+                next_id: 1,
+                language_id,
+            },
+        })
     }
+}
 
+impl Client {
     /// Completes the `initialize` handshake in `root`, unless it is done.
     ///
     /// # Errors
@@ -293,7 +382,7 @@ impl LanguageServer {
     /// Returns [`LspError::Stopped`] when the server is stopped meanwhile, and an error when
     /// the handshake fails.
     pub fn initialize(&mut self, root: &Path) -> Result<(), LspError> {
-        if self.initialized {
+        if self.gate.lock().initialized {
             return Ok(());
         }
         let root_uri = file_uri(root);
@@ -314,49 +403,15 @@ impl LanguageServer {
                 },
             }),
         )?;
-        self.notify("initialized", &json!({}))?;
-        self.initialized = true;
+        // Queued and noted under one lock, so a stop that closes the gate after `initialized`
+        // went asks the server to shut down.
+        let mut gate = self.gate.lock();
+        queue(
+            &gate,
+            &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        )?;
+        gate.initialized = true;
         Ok(())
-    }
-
-    /// Starts `program` in `root` with its reading and writing threads, before any handshake.
-    fn spawn(
-        program: &str,
-        args: &[&str],
-        root: &Path,
-        language_id: &'static str,
-    ) -> Result<Self, LspError> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // The server leads a process group of its own, so stopping it stops what it started.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn().map_err(|source| LspError::Spawn {
-            command: program.to_owned(),
-            source,
-        })?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(LspError::Protocol("server has no stdio pipes".to_owned()));
-        };
-        let (sender, messages) = mpsc::channel();
-        std::thread::spawn(move || read_messages(BufReader::new(stdout), &sender));
-        let (outgoing, to_write) = mpsc::channel();
-        std::thread::spawn(move || write_messages(stdin, &to_write));
-        Ok(Self {
-            child: Arc::new(Mutex::new(Some(child))),
-            stopped: Arc::new(AtomicBool::new(false)),
-            initialized: false,
-            outgoing,
-            messages,
-            next_id: 1,
-            language_id,
-            exit_deadline: EXIT_DEADLINE,
-        })
     }
 
     /// Finds the definition of the symbol at `position` in `path`, whose content is `text`,
@@ -430,18 +485,10 @@ impl LanguageServer {
         }
     }
 
-    /// Queues a message for the writing thread; it never waits for the server.
+    /// Queues a message for the writing thread through the gate; it never waits for the
+    /// server.
     fn send(&self, message: &Value) -> Result<(), LspError> {
-        self.outgoing
-            .send(Outgoing::Message(frame(message)))
-            .map_err(|_| {
-                // Stopping closes the server's input after it marks the server stopped.
-                if self.stopped.load(Ordering::SeqCst) {
-                    LspError::Stopped
-                } else {
-                    LspError::Protocol("server closed its input".to_owned())
-                }
-            })
+        queue(&self.gate.lock(), message)
     }
 
     fn notify(&self, method: &str, params: &Value) -> Result<(), LspError> {
@@ -493,8 +540,9 @@ impl LanguageServer {
 
     /// The next message from the server, waiting at most until `deadline`.
     fn read_message(&mut self, deadline: Instant) -> Result<Value, LspError> {
+        let stopped = || self.gate.lock().input.is_none();
         loop {
-            if self.stopped.load(Ordering::SeqCst) {
+            if stopped() {
                 return Err(LspError::Stopped);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -503,7 +551,7 @@ impl LanguageServer {
             }
             let received = self.messages.recv_timeout(left.min(STOP_POLL));
             // A stopped server's output ends however it ends, which says nothing more.
-            if self.stopped.load(Ordering::SeqCst) {
+            if stopped() {
                 return Err(LspError::Stopped);
             }
             match received {
@@ -517,20 +565,24 @@ impl LanguageServer {
     }
 }
 
+/// Queues `message` for the writing thread while `gate` is open.
+fn queue(gate: &Gate, message: &Value) -> Result<(), LspError> {
+    let input = gate.input.as_ref().ok_or(LspError::Stopped)?;
+    input
+        .send(frame(message))
+        .map_err(|_| LspError::Protocol("server closed its input".to_owned()))
+}
+
 /// `message` framed with its `Content-Length` header.
 fn frame(message: &Value) -> Vec<u8> {
     let body = message.to_string();
     format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
-/// Writes queued messages to the server until its input is closed, as stopping it does, the
-/// queue closes, when the server is dropped, or a write fails, when the server is gone; killing
-/// the server ends a write it never reads.
-fn write_messages(mut stdin: ChildStdin, to_write: &mpsc::Receiver<Outgoing>) {
-    for outgoing in to_write {
-        let Outgoing::Message(bytes) = outgoing else {
-            break;
-        };
+/// Writes queued messages to the server until the queue closes, as the stop drops it, or a
+/// write fails, when the server is gone; killing the server ends a write it never reads.
+fn write_messages(mut stdin: ChildStdin, to_write: &mpsc::Receiver<Vec<u8>>) {
+    for bytes in to_write {
         if stdin
             .write_all(&bytes)
             .and_then(|()| stdin.flush())
@@ -542,15 +594,29 @@ fn write_messages(mut stdin: ChildStdin, to_write: &mpsc::Receiver<Outgoing>) {
 }
 
 /// Reads messages from the server's output until it closes, which it does when the server
-/// exits, so the reading thread always ends.
+/// exits, so the reading thread always ends: the answer to `shutdown` goes to `answered`, for
+/// the stop, and every other message to `messages`, for the client.
+///
+/// Reading goes on once no client listens, since the stop may still wait for the answer.
 fn read_messages(
     mut stdout: BufReader<ChildStdout>,
     messages: &mpsc::Sender<Result<Value, LspError>>,
+    answered: &mpsc::Sender<()>,
 ) {
     loop {
         let message = read_one(&mut stdout);
         let closed = message.is_err();
-        if messages.send(message).is_err() || closed {
+        let answers_shutdown = message.as_ref().is_ok_and(|message| {
+            message.get("method").is_none()
+                && message.get("id").and_then(Value::as_i64) == Some(SHUTDOWN_ID)
+        });
+        // Once the stop or the client is gone, nobody waits for what it would get.
+        if answers_shutdown {
+            answered.send(()).ok();
+        } else {
+            messages.send(message).ok();
+        }
+        if closed {
             return;
         }
     }
@@ -581,21 +647,18 @@ fn read_one(stdout: &mut BufReader<ChildStdout>) -> Result<Value, LspError> {
 #[cfg(all(test, target_os = "linux"))]
 impl LanguageServer {
     /// `program` started with `args` in `root` as a server without a handshake, standing in for a real
-    /// one where a test needs only a process that runs until the server is dropped.
-    pub(crate) fn stand_in(program: &str, args: &[&str], root: &Path) -> Result<Self, LspError> {
+    /// one where a test needs only a process that runs until it is stopped.
+    pub(crate) fn stand_in(
+        program: &str,
+        args: &[&str],
+        root: &Path,
+    ) -> Result<Launched, LspError> {
         Self::spawn(program, args, root, "rust")
     }
 
-    /// The process's identifier, or 0, which no process has, once it is reaped.
+    /// The process's identifier.
     pub(crate) fn process_id(&self) -> u32 {
-        self.child.lock().as_ref().map_or(0, Child::id)
-    }
-}
-
-impl Drop for LanguageServer {
-    fn drop(&mut self) {
-        // A server a `Stopper` stopped is gone already.
-        end(&mut self.child.lock(), &self.outgoing, self.exit_deadline);
+        self.child.id()
     }
 }
 
@@ -724,27 +787,76 @@ pub(crate) fn scratch_dir() -> tempfile::TempDir {
     tempfile::tempdir_in(parent).expect("the project's target directory is writable")
 }
 
+/// A shell script standing in for a language server, speaking just enough of the protocol, with
+/// its records and cues in the directory `$1`, or its working directory without one.
+///
+/// It notes its process in `started` as it starts and the method of every message in
+/// `received`, and answers the handshake, the request to shut down, and `exit` by exiting.
+/// It answers a definition request with line `<line>` of the file `<path>` that `answer`
+/// holds as `<path> <line>`, once `go` exists, after it made `asked`; or with `dies` there, it
+/// exits instead.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) const FAKE_SERVER: &str = indoc::indoc! {r#"
+    cues=${1:-.}
+    reply() {
+        printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+    }
+    echo $$ >>"$cues/started"
+    while :; do
+        length=
+        while IFS= read -r header; do
+            header=$(printf %s "$header" | tr -d '\r')
+            [ -z "$header" ] && break
+            case $header in Content-Length:*) length=${header#Content-Length: } ;; esac
+        done
+        [ -n "$length" ] || exit 0
+        body=$(dd bs=1 count="$length" 2>/dev/null)
+        id=$(printf %s "$body" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+        method=$(printf %s "$body" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+        echo "$method" >>"$cues/received"
+        case $method in
+            initialize)
+                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"capabilities\":{}}}" ;;
+            textDocument/definition)
+                [ -e "$cues/dies" ] && exit 1
+                : >"$cues/asked"
+                waited=0
+                while [ ! -e "$cues/go" ] && [ "$waited" -lt 6000 ]; do
+                    sleep 0.01
+                    waited=$((waited + 1))
+                done
+                read -r target line <"$cues/answer"
+                at="{\"line\":$line,\"character\":0}"
+                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"uri\":\"file://$target\",\"range\":{\"start\":$at,\"end\":$at}}}" ;;
+            shutdown)
+                reply "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}" ;;
+            exit) exit 0 ;;
+        esac
+    done
+"#};
+
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
 
     use super::*;
 
-    /// A server that never reads its input blocks neither a message nor dropping it.
+    /// A server that never reads its input blocks neither a message nor its stop.
     ///
-    /// The server never reads, and ends only after ten minutes, so a message or a drop that
+    /// The server never reads, and ends only after ten minutes, so a message or a stop that
     /// waited for it would not return before the test profile's bound in
     /// `.config/nextest.toml` fails the test.
     #[test]
     fn a_server_that_stops_reading_never_blocks() {
         let root = std::env::temp_dir();
-        let server = LanguageServer::spawn("sleep", &["600"], &root, "rust").unwrap();
+        let Launched { server, client } =
+            LanguageServer::spawn("sleep", &["600"], &root, "rust").unwrap();
         // Far more than a pipe holds: a blocking write would hang here.
         let text = "x".repeat(8 << 20);
-        server
+        client
             .notify("textDocument/didOpen", &json!({ "text": text }))
             .unwrap();
-        drop(server);
+        stop([server]);
     }
 
     /// A canonical Windows path loses its `\\?\` prefix and gets `/` separators and a slash
@@ -823,8 +935,8 @@ mod tests {
     /// rust-analyzer stops the commands it runs in groups of their own, and stopping it waits
     /// for it to exit, and no longer.
     ///
-    /// The server decides when it exits, once the test lets it: its exit deadline is none.
-    /// A stop that never returns fails at the test profile's bound in `.config/nextest.toml`.
+    /// The server decides when it exits, once the test lets it, well within its exit deadline
+    /// of a minute.
     /// The server, which leads a process group of its own, and its child, in a session of its
     /// own, are out of reach of the profile's kill of the test's group, so they end on their
     /// own within ten minutes.
@@ -840,19 +952,17 @@ mod tests {
             read -r _ <"$2"
             kill "$child""#;
         let paths = [held.to_str().unwrap(), go.to_str().unwrap()];
-        let mut server = LanguageServer::stand_in(
+        let Launched { mut server, .. } = LanguageServer::stand_in(
             "timeout",
             &["600", "sh", "-c", script, "sh", paths[0], paths[1]],
             dir.path(),
         )
         .unwrap();
-        server.exit_deadline = Duration::MAX;
-        // Taken before the stop, which holds the server until it is gone.
+        server.exit_deadline = Duration::from_secs(60);
         let process = server.process_id();
         let mut left = open_unless_ended(&held, false, process).expect("the server ended");
 
-        let stopper = server.stopper();
-        let stopping = std::thread::spawn(move || stopper.stop());
+        let stopping = std::thread::spawn(move || stop([server]));
         // `go` opens once the stop ended the server's input, and the server waits on it.
         let mut go = open_unless_ended(&go, true, process).expect("the stop killed the server");
         assert!(
@@ -880,17 +990,106 @@ mod tests {
         // `sleep`; the server waits for it.
         let script = r#"{ sleep 30; echo survived >&3; } 3>"$1" & wait"#;
         let path = held.to_str().unwrap();
-        let server =
+        let Launched { server, .. } =
             LanguageServer::stand_in("sh", &["-c", script, "sh", path], dir.path()).unwrap();
         let process = server.process_id();
         let mut left = open_unless_ended(&held, false, process).expect("the server ended");
 
-        server.stopper().stop();
+        stop([server]);
         // The pipe ends once the child is gone, without its having written.
         let mut written = String::new();
         left.read_to_string(&mut written).unwrap();
         assert_eq!(written, "", "the server's child outlived the stop");
-        drop(server);
+    }
+
+    /// The stop of an initialized server sends `shutdown`, waits for its answer, and only then
+    /// sends `exit` and ends the server's input; from its start, nothing a client sends reaches
+    /// the server.
+    ///
+    /// The test stands in for the writing and reading threads: it holds the queue the stop
+    /// writes to and hands over the answer itself. A stop it never answers sends only
+    /// `shutdown` before its deadline ends it; a stop it answers sends `exit` after that.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_waits_for_the_answer_to_shutdown_before_exit() {
+        let root = std::env::temp_dir();
+        // An initialized server whose queue and answer the test holds, given `exit_deadline`.
+        let held = |exit_deadline| {
+            let Launched { mut server, client } =
+                LanguageServer::spawn("cat", &[], &root, "rust").unwrap();
+            let (input, frames) = mpsc::channel();
+            *server.gate.lock() = Gate {
+                input: Some(input),
+                initialized: true,
+            };
+            let (answer, shut_down) = mpsc::channel();
+            server.shut_down = shut_down;
+            server.exit_deadline = exit_deadline;
+            (server, client, frames, answer)
+        };
+        let method = |frame: Vec<u8>| {
+            let frame = String::from_utf8(frame).unwrap();
+            let (_, body) = frame.split_once("\r\n\r\n").unwrap();
+            let message: Value = serde_json::from_str(body).unwrap();
+            message["method"].as_str().unwrap().to_owned()
+        };
+
+        let (server, _client, frames, _answer) = held(Duration::from_millis(200));
+        stop([server]);
+        assert_eq!(
+            frames.try_iter().map(method).collect::<Vec<_>>(),
+            ["shutdown"],
+            "a message went before the answer"
+        );
+
+        let (server, client, frames, answer) = held(Duration::from_secs(60));
+        let stopping = std::thread::spawn(move || stop([server]));
+        assert_eq!(method(frames.recv().unwrap()), "shutdown");
+        assert!(matches!(
+            client.notify("textDocument/didClose", &json!({})),
+            Err(LspError::Stopped)
+        ));
+        assert!(
+            !stopping.is_finished(),
+            "the stop did not wait for the answer"
+        );
+        answer.send(()).unwrap();
+        assert_eq!(method(frames.recv().unwrap()), "exit");
+        assert!(frames.recv().is_err(), "the server's input stays open");
+        stopping.join().unwrap();
+    }
+
+    /// The stop of a server still in its handshake sends no `shutdown`, which would break the
+    /// protocol before `initialize` is answered: it ends the server's input, and the handshake
+    /// fails as stopped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stop_during_the_handshake_sends_no_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let heard = fifo(dir.path(), "heard");
+        let log = dir.path().join("log");
+        // The server keeps what it reads, says so once its first byte came, and never answers.
+        let script = r#"{ head -c 1; : >"$1"; cat; } >"$2""#;
+        let args = [
+            "-c",
+            script,
+            "sh",
+            heard.to_str().unwrap(),
+            log.to_str().unwrap(),
+        ];
+        let Launched { server, mut client } =
+            LanguageServer::stand_in("sh", &args, dir.path()).unwrap();
+        let process = server.process_id();
+        let root = dir.path().to_owned();
+        let handshake = std::thread::spawn(move || client.initialize(&root));
+        let mut said = open_unless_ended(&heard, false, process).expect("the server ended");
+        said.read_to_end(&mut Vec::new()).unwrap();
+
+        stop([server]);
+        assert!(matches!(handshake.join().unwrap(), Err(LspError::Stopped)));
+        let received = std::fs::read_to_string(log).unwrap();
+        assert!(received.contains(r#""method":"initialize""#), "{received}");
+        assert!(!received.contains("shutdown"), "{received}");
     }
 
     /// Writes a crate to `root` whose `src/main.rs`, which it returns, calls `helper` of
@@ -949,14 +1148,17 @@ mod tests {
         let main_path = root.join("src/main.rs");
 
         let command = server_for(&main_path).unwrap();
-        let mut server = LanguageServer::launch(&command, root).unwrap();
-        server.initialize(root).unwrap();
+        let Launched {
+            server,
+            client: mut asking,
+        } = LanguageServer::launch(&command, root).unwrap();
+        asking.initialize(root).unwrap();
         let line = "    let _ = util::helper();";
         let position = Position {
             line: 3,
             character: utf16_column(line, line.find("helper").unwrap()),
         };
-        let found = server
+        let found = asking
             .definition(&main_path, main, position, Duration::from_secs(120))
             .unwrap();
         // Canonical on both sides, as the server answers with canonical paths, which on
@@ -976,7 +1178,7 @@ mod tests {
         // The call now names `other`, which starts where `helper` did.
         let edited = main.replace("helper", "other");
         std::fs::write(&main_path, &edited).unwrap();
-        let found = server
+        let found = asking
             .definition(&main_path, &edited, position, Duration::from_secs(120))
             .unwrap();
         assert_eq!(
@@ -996,7 +1198,7 @@ mod tests {
             line: 4,
             character: 7,
         };
-        server
+        asking
             .definition(&util_path, &util, other, Duration::from_secs(120))
             .unwrap();
         let above = indoc! {"
@@ -1012,7 +1214,7 @@ mod tests {
             character: 7,
         };
         loop {
-            let found = server
+            let found = asking
                 .definition(&main_path, &edited, position, Duration::from_secs(120))
                 .unwrap();
             if found.position == moved {
@@ -1025,5 +1227,6 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+        stop([server]);
     }
 }

@@ -1,8 +1,10 @@
 //! The engine handle: the review, the checkout's review that holds the trust in it, the watch
 //! on the working tree and the language servers, which only background work can reach.
 //!
-//! [`Servers`] is the one authority on whether a language server may start or be used: see the
-//! `trust` module.
+//! [`Servers`] is the one owner of a language server's whole life: only its transitions start
+//! one, hand it to a lookup or stop it, and once it closes, as a job finds the review replaced,
+//! the review ends in the window or the engine stops, it starts none again; see the `trust`
+//! module.
 //!
 //! Everything it holds can block: the review runs git and reads the event log, the watch runs
 //! git and joins threads as it ends, and the servers are processes.
@@ -33,7 +35,7 @@ use super::live::WaitedFor;
 use super::pool::Lane;
 use super::trust::Trust;
 use super::{Effect, Model};
-use crate::lsp::{LanguageServer, Stopper};
+use crate::lsp::{self, Client, LanguageServer, Launched};
 use crate::watch::{Waiter, Watch};
 
 /// The model's handle on the engine; see the module documentation.
@@ -51,7 +53,7 @@ pub(super) struct Parts {
     pub(super) checkout: Option<Review>,
     /// The watch on the working tree; a capture holds it too while it walks the tree again.
     pub(super) watch: Mutex<WatchSlot>,
-    /// The running language servers.
+    /// The language servers' owner.
     pub(super) servers: Servers,
 }
 
@@ -96,202 +98,260 @@ impl WatchSlot {
 /// dropped, the wait ends.
 pub(super) struct Waiting(Waiter);
 
-/// The language servers running in the checkout, with what decides whether they may run.
+/// The one owner of the language servers running in the checkout, and of whether one may start.
 ///
 /// It holds one set of servers, which outlives the captures that show, so a server indexes the
-/// checkout once, and its lock serializes the readings of trust, the decisions on trust and the
-/// admission of lookups.
-/// It is held only for those, never across a handshake or a request.
-#[derive(Default)]
-pub(super) struct Servers(Mutex<Set>);
+/// checkout once.
+/// Its lock serializes every transition of a server's life: a lookup's admission, which
+/// launches a server into the set, and every operation that finds trust denied, closes the set
+/// or retires a server, which takes servers out of the set and stops them, their gates closed
+/// first and their processes gone by the time it returns.
+/// It is held only for those and for the readings of trust they act on, never across a
+/// handshake or a request.
+pub(super) struct Servers {
+    /// The trust generation the window shares, which a lookup or a reading counts in only while
+    /// it lasts; see the `trust` module.
+    generation: Arc<AtomicU64>,
+    set: Mutex<Set>,
+}
 
-/// The servers running in the checkout, by program.
+/// The servers running in the checkout, by program, with what admits a lookup.
 #[derive(Default)]
 struct Set {
-    /// The first trust epoch a lookup is admitted in: the one after the last denial found here.
-    floor: u64,
-    running: HashMap<&'static str, Running>,
-    /// Whether a revocation could not be recorded, which keeps trust denied here until a grant
-    /// is recorded, whatever the stored grant says.
-    withdrawn: bool,
+    /// Whether the set closed for good, as the review ended in the window or the engine
+    /// stopped, which admits nothing any more.
+    closed: bool,
+    /// Whether the reviewer revoked trust here, which keeps it denied here, whatever the log
+    /// says, until a grant is recorded.
+    vetoed: bool,
+    running: HashMap<&'static str, Server>,
 }
 
-/// A running language server, locked while a lookup uses it, with what stops it without that
-/// lock.
-///
-/// It stops as it leaves the set, however it leaves, and its process is gone by the time it
-/// left: a lookup still holding the server sees its wait fail rather than keeping it running
-/// unlisted, where no revocation finds it.
-struct Running {
-    server: Arc<Mutex<LanguageServer>>,
-    stopper: Stopper,
+/// A language server in the set: its process, which only the set stops, and the client that
+/// lookups lock to ask it.
+struct Server {
+    process: LanguageServer,
+    client: Arc<Mutex<Client>>,
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.stopper.stop();
-    }
+/// Trust as the owner found it, in the trust generation it holds in: the one it was read in,
+/// or for a denial, the one the owner moved on to as it stopped the servers.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Reading {
+    pub(super) trust: Trust,
+    pub(super) generation: u64,
+}
+
+/// What the watch on the grant found.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Guarded {
+    /// The set is closed for good, so the watch ends.
+    Closed,
+    /// No server runs, so nothing was read.
+    Idle,
+    /// The grant as read while a server ran.
+    Read(Reading),
 }
 
 impl Servers {
-    /// Reads, with `read`, the trust in the checkout, as every snapshot that shows asks, in trust
-    /// `epoch`; `current` is the window's trust epoch now, and `on_disk` whether the window
-    /// shows the code the checkout holds rather than, say, an older revision.
+    /// The owner of no server yet, sharing the window's trust `generation`.
+    pub(super) fn new(generation: Arc<AtomicU64>) -> Self {
+        Self {
+            generation,
+            set: Mutex::default(),
+        }
+    }
+
+    /// Reads, with `read`, the trust in the checkout, as every snapshot that shows asks, in
+    /// trust generation `epoch`; `on_disk` says whether the window shows the code the checkout
+    /// holds rather than, say, an older revision.
     ///
-    /// A reading whose epoch no longer counts changes nothing and reads nothing, since reading
-    /// may wait for another writer of the review.
+    /// Once the set closed, or `epoch` no longer lasts, it reads nothing and returns `None`,
+    /// since reading may wait for another writer of the review.
     /// Without the checkout's code on screen, every server stops, as no lookup needs one.
-    /// Trust found denied stops every server before it is returned, and no lookup of the
-    /// reading's epoch or before is admitted any more.
     pub(super) fn check(
         &self,
         epoch: u64,
-        current: &AtomicU64,
         on_disk: bool,
         read: impl FnOnce() -> Trust,
-    ) -> Trust {
-        let mut set = self.0.lock();
-        if current.load(Ordering::SeqCst) != epoch {
-            return Trust::Denied;
+    ) -> Option<Reading> {
+        let mut set = self.set.lock();
+        if set.closed || !self.lasts(epoch) {
+            return None;
         }
         if !on_disk {
-            // Each server stops as it leaves the set.
-            set.running.clear();
+            set.stop_all();
         }
-        let trust = if set.withdrawn { Trust::Denied } else { read() };
-        if !trust.granted() {
-            set.deny(epoch);
-        }
-        trust
+        Some(self.read(&mut set, read))
     }
 
     /// Reads, with `read`, the trust in the checkout while any server runs, as the window's
-    /// watch on the grant does whatever shows; `current` is the window's trust epoch now.
-    ///
-    /// Trust found denied, as when another window revoked it or another clone took the
-    /// checkout's path, stops every server before it is returned, and no lookup of the current
-    /// epoch or before is admitted any more.
-    /// Without a server running, it reads nothing and returns `None`.
-    pub(super) fn guard(&self, current: &AtomicU64, read: impl FnOnce() -> Trust) -> Option<Trust> {
-        let mut set = self.0.lock();
-        if set.running.is_empty() {
-            return None;
+    /// watch on the grant does whatever shows, and a lookup once its server answered, whatever
+    /// generation it was asked in.
+    pub(super) fn guard(&self, read: impl FnOnce() -> Trust) -> Guarded {
+        let mut set = self.set.lock();
+        if set.closed {
+            Guarded::Closed
+        } else if set.running.is_empty() {
+            Guarded::Idle
+        } else {
+            Guarded::Read(self.read(&mut set, read))
         }
-        let trust = if set.withdrawn { Trust::Denied } else { read() };
-        if !trust.granted() {
-            set.deny(current.load(Ordering::SeqCst));
-        }
-        Some(trust)
     }
 
-    /// Records a decision on trust with `record`, which returns the trust that applies after it.
+    /// Revokes trust here: vetoes it until a grant is recorded and stops every server, at once,
+    /// whatever the log says and before the revocation is recorded.
+    pub(super) fn revoke(&self) {
+        let mut set = self.set.lock();
+        set.vetoed = true;
+        self.deny(&mut set);
+    }
+
+    /// Records a decision on trust with `record`, which returns the trust that applies after it,
+    /// granting it when `trusted` says so and revoking it otherwise.
     ///
-    /// A revocation, as `revokes` says this is, stops every server, recorded or not and
-    /// whatever grant still applies, and one that cannot be recorded keeps trust denied here
-    /// until a grant is recorded.
+    /// A revocation took effect before, by [`Self::revoke`], whether or not it can be recorded,
+    /// and only a recorded grant ends its veto.
     pub(super) fn decide<E>(
         &self,
-        revokes: bool,
+        trusted: bool,
         record: impl FnOnce() -> Result<Trust, E>,
     ) -> Result<Trust, E> {
-        let mut set = self.0.lock();
+        let mut set = self.set.lock();
         let recorded = record();
-        if revokes {
-            set.running.clear();
-            set.withdrawn |= recorded.is_err();
-        } else if recorded.is_ok() {
-            set.withdrawn = false;
+        if trusted && recorded.is_ok() {
+            set.vetoed = false;
         }
-        recorded.map(|trust| if set.withdrawn { Trust::Denied } else { trust })
+        recorded.map(|trust| {
+            if set.closed || set.vetoed {
+                Trust::Denied
+            } else {
+                trust
+            }
+        })
     }
 
-    /// Hands a lookup of trust `epoch` the server `program`, launching it with `launch` when
-    /// none runs, while the stored grant, which `trusted` reads, still applies; `current` is the
-    /// window's trust epoch now.
+    /// Hands a lookup of trust generation `epoch` the client of the server `program`, launching
+    /// it with `launch` when none runs, while the trust that `read` reads applies.
     ///
-    /// All under the lock, so a decision or a reading of trust either comes first and is seen
-    /// here, or waits for the launch, which only spawns the process, and stops what it
-    /// launched.
-    /// A lookup whose epoch no longer counts is refused before the stored grant is read, which
-    /// may wait for another writer of the review, and the epoch is asked for again after it,
-    /// since the reviewer may revoke trust meanwhile.
-    /// Trust found denied since the lookup's epoch, here or by a reading, refuses it as denied,
-    /// and so does a stored grant that no longer applies, as in another clone, which stops
-    /// every server.
-    /// The server is in the set before the lock is released, so a revocation finds it.
+    /// All under the lock, so whatever closes the set, finds trust denied or revokes it either
+    /// comes first and is seen here, or waits for the launch, which only spawns the process, and
+    /// stops what it launched.
+    /// A closed set, or a lookup whose epoch no longer lasts, is refused before trust is read,
+    /// which may wait for another writer of the review, and the epoch is asked for again after,
+    /// since the window may move it on meanwhile.
+    /// Trust found denied, as when vetoed here or the stored grant is gone or in another clone,
+    /// refuses it as denied, in the generation the denial moved on to.
+    /// The server is in the set before the lock is released, so whatever stops the servers
+    /// finds it.
     pub(super) fn admit(
         &self,
         epoch: u64,
-        current: &AtomicU64,
-        trusted: impl FnOnce() -> bool,
         program: &'static str,
-        launch: impl FnOnce() -> Result<LanguageServer, String>,
-    ) -> Result<Arc<Mutex<LanguageServer>>, Unanswered> {
-        let lasts = || current.load(Ordering::SeqCst) == epoch;
-        let mut set = self.0.lock();
-        if !lasts() {
+        read: impl FnOnce() -> Trust,
+        launch: impl FnOnce() -> Result<Launched, String>,
+    ) -> Result<Arc<Mutex<Client>>, Unanswered> {
+        let mut set = self.set.lock();
+        if set.closed || !self.lasts(epoch) {
             return Err(Unanswered::Stale);
         }
-        if epoch < set.floor || set.withdrawn || !trusted() {
-            set.deny(epoch);
-            return Err(Unanswered::Denied);
+        let reading = self.read(&mut set, read);
+        if !reading.trust.granted() {
+            return Err(Unanswered::Denied(reading.generation));
         }
-        if !lasts() {
+        if !self.lasts(epoch) {
             return Err(Unanswered::Stale);
         }
-        if let Some(running) = set.running.get(program) {
-            return Ok(Arc::clone(&running.server));
+        if let Some(server) = set.running.get(program) {
+            return Ok(Arc::clone(&server.client));
         }
-        let server = launch().map_err(Unanswered::Failed)?;
-        let running = Running {
-            stopper: server.stopper(),
-            server: Arc::new(Mutex::new(server)),
-        };
-        let server = Arc::clone(&running.server);
-        set.running.insert(program, running);
-        Ok(server)
+        let Launched { server, client } = launch().map_err(Unanswered::Failed)?;
+        let client = Arc::new(Mutex::new(client));
+        set.running.insert(
+            program,
+            Server {
+                process: server,
+                client: Arc::clone(&client),
+            },
+        );
+        Ok(client)
     }
 
-    /// Stops `server`, which runs as `program`, unless another took its place.
-    pub(super) fn forget(&self, program: &'static str, server: &Arc<Mutex<LanguageServer>>) {
-        let mut set = self.0.lock();
+    /// Stops the server `program` whose client is `client`, unless another took its place, as
+    /// once it can answer nothing more, so the next lookup launches another.
+    pub(super) fn retire(&self, program: &'static str, client: &Arc<Mutex<Client>>) {
+        let mut set = self.set.lock();
         if set
             .running
             .get(program)
-            .is_some_and(|running| Arc::ptr_eq(&running.server, server))
+            .is_some_and(|server| Arc::ptr_eq(&server.client, client))
+            && let Some(server) = set.running.remove(program)
         {
-            set.running.remove(program);
+            lsp::stop([server.process]);
         }
     }
 
-    /// Stops every server, as the engine stops or the checkout turns out to be another clone,
-    /// whose code no grant covers; a lookup admitted after reads the grant that no longer
-    /// applies.
-    pub(super) fn stop(&self) {
-        self.0.lock().running.clear();
+    /// Closes the set for good, moves the trust generation on and stops every server, as the
+    /// review ends in the window, what it was read from turns out replaced or the engine stops:
+    /// nothing is admitted any more, whatever trust generation a lookup carries, and no answer
+    /// from before lands.
+    pub(super) fn close(&self) {
+        let mut set = self.set.lock();
+        set.closed = true;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        set.stop_all();
+    }
+
+    /// Whether trust generation `epoch` still lasts.
+    fn lasts(&self, epoch: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == epoch
+    }
+
+    /// Reads trust in `set` with `read`, unless it is vetoed there, and acts on a denial; a
+    /// grant holds in the generation from before the read, which the window may move on
+    /// meanwhile.
+    fn read(&self, set: &mut Set, read: impl FnOnce() -> Trust) -> Reading {
+        let before = self.generation.load(Ordering::SeqCst);
+        let trust = if set.vetoed { Trust::Denied } else { read() };
+        let generation = if trust.granted() {
+            before
+        } else {
+            self.deny(set)
+        };
+        Reading { trust, generation }
+    }
+
+    /// Moves the trust generation on, so every lookup and reading asked before counts for
+    /// nothing, then stops every server in `set`; returns the generation the denial holds in.
+    fn deny(&self, set: &mut Set) -> u64 {
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        set.stop_all();
+        generation
     }
 }
 
 impl Set {
-    /// Stops every server, its process gone by the time this returns, and admits no lookup of
-    /// `epoch` or before any more: the window moves its epoch on as it takes the denial in.
-    fn deny(&mut self, epoch: u64) {
-        // Each server stops as it leaves the set.
-        self.running.clear();
-        self.floor = self.floor.max(epoch + 1);
+    /// Takes every server out of the set and stops it.
+    fn stop_all(&mut self) {
+        let running = std::mem::take(&mut self.running);
+        lsp::stop(running.into_values().map(|server| server.process));
     }
 }
 
 impl Engine {
-    /// The handle on `review`, with the review of its `checkout`, if it has code on disk; made
-    /// by the job that opens the review.
-    pub(super) fn new(review: Review, checkout: Option<Review>) -> Self {
+    /// The handle on `review`, with the review of its `checkout`, if it has code on disk, and
+    /// the window's trust `generation`; made by the job that opens the review.
+    pub(super) fn new(
+        review: Review,
+        checkout: Option<Review>,
+        generation: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             parts: Arc::new(Parts {
                 review,
                 checkout,
                 watch: Mutex::default(),
-                servers: Servers::default(),
+                servers: Servers::new(generation),
             }),
         }
     }
@@ -299,13 +359,13 @@ impl Engine {
 
 impl Drop for Parts {
     fn drop(&mut self) {
-        let servers = std::mem::take(&mut self.servers.0.get_mut().running);
+        let servers = std::mem::take(&mut self.servers.set.get_mut().running);
         let watch = self.watch.get_mut().close();
         // Stopping a server waits for its process and the watch for its thread, and the last
-        // holder of the parts may be the UI thread.
+        // holder of the parts may be the UI thread; a job that stopped the engine left neither.
         if !servers.is_empty() || watch.is_some() {
             std::thread::spawn(move || {
-                drop(servers);
+                lsp::stop(servers.into_values().map(|server| server.process));
                 drop(watch);
             });
         }
@@ -315,6 +375,10 @@ impl Drop for Parts {
 impl Model {
     /// Queues `job` to run in the background in `lane` with the engine's parts, for `subject`,
     /// as [`Self::spawn`] does; nothing runs before the review opens or once the engine stopped.
+    ///
+    /// A job that finds what the review was read from replaced closes the language servers'
+    /// owner for good before its outcome lands, so no lookup starts a server for the review in
+    /// the meantime.
     pub(super) fn spawn_with(
         &mut self,
         lane: Lane,
@@ -325,7 +389,13 @@ impl Model {
             return;
         };
         let parts = Arc::clone(&engine.parts);
-        self.spawn(lane, subject, move || job(&parts));
+        self.spawn(lane, subject, move || {
+            let outcome = job(&parts);
+            if outcome.replaced().is_some() {
+                parts.servers.close();
+            }
+            outcome
+        });
     }
 
     /// Waits in the background for the working tree to change, with `waiting` alone, and hands
@@ -345,30 +415,30 @@ impl Model {
         })));
     }
 
-    /// Queues the job that stops watching the working tree, which ends the wait on it, and
-    /// stops the language servers, as the review ends in this window and no lookup runs any
-    /// more.
+    /// Queues the job that closes the language servers' set for good, stopping them, and then
+    /// stops watching the working tree, which ends the wait on it, as the review ends in this
+    /// window.
     pub(super) fn unwatch(&mut self) {
         self.spawn_with(Lane::Own, Subject::Always(Because::Live), |parts| {
+            parts.servers.close();
             parts.close_watch();
-            parts.servers.stop();
             Outcome::Unwatched
         });
     }
 
-    /// Takes the engine and queues the job that stops it, the language servers and the watch,
-    /// as the app quits; returns whether there was one to stop.
+    /// Takes the engine and queues the job that stops it, closing the language servers' set
+    /// for good and the watch, as the app quits; returns whether there was one to stop.
     ///
-    /// The trust epoch moves on, so a lookup still running starts no server after the job
-    /// stopped them; a job still running keeps the review, and a capture the watch, until it
-    /// ends.
+    /// The trust generation moves on, so no lookup queued before starts a server, even before
+    /// the job closes the set; a job still running keeps the review, and a capture the watch,
+    /// until it ends.
     pub(super) fn dispose_engine(&mut self) -> bool {
         let Some(Engine { parts }) = self.engine.take() else {
             return false;
         };
         self.next_epoch();
         self.spawn(Lane::Own, Subject::Always(Because::Stop), move || {
-            parts.servers.stop();
+            parts.servers.close();
             parts.close_watch();
             Outcome::Disposed
         });
@@ -415,6 +485,7 @@ impl Model {
 
     /// The engine's parts, held weakly, so a test can tell when the last holder let go of them
     /// and of the review they hold.
+    #[cfg(target_os = "linux")]
     pub(super) fn weak_parts(&self) -> std::sync::Weak<Parts> {
         self.engine.as_ref().expect("the review is open").weak()
     }
@@ -423,6 +494,7 @@ impl Model {
 #[cfg(test)]
 impl Engine {
     /// The parts, held weakly; see [`Model::weak_parts`].
+    #[cfg(target_os = "linux")]
     pub(super) fn weak(&self) -> std::sync::Weak<Parts> {
         Arc::downgrade(&self.parts)
     }
@@ -430,26 +502,23 @@ impl Engine {
 
 #[cfg(test)]
 impl Servers {
-    /// Puts `server` in the set as `program`, as a lookup that launched it does, and returns it
-    /// as that lookup holds it.
+    /// Puts the server `launched` in the set as `program`, as a lookup that launched it does,
+    /// and returns its client as that lookup holds it.
     #[cfg(target_os = "linux")]
-    pub(super) fn insert(
-        &self,
-        program: &'static str,
-        server: LanguageServer,
-    ) -> Arc<Mutex<LanguageServer>> {
-        let running = Running {
-            stopper: server.stopper(),
-            server: Arc::new(Mutex::new(server)),
+    pub(super) fn insert(&self, program: &'static str, launched: Launched) -> Arc<Mutex<Client>> {
+        let Launched { server, client } = launched;
+        let client = Arc::new(Mutex::new(client));
+        let server = Server {
+            process: server,
+            client: Arc::clone(&client),
         };
-        let held = Arc::clone(&running.server);
-        self.0.lock().running.insert(program, running);
-        held
+        self.set.lock().running.insert(program, server);
+        client
     }
 
     /// How many servers run.
     pub(super) fn len(&self) -> usize {
-        self.0.lock().running.len()
+        self.set.lock().running.len()
     }
 }
 
@@ -457,13 +526,11 @@ impl Servers {
 #[cfg(target_os = "linux")]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
 
     use super::*;
 
     /// A process standing in for a language server in `dir`, which runs until it is stopped.
-    fn stand_in(dir: &Path) -> LanguageServer {
+    fn stand_in(dir: &Path) -> Launched {
         LanguageServer::stand_in("cat", &[], dir).unwrap()
     }
 
@@ -472,13 +539,35 @@ mod tests {
         !Path::new(&format!("/proc/{id}")).exists()
     }
 
-    /// Admits a lookup of trust `epoch` for `rust`, the stored grant applying as `trusted` says,
-    /// launching a stand-in in `dir`; returns the process it got.
-    fn admit(servers: &Servers, epoch: u64, trusted: bool, dir: &Path) -> Result<u32, Unanswered> {
-        let current = AtomicU64::new(epoch);
-        let server = servers.admit(epoch, &current, || trusted, "rust", || Ok(stand_in(dir)))?;
-        let process = server.lock().process_id();
-        Ok(process)
+    /// The owner of no server yet, in trust generation 0.
+    fn servers() -> Servers {
+        Servers::new(Arc::default())
+    }
+
+    /// Admits a lookup of trust generation `epoch` for `rust`, the stored grant applying as
+    /// `trusted` says, launching a stand-in in `dir` unless one runs; returns the process it
+    /// launched, if it did.
+    fn admit(
+        servers: &Servers,
+        epoch: u64,
+        trusted: bool,
+        dir: &Path,
+    ) -> Result<Option<u32>, Unanswered> {
+        let mut launched = None;
+        let launch = || {
+            let server = stand_in(dir);
+            launched = Some(server.server.process_id());
+            Ok(server)
+        };
+        let read = || {
+            if trusted {
+                Trust::Granted
+            } else {
+                Trust::Denied
+            }
+        };
+        servers.admit(epoch, "rust", read, launch)?;
+        Ok(launched)
     }
 
     /// A revocation while a lookup launches a server, under the servers' lock, waits for the
@@ -486,46 +575,42 @@ mod tests {
     #[test]
     fn a_revocation_waits_for_a_server_starting_and_stops_it() {
         let dir = tempfile::tempdir().unwrap();
-        let servers = Arc::new(Servers::default());
-        let revoked = Arc::new(AtomicBool::new(false));
-        let launched = Arc::new(AtomicBool::new(false));
+        let servers = Arc::new(servers());
         let (launching, launch_begun) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let worker = std::thread::spawn({
             let servers = Arc::clone(&servers);
-            let revoked = Arc::clone(&revoked);
-            let launched = Arc::clone(&launched);
             let root = dir.path().to_owned();
             move || {
+                let mut launched = None;
                 let launch = || {
                     launching.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
+                    released.recv().unwrap();
                     let server = stand_in(&root);
-                    launched.store(true, Ordering::SeqCst);
+                    launched = Some(server.server.process_id());
                     Ok(server)
                 };
-                let current = AtomicU64::new(0);
-                let trusted = || !revoked.load(Ordering::SeqCst);
-                servers
-                    .admit(0, &current, trusted, "rust", launch)
-                    .map(|server| server.lock().process_id())
+                servers.admit(0, "rust", || Trust::Granted, launch).unwrap();
+                launched.unwrap()
             }
         });
 
+        // The revocation starts while the launch holds the lock, and cannot end before it.
         launch_begun.recv().unwrap();
-        servers
-            .decide(true, || {
-                // The launch under the lock finished before the revocation recorded itself.
-                assert!(launched.load(Ordering::SeqCst));
-                revoked.store(true, Ordering::SeqCst);
-                Ok::<_, ()>(Trust::Denied)
-            })
-            .unwrap();
-        let process = worker.join().unwrap().unwrap();
+        assert!(servers.set.try_lock().is_none(), "the launch holds no lock");
+        let revoking = std::thread::spawn({
+            let servers = Arc::clone(&servers);
+            move || servers.revoke()
+        });
+        assert!(!revoking.is_finished(), "the revocation did not wait");
+        release.send(()).unwrap();
+        let process = worker.join().unwrap();
+        revoking.join().unwrap();
         assert!(gone(process), "the server launched still runs");
         assert_eq!(servers.len(), 0);
         assert!(matches!(
-            admit(&servers, 1, false, dir.path()),
-            Err(Unanswered::Denied)
+            admit(&servers, 1, true, dir.path()),
+            Err(Unanswered::Denied(2))
         ));
     }
 
@@ -537,8 +622,8 @@ mod tests {
     }
 
     /// A revocation while a server is in its handshake, which runs outside the servers' lock,
-    /// stops it without waiting for the handshake, once the server, which ignores the request to
-    /// exit, is killed after the exit deadline, and the handshake fails.
+    /// stops it without waiting for the handshake, once the server, which ignores the end of
+    /// its input, is killed after the exit deadline, and the handshake fails.
     ///
     /// The server says it got the handshake, then neither answers nor ends until it is killed,
     /// within ten minutes at the latest, so the handshake fails as stopped only when the
@@ -549,7 +634,7 @@ mod tests {
         let heard = dir.path().join("heard");
         let made = std::process::Command::new("mkfifo").arg(&heard).status();
         assert!(made.unwrap().success());
-        let servers = Arc::new(Servers::default());
+        let servers = Arc::new(servers());
         let (event, events) = std::sync::mpsc::channel();
         std::thread::spawn({
             let servers = Arc::clone(&servers);
@@ -566,12 +651,11 @@ mod tests {
                     )
                     .map_err(|err| err.to_string())
                 };
-                let current = AtomicU64::new(0);
                 let shaken = servers
-                    .admit(0, &current, || true, "rust", launch)
+                    .admit(0, "rust", || Trust::Granted, launch)
                     .map_err(|err| format!("{err:?}"))
-                    .and_then(|server| {
-                        server
+                    .and_then(|client| {
+                        client
                             .lock()
                             .initialize(&root)
                             .map_err(|err| err.to_string())
@@ -589,7 +673,7 @@ mod tests {
             panic!("the handshake ended before the server got it: {shaken:?}");
         }
 
-        servers.decide(true, || Ok::<_, ()>(Trust::Denied)).unwrap();
+        servers.revoke();
         let Handshake::Ended(shaken) = events.recv().unwrap() else {
             panic!("the server said it got the handshake twice");
         };
@@ -600,126 +684,131 @@ mod tests {
         assert_eq!(servers.len(), 0);
     }
 
-    /// A revocation stops every server, whatever grant still applies after it, and so does one
-    /// that cannot be recorded, which keeps trust denied whatever is stored until a grant is
-    /// recorded; a grant stops none.
+    /// A revocation here stops every server and keeps trust denied here whatever is stored,
+    /// recorded or not, until a grant is recorded; a grant stops none.
     #[test]
-    fn a_revocation_stops_every_server() {
+    fn a_revocation_vetoes_trust_until_a_grant_is_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let servers = Servers::default();
-        let granted = || Trust::Granted;
+        let servers = servers();
+        let granted = || Ok::<_, ()>(Trust::Granted);
 
-        let first = admit(&servers, 0, true, dir.path()).unwrap();
-        servers.decide(false, || Ok::<_, ()>(granted())).unwrap();
+        let first = admit(&servers, 0, true, dir.path()).unwrap().unwrap();
+        servers.decide(true, granted).unwrap();
         assert_eq!(servers.len(), 1, "a grant stops none");
-        let still = servers.decide(true, || Ok::<_, ()>(granted())).unwrap();
-        assert_eq!(still, granted());
-        assert!(gone(first), "another grant still applies");
 
-        let second = admit(&servers, 1, true, dir.path()).unwrap();
-        let failed = servers.decide(true, || Err::<Trust, _>("the log is read-only"));
-        assert!(failed.is_err());
-        assert!(gone(second), "a failed revocation stops them");
-        assert_eq!(
-            servers.check(2, &AtomicU64::new(2), true, granted),
-            Trust::Denied
-        );
+        // Another window's grant applies, and a revocation here, recorded or not, outweighs it.
+        servers.revoke();
+        assert!(gone(first));
+        assert_eq!(servers.decide(false, granted), Ok(Trust::Denied));
+        assert!(servers.decide(false, || Err::<Trust, _>(())).is_err());
+        let current = servers.generation.load(Ordering::SeqCst);
+        let read = servers.check(current, true, || Trust::Granted).unwrap();
+        assert_eq!(read.trust, Trust::Denied);
         assert!(matches!(
-            admit(&servers, 2, true, dir.path()),
-            Err(Unanswered::Denied)
+            admit(&servers, read.generation, true, dir.path()),
+            Err(Unanswered::Denied(_))
         ));
-        assert_eq!(
-            servers.decide(false, || Ok::<_, ()>(granted())).unwrap(),
-            granted()
+
+        // A grant recorded here ends the veto.
+        assert_eq!(servers.decide(true, granted), Ok(Trust::Granted));
+        let current = servers.generation.load(Ordering::SeqCst);
+        let read = servers.check(current, true, || Trust::Granted).unwrap();
+        assert_eq!(read.trust, Trust::Granted);
+        assert!(
+            admit(&servers, current, true, dir.path())
+                .unwrap()
+                .is_some()
         );
-        assert_eq!(
-            servers.check(3, &AtomicU64::new(3), true, granted),
-            granted()
-        );
+        servers.close();
     }
 
-    /// Trust found denied, as another window revoked it, stops every server before the reading
-    /// returns; once trust is granted again, a lookup launches a server of its own rather than
-    /// using one from before, and one from before the denial is refused.
+    /// Trust found denied, as another window revoked it, stops every server and moves the
+    /// trust generation on before the reading returns, so a lookup asked before it is refused;
+    /// once trust is granted again, a lookup launches a server of its own rather than using one
+    /// from before.
     #[test]
     fn a_denial_leaves_no_server_from_before_it() {
         let dir = tempfile::tempdir().unwrap();
-        let servers = Servers::default();
-        let before = admit(&servers, 0, true, dir.path()).unwrap();
+        let servers = servers();
+        let before = admit(&servers, 0, true, dir.path()).unwrap().unwrap();
+        let read = servers.check(0, true, || Trust::Denied).unwrap();
+        assert_eq!(read.trust, Trust::Denied);
         assert_eq!(
-            servers.check(0, &AtomicU64::new(0), true, || Trust::Denied),
-            Trust::Denied
+            read.generation, 1,
+            "the denial holds in the next generation"
         );
         assert!(gone(before), "the server from before the denial runs");
-
-        // A lookup of the epoch the denial was found in comes after it, the grant stored again.
         assert!(matches!(
             admit(&servers, 0, true, dir.path()),
-            Err(Unanswered::Denied)
+            Err(Unanswered::Stale)
         ));
-        // The window took the denial in and trust is granted again, in a later epoch.
-        let after = admit(&servers, 2, true, dir.path()).unwrap();
-        assert_ne!(after, before);
+
+        let after = admit(&servers, 1, true, dir.path()).unwrap().unwrap();
         assert!(!gone(after));
+        servers.close();
     }
 
-    /// A lookup whose epoch no longer counts is refused before the stored grant is read, which
-    /// may wait for another writer of the review; one whose epoch moves on while it reads is
-    /// refused after.
+    /// A lookup whose generation no longer lasts is refused before the stored grant is read,
+    /// which may wait for another writer of the review; one whose generation moves on while it
+    /// reads is refused after.
     #[test]
     fn admission_reads_the_grant_only_for_a_lookup_that_counts() {
-        let servers = Servers::default();
+        let servers = servers();
         let unread = || panic!("the stored grant is read");
         let launch = || panic!("a server launches");
-        let current = AtomicU64::new(1);
-        let refused = servers.admit(0, &current, unread, "rust", launch);
+        servers.generation.store(1, Ordering::SeqCst);
+        let refused = servers.admit(0, "rust", unread, launch);
         assert!(
             matches!(refused, Err(Unanswered::Stale)),
-            "an earlier epoch"
+            "an earlier generation"
         );
 
-        let revoking = || {
-            current.fetch_add(1, Ordering::SeqCst);
-            true
+        let deciding = || {
+            servers.generation.fetch_add(1, Ordering::SeqCst);
+            Trust::Granted
         };
-        let refused = servers.admit(1, &current, revoking, "rust", launch);
+        let refused = servers.admit(1, "rust", deciding, launch);
         assert!(
             matches!(refused, Err(Unanswered::Stale)),
-            "a revocation meanwhile"
+            "a decision meanwhile"
         );
         assert_eq!(servers.len(), 0);
     }
 
     /// The servers outlive the snapshots that show while the window shows the checkout's code,
-    /// stop once it shows code the checkout no longer holds, and a reading that no longer
-    /// counts, as once the app closes, reads nothing and stops none.
+    /// and stop once it shows code the checkout no longer holds; a reading that no longer
+    /// counts reads nothing and stops none, and neither does one once the set closed.
     #[test]
     fn servers_run_while_the_checkouts_code_shows() {
         let dir = tempfile::tempdir().unwrap();
-        let servers = Servers::default();
+        let servers = servers();
         let granted = || Trust::Granted;
-        let running = admit(&servers, 0, true, dir.path()).unwrap();
+        let running = admit(&servers, 0, true, dir.path()).unwrap().unwrap();
 
         // Another capture of the checkout shows.
-        assert_eq!(
-            servers.check(1, &AtomicU64::new(1), true, granted),
-            granted()
-        );
+        servers.generation.store(1, Ordering::SeqCst);
+        let read = servers.check(1, true, granted).unwrap();
+        assert_eq!(read.trust, Trust::Granted);
+        assert_eq!(read.generation, 1);
         assert!(!gone(running), "a capture stopped the server");
 
         // A late reading of a snapshot no longer on screen stops nothing.
-        let read = servers.check(1, &AtomicU64::new(2), false, || {
-            panic!("the stored grant is read")
-        });
-        assert_eq!(read, Trust::Denied);
+        servers.generation.store(2, Ordering::SeqCst);
+        let late = servers.check(1, false, || panic!("the stored grant is read"));
+        assert!(late.is_none());
         assert!(!gone(running), "a late reading stopped the server");
 
-        // An older revision shows.
-        assert_eq!(
-            servers.check(2, &AtomicU64::new(2), false, granted),
-            granted()
-        );
+        // An older revision shows: the servers stop, and the grant still applies.
+        let read = servers.check(2, false, granted).unwrap();
+        assert_eq!(read.trust, Trust::Granted);
         assert!(gone(running), "the server runs for an older revision");
         assert_eq!(servers.len(), 0);
+
+        servers.close();
+        assert!(
+            servers
+                .check(2, true, || panic!("the stored grant is read"))
+                .is_none()
+        );
     }
 }

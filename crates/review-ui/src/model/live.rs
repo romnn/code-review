@@ -389,10 +389,14 @@ impl Replaced {
     }
 }
 
-/// Whether `err` says the review's log was replaced, which ends the review rather than failing
-/// what ran into it.
-pub(super) fn replaced_log(err: &review_core::Error) -> bool {
-    matches!(err, review_core::Error::LogReplaced { .. })
+/// What `err` says took the place of what the review was read from, which ends the review
+/// rather than failing what ran into it.
+pub(super) fn replaced(err: &review_core::Error) -> Option<Replaced> {
+    match err {
+        review_core::Error::CloneReplaced => Some(Replaced::Clone),
+        review_core::Error::LogReplaced { .. } => Some(Replaced::Log),
+        _ => None,
+    }
 }
 
 impl Model {
@@ -644,9 +648,11 @@ impl Model {
     }
 
     /// Ends the review in this window for good, as `replaced` says what was read from was
-    /// replaced: nothing is captured, looked up or saved any more, the watch on the working
-    /// tree stops, and what waits to show is dropped; another clone is never trusted.
-    /// For another log, so are the marks not saved yet, which could land only in it.
+    /// replaced: nothing is captured, looked up or saved any more, the language servers and the
+    /// watch on the working tree stop, and what waits to show is dropped; another clone is never
+    /// trusted.
+    /// So are the marks not saved yet, which no save records any more, and what they showed as
+    /// reviewed shows as it was recorded.
     /// `unsaved` says a mark being saved was not; when marks were lost, quitting that waited
     /// for them stops, so the reviewer learns of it.
     pub(super) fn stop(&mut self, replaced: Replaced, unsaved: bool) {
@@ -661,20 +667,20 @@ impl Model {
             live.again = None;
         }
         if !stopped {
+            // No lookup asked before starts a server, even before the job closes their set.
+            self.next_epoch();
             self.unwatch();
         }
-        let mut unsaved = unsaved;
-        if replaced == Replaced::Log {
-            unsaved |= self
+        let unsaved = unsaved
+            || self
                 .saves
                 .iter()
                 .any(|save| matches!(save, super::marks::Save::Mark(_)));
-            self.saves
-                .retain(|save| matches!(save, super::marks::Save::Trust(_)));
-            self.pending.clear();
-            self.refresh_tree();
-            self.rebuild_in_place();
-        }
+        self.saves
+            .retain(|save| matches!(save, super::marks::Save::Trust(_)));
+        self.pending.clear();
+        self.refresh_tree();
+        self.rebuild_in_place();
         if stopped && !unsaved {
             return;
         }
@@ -1410,8 +1416,8 @@ fn live_capture(
             review.live_history(input.pull_requests)
         }
         .map_err(|err| {
-            if replaced_log(&err) {
-                Missed::Replaced(Replaced::Log)
+            if let Some(replaced) = replaced(&err) {
+                Missed::Replaced(replaced)
             } else if matches!(err, review_core::Error::StorageFull { .. }) {
                 Missed::Full(err.to_string())
             } else {
@@ -1427,11 +1433,7 @@ fn live_capture(
                 ));
             }
             Capture::Busy(busy) => return Err(Missed::Busy(busy)),
-            Capture::Replaced => {
-                // No grant covers another clone's code, so its language servers stop at once.
-                parts.servers.stop();
-                return Err(Missed::Replaced(Replaced::Clone));
-            }
+            Capture::Replaced => return Err(Missed::Replaced(Replaced::Clone)),
         }
     }
 }

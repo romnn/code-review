@@ -542,6 +542,9 @@ pub struct Model {
     saves: VecDeque<marks::Save>,
     /// Whether a mark or a decision on trust is being saved.
     saving: bool,
+    /// Whether a revocation takes effect in the engine's language servers' owner, whose record
+    /// joins the saves after; quitting waits for it as for a save.
+    revoking: bool,
     /// Edits of the configuration file waiting to be saved, one at a time in order.
     config_edits: VecDeque<remember::ConfigEdit>,
     /// Whether an edit of the configuration file is being saved.
@@ -599,13 +602,12 @@ pub struct Model {
     /// Whether the selected file's rows, blank while its text was read, lay out with the next
     /// frame, as anything that becomes markable does.
     text_waits: bool,
-    /// The trust epoch, which lookups check as they start a server; see the `trust` module.
+    /// The trust generation, which the engine's language servers' owner shares; see the
+    /// `trust` module.
     trust_epoch: Arc<AtomicU64>,
-    /// Whether the watch on the grant is due, while a language server may run; see the `trust`
-    /// module.
-    guarding: bool,
-    /// The definition lookup that waits for the trust it asked for, which goes on once granted
-    /// while its buffer and snapshot still show and no other key came.
+    /// The definition lookup that waits for the trust it asked for, from its `g d` on: the
+    /// question opens once the disk is found to hold what shows, and the lookup goes on once
+    /// trust is granted, while its buffer and snapshot still show and no other key came.
     trust_resumes: Option<buffer::Lookup>,
     /// The text selection in the diff or the buffer.
     pub selection: Option<Selection>,
@@ -685,6 +687,7 @@ impl Model {
             replaced: None,
             saves: VecDeque::new(),
             saving: false,
+            revoking: false,
             config_edits: VecDeque::new(),
             config_saving: false,
             approving: None,
@@ -713,7 +716,6 @@ impl Model {
             trust_epoch: Arc::default(),
             trust_rereading: false,
             text_waits: false,
-            guarding: false,
             trust_resumes: None,
             selection: None,
             dragging: None,
@@ -728,10 +730,11 @@ impl Model {
     /// it is ready.
     pub fn open(&mut self, opener: Opener) {
         let live = self.settings.live;
+        let generation = Arc::clone(&self.trust_epoch);
         self.spawn(
             Lane::Selected,
             Subject::Always(Because::Opening),
-            move || Outcome::Opened(open(opener, live).map(Box::new)),
+            move || Outcome::Opened(open(opener, live, generation).map(Box::new)),
         );
     }
 
@@ -779,6 +782,9 @@ impl Model {
         self.trust = trust;
         self.meta = Some(meta);
         self.engine = Some(engine);
+        if self.has_checkout() {
+            self.watch_grant();
+        }
         self.effect(Effect::Title(self.title()));
         self.phase = Phase::Ready;
         self.start_clock();
@@ -1704,11 +1710,12 @@ pub(super) struct Opened {
 }
 
 /// Opens the review with `opener` and reads what the window shows first; with `live`, as
-/// `[review] live` sets it, a review of the working tree follows it; runs in the background.
+/// `[review] live` sets it, a review of the working tree follows it; its language servers'
+/// owner shares the window's trust `generation`; runs in the background.
 ///
 /// The checkout's review shows its last recorded revision first, or empty panes without one,
 /// verified behind it, and reads the branch whose pull request is looked up meanwhile.
-fn open(opener: Opener, live: bool) -> Result<Opened, String> {
+fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened, String> {
     let Loaded {
         review,
         history,
@@ -1761,7 +1768,7 @@ fn open(opener: Opener, live: bool) -> Result<Opened, String> {
         target: review.target().clone(),
     };
     Ok(Opened {
-        engine: engine::Engine::new(review, checkout),
+        engine: engine::Engine::new(review, checkout, generation),
         meta,
         view_state,
         ignored,

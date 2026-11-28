@@ -21,7 +21,8 @@ use review_core::ObjectId;
 
 use super::buffer::{Definition, Lookup, Unanswered};
 use super::engine::Waiting;
-use super::live::{Captured, Missed, WaitedFor};
+use super::engine::{Guarded, Reading};
+use super::live::{Captured, Missed, Replaced, WaitedFor};
 use super::marks::{Marked, Refreshed};
 use super::pending::{Analyzed, Unverified, Verified};
 use super::picker::{Found, PreviewText, Query, Unchanged};
@@ -29,7 +30,7 @@ use super::pool::{Lane, POOL, Pool};
 use super::pulls::Looked;
 use super::remember::ConfigSaved;
 use super::sync::Tick;
-use super::trust::{Decided, Guarded, Trust};
+use super::trust::Decided;
 use super::{Model, Opened};
 use crate::rows::FullText;
 use crate::state::{SideKey, SyntaxKey};
@@ -125,13 +126,11 @@ pub(super) enum Subject {
     Search(u64),
     /// The open picker with this identity.
     Picker(u64),
-    /// A definition lookup from this buffer of this snapshot, while the trust epoch it started in
-    /// lasts.
+    /// A definition lookup from this buffer of this snapshot, while the trust generation it
+    /// started in lasts, or for trust it found denied, the one the owner moved on to.
     Lookup(Lookup),
     /// The snapshot with this generation, while it shows; see [`Model::shown`].
     Shown(u64),
-    /// A reading of trust in the trust epoch this was, while it lasts; see the `trust` module.
-    Trust(u64),
     /// The watch on the working tree, a watch that started or a change it saw, while the
     /// review goes on in the window: neither its log nor its checkout replaced, nor the engine
     /// stopping, so a late one arms no wait and no capture.
@@ -160,8 +159,10 @@ pub(super) enum Because {
     Live,
     /// It stops the engine as the app quits, which quitting waits for.
     Stop,
-    /// It watches the grant while language servers run, which stops them whatever shows.
-    Guard,
+    /// It reads trust in the engine's language servers' owner, or revokes it there, which
+    /// stops the servers whatever shows: what it read lands only in the trust generation it
+    /// holds in (see the `trust` module), and the watch on the grant arms its next wake.
+    Trust,
 }
 
 /// What a job or a timer produced.
@@ -189,9 +190,13 @@ pub(super) enum Outcome {
     Marked(Marked),
     /// A decision on trust recorded, or why it could not be.
     Decided(Decided),
-    /// Whether tools may run on the snapshot on screen, read in the background.
-    TrustRead(Trust),
-    /// The grant read while language servers may run, whatever shows.
+    /// Whether tools may run on the snapshot on screen, read in the background, unless the
+    /// reading no longer counted.
+    TrustRead(Option<Reading>),
+    /// Trust revoked in the engine's language servers' owner, its servers stopped, ahead of
+    /// the decision's record, whose outcome says so.
+    Revoked,
+    /// What the watch on the grant found, whatever shows.
     Guarded(Guarded),
     /// A fetch of the latest changes.
     Refreshed(Refreshed),
@@ -225,6 +230,24 @@ pub(super) enum Outcome {
     Unwatched,
     /// The engine stopped, as the app quits.
     Disposed,
+}
+
+impl Outcome {
+    /// What the job found replaced of what the review was read from, which ends the review:
+    /// the job's worker closes the language servers for good as it finds it, and the window
+    /// ends the review whatever shows.
+    pub(super) fn replaced(&self) -> Option<Replaced> {
+        match self {
+            Self::Captured(Err(Missed::Replaced(replaced)))
+            | Self::Replayed(Err(Unverified::Replaced(replaced)))
+            | Self::Verified(Err(Unverified::Replaced(replaced)), _)
+            | Self::OnDisk(Err(Unanswered::Replaced(replaced)))
+            | Self::Definition(Err(Unanswered::Replaced(replaced))) => Some(*replaced),
+            Self::Marked(marked) => marked.replaced(),
+            Self::Refreshed(refreshed) => refreshed.replaced(),
+            _ => None,
+        }
+    }
 }
 
 /// File texts read in the background, by blob.
@@ -410,7 +433,7 @@ impl Model {
     pub(super) fn complete(&mut self, completion: Completion) {
         let Completion { subject, outcome } = completion;
         self.ended(&outcome);
-        match self.freshness(subject) {
+        match self.freshness(subject, &outcome) {
             Freshness::Current => self.land(*outcome),
             Freshness::Stale(note) => {
                 if let Some(note) = note {
@@ -442,23 +465,18 @@ impl Model {
             }
             Outcome::FoldersSaved(_) => self.folders.saving = false,
             Outcome::ConfigSaved(_) => self.config_saving = false,
-            Outcome::OnDisk(_) => self.looking_up = false,
-            Outcome::Definition(_) => {
-                self.looking_up = false;
-                // The lookup may have started a server, whatever its answer, which runs on
-                // until the grant is gone.
-                self.guard_servers();
-            }
+            Outcome::OnDisk(_) | Outcome::Definition(_) => self.looking_up = false,
             // The opening ends when the review shows; a picker searches until its newest search
             // lands, and reads a preview until that picker takes the text in; every highlight job
             // lands, and its landing retires it; a reading of trust that no longer counts leaves
-            // the trust to whatever moved the epoch on.
+            // the trust to whatever moved the trust generation on.
             Outcome::Opened(_)
             | Outcome::Analyzed(_)
             | Outcome::Replayed(_)
             | Outcome::Verified(..)
             | Outcome::Highlighted(_)
             | Outcome::TrustRead(_)
+            | Outcome::Revoked
             | Outcome::Guarded(_)
             | Outcome::Found(_)
             | Outcome::PreviewText(_)
@@ -473,8 +491,12 @@ impl Model {
         }
     }
 
-    /// Whether `subject` still shows.
-    fn freshness(&self, subject: Subject) -> Freshness {
+    /// Whether `subject` still shows for `outcome`; an outcome that ends the review lands
+    /// whatever shows.
+    fn freshness(&self, subject: Subject, outcome: &Outcome) -> Freshness {
+        if outcome.replaced().is_some() {
+            return Freshness::Current;
+        }
         let current = match subject {
             Subject::Always(_) => true,
             Subject::Search(generation) => self.picker_generation() == Some(generation),
@@ -487,11 +509,12 @@ impl Model {
                     ));
                 }
                 // Trust was decided or denied during the lookup, even if granted again since:
-                // its answer says nothing.
+                // its answer says nothing, unless it is the denial the lookup found itself,
+                // which lands only in the generation the owner moved on to as it found it.
                 self.epoch() == lookup.epoch
+                    || matches!(outcome, Outcome::Definition(Err(Unanswered::Denied(_))))
             }
             Subject::Shown(generation) => self.snapshot.is_some() && self.shown == generation,
-            Subject::Trust(epoch) => self.epoch() == epoch,
             Subject::Watch => self.replaced.is_none() && !self.quitting.over(),
         };
         if current {
@@ -514,7 +537,11 @@ impl Model {
             Outcome::PdfRead(read) => self.pdf_read(read.map(|read| *read)),
             Outcome::Marked(marked) => self.marked(marked),
             Outcome::Decided(decided) => self.decided(decided),
-            Outcome::TrustRead(trust) => self.take_trust(trust),
+            Outcome::TrustRead(reading) => {
+                if let Some(reading) = reading {
+                    self.take_reading(reading);
+                }
+            }
             Outcome::Guarded(guarded) => self.guarded(guarded),
             Outcome::Refreshed(refreshed) => self.refreshed(refreshed),
             Outcome::FoldersSaved(saved) => self.folders_saved(saved),
@@ -530,6 +557,7 @@ impl Model {
             Outcome::Waited(waited) => self.waited(*waited),
             Outcome::Captured(captured) => self.captured(captured),
             Outcome::PullRequest(looked) => self.looked_up(*looked),
+            Outcome::Revoked => self.revoked(),
             Outcome::Unwatched => {}
             Outcome::Disposed => self.closed(),
         }

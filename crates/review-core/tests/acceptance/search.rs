@@ -26,6 +26,37 @@ fn tree_files_lists_every_blob() -> eyre::Result<()> {
     Ok(())
 }
 
+/// One file is looked up by its path: a folder or a missing path finds no file, and on Unix a
+/// name git would read as pathspec magic finds only itself.
+#[gtest]
+fn tree_file_finds_one_path() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("a.rs", "fn a() {}\n")?;
+    repo.write("src/b.rs", "fn b() {}\n")?;
+    #[cfg(unix)]
+    repo.write(":(glob)a.rs", "fn glob() {}\n")?;
+    let commit = ObjectId::parse(&repo.commit("init")?)?;
+    let git = Repo::discover(repo.path())?;
+    let blob = |path: &str| -> eyre::Result<ObjectId> {
+        let oid = repo.git(&["rev-parse", &format!("HEAD:{path}")])?;
+        Ok(ObjectId::parse(&oid)?)
+    };
+
+    expect_that!(git.tree_file(&commit, "a.rs")?, some(eq(&blob("a.rs")?)));
+    expect_that!(
+        git.tree_file(&commit, "src/b.rs")?,
+        some(eq(&blob("src/b.rs")?))
+    );
+    expect_that!(git.tree_file(&commit, "src")?, none());
+    expect_that!(git.tree_file(&commit, "c.rs")?, none());
+    #[cfg(unix)]
+    expect_that!(
+        git.tree_file(&commit, ":(glob)a.rs")?,
+        some(eq(&blob(":(glob)a.rs")?))
+    );
+    Ok(())
+}
+
 /// Grep searches the pinned commit rather than the working tree, as a fixed string, with
 /// zero-based line numbers.
 #[gtest]
