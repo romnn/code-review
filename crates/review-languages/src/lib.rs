@@ -205,7 +205,7 @@ mod tests {
     /// tier's, a grammar that rows share, such as ERB's and EJS's, once.
     #[test]
     fn the_table_is_the_manifests() {
-        assert_eq!(LANGUAGES.len(), 30);
+        assert_eq!(LANGUAGES.len(), 31);
         let mut compiled = std::collections::HashSet::new();
         for language in LANGUAGES {
             match language.tier {

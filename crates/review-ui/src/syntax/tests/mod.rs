@@ -889,6 +889,7 @@ fn detection_follows_its_precedence() {
     assert_eq!(syntax("Berksfile.lock", ""), tree("ruby"));
     // `.h` is C, `.hpp` and `.H` C++: extensions are case-sensitive
     assert_eq!(syntax("src/point.h", ""), tree("c"));
+    assert_eq!(syntax("src/.h.in", ""), tree("c"));
     assert_eq!(syntax("src/point.hpp", ""), tree("cpp"));
     assert_eq!(syntax("src/point.H", ""), tree("cpp"));
     // The longest extension first
@@ -915,6 +916,26 @@ fn detection_follows_its_precedence() {
     // Plain text is no highlighting
     assert_eq!(syntax("notes.txt", "fn f() {}\n"), Syntax::Plain);
     assert_eq!(syntax("LICENSE", "MIT\n"), Syntax::Plain);
+}
+
+/// JSON with comments is its own language, by Helix's detection and cr's `.eslintrc.json`,
+/// while other JSON, an unrelated `settings.json` among it, stays JSON.
+#[test]
+fn json_with_comments_is_detected_apart_from_json() {
+    let syntax = |path: &str| resolve(path, "{}").syntax;
+    for path in [
+        "config/app.jsonc",
+        "bun.lock",
+        "web/tsconfig.json",
+        "web/jsconfig.json",
+        "web/.eslintrc.json",
+        ".vscode/settings.json",
+    ] {
+        assert_eq!(syntax(path), tree("jsonc"), "{path}");
+    }
+    for path in ["config/settings.json", "web/package.json"] {
+        assert_eq!(syntax(path), tree("json"), "{path}");
+    }
 }
 
 /// The same content under two names resolves, and highlights, as each name's language.

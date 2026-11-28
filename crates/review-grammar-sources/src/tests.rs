@@ -809,6 +809,43 @@ fn the_manifest_reads_and_refuses_unusable_rows() {
     ));
 }
 
+/// cr's additions fold into Helix's detection, a name in both counting once, as when Helix
+/// adopts one; the result is checked like Helix's names, and `add` takes extensions and file
+/// names alone.
+#[test]
+fn the_manifest_folds_additions_into_detection() {
+    let text = indoc! {r#"
+        helix = "a714a818a3a4f6dd5aad3b003a78692f90a1703f"
+
+        [[language]]
+        name = "rust"
+        tier = "tree-house"
+        queries = "rust"
+        proof = "rust"
+        extensions = ["rs"]
+        add = { extensions = ["rs", "rs.in"], filenames = ["Rustfile"] }
+    "#};
+    let Ok(manifest) = Manifest::parse(text) else {
+        panic!("the manifest parses");
+    };
+    let [rust] = manifest.languages.as_slice() else {
+        panic!("one row: {manifest:?}");
+    };
+    assert_eq!(rust.extensions, ["rs", "rs.in"]);
+    assert_eq!(rust.filenames, ["Rustfile"]);
+
+    let dotted = text.replacen("\"rs.in\"", "\".rs.in\"", 1);
+    assert!(matches!(
+        Manifest::parse(&dotted),
+        Err(ParseError::Invalid(Error::Language {
+            problem: Problem::Extension(_),
+            ..
+        }))
+    ));
+    let globs = text.replacen("filenames = [\"Rustfile\"]", "globs = [\"*.rs\"]", 1);
+    assert!(matches!(Manifest::parse(&globs), Err(ParseError::Toml(_))));
+}
+
 /// Template rows read with their data nodes and local queries, rows may share a grammar they
 /// pin alike, and a shared grammar is compiled once, while rows that pin it differently, data
 /// without node kinds and local queries without a directory are refused.

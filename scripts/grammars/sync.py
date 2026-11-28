@@ -12,19 +12,21 @@ header above.
 1. Downloads Helix's languages.toml at the commit from codeload.github.com into a fresh
    directory, and reads it as data.
 2. Rewrites crates/review-languages/languages.toml with tomlkit, keeping its comments: the
-   `helix` commit, and for every row not `locked`, its fetched grammar's `git`, `rev` and
-   `subpath`, its `extensions`, `filenames`, `globs` and `shebangs`, and its `injection-regex`,
-   as Helix's languages.toml has them.
-   A list of fields in `locked` keeps those; names, tiers, queries, local queries, template
-   data, aliases, sources, licenses and bat syntaxes are never Helix's to change.
+   `helix` commit, and for every row its fetched grammar's `git`, `rev` and `subpath`, its
+   `extensions`, `filenames`, `globs` and `shebangs`, and its `injection-regex`, as Helix's
+   languages.toml has them.
+   The fields a row's `locked` lists stay as they are; names, tiers, queries, local queries,
+   template data, aliases, cr's own detection in `add`, sources, licenses and bat syntaxes are
+   never Helix's to change.
    review-languages' build script fetches Helix's queries at the `helix` commit, so moving it
    moves them too.
 3. Compares the grammar.json and node-types.json of review-core's grammar crates, as Cargo.lock
    locks them, with those of the revisions Helix pins, and reports drift: those crates come from
    crates.io, so Helix's queries fit them only as long as they match.
 4. Fetches the new pins and queries, which checks that each grammar still has its `sources` and
-   each query directory still exists, and runs the tests that compile every row's queries and
-   resolve every `; inherits:` line.
+   each query directory still exists, and runs the tests that compile every row's queries,
+   resolve every `; inherits:` line, and find no name, extension, file name, glob or interpreter
+   claimed by two rows, as when Helix gives another language a name of a row's `add`.
 
 Run `task test` afterwards: the token fixtures of review-ui show what the new queries changed,
 and `task third-party` writes the new commit into THIRD-PARTY-SYNTAXES.
@@ -79,7 +81,7 @@ def main() -> int:
         [
             "cargo", "nextest", "run", "-P", "default", "--locked", "-p", "review-ui", "-E",
             "test(every_tree_house_row_compiles) | test(every_tree_house_rows_queries_are_embedded)"
-            " | test(every_inherits_line_resolves)",
+            " | test(every_inherits_line_resolves) | test(the_registry_has_no_conflicts)",
         ]
     )
     for problem in problems:
@@ -111,8 +113,8 @@ def download(url: str, directory: Path, wanted) -> Path:
 
 
 def sync_manifest(commit: str, upstream: dict) -> list[str]:
-    """Moves every unlocked row of the manifest to Helix's languages.toml, returning the rows
-    Helix does not describe."""
+    """Moves every row of the manifest, apart from its locked fields, to Helix's languages.toml,
+    returning the rows Helix does not describe."""
     text, problems = sync_text(MANIFEST.read_text(), commit, upstream)
     MANIFEST.write_text(text)
     return problems
@@ -127,9 +129,7 @@ def sync_text(text: str, commit: str, upstream: dict) -> tuple[str, list[str]]:
     document["helix"] = commit
     problems = []
     for row in document["language"]:
-        locked = locked_fields(row)
-        if locked is None:
-            continue
+        locked = {str(field) for field in row.get("locked", [])}
         name = row["name"]
         helix = languages.get(name)
         if helix is None:
@@ -152,95 +152,111 @@ def sync_text(text: str, commit: str, upstream: dict) -> tuple[str, list[str]]:
     return tomlkit.dumps(document), problems
 
 
-def locked_fields(row) -> set[str] | None:
-    """The fields of `row` that `locked` keeps, or None when it keeps the whole row.
-
-    tomlkit hands a TOML boolean back as a plain bool, and an array as items of strings.
-    """
-    locked = row.get("locked", False)
-    if isinstance(locked, bool):
-        return None if locked else set()
-    return {str(field) for field in locked}
-
-
 def self_test() -> None:
-    """Syncs a small manifest against a made-up Helix, checking that every form of `locked` is
-    honored: `true` keeps the row, `false` and no `locked` move it, and a list keeps its
-    fields."""
+    """Syncs a small manifest to two revisions of a made-up Helix, checking that cr's `add`
+    survives both while Helix's own detection changes under it, Helix adopting a name of `add`
+    included, that a locked grammar or locked fields stay, and that a basename alternation
+    becomes its file names."""
     manifest = """\
 # A comment that survives.
 helix = "0000000000000000000000000000000000000000"
 
 [[language]]
-name = "kept"
+name = "added"
+tier = "bat"
+extensions = ["old"]
+add = { extensions = ["mine"], filenames = ["Minefile"] }
+
+[[language]]
+name = "fork"
 tier = "tree-house"
 extensions = ["old"]
-locked = true
+locked = ["grammar"]
 
 [language.grammar]
-git = "https://example.com/kept"
+git = "https://example.com/fork"
 rev = "1111111111111111111111111111111111111111"
 
 [[language]]
-name = "moved"
-tier = "tree-house"
-extensions = ["old"]
-locked = false
-
-[language.grammar]
-git = "https://example.com/moved"
-rev = "1111111111111111111111111111111111111111"
-
-[[language]]
-name = "partly"
+name = "narrowed"
 tier = "bat"
 extensions = ["old"]
 shebangs = ["old"]
-locked = ["extensions"]
+locked = ["extensions", "filenames"]
 """
-    commit = "2222222222222222222222222222222222222222"
-    upstream = {
-        "language": [
-            {"name": name, "file-types": ["new"], "shebangs": ["new"]}
-            for name in ("kept", "moved", "partly")
-        ],
-        "grammar": [
-            {"name": name, "source": {"git": f"https://example.com/{name}", "rev": "3" * 40}}
-            for name in ("kept", "moved")
-        ],
-    }
-    text, problems = sync_text(manifest, commit, upstream)
-    rows = {row["name"]: row for row in tomllib.loads(text)["language"]}
+
+    def helix(file_types: list) -> dict:
+        return {
+            "language": [
+                {"name": "added", "file-types": file_types},
+                {"name": "fork", "file-types": file_types},
+                {"name": "narrowed", "file-types": file_types, "shebangs": ["new"]},
+            ],
+            "grammar": [
+                {"name": "fork", "source": {"git": "https://example.com/helix", "rev": "3" * 40}}
+            ],
+        }
+
+    def refused(glob: str) -> bool:
+        try:
+            sync_text(manifest, first, helix([{"glob": glob}]))
+        except SystemExit as stop:
+            return "added" in str(stop) and glob in str(stop)
+        return False
+
+    first, second = "2" * 40, "4" * 40
+    once, problems = sync_text(manifest, first, helix(["new", {"glob": "{t,j}sconfig.json"}]))
+    twice, more = sync_text(once, second, helix(["newer", "mine"]))
+    rows = {row["name"]: row for row in tomllib.loads(once)["language"]}
+    rows_twice = {row["name"]: row for row in tomllib.loads(twice)["language"]}
+    add = {"extensions": ["mine"], "filenames": ["Minefile"]}
     checks = {
-        "the commit moves": tomllib.loads(text)["helix"] == commit,
-        "comments survive": text.startswith("# A comment that survives."),
-        "locked = true keeps the row": rows["kept"]["extensions"] == ["old"]
-        and rows["kept"]["grammar"]["rev"] == "1" * 40,
-        "locked = false moves the row": rows["moved"]["extensions"] == ["new"]
-        and rows["moved"]["grammar"]["rev"] == "3" * 40,
-        "a locked field stays": rows["partly"]["extensions"] == ["old"],
-        "an unlocked field moves": rows["partly"]["shebangs"] == ["new"],
-        "every language is known": problems == [],
+        "the commit moves": tomllib.loads(twice)["helix"] == second,
+        "comments survive": twice.startswith("# A comment that survives."),
+        "Helix's detection moves under add": rows["added"]["extensions"] == ["new"]
+        and rows_twice["added"]["extensions"] == ["newer", "mine"],
+        "add survives both syncs": rows["added"]["add"] == add
+        and rows_twice["added"]["add"] == add,
+        "a basename alternation becomes file names": rows["added"]["filenames"]
+        == ["tsconfig.json", "jsconfig.json"],
+        "a locked grammar stays": rows_twice["fork"]["grammar"]["rev"] == "1" * 40,
+        "an unlocked field of a locked row moves": rows_twice["fork"]["extensions"]
+        == ["newer", "mine"]
+        and rows_twice["narrowed"]["shebangs"] == ["new"],
+        "locked fields stay": rows["narrowed"]["extensions"] == ["old"]
+        and rows_twice["narrowed"]["extensions"] == ["old"]
+        and "filenames" not in rows["narrowed"]
+        and "filenames" not in rows_twice["narrowed"],
+        "every language is known": problems == [] and more == [],
+        "an empty alternative stops the sync": refused("config{.local,}.json"),
+        "two alternations stop the sync": refused("{t,j}sconfig{.dev,.test}.json"),
     }
     failed = [check for check, passed in checks.items() if not passed]
     if failed:
-        sys.exit(f"self-test failed: {', '.join(failed)}\n{text}")
+        sys.exit(f"self-test failed: {', '.join(failed)}\n{twice}")
     print(f"self-test passed: {len(checks)} checks")
 
 
 def detect(helix: dict) -> dict:
     """A Helix language's detection in the manifest's fields.
 
-    A Helix glob without a wildcard or `/` names a whole file, so it is a file name.
+    A Helix glob without a wildcard or `/` names a whole file, so it is a file name, and one
+    alternation of whole file names in braces, as in `{t,j}sconfig.json`, stands for each of
+    them. Any other brace, bracket or backslash stops the sync: the registry matches only `*`
+    and `?`, and a literal would silently miss the files Helix means.
     """
     extensions, filenames, globs = [], [], []
     for file_type in helix.get("file-types", []):
         if isinstance(file_type, str):
             extensions.append(file_type)
-        elif re.search(r"[*?/]", file_type["glob"]):
-            globs.append(file_type["glob"])
+            continue
+        glob = file_type["glob"]
+        if re.search(r"[{}\[\]\\]", glob):
+            filenames.extend(expand(helix["name"], glob))
+        elif re.search(r"[*?/]", glob):
+            globs.append(glob)
         else:
-            filenames.append(file_type["glob"])
+            filenames.append(glob)
     return {
         "extensions": extensions,
         "filenames": filenames,
@@ -248,6 +264,21 @@ def detect(helix: dict) -> dict:
         "shebangs": list(helix.get("shebangs", [])),
         "injection-regex": helix.get("injection-regex"),
     }
+
+
+def expand(name: str, glob: str) -> list[str]:
+    """The file names of `glob`, Helix's language `name`'s, when it is one alternation of
+    non-empty names in braces within a file name, such as `{t,j}sconfig.json`, and else stops
+    the sync."""
+    plain = r"[^{}\[\]\\*?/,]"
+    alternation = re.fullmatch(rf"({plain}*)\{{({plain}+(?:,{plain}+)*)\}}({plain}*)", glob)
+    if alternation is None:
+        sys.exit(
+            f"error: Helix's {name} has the glob {glob!r}, which is neither a glob the registry "
+            "matches nor one alternation of file names"
+        )
+    before, choices, after = alternation.groups()
+    return [before + choice + after for choice in choices.split(",")]
 
 
 def set_value(table, key: str, value) -> None:

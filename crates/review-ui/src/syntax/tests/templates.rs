@@ -215,6 +215,29 @@ fn a_json_template_highlights_json() {
     );
 }
 
+/// A chezmoi template producing JSON with comments has JSONC's tones in its text, comments
+/// included, and Go template's in its actions.
+#[test]
+fn a_jsonc_template_highlights_jsonc() {
+    let text = indoc! {r#"
+        // Managed by chezmoi.
+        {
+          "editor.fontSize": {{ .fontSize }}
+        }
+    "#};
+    expect_tones(
+        "dotfiles/private_dot_config/Code/User/managed.jsonc.tmpl",
+        text,
+        &template("gotmpl", "jsonc"),
+        &[
+            ("⟨// Managed by chezmoi.⟩", Tone::Comment),
+            ("⟨\"editor.fontSize\"⟩", Tone::Property),
+            ("⟨{{⟩ .fontSize", Tone::Punctuation),
+            ("{{ .⟨fontSize⟩", Tone::Property),
+        ],
+    );
+}
+
 /// A template whose data is a bat syntax goes through the bridge to bat: nginx's directives in
 /// a Jinja template take bat's tones, comments included, which contain anonymous tokens.
 #[test]

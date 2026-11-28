@@ -19,7 +19,10 @@
 # - `aliases` and `injection-regex`: the names fences and injections call it by, matched whole and
 #   ignoring case.
 # - Its detection: `extensions` without the dot, whole `filenames`, `globs` over the path, where
-#   `*` also crosses `/`, and the interpreters of a `#!` line in `shebangs`.
+#   `*` also crosses `/`, and the interpreters of a `#!` line in `shebangs`, all as Helix has
+#   them.
+# - `add`: cr's own `extensions` and `filenames` for the row, which detection takes on top of
+#   Helix's, such as `.jsx` for JavaScript; a name in both counts once.
 # - `bat`: the bat syntax that highlights the row in the bat tier, kept by hand.
 # - `data`, for a template language: the `nodes` of its grammar that hold the template's literal
 #   text, which is highlighted as the language of the file the template produces, such as YAML
@@ -33,9 +36,10 @@
 #
 # `task grammars:sync -- <helix commit>` moves every row to that commit of Helix: its grammar's
 # `git`, `rev` and `subpath`, its detection and its injection regex, as Helix's languages.toml has
-# them.
-# `locked = true` keeps it from moving a row, and a list of fields, such as
-# `locked = ["extensions"]`, keeps only those; `grammar` stands for the grammar's pin.
+# them, and leaves `add` alone.
+# Only a row that must really differ from Helix carries `locked`, with a comment saying why: the
+# fields it lists, such as `locked = ["grammar"]`, stay as they are, where `grammar` stands for
+# the grammar's pin.
 
 helix = "a714a818a3a4f6dd5aad3b003a78692f90a1703f"
 
@@ -70,10 +74,10 @@ queries = "tsx"
 proof = "javascript"
 aliases = ["jsx", "mjs", "cjs", "node"]
 injection-regex = "(js|javascript)"
-extensions = ["js", "mjs", "cjs", "jsx", "rules", "es6", "pac", "gs"]
+extensions = ["js", "mjs", "cjs", "rules", "es6", "pac", "gs"]
 filenames = [".node_repl_history", "jakefile"]
 shebangs = ["node"]
-locked = ["extensions"]
+add = { extensions = ["jsx"] }
 
 [[language]]
 name = "typescript"
@@ -107,7 +111,7 @@ name = "json"
 tier = "tree-house"
 queries = "json"
 proof = "json"
-aliases = ["jsonc", "jsonl"]
+aliases = ["jsonl"]
 injection-regex = "json"
 extensions = [
   "json", "arb", "ipynb", "geojson", "gltf", "webmanifest", "js.map", "ts.map", "css.map", "jsonl",
@@ -121,6 +125,20 @@ filenames = [
   ".watchmanconfig", ".swift-format", "devenv.lock", "devbox.lock", "manifest.lock", "deno.lock",
 ]
 globs = [".pytest_cache/v/cache/*", "*.tfstate.backup"]
+
+# JSON with comments, on JSON's grammar; `.eslintrc.json` is one too, which Helix does not detect.
+[[language]]
+name = "jsonc"
+tier = "tree-house"
+queries = "jsonc"
+proof = "json"
+injection-regex = "jsonc"
+extensions = ["jsonc"]
+filenames = [
+  "tsconfig.json", "jsconfig.json", "bun.lock", ".devcontainer.json", "devcontainer.json",
+]
+globs = [".vscode/*.json"]
+add = { filenames = [".eslintrc.json"] }
 
 [[language]]
 name = "toml"
@@ -222,8 +240,8 @@ name = "c"
 tier = "tree-house"
 queries = "c"
 injection-regex = "c"
-extensions = ["c", "h", "h.in"]
-locked = ["extensions"]
+extensions = ["c"]
+add = { extensions = ["h", "h.in"] }
 
 [language.grammar]
 git = "https://github.com/tree-sitter/tree-sitter-c"
@@ -231,8 +249,8 @@ rev = "b780e47fc780ddc8da13afa35a3f4ed5c157823d"
 sources = ["parser.c"]
 license = "MIT"
 
-# Without `.h`, which is C; Helix's `.hpp.in` glob only matches a file of that name, so it is
-# an extension here.
+# Locked without Helix's `h` and `.h.in`, which are C here, so sync would hand them back; Helix's
+# `.hpp.in` glob only matches a file of that name, so it is an extension here.
 [[language]]
 name = "cpp"
 tier = "tree-house"
@@ -401,9 +419,9 @@ name = "gotmpl"
 tier = "tree-house"
 queries = "gotmpl"
 injection-regex = "gotmpl"
-extensions = ["gotmpl", "tmpl"]
+extensions = ["gotmpl"]
+add = { extensions = ["tmpl"] }
 data = { nodes = ["text"] }
-locked = ["extensions"]
 
 [language.grammar]
 git = "https://github.com/ngalaiko/tree-sitter-go-template"
@@ -431,7 +449,7 @@ license = "MIT"
 # The fork is cathaysia's v0.13.1 without Jinja's optional line syntax, line statements (`# if`)
 # and line comments (`##`), which Jinja enables only when configured to, so such lines are text:
 # `## Heading` in `README.md.j2` is Markdown.
-# Its queries are cr's, derived from the grammar's own.
+# Its queries are cr's, derived from the grammar's own, so its grammar is locked to the fork.
 [[language]]
 name = "jinja"
 tier = "tree-house"
@@ -439,9 +457,10 @@ queries = "jinja"
 local-queries = true
 aliases = ["nunjucks"]
 injection-regex = "jinja"
-extensions = ["jinja", "jinja2", "j2", "njk"]
+extensions = ["jinja", "jinja2", "j2"]
+add = { extensions = ["njk"] }
 data = { nodes = ["content", "raw_body"] }
-locked = true
+locked = ["grammar"]
 
 [language.grammar]
 git = "https://github.com/romnn/tree-sitter-jinja"

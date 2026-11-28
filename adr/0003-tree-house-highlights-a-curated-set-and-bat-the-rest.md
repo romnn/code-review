@@ -35,9 +35,9 @@ the project whose work it uses: `tree-house` and `bat`.
 
 - **The tree-house tier** is parsed by tree-house with each language's tree-sitter grammar and
   highlighted with Helix's queries, injections and locals included.
-  It starts with 29 languages: review-core's eight, then Bash, Markdown and its inline grammar,
-  YAML, C, C++, CSS, HTML, diff, Dockerfile, Make, Lua, Ruby, Java and PowerShell, and the
-  template languages Go templates, Helm, Jinja, ERB, EJS and Twig.
+  It has 30 languages: review-core's eight, JSON with comments on JSON's grammar, then Bash,
+  Markdown and its inline grammar, YAML, C, C++, CSS, HTML, diff, Dockerfile, Make, Lua, Ruby,
+  Java and PowerShell, and the template languages Go templates, Helm, Jinja, ERB, EJS and Twig.
 - **The bat tier** is syntect with bat's syntaxes, through two-face on the pure-Rust fancy-regex
   engine, for everything else.
   PowerShell is in the tree-house tier because fancy-regex cannot run bat's PowerShell syntax.
@@ -46,10 +46,10 @@ the project whose work it uses: `tree-house` and `bat`.
 - **A row** of the manifest holds a language's Helix name (`markdown.inline`), its tier, its
   grammar (a proof language's, or one fetched at a pinned commit), its queries directory, its
   aliases and injection regex, its detection (extensions, file names, globs, interpreters, from
-  Helix's `languages.toml`), the bat syntax that highlights it in the bat tier, for a template
-  language the `data` nodes that hold its literal text, `local-queries` when its queries are
-  cr's own, and `locked`, which keeps `task grammars:sync` from moving the row or some of its
-  fields.
+  Helix's `languages.toml`), cr's own additions to it, the bat syntax that highlights it in the
+  bat tier, for a template language the `data` nodes that hold its literal text,
+  `local-queries` when its queries are cr's own, and `locked`, the fields
+  `task grammars:sync` leaves alone.
   Rows that pin the same grammar alike share it, as Go templates and Helm or ERB and EJS do, and
   it is compiled once.
   review-languages' build script checks the rows (duplicate names, a tree-house row without a
@@ -62,8 +62,27 @@ the project whose work it uses: `tree-house` and `bat`.
   detect from the path; its fetched grammar stays pinned but is no longer compiled.
   The proof languages' grammars stay linked whatever their tier, since review-core needs them,
   and their dependencies never move.
-  JavaScript (and `.jsx`, which Helix gives a language of its own) takes TSX's queries, and `.h`
-  is C, so those rows lock their extensions.
+- **Detection follows Helix, plus cr's additions.**
+  A row's `extensions`, `filenames`, `globs` and `shebangs` are Helix's, which sync rewrites,
+  and its `add` holds cr's own extensions and file names, which sync never touches: `.jsx` for
+  JavaScript, which Helix gives a language of its own, `.h` and `.h.in` for C, `.tmpl` for Go
+  templates, `.njk` for Jinja and `.eslintrc.json` for JSON with comments.
+  Reading the manifest folds `add` into Helix's lists, a name in both counting once, as when
+  Helix adopts one, and checks the result before review-languages generates the table, so both
+  tiers see one detection per row.
+  A test of the registry refuses a name, extension, file name, glob or interpreter that two rows
+  claim, and sync runs it, so Helix giving another language a name of an `add` stops the sync.
+  `locked` is only for a row that must really differ from Helix, each use commented: C++ locks
+  its extensions and file names, since Helix claims `.h` and `.h.in`, which are C here, and
+  Jinja its grammar, cr's fork.
+  Sync turns a Helix glob without a wildcard or `/` into a file name, and one flat alternation,
+  such as `{t,j}sconfig.json`, into each of its names.
+  JSON with comments is a row of its own, as in Helix, on JSON's grammar with Helix's `jsonc`
+  queries, so `tsconfig.json`, `bun.lock` and `.vscode/settings.json` are JSONC while another
+  `settings.json` stays JSON.
+  Rejected: freezing a whole field, or the whole row, with `locked` to add a name, which stops
+  the row following Helix's later changes to it; and a removal list and a local-grammar flag in
+  place of C++'s and Jinja's locks, two concepts for two rows.
 - **Injections cross the tiers.**
   tree-house returns the injections it could not resolve, in host coordinates, through
   `Syntax::unresolved_injections` of the tree-house fork; each goes to bat as one input, its
@@ -154,14 +173,14 @@ the project whose work it uses: `tree-house` and `bat`.
   every other tree-house-tier grammar is fetched at the exact revision Helix's `languages.toml`
   pins, a commit or an annotated tag of one, and compiled by review-languages' build script, one
   grammar per language in the binary; Jinja's, which is not Helix's, is cr's fork, pinned at a
-  commit of its own, and its row is locked.
+  commit of its own, and its row locks its grammar.
   The product owner chose fetching so that grammars and queries stay exactly as Helix ships them
   together.
   A fetched grammar's row lists its repository, commit, subdirectory, source files and
   license, and `task grammars:sync -- <commit>`, a small script run with `uv`, moves the
-  manifest's Helix commit, and with it the queries, and every unlocked row's pin, detection and
-  injection regex to another Helix commit, keeping the manifest's comments with tomlkit, and
-  reports where review-core's crates drift from Helix's pins.
+  manifest's Helix commit, and with it the queries, and every row's pin, detection and injection
+  regex, apart from locked fields and `add`, to another Helix commit, keeping the manifest's
+  comments with tomlkit, and reports where review-core's crates drift from Helix's pins.
   - Sources come from `$CODE_REVIEW_GRAMMARS_DIR/<name>` (`helix-queries` for the queries)
     when it exists, else from the gitignored cache `crates/review-languages/_cache/`, else from
     a shallow fetch of the one pinned commit with `git` into that cache.
