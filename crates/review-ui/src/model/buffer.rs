@@ -259,7 +259,7 @@ impl Model {
     /// its matches are found again in the new text, or dropped with the buffer.
     pub(super) fn set_buffer(&mut self, next: Option<Buffer>) {
         self.buffer = next;
-        self.selection = None;
+        self.drop_list_selection();
         // Another text starts at its left edge.
         self.buffer_text.reset();
         self.buffer_column_waits = false;
@@ -611,7 +611,7 @@ impl Model {
         };
         if same {
             self.buffer = Some(next);
-            self.selection = None;
+            self.drop_list_selection();
         } else {
             self.set_buffer(Some(next));
         }

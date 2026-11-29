@@ -86,7 +86,7 @@ pub use pending::{Checking, Step};
 use pool::Lane;
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
-pub use select::{Hit, TextPress, list_of};
+pub use select::{DrawnText, Hit, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
 pub use viewer::Viewport;
@@ -617,10 +617,13 @@ pub struct Model {
     /// question opens once the disk is found to hold what shows, and the lookup goes on once
     /// trust is granted, while its buffer and snapshot still show and no other key came.
     trust_resumes: Option<buffer::Lookup>,
-    /// The text selection in the diff or the buffer.
+    /// The text selection.
     pub selection: Option<Selection>,
     /// The pane a selection is being dragged in.
     pub dragging: Option<Pane>,
+    /// The text the last frame drew in each pane around the lists, row by row, which a
+    /// selection there selects from.
+    drawn: HashMap<Pane, select::DrawnText>,
     /// The configuration and the look.
     pub settings: Settings,
     /// How the front end's sizes follow the code size.
@@ -729,6 +732,7 @@ impl Model {
             trust_resumes: None,
             selection: None,
             dragging: None,
+            drawn: HashMap::new(),
             settings,
             scale,
             geometry,
@@ -1124,7 +1128,7 @@ impl Model {
             self.close_viewer();
         }
         self.mode = mode;
-        self.selection = None;
+        self.drop_list_selection();
     }
 
     /// Recomputes the file tree from the shown revision and the pending marks, or before the

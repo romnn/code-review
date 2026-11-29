@@ -1069,8 +1069,9 @@ const DEFAULTS: &[Default] = &[
         // reach a terminal app only where the terminal does not keep them for itself.
         &["y", "ctrl-c", "ctrl-insert", "ctrl-shift-c", "super-c"],
         // The files too: a selection stays while they have the keys, and a press in the diff
-        // leaves them there when the mouse may not navigate.
-        &[Area::Tree, Area::Diff, Area::Buffer],
+        // leaves them there when the mouse may not navigate; and the overview, whose text
+        // selects too.
+        &[Area::Tree, Area::Diff, Area::Buffer, Area::Overlay],
         "View",
         "copy the selection · a right click too",
         Some((9, "copy")),

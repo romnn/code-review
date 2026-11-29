@@ -259,7 +259,7 @@ impl Model {
             open_when_found: false,
         });
         self.overlay = Some(Overlay::Picker);
-        self.selection = None;
+        self.drop_list_selection();
         self.run_picker(Duration::ZERO);
     }
 

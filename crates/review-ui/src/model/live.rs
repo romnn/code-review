@@ -1083,7 +1083,7 @@ impl Model {
         view: &RevisionView<'_>,
         moved: &Moved,
     ) {
-        self.selection = None;
+        self.drop_list_selection();
         let reviewed = |buffer: &super::buffer::Buffer| matches!(buffer.origin, Origin::Review(_));
         if self.buffer.as_ref().is_some_and(reviewed) {
             self.set_buffer(None);

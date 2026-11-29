@@ -15,8 +15,10 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{Mode, Model, Overlay, SheetStep};
+use review_ui::model::{DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
+use review_ui::paint::display::DisplayLine;
+use review_ui::text::Pane;
 
 use review_ui::paint::images::ComparisonPaint;
 
@@ -110,9 +112,16 @@ pub struct Scene<'a> {
     pub images: Option<Drawn<'a>>,
 }
 
-/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`.
+/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
+/// text drawn in each pane around the lists, row by row, for the model's selection.
 #[tracing::instrument(skip_all)]
-pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_>, now: Instant) {
+pub fn frame(
+    buffer: &mut Buffer,
+    colors: Colors,
+    model: &Model,
+    scene: Scene<'_>,
+    now: Instant,
+) -> Vec<(Pane, DrawnText)> {
     let Scene {
         panes,
         editor,
@@ -144,6 +153,10 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
     }
     bars::status(&mut painter, model, &palette, panes.status, now);
     bars::hints(&mut painter, model, &palette, panes.hints);
+    let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
+        .into_iter()
+        .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
+        .collect();
     match model.overlay {
         Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),
         Some(Overlay::Overview) => {
@@ -154,12 +167,62 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
         None => {}
     }
+    let overview = (model.overlay == Some(Overlay::Overview)).then_some(panes.area);
+    shown.push(around(
+        &mut painter,
+        model,
+        &palette,
+        Pane::Overview,
+        overview,
+    ));
     painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &images);
     }
+    shown
+}
+
+/// The text drawn in `pane` in `area`, one of the panes around the lists or the overview, row
+/// by row as read back from the cells and without the blank rows after it, with its selected
+/// text on the selection's color.
+fn around(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    pane: Pane,
+    area: Option<Rect>,
+) -> (Pane, DrawnText) {
+    let Some(area) = area else {
+        return (pane, DrawnText::default());
+    };
+    // The tree's rows count from its first on screen, the other panes' from their top.
+    let first = if pane == Pane::Tree {
+        first_row(model, List::Tree)
+    } else {
+        0
+    };
+    let mut rows: Vec<String> = (area.top()..area.bottom())
+        .map(|y| painter.text_at(area.x, y, area.width))
+        .collect();
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
+        for ((row, text), y) in (first..).zip(&rows).zip(area.top()..) {
+            let Some(bytes) = selection.range_in_row(row, text.len()) else {
+                continue;
+            };
+            let cells = DisplayLine::new(text).cells(bytes);
+            let x = area
+                .x
+                .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
+            let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
+            painter.behind(Rect::new(x, y, width, 1), palette.selection);
+        }
+    }
+    (pane, DrawnText { first, rows })
 }
 
 /// The hairline between the files and the diff.

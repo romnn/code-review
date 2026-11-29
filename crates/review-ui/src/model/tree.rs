@@ -167,7 +167,7 @@ impl Model {
         self.folder = None;
         self.wheel_momentum.stop();
         self.selected = None;
-        self.selection = None;
+        self.drop_list_selection();
         self.hunk = 0;
         self.build_selected();
     }
@@ -243,7 +243,7 @@ impl Model {
             }
             self.wheel_momentum.stop();
             self.selected = Some(path.to_owned());
-            self.selection = None;
+            self.drop_list_selection();
             self.show_selected();
             // The selected file's highlights start at once, cancelling the previous file's.
             self.pump_highlights();
@@ -548,8 +548,8 @@ impl Model {
     }
 
     /// A click on the tree row at `position`, node `index` of the tree, the `clicks`th of a
-    /// quick series: a folder folds or unfolds, a file shows and a double click opens its
-    /// diff, and the files take the keys back from another mode.
+    /// quick series: a folder's double click folds or unfolds it, a file shows and a double
+    /// click opens its diff, and the files take the keys back from another mode.
     pub fn click_tree_row(&mut self, position: usize, index: usize, clicks: usize) {
         if !self.settings.mouse.navigate {
             return;
@@ -560,7 +560,9 @@ impl Model {
             .get(index)
             .is_some_and(|node| node.kind == NodeKind::Directory);
         if directory {
-            self.tree_fold(None);
+            if clicks == 2 {
+                self.tree_fold(None);
+            }
         } else if let Some(path) = self.tree.get(index).map(|node| node.path.clone()) {
             self.show_file(&path);
             if clicks > 1 {

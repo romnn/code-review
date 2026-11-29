@@ -122,7 +122,7 @@ impl Model {
             self.remember_place();
         }
         self.folder = Some(preview);
-        self.selection = None;
+        self.drop_list_selection();
         self.wheel_momentum.stop();
         if same_folder {
             // The same folder with other files, as when a filter changes: the reviewer keeps
@@ -143,7 +143,7 @@ impl Model {
     /// rows without one.
     fn leave_folder(&mut self) {
         self.folder = None;
-        self.selection = None;
+        self.drop_list_selection();
         self.wheel_momentum.stop();
         if self.selected.is_some() {
             self.show_selected();

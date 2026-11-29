@@ -109,18 +109,41 @@ impl<'a> Painter<'a> {
                 let Some(cell) = self.buffer.cell_mut((x, y)) else {
                     continue;
                 };
-                let veiled = |below: Color| match below {
-                    Color::Rgb(red, green, blue) => {
-                        let below = rgb(u32::from_be_bytes([0, red, green, blue]));
-                        true_color(over(below, color))
-                    }
-                    other => other,
-                };
-                cell.fg = veiled(cell.fg);
-                cell.bg = veiled(cell.bg);
-                cell.underline_color = veiled(cell.underline_color);
+                cell.fg = composite(cell.fg, color);
+                cell.bg = composite(cell.bg, color);
+                cell.underline_color = composite(cell.underline_color, color);
             }
         }
+    }
+
+    /// Lays the translucent `color` over the background of every cell of `area`, behind its
+    /// text, as a selection shows.
+    pub fn behind(&mut self, area: Rect, color: Hsla) {
+        let area = area.intersection(self.buffer.area);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(cell) = self.buffer.cell_mut((x, y)) {
+                    cell.bg = composite(cell.bg, color);
+                }
+            }
+        }
+    }
+
+    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once, without
+    /// the blanks after it.
+    #[must_use]
+    pub fn text_at(&self, x: u16, y: u16, width: u16) -> String {
+        let mut text = String::new();
+        let mut at = x;
+        while at < x.saturating_add(width) {
+            let Some(cell) = self.buffer.cell((at, y)) else {
+                break;
+            };
+            text.push_str(cell.symbol());
+            at = at.saturating_add(cell.symbol().cell_width().max(1));
+        }
+        text.truncate(text.trim_end().len());
+        text
     }
 
     /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn.
@@ -339,6 +362,17 @@ impl<'a> Painter<'a> {
             return taken + 1;
         }
         taken
+    }
+}
+
+/// The 24-bit `below` with the translucent `color` laid over it; any other color as it is.
+fn composite(below: Color, color: Hsla) -> Color {
+    match below {
+        Color::Rgb(red, green, blue) => {
+            let below = rgb(u32::from_be_bytes([0, red, green, blue]));
+            true_color(over(below, color))
+        }
+        other => other,
     }
 }
 

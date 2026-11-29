@@ -103,6 +103,10 @@ struct Latency {
 /// text.
 type PaintedRows = Rc<RefCell<HashMap<(Pane, text::Column, usize), PaintedLine>>>;
 
+/// The text the last frame laid out in the panes around the lists, by pane and row, for
+/// mapping the mouse to text, showing the selection and handing the model what shows.
+type AroundRows = Rc<RefCell<HashMap<(Pane, usize), select::AroundRow>>>;
+
 /// What a frame's layout phase ran against: the grid, the widths of the lists the code pans
 /// in, which the grid leaves out but the pan's room follows, and the page viewer's viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,6 +191,7 @@ pub struct ReviewApp {
     regions: Rc<chrome::Regions>,
     client_decorated: bool,
     painted: PaintedRows,
+    around: AroundRows,
     fonts: Fonts,
     /// The gpui handles of the scrolled lists, which mirror the model's offsets each frame.
     lists: Lists,
@@ -267,6 +272,7 @@ impl ReviewApp {
             regions: Rc::new(chrome::Regions::default()),
             client_decorated: false,
             painted: PaintedRows::default(),
+            around: AroundRows::default(),
             fonts,
             lists,
             images: images::Images::default(),

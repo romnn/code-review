@@ -35,7 +35,7 @@ use review_ui::model::{
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
 use review_ui::paint::settings::{SettingsLine, settings_lines};
-use review_ui::paint::{Palette, bars, files};
+use review_ui::paint::{Palette, bars};
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
 
@@ -446,18 +446,35 @@ impl App {
         };
         let position = Position::new(event.column, event.row);
         match self.model().overlay {
-            Some(Overlay::Help | Overlay::Overview) => {
-                if let Some(rows) = wheel_rows(event.kind)
-                    && self.model().settings.mouse.scroll
-                {
-                    self.sheet.scroll_by(rows);
+            // The overview's text selects as the panes' under it does.
+            Some(Overlay::Overview) if self.model().settings.mouse.select => match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let clicks = self.count_press(position);
+                    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
+                    self.press_around(Pane::Overview, panes.area, position, clicks, shift);
                 }
-            }
+                MouseEventKind::Drag(MouseButton::Left) => self.drag_to(&panes, position),
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.update(Model::release_text);
+                }
+                MouseEventKind::Up(MouseButton::Right) => self.dispatch(Action::Copy),
+                _ => self.scroll_sheet(event),
+            },
+            Some(Overlay::Help | Overlay::Overview) => self.scroll_sheet(event),
             Some(Overlay::Picker) => self.picker_mouse(&panes, event, position),
             Some(Overlay::Settings) => self.settings_mouse(&panes, event, position),
             // The trust question takes an answer from the keyboard only.
             Some(Overlay::Trust) => {}
             None => self.main_mouse(&panes, event, position),
+        }
+    }
+
+    /// The wheel over the cheat sheet or the overview scrolls it.
+    fn scroll_sheet(&mut self, event: MouseEvent) {
+        if let Some(rows) = wheel_rows(event.kind)
+            && self.model().settings.mouse.scroll
+        {
+            self.sheet.scroll_by(rows);
         }
     }
 
@@ -626,8 +643,7 @@ impl App {
     }
 
     /// A press of the left button at `position`, extending a selection when `shift`: on the
-    /// divider it starts a drag or, double, resets the files' width; on a tree row, its click;
-    /// on the diff or the buffer, the text there.
+    /// divider it starts a drag or, double, resets the files' width; on text, the text there.
     fn press_at(&mut self, panes: &Panes, position: Position, shift: bool) {
         let count = self.count_press(position);
         if panes
@@ -645,17 +661,12 @@ impl App {
             }
             return;
         }
-        if let Some(sidebar) = panes
-            .sidebar
-            .filter(|sidebar| sidebar.tree.contains(position))
-        {
-            let row = usize::from(position.y - sidebar.tree.y);
-            let tree_row = first_row(self.model(), List::Tree) + row;
-            let palette = Palette::of(self.model());
-            let Some(node) = files::tree_row(self.model(), &palette, tree_row) else {
-                return;
-            };
-            self.update(|model| model.click_tree_row(tree_row, node.index, count));
+        let around = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
+        if let Some((pane, area)) = around.into_iter().find_map(|pane| {
+            let area = panes.around(pane)?;
+            area.contains(position).then_some((pane, area))
+        }) {
+            self.press_around(pane, area, position, count, shift);
             return;
         }
         if !panes.list.contains(position) {
@@ -701,7 +712,15 @@ impl App {
         let Some(pane) = self.model().dragging else {
             return;
         };
-        let list = list_of(pane);
+        if let Some(area) = panes.around(pane) {
+            if let Some((pos, _)) = self.around_pos(pane, area, position) {
+                self.update(|model| model.drag_text(pane, pos));
+            }
+            return;
+        }
+        let Some(list) = list_of(pane) else {
+            return;
+        };
         let area = panes.list;
         let overshoot = if position.y < area.top() {
             -1.0
@@ -746,7 +765,7 @@ impl App {
         position: Position,
     ) -> Option<(TextPos, usize)> {
         let model = self.model();
-        let list = list_of(pane);
+        let list = list_of(pane)?;
         let area = panes.list;
         let last_row = model.list_rows(list).checked_sub(1)?;
         let first = first_row(model, list);
@@ -783,8 +802,57 @@ impl App {
                     col: col.min(len),
                 }
             }
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
         };
         Some((pos, pointed))
+    }
+
+    /// A press of the left button at `position` on `pane`, drawn in `area`, the `clicks`th of a
+    /// series, extending a selection when `shift`.
+    fn press_around(
+        &mut self,
+        pane: Pane,
+        area: Rect,
+        position: Position,
+        clicks: usize,
+        shift: bool,
+    ) {
+        let Some((pos, screen)) = self.around_pos(pane, area, position) else {
+            return;
+        };
+        let press = TextPress {
+            pane,
+            column: Column::Whole,
+            pos,
+            screen,
+            clicks,
+            extend: shift,
+        };
+        self.update(|model| model.press_text(press));
+    }
+
+    /// The place in the text the last frame drew in `area`, where `pane` around the lists
+    /// shows, at `position`, and the row the pointer is on, which may be past the last: above
+    /// the area, the start of its first row; below it or its last row, the end of the last.
+    fn around_pos(&self, pane: Pane, area: Rect, position: Position) -> Option<(TextPos, usize)> {
+        let model = self.model();
+        // As that frame drew it, whatever moved since, as a turn of the wheel before the press.
+        let drawn = model.drawn(pane)?;
+        let last = drawn.first + drawn.rows.len().checked_sub(1)?;
+        let y = position
+            .y
+            .clamp(area.top(), area.bottom().saturating_sub(1));
+        let pointed = drawn.first + usize::from(y - area.y);
+        let row = pointed.min(last);
+        let text = model.copyable(pane, Column::Whole, row).unwrap_or_default();
+        let col = if position.y < area.top() {
+            0
+        } else if position.y >= area.bottom() || pointed > last {
+            text.len()
+        } else {
+            DisplayLine::new(text).byte_at(usize::from(position.x.saturating_sub(area.x)))
+        };
+        Some((TextPos { row, col }, pointed))
     }
 
     /// The byte of the text screen row `row` draws in `pane` at column `x`, reading a pair's
@@ -824,6 +892,7 @@ impl App {
                     skip,
                 )
             }
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
         };
         let cell = usize::from(x.saturating_sub(code_at)) + skip;
         Some(DisplayLine::new(text).byte_at(cell))
@@ -942,7 +1011,8 @@ impl App {
         let model = driver.model();
         // Painting the buffer, then ratatui's diff of it against the last frame and the write of
         // what changed to the terminal.
-        let _drawing = tracing::info_span!("terminal_draw").entered();
+        let drawing = tracing::info_span!("terminal_draw").entered();
+        let mut drawn = Vec::new();
         terminal.draw(|frame| {
             let scene = Scene {
                 panes: &panes,
@@ -951,8 +1021,19 @@ impl App {
                 comparison: comparison.as_ref(),
                 images: images.drawn(),
             };
-            draw::frame(frame.buffer_mut(), *colors, model, scene, now);
+            drawn = draw::frame(frame.buffer_mut(), *colors, model, scene, now);
         })?;
+        drop(drawing);
+        let dropped = self.update(|model| {
+            drawn.into_iter().fold(false, |dropped, (pane, rows)| {
+                model.show_text(pane, rows) || dropped
+            })
+        });
+        // The frame showed a selection whose text has changed since; the next one shows it
+        // gone.
+        if dropped == Some(true) {
+            return self.render(terminal);
+        }
         Ok(())
     }
 
@@ -1472,6 +1553,113 @@ mod tests {
             "a right click copies the selection: {:?}",
             &text[skip..skip + 5]
         );
+    }
+
+    /// Drags `from` → `to` on one screen row `y` with the left button, then copies with a
+    /// right click, and returns what was copied.
+    fn drag_and_copy(app: &mut App, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+        let _ = app.take_outgoing();
+        mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        mouse_at(app, MouseEventKind::Up(MouseButton::Right), to.0, to.1);
+        app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Where `text` starts on screen row `y` of `terminal`, in cells.
+    fn cell_of(terminal: &Terminal<TestBackend>, y: u16, text: &str) -> u16 {
+        let row = screen(terminal).swap_remove(usize::from(y));
+        let at = row.find(text).unwrap();
+        u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap()
+    }
+
+    /// A drag over the panes around the diff copies what the screen shows there: the file
+    /// header's path, a tree name and a bar's value; a drag from the tree's last row into the
+    /// blank rows under it copies no blank lines. Once the header shows another file, the
+    /// selection over its path is gone.
+    #[test]
+    fn a_drag_over_the_panes_copies_what_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+
+        let y = panes.status.y + 1;
+        let x = cell_of(&terminal, y, "rev 1");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 5, y));
+        assert_eq!(copied.as_deref(), Some("rev 1"));
+
+        let tree = panes.sidebar.unwrap().tree;
+        let y = (tree.top()..tree.bottom())
+            .find(|&y| screen(&terminal)[usize::from(y)].contains(" engine.rs "))
+            .unwrap();
+        let x = cell_of(&terminal, y, "engine.rs");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 9, y));
+        assert_eq!(copied.as_deref(), Some("engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+
+        let y = panes.header.y;
+        let x = cell_of(&terminal, y, "src/engine.rs");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 13, y));
+        assert_eq!(copied.as_deref(), Some("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(
+            app.model().selection.is_some(),
+            "the drawn path is unchanged"
+        );
+        app.update(|model| model.show_file("src/hash.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().selection, None);
+
+        // Every folder folded leaves blank rows under the tree.
+        app.dispatch(Action::CloseAllFolds);
+        settle(&mut app, &receiver, &mut terminal);
+        let last = (tree.top()..tree.bottom())
+            .rev()
+            .find(|&y| {
+                screen(&terminal)[usize::from(y)]
+                    .chars()
+                    .take(usize::from(tree.width))
+                    .any(|ch| !ch.is_whitespace())
+            })
+            .unwrap();
+        assert!(
+            last + 2 < tree.bottom(),
+            "the folded tree leaves blank rows"
+        );
+        let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
+        assert!(copied.is_some_and(|text| !text.contains('\n')));
+    }
+
+    /// A press that arrives after the tree scrolled, before a frame shows the scroll, lands on
+    /// the row the last frame drew under the pointer, as a turn of the wheel queued with it.
+    #[test]
+    fn a_press_after_a_scroll_lands_on_what_was_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let tree = app.panes.unwrap().sidebar.unwrap().tree;
+        let y = tree.top() + 4;
+        let drawn = screen(&terminal)[usize::from(y)]
+            .chars()
+            .take(usize::from(tree.width))
+            .collect::<String>();
+        let name = drawn.split_whitespace().last().unwrap().to_owned();
+        let x = cell_of(&terminal, y, &name);
+
+        app.update(|model| model.scroll_list_by(List::Tree, 3.0));
+        assert_eq!(first_row(app.model(), List::Tree), 3, "the tree scrolled");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 20, y));
+        assert_eq!(copied, Some(name));
     }
 
     /// Dragging the divider sets the files' width, and a double press on it resets it.
