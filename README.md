@@ -102,6 +102,30 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `i` | Pull request overview |
 | `q` | Quit |
 
+## A closer look
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/reformatted-light.png">
+    <img width="90%" alt="cr on a file whose hunks only rewrap code: the first, marked reformatted only and auto-approved, shows its old one-line form dimmed above its new lines" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/reformatted.png">
+  </picture>
+  <br>
+  A hunk that only reformats code, proven over its syntax tree and approved for you.
+  <br><br>
+</p>
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move-light.png">
+    <img width="90%" alt="cr on a new file whose function was moved from another file: one line names where it came from, and the one line edited on the way shows as removed and added with the changed characters marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move.png">
+  </picture>
+  <br>
+  Code moved from another file with one edit, on line 9; <code>Enter</code> jumps to where it came from.
+  <br><br>
+</p>
+
 ## The terminal app
 
 `cr` runs anywhere a terminal does, over SSH included, as a single binary. A changed PDF shows

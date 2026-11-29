@@ -4,6 +4,9 @@
 # Every scene rebuilds the demo, so none sees the marks an earlier one made.
 # The overview overlay is left out: it shows when each revision was recorded, which is the
 # clock's time and would change every image on every run.
+# A scene that shows one feature of the diff runs review-tui in a smaller terminal than the run's,
+# only as large as the feature needs, so that its text still reads where README.md shows it at the
+# column's width, and widens the diff over the files with `+`, as the hero already shows them.
 
 # The hero: the files with their progress, a diff with an approved hunk and its note, a
 # reformatted-only hunk approved automatically and folded, and a hunk flagged for follow-up.
@@ -65,19 +68,26 @@ expect "approved":"shown"
 expect "hunk":0,
 shot note
 
-# A file whose every hunk is proven reformatted only, approved automatically.
+# A file whose every hunk is proven reformatted only, approved automatically; review-tui shows the
+# first of them whole, its removed line included, and the header's count of them all.
 launch --demo --config target/screenshots/config/shown.toml
+tui resize 106x17
 file src/parser.rs
 key 0
+key +
 state
+expect "screen":"Full"
 expect "tag":"reformatted only · auto-approved"
 shot reformatted
 
 # Code moved with edits from another file, which Enter follows.
 launch --demo --config target/screenshots/config/folded.toml
+tui resize 106x18
 file src/format.rs
 key 0
+key +
 state
+expect "screen":"Full"
 expect "path":"src/format.rs"
 shot move
 
