@@ -42,22 +42,26 @@ impl Model {
         self.needs_review || self.filter_query().is_some()
     }
 
-    /// The file the tree cursor keeps shown while the tree shows only the files that need
-    /// review: the file under the cursor, which stays though it is approved, until the cursor
-    /// leaves it.
-    fn held_file(&self) -> Option<String> {
+    /// The files the tree cursor keeps shown while the tree shows only the files that need
+    /// review: the file under the cursor, or the files the diff of the folder under it shows,
+    /// which stay though they are approved, until the cursor leaves them.
+    fn held_files(&self) -> HashSet<String> {
         if !self.needs_review {
-            return None;
+            return HashSet::new();
         }
-        self.tree_node()
-            .filter(|node| node.kind == NodeKind::File)
-            .map(|node| node.path.clone())
+        match (self.tree_node(), &self.folder) {
+            (Some(node), _) if node.kind == NodeKind::File => HashSet::from([node.path.clone()]),
+            (Some(node), Some(folder)) if folder.path == node.path => {
+                folder.files.iter().cloned().collect()
+            }
+            _ => HashSet::new(),
+        }
     }
 
     /// Recomputes the visible tree nodes, `held` among them however it stands, and counts the
     /// files the review filter hides; see [`Self::reproject`].
     #[tracing::instrument(skip_all)]
-    fn update_visible_tree(&mut self, held: Option<&str>) {
+    fn update_visible_tree(&mut self, held: &HashSet<String>) {
         let mut hidden = 0;
         let visible = if self.tree_filtered() {
             let needle = self.filter_query().map(str::to_ascii_lowercase);
@@ -70,7 +74,7 @@ impl Model {
                 let kept = matched
                     && (!self.needs_review
                         || Progress::of(&node.counts).needs_attention()
-                        || held == Some(node.path.as_str()));
+                        || held.contains(&node.path));
                 hidden += usize::from(matched && !kept);
                 kept
             })
@@ -117,9 +121,9 @@ impl Model {
         let before = self
             .tree_cursor
             .min(self.visible_tree().len().saturating_sub(1));
-        let held = self.held_file();
+        let held = self.held_files();
         change(self);
-        self.update_visible_tree(held.as_deref());
+        self.update_visible_tree(&held);
         self.restore_cursor(was.as_ref());
         if was.is_some() {
             let after = self
@@ -147,10 +151,11 @@ impl Model {
     /// for it, the tree is projected again without that file, the node it lands on kept at its
     /// row on screen.
     pub(super) fn put_cursor(&mut self, position: usize) {
-        let kept = self.held_file().is_some()
-            && self
-                .tree_node()
-                .is_some_and(|node| !Progress::of(&node.counts).needs_attention());
+        let held = self.held_files();
+        let kept = !held.is_empty()
+            && self.tree.iter().any(|node| {
+                held.contains(&node.path) && !Progress::of(&node.counts).needs_attention()
+            });
         let from = self.cursor_identity();
         self.tree_cursor = position;
         if kept && self.cursor_identity() != from {
@@ -235,6 +240,7 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
+        self.opening = None;
         self.reveal_in_tree(path);
         let previewing = self.folder.take().is_some();
         if previewing || self.selected.as_deref() != Some(path) {
@@ -638,6 +644,29 @@ impl Model {
         if let Some(position) = position {
             self.tree_cursor = position;
         }
+    }
+
+    /// A file of the folder's diff that still needs the reviewer though no hunk of it is to
+    /// review in its rows, as when the reviewer folded them; `None` outside a folder's diff.
+    /// What is left to review comes from the review state, never from what the rows show.
+    #[must_use]
+    pub fn folded_open_file(&self) -> Option<String> {
+        let folder = self.folder.as_ref()?;
+        let files: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
+        let reviewable: HashSet<&str> = (0..self.rows.hunks.len())
+            .filter(|&hunk| self.hunk_open(hunk))
+            .filter_map(|hunk| {
+                let row = self.rows.row_on_screen(self.hunk_rows.get(hunk)?.start)?;
+                Some(self.rows.files.get(row.file)?.path.as_str())
+            })
+            .collect();
+        self.tree
+            .iter()
+            .filter(|node| node.kind == NodeKind::File && files.contains(node.path.as_str()))
+            .filter(|node| !reviewable.contains(node.path.as_str()))
+            .filter(|node| Progress::of(&node.counts).needs_attention())
+            .find(|node| self.file_has_open_stop(&node.path))
+            .map(|node| node.path.clone())
     }
 
     /// The next file after the shown one, or after a folder's diff its files, wrapping around,

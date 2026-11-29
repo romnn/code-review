@@ -230,7 +230,16 @@ impl Model {
             let others =
                 (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
             let whole = self.whole();
-            let status = match (others, self.hunk_open(self.hunk), self.next_open_file()) {
+            let next = self.next_open_file();
+            let folded = if others {
+                None
+            } else {
+                self.folded_open_file()
+            };
+            let status = match (others, self.hunk_open(self.hunk), next) {
+                _ if let Some(path) = folded => {
+                    format!("{path} still needs review; its hunks are folded.")
+                }
                 (true, _, _) if forward => {
                     "No hunk further down needs review; some further up still do.".to_owned()
                 }
@@ -387,10 +396,7 @@ impl Model {
             }
             self.rebuild();
         } else if self.folder.is_some() {
-            // A folder's diff opens the selected hunk's file, in its own diff.
-            if self.open_from_folder() {
-                self.reveal_hunk();
-            }
+            self.open_from_folder(false);
         } else {
             self.toggle_fold();
         }

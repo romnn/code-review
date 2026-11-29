@@ -789,6 +789,7 @@ impl Model {
         }
         if std::mem::take(&mut self.text_waits) {
             self.rebuild();
+            self.land_opening();
         }
         if self.arrived() {
             self.show_arrived();
@@ -1167,13 +1168,15 @@ impl Model {
                 }
             }
         }
-        if self.selected.is_none() {
+        if self.selected.is_none() && self.folder.is_none() {
             self.enter_mode(Mode::Tree);
         } else if self.mode == Mode::Buffer && self.buffer.is_none() {
             self.enter_mode(Mode::Diff);
         }
-        // Outside the tree, its cursor stays on the file that shows.
+        // Outside the tree, its cursor stays on the file that shows, or on the folder whose
+        // diff shows.
         if self.mode != Mode::Tree
+            && self.folder.is_none()
             && let Some(path) = self.selected.clone()
         {
             self.put_tree_cursor(review_core::tree::NodeKind::File, &path);

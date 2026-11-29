@@ -16,17 +16,25 @@ list, so the diff's keys can act on them as they act on one file's.
 
 ## Decision
 
-- **Whatever gives the diff the keys on a folder focuses the folder's diff,** Tab, `0`, a click
-  in it or hiding the files pane alike, and the tree cursor stays on the folder, folded or not.
-  The diff shows a folder as long as the tree cursor is on it and the tree or the diff has the
-  keys; there is no other mode.
+- **The tree cursor is the one owner of what the diff shows:** the folder it is on, or the
+  file. Whatever gives the diff the keys on a folder focuses the folder's diff, Tab, `0`, a
+  click in it or hiding the files pane alike, and the tree cursor stays on the folder, folded or
+  not; there is no other mode. A capture or an `R` switch to a newer revision keeps the cursor
+  on the folder while the folder is still there, and a cursor that has to leave it takes the
+  diff along to the file it lands on, never back to a file shown before the folder. Only a
+  buffer shows one file: a review buffer opens it from the folder's diff, and the folder's diff
+  waits behind any other.
+- **Under `O`, the files a folder's diff shows stay while the cursor is on the folder,** done or
+  not, as a file approved under the cursor stays, so approving the folder's last hunk leaves
+  the reviewer on it rather than pulling the next file under their keys.
 - **The diff's keys act on the folder's one hunk list:** `j`/`k` step through every hunk of its
   files in tree order, across the file separators, `]`/`[` to the next and previous hunk to
   review, and both stop at the folder's ends; `[diff] cross_files` does not leave the folder.
   Space, `!` and `u` act on the selected hunk, and an approval moves on to the next hunk that
   needs review in the folder, across files, coming around from its start. The hunk to move on to
-  is found by identity in the rows the approval lays out again, since a file done folds to its
-  path and drops its hunks.
+  is found by its unit and line in the rows the approval lays out again, since a file done folds
+  to its path and drops its hunks. What is left to review comes from the review state: a file
+  whose hunks the reviewer folded away still needs review, and the status line says so.
 - **Every hunk a key acts on is one the diff shows, of a file the tree shows of the folder,**
   checked when a key marks it: the preview stays on exactly those files after every update, a
   filter's hidden files never show, and the selected hunk must be on screen, as in a file's diff
@@ -35,9 +43,10 @@ list, so the diff's keys can act on them as they act on one file's.
   file's diff names its own, and the folder, its file count and meter while the tree has them.
   The tree's progress counts each approval as it is made.
 - **`=` and Enter open the selected hunk's file,** `=` as the whole file at the hunk, Enter in
-  its own diff with the hunk selected at the same place on screen; the buffer acts on one file.
-  Enter still follows a move and expands a collapsed unit first, as its hints say, and opens the
-  file where a file's diff would fold or unfold the hunk.
+  its own diff with the hunk selected at the same place on screen; with no hunk selected they
+  say so, so the viewport never picks a file. A file whose text is still being read opens at
+  the hunk once it lands. Enter still follows a move and expands a collapsed unit first, as its
+  hints say, and opens the file where a file's diff would fold or unfold the hunk.
 
 ## Consequences
 
@@ -55,6 +64,8 @@ list, so the diff's keys can act on them as they act on one file's.
 ## References
 
 - `crates/review-ui/src/model/preview.rs` (`Model::sync_folder_preview`,
-  `Model::open_from_folder`)
-- `crates/review-ui/src/model/marks.rs` (`review_target`, `hunks_after`, `after_approval`)
+  `Model::open_from_folder`, `Model::land_opening`)
+- `crates/review-ui/src/model/marks.rs` (`review_target`, `hunks_after`, `after_approval`,
+  `switch_revision`), `crates/review-ui/src/model/tree.rs` (`held_files`, `folded_open_file`),
+  `crates/review-ui/src/model/live.rs` (`keep_place`)
 - `crates/review-ui/src/paint/header.rs` (`file_header`)

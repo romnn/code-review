@@ -8248,20 +8248,21 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
     assert!((model.diff_scroll.offset() - top).abs() < f64::EPSILON);
 }
 
-/// The window over a working-tree review of `files` under `src/`, each changed near its top
-/// and its bottom, with the diff of the folder focused and laid out.
-fn folder_host(dir: &Path, files: &[&str]) -> Host {
+/// The window over a working-tree review of `files`, each changed near its top and its
+/// bottom, with the diff of the folder `src` focused and laid out; returns it with the working
+/// tree.
+fn folder_host(dir: &Path, files: &[&str]) -> (Host, std::path::PathBuf) {
     let (before, after) = (two_hunks("1", "2"), two_hunks("one", "two"));
     let base: Vec<(&str, &str)> = files.iter().map(|&path| (path, before.as_str())).collect();
     let worktree: Vec<(&str, &str)> = files.iter().map(|&path| (path, after.as_str())).collect();
-    let (review, _) = worktree_review_of(dir, &base, &worktree);
+    let (review, repo) = worktree_review_of(dir, &base, &worktree);
     let mut host = Host::open_with(review, hunks_apart());
     let src = folder_at(host.model(), "src");
     host.update(|model| model.tree_move_to(src));
     lay_out(&mut host);
     host.dispatch(Action::SwitchPane);
     lay_out(&mut host);
-    host
+    (host, repo)
 }
 
 /// The path of the file the selected hunk is in.
@@ -8285,7 +8286,7 @@ fn select_shown(host: &mut Host, hunk: usize) {
 #[test]
 fn tab_on_a_folder_focuses_its_diff() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
     let model = host.model();
     assert_eq!(model.mode, Mode::Diff);
     assert_eq!(model.folder(), Some("src"));
@@ -8319,12 +8320,22 @@ fn tab_on_a_folder_focuses_its_diff() {
     assert_eq!(model.tree_node().unwrap().path, "src");
     host.dispatch(Action::PreviousHunk);
     assert_eq!(hunk_file(host.model()), "src/a.rs");
-    host.dispatch(Action::LastHunk);
-    host.dispatch(Action::NextHunk);
-    let model = host.model();
-    assert_eq!(model.hunk, 3);
-    assert_eq!(model.status, "This is the folder's last hunk.");
-    assert_eq!(model.folder(), Some("src"));
+    // Both ends stop in the folder, `[diff] cross_files` too.
+    for cross_files in [false, true] {
+        host.update(|model| model.settings.appearance.applied.cross_files = cross_files);
+        host.dispatch(Action::LastHunk);
+        host.dispatch(Action::NextHunk);
+        let model = host.model();
+        assert_eq!(model.hunk, 3);
+        assert_eq!(model.status, "This is the folder's last hunk.");
+        assert_eq!(model.folder(), Some("src"));
+        host.dispatch(Action::FirstHunk);
+        host.dispatch(Action::PreviousHunk);
+        let model = host.model();
+        assert_eq!(model.hunk, 0);
+        assert_eq!(model.status, "This is the folder's first hunk.");
+        assert_eq!(model.folder(), Some("src"));
+    }
 
     // Back in the tree, the folder's diff stays.
     host.dispatch(Action::SwitchPane);
@@ -8338,7 +8349,7 @@ fn tab_on_a_folder_focuses_its_diff() {
 #[test]
 fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
     let accepted = |model: &Model| model.tree_node().unwrap().counts.accepted;
     let before = accepted(host.model());
     select_shown(&mut host, 1);
@@ -8382,18 +8393,24 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
 #[test]
 fn a_folders_diff_opens_the_selected_hunks_file() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
     select_shown(&mut host, 3);
     host.dispatch(Action::ToggleBuffer);
     let model = host.model();
     assert_eq!(model.mode, Mode::Buffer);
+    let buffer = model.buffer.as_ref().unwrap();
     assert!(
-        matches!(&model.buffer.as_ref().unwrap().origin, buffer::Origin::Review(path) if path == "src/b.rs"),
+        matches!(&buffer.origin, buffer::Origin::Review(path) if path == "src/b.rs"),
         "{:?}",
-        model.buffer.as_ref().map(|buffer| &buffer.origin)
+        buffer.origin
+    );
+    assert_eq!(
+        buffer.line(buffer.cursor.row).trim(),
+        "two",
+        "the cursor is on the hunk's change, b.rs's bottom one"
     );
 
-    let mut host = folder_host(
+    let (mut host, _) = folder_host(
         dir.path().join("enter").as_path(),
         &["src/a.rs", "src/b.rs"],
     );
@@ -8413,7 +8430,7 @@ fn a_folders_diff_opens_the_selected_hunks_file() {
 #[test]
 fn a_folders_diff_steps_only_through_the_files_the_tree_shows() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = folder_host(dir.path(), &["src/a.rs", "src/b.rs", "src/ca.rs"]);
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs", "src/ca.rs"]);
     let stepped = |host: &mut Host| {
         host.dispatch(Action::FirstHunk);
         let mut files = vec![hunk_file(host.model())];
@@ -8942,6 +8959,159 @@ fn an_edited_approved_file_comes_back_beside_the_selection() {
     assert_eq!(sections(model), ["b.rs"]);
 }
 
+/// Under `O`, the files a folder's diff shows stay while the tree cursor is on the folder,
+/// approved or not, as an approved file under the cursor does: approving the folder's last
+/// hunk keeps the cursor and the diff on it. Once the cursor leaves, the files done hide and
+/// the diff shows the file the cursor is on, so no key marks a file the tree hides.
+#[test]
+fn a_folder_done_under_o_stays_until_the_cursor_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs", "z.rs"]);
+    host.dispatch(Action::FocusTree);
+    host.dispatch(Action::ToggleNeedsReview);
+    host.dispatch(Action::SwitchPane);
+    lay_out(&mut host);
+    for _ in 0..4 {
+        settle_scroll(&mut host);
+        host.dispatch(Action::ToggleApprove);
+    }
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Diff);
+    assert_eq!(model.tree_node().unwrap().path, "src");
+    assert_eq!(model.folder(), Some("src"));
+    assert_eq!(shown_files(model), ["src/a.rs", "src/b.rs", "z.rs"]);
+    assert_eq!(model.status, "This folder is done; z.rs is next to review.");
+
+    // Down to a.rs, which stays while the cursor is on it, and on to z.rs.
+    host.dispatch(Action::FocusTree);
+    host.dispatch(Action::TreeDown);
+    assert_eq!(shown_files(host.model()), ["src/a.rs", "z.rs"]);
+    assert_eq!(host.model().shown_file(), Some("src/a.rs"));
+    host.dispatch(Action::TreeDown);
+    let model = host.model();
+    assert_eq!(shown_files(model), ["z.rs"]);
+    assert_eq!(model.tree_node().unwrap().path, "z.rs");
+    assert_eq!((model.folder(), model.shown_file()), (None, Some("z.rs")));
+    host.dispatch(Action::SwitchPane);
+    let (units, _) = host.model().review_target().unwrap();
+    let view = host.model().view().unwrap();
+    assert!(
+        units
+            .iter()
+            .all(|&unit| view.file(unit).unwrap().display_path() == "z.rs")
+    );
+}
+
+/// A capture of the working tree keeps the folder's diff the reviewer is in, with the tree
+/// cursor on the folder and the hunk they were on selected.
+#[test]
+fn a_capture_keeps_the_folders_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = folder_host(dir.path(), &["src/a.rs", "src/b.rs"]);
+    assert!(host.model().following());
+    select_shown(&mut host, 3);
+    std::fs::write(repo.join("src/a.rs"), two_hunks("uno", "two")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Diff);
+    assert_eq!(model.folder(), Some("src"));
+    assert_eq!(model.tree_node().unwrap().path, "src");
+    assert_eq!((model.hunk, hunk_file(model).as_str()), (3, "src/b.rs"));
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .any(|row| row.cells().any(|cell| cell.text.contains("uno"))),
+        "the capture shows"
+    );
+}
+
+/// `R` switching to a newer revision keeps the folder's diff the reviewer is in, from its top.
+#[test]
+fn a_revision_switch_keeps_the_folders_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.dispatch(Action::SwitchPane);
+    prepare(
+        &DemoPaths::under(dir.path()),
+        &fixture_dir(),
+        DemoRequest::UpTo(RevisionNumber::new(2).unwrap()),
+    )
+    .unwrap();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.snapshot.as_ref().unwrap().revision.get(), 2);
+    assert_eq!(model.mode, Mode::Diff);
+    assert_eq!(model.folder(), Some("src"));
+    assert_eq!(model.tree_node().unwrap().path, "src");
+    assert_eq!(sections(model), files_under(model, "src"));
+}
+
+/// A file of a folder's diff whose hunks the reviewer folded still needs review: approving the
+/// other file's last hunk says so, never that the folder is done.
+#[test]
+fn a_folded_file_still_needs_review_in_a_folders_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/z.rs"]);
+    for hunk in [3, 2] {
+        select_shown(&mut host, hunk);
+        host.dispatch(Action::ToggleFold);
+    }
+    let model = host.model();
+    assert_eq!(model.rows.hunks.len(), 2, "z.rs folds to its path");
+    for hunk in [0, 1] {
+        select_shown(&mut host, hunk);
+        host.dispatch(Action::ToggleApprove);
+    }
+    assert_eq!(
+        host.model().status,
+        "src/z.rs still needs review; its hunks are folded."
+    );
+}
+
+/// Enter and `=` on a hunk of a file whose text is still being read open the file at that hunk
+/// once its text lands.
+#[test]
+fn a_folders_file_opens_at_its_hunk_once_its_text_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    for buffer in [false, true] {
+        let (mut host, _) = folder_host(
+            dir.path().join(buffer.to_string()).as_path(),
+            &["src/a.rs", "src/b.rs"],
+        );
+        select_shown(&mut host, 3);
+        let unit = host.model().hunk_units()[0];
+        host.update(|model| model.blobs.texts.clear());
+        host.dispatch(if buffer {
+            Action::ToggleBuffer
+        } else {
+            Action::Activate
+        });
+        let model = host.model();
+        assert_eq!(model.shown_file(), Some("src/b.rs"));
+        assert!(model.rows.rows.is_empty(), "b.rs waits for its text");
+        host.settle();
+        let model = host.model();
+        assert_eq!(model.hunk_units(), [unit]);
+        if buffer {
+            assert_eq!(model.mode, Mode::Buffer);
+            let buffer = model.buffer.as_ref().unwrap();
+            assert_eq!(buffer.line(buffer.cursor.row).trim(), "two");
+        } else {
+            assert_eq!(model.mode, Mode::Diff);
+            assert!(model.hunk_in_view());
+        }
+    }
+}
+
 /// Hiding the files from a folder gives its diff the keys, as Tab does.
 #[test]
 fn leaving_the_tree_from_a_folder_focuses_its_diff() {
@@ -9126,7 +9296,18 @@ fn a_click_in_a_folders_diff_selects_the_change_clicked() {
         })
         .expect("a folder's diff has a changed line of a later file");
     lay_out(&mut host);
-    let folder = host.model().folder().map(str::to_owned);
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(row) - 5.0));
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(
+        scroll::shows(
+            &(row..row + 1),
+            model.diff_scroll.offset(),
+            model.grid().viewports.diff
+        ),
+        "the row clicked is on screen"
+    );
+    let folder = model.folder().map(str::to_owned);
     host.update(|model| model.press_text(text_press(row, 0)));
     let model = host.model();
     assert_eq!(model.mode, Mode::Diff);

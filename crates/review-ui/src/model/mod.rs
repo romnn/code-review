@@ -477,6 +477,8 @@ pub struct Model {
     /// The folder whose diff shows in place of the selected file's while the tree cursor is
     /// on it; only while the files have the keys.
     folder: Option<preview::FolderPreview>,
+    /// A file opened from a folder's diff that waits for its rows to land at its hunk.
+    opening: Option<preview::Opening>,
     /// The mode that owns the keyboard when no overlay does.
     pub mode: Mode,
     /// How the window divides its width.
@@ -662,6 +664,7 @@ impl Model {
             tree_scroll: ListScroll::default(),
             selected: None,
             folder: None,
+            opening: None,
             mode: Mode::Tree,
             screen: Screen::Split,
             overlay: None,
