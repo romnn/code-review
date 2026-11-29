@@ -360,11 +360,8 @@ impl Model {
             (None, _) => Selection::caret(pane, column, pos),
         });
         self.dragging = Some(pane);
-        if clicks == 2
-            && self
-                .selection
-                .is_some_and(|selection| !selection.is_empty())
-        {
+        // Struck-out text is never copied, so a selection of it alone copies nothing.
+        if clicks == 2 && self.selected_text().is_some_and(|text| !text.is_empty()) {
             self.copy();
         }
     }
