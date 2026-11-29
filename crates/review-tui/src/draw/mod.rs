@@ -17,6 +17,8 @@ use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
+use review_ui::paint::display::DisplayLine;
+use review_ui::text::Pane;
 
 use review_ui::paint::images::ComparisonPaint;
 
@@ -110,9 +112,16 @@ pub struct Scene<'a> {
     pub images: Option<Drawn<'a>>,
 }
 
-/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`.
+/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
+/// text drawn in each pane around the lists, row by row, for the model's selection.
 #[tracing::instrument(skip_all)]
-pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_>, now: Instant) {
+pub fn frame(
+    buffer: &mut Buffer,
+    colors: Colors,
+    model: &Model,
+    scene: Scene<'_>,
+    now: Instant,
+) -> Vec<(Pane, Vec<String>)> {
     let Scene {
         panes,
         editor,
@@ -144,6 +153,7 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
     }
     bars::status(&mut painter, model, &palette, panes.status, now);
     bars::hints(&mut painter, model, &palette, panes.hints);
+    let shown = around(&mut painter, model, &palette, panes);
     match model.overlay {
         Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),
         Some(Overlay::Overview) => {
@@ -160,6 +170,42 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &images);
     }
+    shown
+}
+
+/// The text drawn in each pane around the lists, row by row, read back from the cells, with
+/// the selected text in one of them on the selection's color.
+fn around(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    panes: &Panes,
+) -> Vec<(Pane, Vec<String>)> {
+    Pane::AROUND
+        .into_iter()
+        .map(|pane| {
+            let Some(area) = panes.around(pane) else {
+                return (pane, Vec::new());
+            };
+            let rows: Vec<String> = (area.top()..area.bottom())
+                .map(|y| painter.text_at(area.x, y, area.width))
+                .collect();
+            if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
+                for (row, (text, y)) in rows.iter().zip(area.top()..).enumerate() {
+                    let Some(bytes) = selection.range_in_row(row, text.len()) else {
+                        continue;
+                    };
+                    let cells = DisplayLine::new(text).cells(bytes);
+                    let x = area
+                        .x
+                        .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
+                    let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
+                    painter.behind(Rect::new(x, y, width, 1), palette.selection);
+                }
+            }
+            (pane, rows)
+        })
+        .collect()
 }
 
 /// The hairline between the files and the diff.

@@ -95,18 +95,23 @@ pub fn shown(text: &str) -> SharedString {
 /// A div holding `piece`, text from the review such as a path, as the review shows it, in its
 /// color and weight.
 pub fn shown_piece(piece: Piece) -> Div {
+    self::piece(shown_text(piece))
+}
+
+/// `piece`, text from the review such as a path, as the review shows it.
+pub fn shown_text(piece: Piece) -> Piece {
     let Piece {
         text,
         color,
         weight,
         italic,
     } = piece;
-    self::piece(Piece {
+    Piece {
         text: DisplayLine::new(&text).text().to_owned(),
         color,
         weight,
         italic,
-    })
+    }
 }
 
 /// A div holding `piece` in its color, weight and slant.

@@ -12,6 +12,7 @@ use review_ui::frame::{Chrome, Geometry, Heights, Sizes};
 use review_ui::model::{Mode, Model};
 use review_ui::paint::settings;
 use review_ui::panes;
+use review_ui::text::Pane;
 
 /// The bar along a row's left edge, in cells.
 pub const FRAME: u16 = 1;
@@ -82,6 +83,21 @@ pub struct Panes {
     pub picker: Option<PickerPanes>,
     /// The open settings list.
     pub settings: Option<SettingsPanes>,
+}
+
+impl Panes {
+    /// Where `pane`, one of the panes around the lists, is drawn, while it shows.
+    #[must_use]
+    pub fn around(&self, pane: Pane) -> Option<Rect> {
+        let area = match pane {
+            Pane::Tree => self.sidebar?.tree,
+            Pane::Files => self.sidebar?.header.union(self.sidebar?.progress),
+            Pane::Header => self.header,
+            Pane::Bars => self.status.union(self.hints),
+            Pane::Diff | Pane::Source => return None,
+        };
+        (!area.is_empty()).then_some(area)
+    }
 }
 
 /// An open picker: a box in the upper middle of the screen with its query, its entries, the

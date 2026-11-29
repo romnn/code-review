@@ -17,7 +17,7 @@ impl Model {
             return;
         };
         self.hunk = hunk.min(last);
-        self.selection = None;
+        self.drop_list_selection();
         self.reveal_hunk();
     }
 
@@ -30,7 +30,7 @@ impl Model {
             return;
         };
         self.hunk = hunk.min(last);
-        self.selection = None;
+        self.drop_list_selection();
         if let Some(target) = self.hunk_target(self.diff_scroll.offset()) {
             let viewport = self.grid().viewports.diff;
             self.diff_scroll.stop();

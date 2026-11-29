@@ -1,17 +1,21 @@
-//! Selecting and copying text in the diff and the buffer, and clicking hunks and gaps, once the
-//! front end has found which text the pointer is over.
+//! Selecting and copying text in the diff, the buffer and the panes around them, and clicking
+//! hunks, gaps and tree rows, once the front end has found which text the pointer is over.
+
+use review_core::tree::NodeKind;
 
 use super::{Effect, Mode, Model, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
 use crate::text::{self, Column, Pane, Selection, TextPos};
 
-/// The scrolled list a pane's text is in.
+/// The scrolled list a pane's text is in; none for a pane around the lists, whose text is as
+/// the front end drew it.
 #[must_use]
-pub fn list_of(pane: Pane) -> List {
+pub fn list_of(pane: Pane) -> Option<List> {
     match pane {
-        Pane::Diff => List::Diff,
-        Pane::Source => List::Buffer,
+        Pane::Diff => Some(List::Diff),
+        Pane::Source => Some(List::Buffer),
+        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => None,
     }
 }
 
@@ -74,7 +78,8 @@ pub struct TextPress {
 
 impl Model {
     /// The text of `row` in `pane` that copying takes: code without markers or gutters, from
-    /// the side `column` names in a pair, or nothing for the padding of a side without a line.
+    /// the side `column` names in a pair, or nothing for the padding of a side without a line;
+    /// around the lists, the row as drawn.
     #[must_use]
     pub fn copyable(&self, pane: Pane, column: Column, row: usize) -> Option<&str> {
         match pane {
@@ -84,7 +89,36 @@ impl Model {
                 .as_ref()
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => {
+                self.drawn.get(&pane)?.get(row).map(String::as_str)
+            }
         }
+    }
+
+    /// Drops a selection in the diff or the buffer, whose text the change at hand replaces; one
+    /// around the lists lasts until the text drawn there changes.
+    pub(super) fn drop_list_selection(&mut self) {
+        self.selection = self
+            .selection
+            .filter(|selection| list_of(selection.pane).is_none());
+    }
+
+    /// Takes in the text a frame drew in `pane`, one of the panes around the lists, row by
+    /// row; a selection there is dropped once the text it selects from changed. Returns
+    /// whether it dropped one, which the frame drawn showed.
+    pub fn show_text(&mut self, pane: Pane, rows: Vec<String>) -> bool {
+        if self.drawn.get(&pane) == Some(&rows) {
+            return false;
+        }
+        self.drawn.insert(pane, rows);
+        let dropped = self
+            .selection
+            .is_some_and(|selection| selection.pane == pane);
+        if dropped {
+            self.selection = None;
+            self.dragging = None;
+        }
+        dropped
     }
 
     /// The text of `column` that screen row `screen` of the diff draws: a line's piece, its
@@ -158,7 +192,7 @@ impl Model {
                     .rows
                     .get(row)
                     .map_or(&[][..], |row| deleted(row, selection.column)),
-                Pane::Source => &[],
+                Pane::Source | Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => &[],
             };
             Some((text, skipped))
         }))
@@ -178,9 +212,10 @@ impl Model {
         }
     }
 
-    /// A press in the diff or the buffer: selects the clicked hunk or moves the cursor and
-    /// expands a clicked gap, where the mouse may navigate, and starts a text selection, where
-    /// it may select; a double click selects a word, a triple click a line.
+    /// A press on text: where the mouse may navigate, selects the clicked hunk, moves the
+    /// cursor and expands a clicked gap, or acts on the clicked tree row, a double click
+    /// folding a folder; where it may select, starts a text selection, a double click
+    /// selecting a word, a triple click a line.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -190,8 +225,12 @@ impl Model {
             clicks,
             extend,
         } = press;
+        let rows = match list_of(pane) {
+            Some(list) => self.list_rows(list),
+            None => self.drawn.get(&pane).map_or(0, Vec::len),
+        };
         // The blank space below the last row holds nothing to press.
-        if screen >= self.list_rows(list_of(pane)) {
+        if screen >= rows {
             return;
         }
         if self.settings.mouse.navigate {
@@ -221,6 +260,23 @@ impl Model {
                         buffer.cursor = pos;
                     }
                 }
+                Pane::Tree => {
+                    let position = crate::scroll::whole_rows(self.tree_scroll.offset()) + screen;
+                    let Some(&index) = self.visible_tree().get(position) else {
+                        return;
+                    };
+                    self.click_tree_row(position, index, clicks);
+                    // A double click on a folder folds it, changing the rows under it, and
+                    // selects nothing.
+                    let folder = self
+                        .tree
+                        .get(index)
+                        .is_some_and(|node| node.kind == NodeKind::Directory);
+                    if folder && clicks == 2 {
+                        return;
+                    }
+                }
+                Pane::Files | Pane::Header | Pane::Bars => {}
             }
         }
         if !self.settings.mouse.select {

@@ -1813,6 +1813,157 @@ fn without_navigate_a_press_only_selects() {
     assert_ne!(host.model().tree_cursor, cursor, "the keys still move");
 }
 
+/// The tree's rows as a front end draws them from the top: the indent, the marker and the name.
+fn drawn_tree(model: &Model) -> Vec<String> {
+    let palette = crate::paint::Palette::of(model);
+    (0..model.visible_tree().len())
+        .filter_map(|position| crate::paint::files::tree_row(model, &palette, position))
+        .map(|row| {
+            let indent = " ".repeat(row.depth * 2);
+            format!(" {indent}{} {}", row.marker.text, row.name.text)
+        })
+        .collect()
+}
+
+/// A press at byte `col` of row `row` of `pane`, around the lists, the `clicks`th of a series.
+fn around_press(pane: Pane, row: usize, col: usize, clicks: usize) -> TextPress {
+    TextPress {
+        pane,
+        column: Column::Whole,
+        pos: TextPos { row, col },
+        screen: row,
+        clicks,
+        extend: false,
+    }
+}
+
+/// Selects from byte `from` to byte `to` of row `row` of `pane` with a press and a drag, and
+/// copies the selection.
+fn select_around(host: &mut Host, pane: Pane, row: usize, from: usize, to: usize) {
+    host.update(|model| model.press_text(around_press(pane, row, from, 1)));
+    host.update(|model| model.drag_text(pane, TextPos { row, col: to }));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+}
+
+/// Text around the lists selects as the code does and copies as drawn: a tree name, the
+/// header's path and a bar's value, and a drag across rows copies them whole, glyphs and all.
+/// A press in the tree also shows the file pressed.
+#[test]
+fn text_around_the_lists_copies_as_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, tree.clone()));
+    let row = tree
+        .iter()
+        .position(|row| row.ends_with(" engine.rs"))
+        .unwrap();
+    let name = tree[row].len() - "engine.rs".len();
+    select_around(&mut host, Pane::Tree, row, name, tree[row].len());
+    assert_eq!(host.copied.last().unwrap(), "engine.rs");
+    assert_eq!(host.model().shown_file(), Some("src/engine.rs"));
+
+    let header = "M  src/engine.rs › fn apply   +12  −3";
+    host.update(|model| model.show_text(Pane::Header, vec![header.to_owned()]));
+    select_around(&mut host, Pane::Header, 0, 3, 16);
+    assert_eq!(host.copied.last().unwrap(), "src/engine.rs");
+
+    let bars = ["Copied 1 line.", "Revision 2 of 3 · updated now"];
+    host.update(|model| model.show_text(Pane::Bars, bars.map(str::to_owned).to_vec()));
+    select_around(&mut host, Pane::Bars, 1, 9, 10);
+    assert_eq!(host.copied.last().unwrap(), "2");
+
+    // A drag across two rows takes them whole, as drawn.
+    host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0, 1)));
+    let end = TextPos {
+        row: 1,
+        col: tree[1].len(),
+    };
+    host.update(|model| model.drag_text(Pane::Tree, end));
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied.last().unwrap(), &tree[..2].join("\n"));
+}
+
+/// A double click on a folder folds it and selects nothing, where a single press only puts the
+/// cursor on it; a double click on a file's name selects a word, as in the code.
+#[test]
+fn a_double_click_on_a_folder_folds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_text(Pane::Tree, drawn_tree(model)));
+    let folder = folder_at(host.model(), "src");
+    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 1)));
+    assert!(
+        host.model().tree_collapsed.is_empty(),
+        "a press does not fold"
+    );
+    assert_eq!(host.model().tree_node().unwrap().path, "src");
+    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 2)));
+    assert!(
+        host.model().tree_collapsed.contains("src"),
+        "a double click folds"
+    );
+    assert!(host.model().selected_text().is_none());
+
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, tree.clone()));
+    let file = host.model().visible_tree()[..]
+        .iter()
+        .position(|&index| host.model().tree[index].kind == NodeKind::File)
+        .unwrap();
+    let end = tree[file].len();
+    host.update(|model| model.press_text(around_press(Pane::Tree, file, end - 1, 2)));
+    let word = host.model().selected_text().unwrap();
+    assert!(!word.is_empty() && tree[file].ends_with(&word), "{word:?}");
+}
+
+/// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
+/// file shows and a double click folds nothing.
+#[test]
+fn without_navigate_the_tree_only_selects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.navigate = false;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, tree.clone()));
+    let shown = host.model().shown_file().map(str::to_owned);
+    let row = tree
+        .iter()
+        .position(|row| row.ends_with(" engine.rs"))
+        .unwrap();
+    select_around(&mut host, Pane::Tree, row, 0, tree[row].len());
+    assert_eq!(host.copied.last().unwrap(), &tree[row]);
+    assert_eq!(host.model().shown_file().map(str::to_owned), shown);
+
+    let folder = folder_at(host.model(), "src");
+    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 2)));
+    assert!(host.model().tree_collapsed.is_empty());
+}
+
+/// A selection lives as long as the text it selects from: drawn again alike it stays, and once
+/// the rows change, as a fold changes them, it is dropped.
+#[test]
+fn a_selection_is_dropped_when_its_text_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, tree.clone()));
+    select_around(&mut host, Pane::Tree, 0, 0, 3);
+    assert!(!host.update(|model| model.show_text(Pane::Tree, tree.clone())));
+    assert!(host.model().selection.is_some());
+    // Another pane's text changing leaves it.
+    host.update(|model| model.show_text(Pane::Header, vec!["other".to_owned()]));
+    assert!(host.model().selection.is_some());
+
+    host.dispatch(Action::CloseAllFolds);
+    let folded = drawn_tree(host.model());
+    assert_ne!(folded, tree);
+    assert!(host.update(|model| model.show_text(Pane::Tree, folded)));
+    assert!(host.model().selection.is_none());
+}
+
 /// With `[tui.mouse] select` off, a press starts no selection, so a drag selects nothing and a
 /// right click has nothing to copy, while the press still selects the hunk under it.
 #[test]
@@ -4967,8 +5118,8 @@ fn closing_takes_no_input_and_waits_for_no_capture() {
     assert!(parts.upgrade().is_none(), "the review outlived its jobs");
 }
 
-/// Once the engine stops as the app quits, the driver takes no change, a click on a folder
-/// included, while what the jobs hand back still lands, so the app quits.
+/// Once the engine stops as the app quits, the driver takes no change, a double click on a
+/// folder included, while what the jobs hand back still lands, so the app quits.
 #[test]
 fn closing_takes_no_click_and_still_quits() {
     let dir = tempfile::tempdir().unwrap();
@@ -4984,7 +5135,7 @@ fn closing_takes_no_click_and_still_quits() {
         .iter()
         .position(|node| node.kind == NodeKind::Directory)
         .expect("the demo has a folder");
-    let clicked = host.try_update(|model| model.click_tree_row(folder, folder, 1));
+    let clicked = host.try_update(|model| model.click_tree_row(folder, folder, 2));
     assert!(clicked.is_none(), "the click acts");
     assert!(host.model().tree_collapsed.is_empty(), "the folder folds");
 

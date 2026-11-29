@@ -388,7 +388,7 @@ impl Model {
             return;
         };
         self.pdfs.page = next;
-        self.selection = None;
+        self.drop_list_selection();
         self.rebuild();
         self.diff_scroll.stop();
         self.diff_scroll.jump(0.0);

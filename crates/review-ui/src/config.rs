@@ -46,8 +46,8 @@
 //!                   # review-gui always has the whole mouse
 //! enabled = true    # false ignores the mouse and leaves it to the terminal
 //! select = true     # a drag, double or triple click selects text; a right click copies it
-//! navigate = true   # a click selects files, hunks, entries and settings, opens gaps, and the
-//!                   # divider drags
+//! navigate = true   # a click selects files, hunks, entries and settings, opens gaps, a double
+//!                   # click folds a folder, and the divider drags
 //! scroll = true     # the wheel and the scrollbars scroll and pan
 //! copy_on_select = false # whether ending a drag copies what it selected, as `y` does
 //!
@@ -292,8 +292,8 @@ pub struct Mouse {
     /// Whether a drag, a double or a triple click selects text, and a right click copies it.
     pub select: bool,
     /// Whether a click acts on what it lands on: selects a file, a hunk, a picker entry or a
-    /// setting, opens a gap, moves the buffer's cursor, closes the settings or drags the
-    /// divider.
+    /// setting, opens a gap, moves the buffer's cursor, folds a folder on a double click,
+    /// closes the settings or drags the divider.
     pub navigate: bool,
     /// Whether the wheel and the scrollbars scroll and pan.
     pub scroll: bool,

@@ -225,7 +225,7 @@ impl Model {
                     ..self.rows.screen_row_of(found.row, side, last) + 1;
                 if let Some(hunk) = find::nearest_hunk(&self.hunk_rows, screen.start) {
                     self.hunk = hunk;
-                    self.selection = None;
+                    self.drop_list_selection();
                 }
                 let hunk = self.hunk;
                 if let Some(find) = &mut self.find {
