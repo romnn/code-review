@@ -80,6 +80,9 @@ pub struct Palette {
     pub note_band: Hsla,
     /// A text selection, translucent.
     pub selection: Hsla,
+    /// What a copy just copied, translucent: the accent, so the flash reads as more than the
+    /// selection in every theme.
+    pub copied: Hsla,
     /// A find match, translucent.
     pub find: Hsla,
     /// Failures.
@@ -177,6 +180,7 @@ impl Palette {
             note: theme.ui.note,
             note_band: theme::mix(theme.ui.band, theme.ui.note, NOTE_TINT),
             selection: theme.ui.selection.alpha(0.6),
+            copied: theme.ui.accent.alpha(0.4),
             find: theme.ui.find.alpha(0.45),
             error: theme.ui.error,
             open: theme.review.open,
@@ -207,6 +211,16 @@ impl Palette {
             added_text: theme.diff.added_text,
             removed_sign: theme.diff.removed_sign,
             added_sign: theme.diff.added_sign,
+        }
+    }
+
+    /// The tint behind the selection: the flash's while it is what a copy just copied.
+    #[must_use]
+    pub fn selection_tint(&self, model: &Model) -> Hsla {
+        if model.flashes() {
+            self.copied
+        } else {
+            self.selection
         }
     }
 

@@ -274,7 +274,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         layers.push(around_deleted(
             vec![Run {
                 range,
-                style: Style::behind(palette.selection),
+                style: Style::behind(palette.selection_tint(model)),
             }],
             &cell.deleted,
         ));
@@ -810,6 +810,7 @@ pub struct BufferLines {
     matches: Arc<Vec<Match>>,
     current: Option<Match>,
     selection: Option<Selection>,
+    selection_tint: Hsla,
     cursor: TextPos,
 }
 
@@ -852,6 +853,7 @@ impl BufferLines {
             selection: model
                 .selection
                 .filter(|selection| selection.pane == Pane::Source),
+            selection_tint: palette.selection_tint(model),
             cursor: buffer.cursor,
         })
     }
@@ -885,7 +887,7 @@ impl BufferLines {
         {
             layers.push(vec![Run {
                 range,
-                style: Style::behind(palette.selection),
+                style: Style::behind(self.selection_tint),
             }]);
         }
         let on_cursor = index == self.cursor.row;

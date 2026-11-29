@@ -949,6 +949,7 @@ impl App {
             .iter()
             .map(|timer| timer.at)
             .chain(self.matcher.deadline())
+            .chain(self.model().flash_ends())
             .chain(animation)
             .min()
     }

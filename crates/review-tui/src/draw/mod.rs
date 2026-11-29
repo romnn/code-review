@@ -219,7 +219,7 @@ fn around(
                 .x
                 .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
             let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
-            painter.behind(Rect::new(x, y, width, 1), palette.selection);
+            painter.behind(Rect::new(x, y, width, 1), palette.selection_tint(model));
         }
     }
     (pane, DrawnText { first, rows })

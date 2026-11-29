@@ -151,7 +151,7 @@ impl ReviewApp {
         let layout = styled.layout().clone();
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));
         let selection = self.selection.filter(|selection| selection.pane == pane);
-        let color = to_gpui(self.palette().selection);
+        let color = to_gpui(self.palette().selection_tint(self));
         // Kept once gpui places the text, so a row of a list measured without being drawn is
         // never kept; the selected part paints over the piece's background, under its text.
         let keep = canvas(
