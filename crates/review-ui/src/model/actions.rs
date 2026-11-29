@@ -213,12 +213,21 @@ actions! {
     ToggleWrap,
     /// Shows or hides the pixels that changed over a changed image's head.
     ToggleChangedPixels,
-    /// Shows or hides a changed PDF's rendered page pair.
+    /// Shows or hides a changed PDF's rendered page pair, in a terminal.
     TogglePages,
     /// Shows the next page pair of a changed PDF.
     NextPage,
     /// Shows the previous page pair of a changed PDF.
     PreviousPage,
+    /// Opens a changed PDF's pages in the page viewer at the page pair the text diff shows, or
+    /// goes back to the text from there, in a window.
+    ViewPages,
+    /// Zooms the page viewer's pages in.
+    ZoomPagesIn,
+    /// Zooms the page viewer's pages out.
+    ZoomPagesOut,
+    /// Fits the page viewer's pages to its width again.
+    FitPages,
     /// Moves the settings cursor down, previewing the entry.
     SettingsNext,
     /// Moves the settings cursor up, previewing the entry.
@@ -290,6 +299,8 @@ impl Model {
             Action::PreviousOpenHunk => self.step_open_hunk(false),
             Action::FirstHunk => self.select_hunk(0),
             Action::LastHunk => self.select_hunk(usize::MAX),
+            Action::HalfPageDown if self.viewing_pages() => self.scroll_viewer_half(true),
+            Action::HalfPageUp if self.viewing_pages() => self.scroll_viewer_half(false),
             Action::HalfPageDown => self.half_page(true),
             Action::HalfPageUp => self.half_page(false),
             Action::PanRight => self.pan(true),
@@ -354,6 +365,10 @@ impl Model {
             Action::ToggleWrap => self.apply_wrap(!self.settings.appearance.applied.wrap),
             Action::ToggleChangedPixels => self.toggle_changed_pixels(),
             Action::TogglePages | Action::NextPage | Action::PreviousPage => self.page_key(action),
+            Action::ViewPages => self.view_pages(),
+            Action::ZoomPagesIn => self.step_zoom(true),
+            Action::ZoomPagesOut => self.step_zoom(false),
+            Action::FitPages => self.fit_pages(),
             Action::ToggleScrollMode => self.toggle_scroll_mode(),
             Action::SettingsNext => self.settings_step(true),
             Action::SettingsPrevious => self.settings_step(false),

@@ -689,6 +689,43 @@ file src/engine.rs
 key 0
 shot 30-largest-font
 
+# A changed PDF shows the diff of its pages' text alone; its pages open side by side in the page
+# viewer at the page pair the text shows, each side labelled with its page and the head's with
+# what changed: the text at once, the pixels once the pair renders. } steps by pair, - zooms out
+# keeping the pair at the top, a page the pair lacks says so, PgDn scrolls, 0 fits the width
+# again, and Esc goes back to the text where it was.
+launch --demo
+file web/manual.pdf
+key 0
+state
+expect "text":"Base 2/6 → Head 2/7 · text changed · \} next page · \{ previous · P views the page
+expect "comparison":null
+key shift-p
+state
+expect "area":"Pages"
+expect "viewer":\{"header":"page pair 2 of 7 · fit width"
+expect \{"pair":1,"base":\{"label":"Base 2/6","rendered":true,"note":null\},"head":\{"label":"Head 2/7 · text changed · 1\.6% of pixels changed","rendered":true
+shot 33-pdf-viewer
+key - -
+key } }
+state
+expect "viewer":\{"header":"page pairs 4–5 of 7 · 50%"
+expect \{"pair":3,"base":\{"label":"","rendered":false,"note":"No paired page"\},"head":\{"label":"Head 4/7 · added page","rendered":true
+shot 33-pdf-viewer-added
+key o
+state
+expect "status":"No page pair in view has changed pixels to tint\."
+key 0
+key pagedown
+state
+expect "viewer":\{"header":"page pairs 4–5 of 7 · fit width"
+key escape
+state
+expect "area":"Diff"
+expect "viewer":null
+expect "pages":"Base 2/6 → Head 2/7 · text changed"
+expect "comparison":null
+
 include scripts/qa/smoke-quit.qa
 
 include scripts/qa/smoke-file.qa

@@ -202,7 +202,7 @@ fn toggle_key(model: &Model) -> Option<String> {
 }
 
 /// `part` of `whole` as a percentage with one decimal, such as `0.4%`, never rounded to none.
-fn share(part: u64, whole: u64) -> String {
+pub(crate) fn share(part: u64, whole: u64) -> String {
     let tenths = part.saturating_mul(1000) / whole.max(1);
     if tenths == 0 && part > 0 {
         return "under 0.1%".to_owned();

@@ -6,6 +6,7 @@
 //! with a review, such as the folded folders, so folds made in one front end show in the other.
 
 use crate::config::{Config, LayoutConfig, Mouse};
+use crate::keymap::{Area, Binding};
 use crate::model::Action;
 use crate::panes::SidebarWidth;
 
@@ -27,11 +28,13 @@ impl FrontEnd {
                 code_size: true,
                 window: true,
                 smooth_scroll: true,
+                page_viewer: cfg!(feature = "pdf"),
             },
             Self::Terminal => Capabilities {
                 code_size: false,
                 window: false,
                 smooth_scroll: false,
+                page_viewer: false,
             },
         }
     }
@@ -78,6 +81,10 @@ pub struct Capabilities {
     pub window: bool,
     /// Whether scrolls the keys start ease to their target over a few frames rather than jump.
     pub smooth_scroll: bool,
+    /// Whether a changed PDF's pages open in the page viewer, which `P` opens, as they do in a
+    /// window built with PDF support; otherwise `P` shows or hides the page pair rendered above
+    /// the text.
+    pub page_viewer: bool,
 }
 
 impl Capabilities {
@@ -88,8 +95,19 @@ impl Capabilities {
         match action {
             Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => self.code_size,
             Action::ToggleFullscreen | Action::CloseWindow => self.window,
+            Action::ViewPages | Action::ZoomPagesIn | Action::ZoomPagesOut | Action::FitPages => {
+                self.page_viewer
+            }
+            Action::TogglePages => !self.page_viewer,
             _ => true,
         }
+    }
+
+    /// Whether the front end keeps `binding`: it can honor its action, in an area it has.
+    #[must_use]
+    pub fn binds(self, binding: &Binding) -> bool {
+        let area = binding.area != Area::Pages || self.page_viewer;
+        area && Action::from_name(binding.action).is_none_or(|action| self.allows(action))
     }
 }
 
@@ -97,11 +115,23 @@ impl Capabilities {
 mod tests {
     use super::*;
 
-    /// A window can do everything; a terminal has no code size and no window of its own.
+    /// A window can do everything but show or hide a PDF's pages above its text, which it reads
+    /// in the page viewer instead where it is built with PDF support; a terminal has no code
+    /// size, no window of its own and no page viewer, nor its keys.
     #[test]
     fn terminals_leave_out_what_they_cannot_do() {
         let window = FrontEnd::Window.capabilities();
-        assert!(Action::ALL.iter().all(|&action| window.allows(action)));
+        let left_out = if cfg!(feature = "pdf") {
+            Action::TogglePages
+        } else {
+            Action::ViewPages
+        };
+        assert!(
+            Action::ALL
+                .iter()
+                .filter(|&&action| !window.allows(action))
+                .any(|&action| action == left_out)
+        );
         let terminal = FrontEnd::Terminal.capabilities();
         for action in [
             Action::ZoomIn,
@@ -109,9 +139,19 @@ mod tests {
             Action::ZoomReset,
             Action::ToggleFullscreen,
             Action::CloseWindow,
+            Action::ViewPages,
+            Action::FitPages,
         ] {
             assert!(!terminal.allows(action), "{action:?}");
         }
+        assert!(terminal.allows(Action::TogglePages));
+        let (bindings, _) = crate::keymap::keymap(&std::collections::BTreeMap::new());
+        assert!(
+            bindings
+                .iter()
+                .filter(|binding| terminal.binds(binding))
+                .all(|binding| binding.area != Area::Pages)
+        );
         assert!(terminal.allows(Action::Quit));
         assert!(terminal.allows(Action::ToggleApprove));
     }

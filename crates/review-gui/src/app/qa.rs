@@ -17,8 +17,8 @@
 //! - `hit <x> <y>` names the innermost marked region at a window position and the pointer it
 //!   shows, for example `{"region":"close","cursor":"pointer"}`: title-bar buttons, the
 //!   title bar, pane dividers and the tree header.
-//! - `wheel <dy> [<x> <y>]` turns the wheel by `dy` pixels, down when positive, over the hunk
-//!   list or at a window position.
+//! - `wheel <dy> [<x> <y>] [shift]` turns the wheel by `dy` pixels, down when positive, over
+//!   the hunk list or at a window position, with Shift held when it says so.
 //! - `resize <width>x<height>` asks for a new window size.
 //! - `file <path>` shows a file's diff and puts the tree cursor on it, as moving there does.
 //! - `find <text>` selects the hunk of the next diff row containing `text`, wrapping around.
@@ -91,6 +91,8 @@ enum Command {
         dy: f32,
         /// Where the pointer is, or the hunk list's center.
         at: Option<(f32, f32)>,
+        /// Whether Shift is held, which turns the wheel sideways where a list pans.
+        shift: bool,
     },
     Resize {
         width: f32,
@@ -180,11 +182,17 @@ impl Command {
             )),
             "wheel" => {
                 let dy = number(words.next(), "a pixel delta")?;
-                let at = match words.next() {
-                    Some(x) => Some((number(Some(x), "x")?, number(words.next(), "y")?)),
-                    None => None,
+                let rest: Vec<&str> = words.collect();
+                let (shift, rest) = match rest.split_last() {
+                    Some((&"shift", rest)) => (true, rest),
+                    _ => (false, rest.as_slice()),
                 };
-                Ok(Self::Wheel { dy, at })
+                let at = match rest {
+                    [] => None,
+                    [x, y] => Some((number(Some(x), "x")?, number(Some(y), "y")?)),
+                    _ => return Err("wheel takes <dy> [<x> <y>] [shift]".to_owned()),
+                };
+                Ok(Self::Wheel { dy, at, shift })
             }
             "resize" => {
                 let parsed = argument
@@ -414,7 +422,11 @@ async fn run(
                 )
             })
         }
-        Command::Wheel { dy, at } => {
+        Command::Wheel { dy, at, shift } => {
+            let modifiers = Modifiers {
+                shift: *shift,
+                ..Modifiers::default()
+            };
             let position = match at {
                 Some((x, y)) => Ok(point(px(*x), px(*y))),
                 None => this
@@ -437,7 +449,7 @@ async fn run(
                     PlatformInput::Scroll(ScrollEvent {
                         position,
                         delta: ScrollDelta::Pixels(point(px(0.0), px(-dy))),
-                        modifiers: Modifiers::default(),
+                        modifiers,
                         touch_phase: gpui::TouchPhase::Moved,
                         source: ScrollSource::Pointer,
                     }),

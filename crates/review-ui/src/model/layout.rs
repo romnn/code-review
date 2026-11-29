@@ -165,7 +165,7 @@ impl Model {
     pub fn list_shown(&self, list: List) -> bool {
         let buffer_shown = self.mode == Mode::Buffer && self.buffer.is_some();
         match list {
-            List::Diff => !buffer_shown,
+            List::Diff => !buffer_shown && !self.viewing_pages(),
             List::Buffer => buffer_shown,
             List::Tree => self.sidebar_shown(),
             List::Picker => self.picker.is_some(),

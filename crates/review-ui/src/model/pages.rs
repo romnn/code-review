@@ -7,8 +7,12 @@
 //! no blob is read twice. Without the `pdf` feature nothing is read here and every such file
 //! is no PDF.
 //!
-//! Where the front end shows images, a PDF's selected page pair renders above its text until the
-//! reviewer hides it, for the rest of the session; nothing renders while it is hidden.
+//! Where the front end shows images and has no page viewer, a PDF's selected page pair renders
+//! above its text until the reviewer hides it, for the rest of the session; nothing renders
+//! while it is hidden.
+//! review-gui shows the text alone and reads the pages as a document in the page viewer instead
+//! (see the `viewer` module).
+//! A PDF whose pages were read keeps both versions' bytes, which every page pair renders from.
 //!
 //! One job reads at a time, and one result is kept, for the pair read last. A result lands
 //! only while its pair is still the one the selected file shows, and its first changed page
@@ -30,22 +34,47 @@ use super::compare::{Compared, Running};
 use super::compare::{Page, Pair, compare_versions, read};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
-use crate::images::{Comparison, Encoded};
-use crate::pdf::{Fallback, Pages, is_pdf, page_texts};
+use super::viewer::{Kept, Viewer};
+use crate::images::{Comparison, Encoded, Version};
+use crate::pdf::{Fallback, Pages, extract, is_pdf};
 use crate::rows::{PdfRows, PdfShows};
 
 /// What reading a changed file's versions found.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Read {
     /// Neither version is a PDF.
     NotPdf,
-    /// The pages of both versions.
-    Pages(Arc<Pages>),
+    /// The pages of both versions, and the bytes they render from.
+    Pages {
+        /// The pages.
+        pages: Arc<Pages>,
+        /// Both versions' bytes.
+        versions: Arc<Versions>,
+    },
     /// A PDF that shows as a binary file, and why.
     Binary(String),
     /// A version too large to read and none read as a PDF, and why: a PDF that says so when
     /// its path names one, and otherwise no PDF.
     TooLarge(String),
+}
+
+/// Both versions of a PDF as its read found them, within the read's bounds; `None` for a
+/// version the file does not have.
+pub struct Versions {
+    pub(super) base: Option<Vec<u8>>,
+    pub(super) head: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Versions {
+    /// The sizes alone, never the bytes.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map(Vec::len);
+        formatter
+            .debug_struct("Versions")
+            .field("base", &size(&self.base))
+            .field("head", &size(&self.head))
+            .finish()
+    }
 }
 
 /// A pair, with what reading its versions found.
@@ -64,13 +93,17 @@ pub struct ReadPdf {
 #[derive(Debug, Default)]
 pub(super) struct Pdfs {
     /// The pair the selected file shows, when its content is opaque.
-    wanted: Option<Pair>,
+    pub(super) wanted: Option<Pair>,
     /// The pair read last, and what reading it found.
     read: Option<(Pair, Read)>,
     /// The job that reads a pair now.
     reading: Option<Running>,
     /// The page pair the navigator selects, by index into the pages read last.
-    page: usize,
+    pub(super) page: usize,
+    /// The page viewer, while it is open.
+    pub(super) viewer: Option<Viewer>,
+    /// The page pairs the viewer rendered.
+    pub(super) kept: Kept,
 }
 
 impl Pdfs {
@@ -85,9 +118,23 @@ impl Pdfs {
     }
 
     /// The pages read for the pair the selected file shows.
-    fn pages(&self) -> Option<&Pages> {
+    pub(super) fn pages(&self) -> Option<&Pages> {
         match &self.read {
-            Some((pair, Read::Pages(pages))) if Some(pair) == self.wanted.as_ref() => Some(pages),
+            Some((pair, Read::Pages { pages, .. })) if Some(pair) == self.wanted.as_ref() => {
+                Some(pages)
+            }
+            _ => None,
+        }
+    }
+
+    /// The bytes the page pairs of `pair`'s blobs render from, while they are the blobs read.
+    pub(super) fn versions(&self, pair: &Pair) -> Option<Arc<Versions>> {
+        match &self.read {
+            Some((read, Read::Pages { versions, .. }))
+                if read.base == pair.base && read.head == pair.head =>
+            {
+                Some(Arc::clone(versions))
+            }
             _ => None,
         }
     }
@@ -104,14 +151,17 @@ impl Model {
             return Some(&Read::NotPdf);
         }
         let (_, read) = self.pdfs.read.as_ref().filter(|(read, _)| read == pair)?;
-        let named = self
-            .selected
-            .as_deref()
-            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf"));
         match read {
-            Read::TooLarge(_) if !named => Some(&Read::NotPdf),
+            Read::TooLarge(_) if !self.names_pdf() => Some(&Read::NotPdf),
             read => Some(read),
         }
+    }
+
+    /// Whether the selected file's name says it is a PDF.
+    pub(super) fn names_pdf(&self) -> bool {
+        self.selected
+            .as_deref()
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf"))
     }
 
     /// Follows the pair the selected file shows, when its content is opaque, and starts
@@ -121,8 +171,19 @@ impl Model {
             return;
         }
         self.pdfs.wanted = wanted.cloned();
+        // The viewer belongs to the diff it opened over, and its renders to the PDF's blobs.
+        let selected = self.selected.as_deref();
+        if self
+            .pdfs
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| !viewer.shows(wanted, selected))
+        {
+            self.close_viewer();
+        }
+        self.pdfs.kept.retain(wanted);
         if let Some(running) = &self.pdfs.reading {
-            running.follow(wanted);
+            running.follow(|pair| wanted == Some(pair));
         }
         let Some(pair) = wanted.cloned() else {
             return;
@@ -166,7 +227,7 @@ impl Model {
         } = read;
         if self.pdfs.wanted.as_ref() == Some(&pair) {
             self.pdfs.page = match &read {
-                Read::Pages(pages) => pages.first_changed(),
+                Read::Pages { pages, .. } => pages.first_changed(),
                 Read::NotPdf | Read::Binary(_) | Read::TooLarge(_) => 0,
             };
             self.pdfs.read = Some((pair.clone(), read));
@@ -234,7 +295,7 @@ impl Model {
         let shows = match self.read_pdf(wanted)? {
             Read::NotPdf => return None,
             Read::Binary(why) | Read::TooLarge(why) => PdfShows::Binary(why.clone()),
-            Read::Pages(pages) => {
+            Read::Pages { pages, .. } => {
                 let mut navigator = pages.describe(self.pdfs.page)?;
                 if let Some(keys) = self.page_keys() {
                     write!(navigator, " · {keys}").ok();
@@ -252,7 +313,8 @@ impl Model {
     }
 
     /// The keys that step through the pages and show or hide them, such as `} next page ·
-    /// { previous · P shows the pages`; the last only where the front end shows images.
+    /// { previous · P shows the pages`, the last only where the front end shows images; or,
+    /// where the pages open in the viewer, the key that opens it.
     fn page_keys(&self) -> Option<String> {
         let key = |action: &str| {
             self.settings
@@ -269,16 +331,23 @@ impl Model {
             key("NextPage")?,
             key("PreviousPage")?
         );
-        if let Some(toggle) = key("TogglePages").filter(|_| self.shows_images()) {
+        if self.settings.front_end.capabilities().page_viewer {
+            if let Some(view) = key("ViewPages") {
+                write!(keys, " · {view} views the pages").ok();
+            }
+        } else if let Some(toggle) = key("TogglePages").filter(|_| self.shows_images()) {
             let what = if self.pages_shown() { "hides" } else { "shows" };
             write!(keys, " · {toggle} {what} the pages").ok();
         }
         Some(keys)
     }
 
-    /// `P`, `}` or `{`: what `action`, one of them, does to a changed PDF's pages.
+    /// `P`, `}` or `{`: what `action`, one of them, does to a changed PDF's pages, or, in the
+    /// viewer, `}` or `{` to its page pairs.
     pub(super) fn page_key(&mut self, action: super::Action) {
         match action {
+            super::Action::NextPage if self.viewing_pages() => self.step_viewer(true),
+            super::Action::PreviousPage if self.viewing_pages() => self.step_viewer(false),
             super::Action::NextPage => self.step_page(true),
             super::Action::PreviousPage => self.step_page(false),
             _ => self.toggle_pages(),
@@ -355,22 +424,56 @@ fn read_pages(
                 _ => None,
             });
         let comparison = if decode {
-            Some(compare_versions(pair, base, head, wanted)?)
+            Some(compare_versions(base, head, wanted)?)
         } else {
             None
         };
         return Some((large.map_or(Read::NotPdf, Read::TooLarge), comparison));
     }
-    let texts = |version: Encoded| match version {
+    let texts = |version: &Encoded| match version {
         Encoded::Absent => Some(Ok(None)),
-        Encoded::Bytes(bytes) => page_texts(&bytes, wanted).map(|texts| texts.map(Some)),
-        Encoded::TooLarge(size) => Some(Err(Fallback::TooLarge(size))),
+        Encoded::Bytes(bytes) => extract(bytes, wanted).map(|pages| pages.map(Some)),
+        Encoded::TooLarge(size) => Some(Err(Fallback::TooLarge(*size))),
         Encoded::Unreadable => Some(Err(Fallback::Unreadable)),
     };
-    let read = match (texts(base)?, texts(head)?) {
-        (Ok(base), Ok(head)) => Read::Pages(Arc::new(Pages::of(base.as_deref(), head.as_deref()))),
+    let read = match (texts(&base)?, texts(&head)?) {
+        (Ok(base_pages), Ok(head_pages)) => {
+            let bytes = |version: Encoded| match version {
+                Encoded::Bytes(bytes) => Some(bytes),
+                Encoded::Absent | Encoded::TooLarge(_) | Encoded::Unreadable => None,
+            };
+            Read::Pages {
+                pages: Arc::new(Pages::of(base_pages.as_deref(), head_pages.as_deref())),
+                versions: Arc::new(Versions {
+                    base: bytes(base),
+                    head: bytes(head),
+                }),
+            }
+        }
         (Err(fallback), _) => Read::Binary(fallback.reason("base")),
         (_, Err(fallback)) => Read::Binary(fallback.reason("head")),
     };
     Some((read, None))
+}
+
+/// Renders the pages `page` of `versions` and compares them; runs in the background, and ends
+/// with nothing once the pair is no longer `wanted` before it renders each page or compares
+/// them.
+pub(super) fn render_pair(
+    versions: &Versions,
+    page: Page,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Comparison> {
+    let side = |bytes: Option<&Vec<u8>>, page: Option<u32>| {
+        if !wanted() {
+            return None;
+        }
+        match (bytes, page) {
+            (Some(bytes), Some(page)) => crate::pdf::render(bytes, page, wanted),
+            _ => Some(Err(Version::Absent)),
+        }
+    };
+    let base = side(versions.base.as_ref(), page.base)?;
+    let head = side(versions.head.as_ref(), page.head)?;
+    wanted().then(|| Comparison::between(base, head))
 }

@@ -138,10 +138,7 @@ pub fn settings(configured: Configured, front_end: FrontEnd) -> Result<Settings,
     let (mut keymap, key_problems) = keymap::keymap(&config.keys);
     problems.extend(key_problems);
     let capabilities = front_end.capabilities();
-    keymap.retain(|binding| {
-        crate::model::Action::from_name(binding.action)
-            .is_none_or(|action| capabilities.allows(action))
-    });
+    keymap.retain(|binding| capabilities.binds(binding));
     problems.extend(config.problems.iter().cloned());
     let mouse = front_end.mouse(&config).unwrap_or_else(|problem| {
         problems.push(problem);
@@ -371,9 +368,9 @@ fn chain(err: &dyn Error) -> String {
 mod tests {
     use super::*;
 
-    /// A front end without a code size or a window of its own gets no keys for them, while
-    /// review-gui keeps every key, each reads its own pane width, and only review-tui reads
-    /// `[tui.mouse]`: review-gui always has the whole mouse.
+    /// A front end without a code size, a window of its own or a page viewer gets no keys for
+    /// them, while review-gui keeps every key it can honor, each reads its own pane width, and
+    /// only review-tui reads `[tui.mouse]`: review-gui always has the whole mouse.
     #[test]
     fn settings_follow_the_front_end() {
         let configured = || Configured {
@@ -399,10 +396,25 @@ mod tests {
             assert!(!bound(&terminal, action), "{action}");
         }
         assert!(bound(&terminal, "Quit"));
+        // A window built with PDF support reads a PDF's pages in its page viewer rather than
+        // hiding them, and a terminal has no page viewer's keys.
+        let viewer = cfg!(feature = "pdf");
+        assert_eq!(bound(&window, "ViewPages"), viewer);
+        assert_eq!(bound(&window, "TogglePages"), !viewer);
+        assert!(!bound(&terminal, "ViewPages"));
+        assert!(
+            terminal
+                .keymap
+                .iter()
+                .all(|binding| binding.area != keymap::Area::Pages)
+        );
+        let all = keymap::keymap(&std::collections::BTreeMap::new()).0;
         assert_eq!(
             window.keymap.len(),
-            keymap::keymap(&std::collections::BTreeMap::new()).0.len(),
-            "a window keeps every key"
+            all.iter()
+                .filter(|binding| FrontEnd::Window.capabilities().binds(binding))
+                .count(),
+            "a window keeps every key it can honor"
         );
         assert_eq!(window.layout.sidebar, crate::panes::SidebarWidth::Fit);
         assert_eq!(terminal.layout.sidebar, crate::panes::SidebarWidth::Fit);

@@ -766,7 +766,7 @@ impl ReviewApp {
     }
 
     /// The selected file's header: its change kind, path and details, and its progress.
-    fn render_file_header(&self) -> impl IntoElement + use<> {
+    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let cell = self.sizes().ui_cell();
         let gap = GRID * 3.0;
@@ -828,6 +828,11 @@ impl ReviewApp {
                     .truncate()
                     .text_color(to_gpui(file.details.color))
                     .child(file.details.text),
+            )
+            // A changed PDF's pages open in the viewer from here, as `P` opens them.
+            .children(
+                (self.shows_pdf() && !self.viewing_pages())
+                    .then(|| super::pages::view_pages_button("View pages", &colors, cx)),
             )
             .children(file.lines.map(ink::piece))
             .when_some(file.counts, |line, [added, removed]| {
@@ -1456,6 +1461,11 @@ impl ReviewApp {
         }
         let width = self.diff_width_in(f32::from(window.viewport_size().width));
         self.follow_width(width);
+        let pages = self.pages_viewport();
+        if let Some(viewport) = pages {
+            let Updated { effects, .. } = self.driver.update(|model| model.measure_pages(viewport));
+            self.run(effects, window, cx);
+        }
         let geometry = measure::measure(&self.lists.handles, self.lists_code_size, self.diff_width);
         let now = Instant::now();
         // Once the app closes, the frame keeps the last layout.
@@ -1468,7 +1478,7 @@ impl ReviewApp {
         // Layout can end what held a capture back, such as a selection a resize cancelled.
         self.publish_with_next_frame(window, cx);
         self.lists_code_size = self.code_size;
-        self.laid_out = Some(LaidOut::of(self.grid(), &geometry));
+        self.laid_out = Some(LaidOut::of(self.grid(), &geometry, pages));
         // The model worked out the side-by-side text's extent at this code cell.
         if self.list_shown(List::Diff) && self.side_by_side() {
             self.extent_cell = self.sizes().code_cell();
@@ -1496,7 +1506,8 @@ impl ReviewApp {
                             this.lists_code_size,
                             this.diff_width,
                         );
-                        let laid_out = LaidOut::of(this.grid_in(&geometry), &geometry);
+                        let laid_out =
+                            LaidOut::of(this.grid_in(&geometry), &geometry, this.pages_viewport());
                         this.relayout = this.laid_out != Some(laid_out);
                         this.relayout
                     })
@@ -1540,12 +1551,20 @@ impl Render for ReviewApp {
         self.images.retain(self.driver.model(), window);
         let right = if self.mode == Mode::Buffer && self.buffer.is_some() {
             self.render_buffer(cx).into_any_element()
+        } else if self.viewing_pages() {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.render_file_header(cx))
+                .child(self.render_pages(cx))
+                .into_any_element()
         } else {
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header())
+                .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
                 .child(self.render_diff(cx))
                 .into_any_element()
@@ -1567,6 +1586,7 @@ impl Render for ReviewApp {
             Some(Overlay::Picker | Overlay::Settings) | None => None,
         };
         let mode_context = match self.mode {
+            Mode::Diff if self.viewing_pages() => Area::Pages,
             Mode::Tree => Area::Tree,
             Mode::Diff => Area::Diff,
             Mode::Buffer => Area::Buffer,

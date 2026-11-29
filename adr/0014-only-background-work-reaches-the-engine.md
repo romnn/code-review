@@ -21,9 +21,10 @@ server starts on code the reviewer did not trust, and none keeps running once th
 revocation took effect.
 
 Previews read and process whole files. A changed image is decoded and fitted, and a changed PDF
-has each version's page text extracted and diffed and one page pair rendered, through pdfium, a
-C++ library that is not thread-safe and is loaded only when needed. Each takes far longer than a
-frame on a large file, and the reviewer keeps moving between files and pages meanwhile.
+has each version's page text extracted and diffed and its page pairs rendered, in review-tui
+the one beside its text and in review-gui's page viewer those in view, through pdfium, a C++
+library that is not thread-safe and is loaded only when needed. Each takes far longer than a frame on a large file,
+and the reviewer keeps moving between files, pages and through the viewer meanwhile.
 
 Background work is finite or it waits. The finite kind, such as opening and verifying the
 review, analyses, texts, highlights, previews and captures, runs until it is done and
@@ -96,22 +97,33 @@ state.
   shows either. Jobs' and timers' completions keep landing through `Driver::complete`, which is
   how the engine's stop lands and the app quits.
 - **Previews are jobs too, keyed by what they read.** One job reads both versions of a changed opaque
-  file: a PDF's page text, paired and diffed, or else, where the front end shows images, both
-  images decoded and fitted for their comparison. Another renders the one page pair the
-  navigator selects into the image comparison's rasters, only while the reviewer shows the
-  pages. Each is keyed by both blobs, a render by both page indices as well, and lands only
-  while its key is still what the selected file shows, so a late result never shows under
-  another file or page. One job of each kind runs at a time and one result of each is kept; the
-  key shown when a job ends starts next. A job whose key the selected file no longer shows, as
-  once the reviewer moved on while it waited for a worker, stops at its next boundary (before
-  it reads, before it decodes or renders each version, and before each page's text) and lands
-  nothing, so it lets go of pdfium, which every render waits for, as soon as it can; once
-  told, it stays stopped even if its key shows again, which starts it anew. Every bound holds
-  before the memory it guards is taken: a blob's size before it is read, a PDF's page count
-  before any page and each page's characters before its text is copied. pdfium is loaded by
-  the first PDF job, never at startup, and holds its one lock only while it reads or renders,
-  never while the job diffs. A PDF the job cannot read, too large, encrypted or broken, or
-  pdfium failing to load, shows as a binary file whose header says why.
+  file: a PDF's page text and page sizes, paired and diffed, keeping both versions' bytes, or
+  else, where the front end shows images, both images decoded and fitted for their comparison.
+  Another renders a page pair from the bytes the read kept into the image comparison's rasters,
+  at one fixed resolution: in review-tui the pair the navigator selects while the reviewer
+  shows the pages, and in review-gui, which shows a PDF's pages only in its page viewer, a pair
+  in the viewer's view. Each is keyed by both blobs, a render by
+  both page indices as well, and lands only while its key still shows, the selected file's pair
+  or a pair in the viewer's view, so a late result never shows under another file or page. One
+  read and one render run at a time, the viewer's renders in the comparison's one slot; the key
+  shown when a job ends starts next. The comparison keeps one result. The viewer keeps the
+  renders it showed last, never more than its bounds in count and bytes, the least recently in
+  view going first and never one in view: a render that does not fit beside those in view is
+  not kept, its pair showing a placeholder. What a pair's pixels showed and how many bytes its
+  render took stay known after its render goes, and it renders again only once it fits beside
+  the renders in view, so no pair renders again only to be refused. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
+  reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
+  next boundary (before it reads, before it decodes or renders each version, inside pdfium
+  before it rasterizes a page, before it compares a page pair's renders, and before each page's
+  text) and lands nothing, so it lets go of
+  pdfium, which every render waits for, as soon as it can; once told, it stays stopped even if
+  its key shows again, which starts it anew. Every bound holds before the memory it guards is
+  taken: a blob's size before it is read, a PDF's page count before any page and each page's
+  characters before its text is copied. The viewer's rows take their heights from the page
+  sizes the read found, so no row moves as a render lands. pdfium is loaded by the first PDF
+  job, never at startup, and holds its one lock only while it reads or renders, never while the
+  job diffs. A PDF the job cannot read, too large, encrypted or broken, or pdfium failing to
+  load, shows as a binary file whose header says why.
 - **Language servers run only in the checkout, on the code on disk.** A server runs in the
   checkout's working tree, its current directory and workspace root, with rust-analyzer's builds
   on and the project's own target directory. It is the one exception to cr writing nothing into
@@ -249,8 +261,10 @@ state.
 - A job queued on a capture keeps the review open until it ends, so another open neither
   compacts the archive nor drops the review meanwhile.
 - A changed binary file is read once, to learn whether it is a PDF and, if not, to decode it,
-  and a PDF's text diff needs no image support, so terminals without graphics show it too. Stepping through pages renders each pair only when it shows; nothing is prefetched or
-  cached beyond the last result.
+  and a PDF's text diff needs no image support, so terminals without graphics show it too.
+  Stepping through pages renders each pair only when it shows, and the viewer renders only the
+  pairs in view; nothing is prefetched, and nothing is kept beyond the comparison's last result
+  and the viewer's few renders of the PDF it shows.
 - review-gui runs jobs in the model's pool as review-tui does, rather than on gpui's background
   executor; the pool bounds how many finite jobs run at once to the cores, and highlighting
   bounds its own share of them.
@@ -258,8 +272,9 @@ state.
   highlights run before queued texts of other files, captures and the review's verification,
   and one worker is always left for them; on one with more, the pool changes nothing, since
   every job finds a worker at once.
-- Stepping past PDFs or pages faster than they read or render reads and renders only what
-  shows, at the cost of reading again a file left and come back to before its read ended.
+- Stepping past PDFs or pages, or scrolling the viewer, faster than they read or render reads
+  and renders only what shows, at the cost of reading again a file left and come back to before
+  its read ended, and of rendering again a pair scrolled back to once its render went.
 - A front end changes the model only through `Driver::update`, whose value is `None` once the
   app closes, and hands it completions only through `Driver::complete`.
 - The bottom bar keeps the trust last read for the moment a reading takes after every capture,
@@ -335,9 +350,13 @@ state.
 - **Cancelling the history's verification between revisions.** Nothing supersedes it while
   the window shows the review: it runs once per opening, and quitting ends the process, so a
   check between revisions would never stop anything.
-- **Prefetching the pages around the one shown, or caching renders across files.** Each render
+- **Prefetching the pages around those shown, or caching renders across files.** Each render
   takes a moment the reviewer barely notices, while memory for every page of a large PDF would
-  not be bounded by the one comparison shown.
+  not be bounded by what shows.
+- **Rendering the viewer's pages at the resolution of each zoom.** Text would stay sharp at any
+  zoom, but every zoom step and resize would render the view again and each zoom keep renders
+  of its own; one fixed resolution lets zooming, resizing and the tint reuse each render, at the
+  cost of softer pages at large zooms.
 - **A closed `Input` enum that every reviewer action goes through.** Gating the driver, already
   the only way a front end changes the model, covers every present and future input the same,
   without moving every input method behind an enum.
@@ -355,4 +374,5 @@ state.
 - `crates/review-ui/src/model/quit.rs`
 - `crates/review-ui/src/model/marks.rs` (`Save`)
 - `crates/review-ui/src/model/compare.rs` (`Running`), `crates/review-ui/src/model/pages.rs`,
-  `crates/review-ui/src/images/mod.rs`, `crates/review-ui/src/pdf.rs`
+  `crates/review-ui/src/model/viewer.rs` (`Kept`), `crates/review-ui/src/images/mod.rs`,
+  `crates/review-ui/src/pdf.rs`

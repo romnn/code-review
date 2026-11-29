@@ -96,7 +96,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `f`, `v` | The whole file around its changes, or each hunk apart |
 | `w` | Wrap long lines, or cut them and pan sideways |
 | `o` | On a changed image, tint the pixels that changed |
-| `}`, `{`, `P` | On a changed PDF, the next or previous page, and hide or show the rendered pages |
+| `}`, `{`, `P` | On a changed PDF, the next or previous page, and its pages side by side (in `cr`, hide or show the rendered page) |
 | `\|`, `S` | Side by side or unified, next diff style |
 | `T` | Settings: themes, diff styles, density, layout |
 | `i` | Pull request overview |
@@ -141,10 +141,12 @@ none, which leaves the mouse to the terminal. The desktop app always has the who
 </p>
 
 A changed image shows its base and head side by side, and `o` tints the pixels that changed.
-A changed PDF shows its selected page pair rendered the same way above the diff of the pages'
-extracted text, its changed words marked; `}` and `{` step through the pages, and `P` hides the
-rendered pair. Both are one unit to approve. Dragging the edge under the side-by-side versions
-sets their height, which the configuration file's `[layout]` remembers.
+Dragging the edge under them sets their height, which the configuration file's `[layout]`
+remembers. A changed PDF shows the diff of its pages' extracted text, its changed words marked,
+under a page navigator that `}` and `{` step through. `P` or **View pages** reads the whole PDF
+as a document: both versions' pages side by side, scrolled together, each pair marked with what
+changed, `+` and `-` to zoom, `0` to fit the width, `o` to tint the changed pixels and `Esc`
+back to the text. Both are one unit to approve.
 
 <p align="center">
   <br>
@@ -161,10 +163,21 @@ sets their height, which the configuration file's `[layout]` remembers.
   <br>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare-light.png">
-    <img width="90%" alt="review-gui on a changed PDF: page 2 of base and head rendered side by side, the page navigator, and the changed sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare.png">
+    <img width="90%" alt="review-gui on a changed PDF: the page navigator on page 2, and the changed sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare.png">
   </picture>
   <br>
-  A changed PDF on its changed page pair.
+  A changed PDF's text on its changed page pair.
+  <br><br>
+</p>
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer-light.png">
+    <img width="90%" alt="review-gui's page viewer on a changed PDF: base and head pages side by side in rows, each labelled with its page number and what changed, the changed sentence's pixels tinted magenta" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer.png">
+  </picture>
+  <br>
+  The same PDF read side by side in the page viewer.
   <br><br>
 </p>
 

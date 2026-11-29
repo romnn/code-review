@@ -75,6 +75,7 @@ pub mod sync;
 mod tests;
 mod tree;
 mod trust;
+pub(crate) mod viewer;
 
 pub use actions::Action;
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
@@ -88,6 +89,7 @@ pub use quit::{QuitKind, Quitting};
 pub use select::{Hit, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
+pub use viewer::Viewport;
 
 /// How many unchanged lines each expansion of a gap reveals.
 const GAP_STEP: usize = 20;
@@ -1092,6 +1094,7 @@ impl Model {
             (Some(Overlay::Settings), ..) => self.settings_area(),
             (Some(_), ..) => Area::Overlay,
             (None, true, _) => Area::Find,
+            (None, _, Mode::Diff) if self.viewing_pages() => Area::Pages,
             (None, _, Mode::Tree) => Area::Tree,
             (None, _, Mode::Diff) => Area::Diff,
             (None, _, Mode::Buffer) => Area::Buffer,
@@ -1115,6 +1118,10 @@ impl Model {
         // A search belongs to the mode it searches.
         if self.find.as_ref().is_some_and(|find| find.target != mode) {
             self.find = None;
+        }
+        // The page viewer belongs to the diff, so the files or the buffer close it.
+        if mode != Mode::Diff {
+            self.close_viewer();
         }
         self.mode = mode;
         self.selection = None;

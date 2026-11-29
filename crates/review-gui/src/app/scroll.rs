@@ -263,6 +263,19 @@ impl Lists {
 /// The line height of the list's text, which a wheel turned in lines scrolls by, is the one
 /// the layer is painted in.
 pub fn wheel_layer(app: WeakEntity<ReviewApp>, list: List) -> Canvas<Hitbox> {
+    wheel_capture(app, move |this, event, line_height, window, cx| {
+        this.wheel(list, event, line_height, window, cx);
+    })
+}
+
+/// An invisible layer as large as its container that takes the wheel over it, as
+/// [`wheel_layer`] does over a list, and hands it to `on_wheel` with the line height it is
+/// painted in.
+pub fn wheel_capture(
+    app: WeakEntity<ReviewApp>,
+    on_wheel: impl Fn(&mut ReviewApp, &ScrollEvent, Pixels, &mut Window, &mut Context<ReviewApp>)
+    + 'static,
+) -> Canvas<Hitbox> {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
@@ -274,7 +287,7 @@ pub fn wheel_layer(app: WeakEntity<ReviewApp>, list: List) -> Canvas<Hitbox> {
                     }
                     cx.stop_propagation();
                     app.update(cx, |this, cx| {
-                        this.wheel(list, event, line_height, window, cx);
+                        on_wheel(this, event, line_height, window, cx);
                     })
                     .ok();
                 },
