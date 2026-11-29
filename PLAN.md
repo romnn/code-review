@@ -1232,7 +1232,7 @@ it, muted, so it never reads as code.
     folders), Enter keeps the filter and returns to the list, Esc clears it. `O` narrows the
     tree to the files that still need review for the window's session, saying how many it
     hides; a file approved under the cursor stays until the cursor leaves it, and so do the files
-    a folder's diff under it shows. A filtered tree
+    of a folder under it. A filtered tree
     shows its folders open, and a filtered folder cannot be marked as a whole, since it hides
     some of its files. Folded folders are saved with
     the review whenever they change and fold again when it reopens, except folders the shown

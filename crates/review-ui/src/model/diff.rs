@@ -367,6 +367,10 @@ impl Model {
             .get(self.hunk)
             .map(|screen| self.rows.rows_on_screen(screen.clone()))
         else {
+            // A folder's diff says that no hunk is selected.
+            if self.folder.is_some() {
+                self.open_from_folder(false);
+            }
             return;
         };
         let link = self

@@ -43,18 +43,21 @@ impl Model {
     }
 
     /// The files the tree cursor keeps shown while the tree shows only the files that need
-    /// review: the file under the cursor, or the files the diff of the folder under it shows,
-    /// which stay though they are approved, until the cursor leaves them.
+    /// review: the file under the cursor, or the files the tree shows of the folder under it,
+    /// which stay though they are approved, until the cursor leaves them. They come from the
+    /// cursor and the tree alone, so whatever the diff shows, leaving lets them go.
     fn held_files(&self) -> HashSet<String> {
         if !self.needs_review {
             return HashSet::new();
         }
-        match (self.tree_node(), &self.folder) {
-            (Some(node), _) if node.kind == NodeKind::File => HashSet::from([node.path.clone()]),
-            (Some(node), Some(folder)) if folder.path == node.path => {
-                folder.files.iter().cloned().collect()
-            }
-            _ => HashSet::new(),
+        match self.tree_node() {
+            Some(node) if node.kind == NodeKind::File => HashSet::from([node.path.clone()]),
+            Some(node) => self
+                .folder_members(&node.path)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            None => HashSet::new(),
         }
     }
 
@@ -400,8 +403,9 @@ impl Model {
     }
 
     /// The position among the visible nodes of the file after (`forward`) or before the one
-    /// the keys act on: the tree cursor's node in the tree and in a folder's diff, elsewhere
-    /// the shown file, or the folded folder that holds it.
+    /// the keys act on: the tree cursor's node in the tree, a folder's diff and its files,
+    /// whose diff the reviewer has just read, elsewhere the shown file, or the folded folder
+    /// that holds it.
     ///
     /// Folders are no stops, and a folded folder's files are not visible, so they are skipped
     /// whole. `None` at either end, or when the tree has no other file.
@@ -414,7 +418,22 @@ impl Model {
                     state::cursor_position(&self.tree, &visible, path, NodeKind::File)
                 })
             }
-            _ => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
+            Mode::Tree => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
+            Mode::Diff | Mode::Buffer => {
+                let cursor = self.tree_cursor.min(visible.len().saturating_sub(1));
+                let depth = self.tree_node().map_or(0, |node| node.depth);
+                let below = |position: &usize| {
+                    visible
+                        .get(*position)
+                        .and_then(|&index| self.tree.get(index))
+                        .is_some_and(|node| node.depth > depth)
+                };
+                let last = (cursor + 1..visible.len())
+                    .take_while(below)
+                    .last()
+                    .unwrap_or(cursor);
+                Some(if forward { last } else { cursor })
+            }
         };
         let is_file = |position: &usize| {
             visible

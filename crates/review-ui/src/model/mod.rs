@@ -1131,6 +1131,11 @@ impl Model {
         if mode != Mode::Diff {
             self.close_viewer();
         }
+        // A file opened from a folder's diff opens only while the keys stay where it was
+        // opened, so it never takes them back.
+        if mode != self.mode {
+            self.opening = None;
+        }
         self.mode = mode;
         self.drop_list_selection();
     }
