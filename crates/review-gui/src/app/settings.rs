@@ -30,6 +30,8 @@ struct EntryRow {
     row_height: f32,
     /// Whether the panel is wide enough to show the entry's detail beside its label.
     details: bool,
+    /// Whether a theme shows its swatch, which gives way before a name would be cut.
+    swatches: bool,
 }
 
 /// The panel's own text size and row height, which follow the code size it opened with.
@@ -61,11 +63,13 @@ impl ReviewApp {
             0.0
         };
         let search = self.render_settings_search(panel, &colors);
+        let details = width >= cell * DETAILS_MIN_CELLS;
+        let swatches = settings::swatches_fit(self, label_room(width, cell) / cell);
         let list = uniform_list(
             "settings",
             lines.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                this.render_settings_lines(range, width >= cell * DETAILS_MIN_CELLS, cx)
+                this.render_settings_lines(range, details, swatches, cx)
             }),
         )
         .track_scroll(&self.lists.handles.settings)
@@ -206,11 +210,12 @@ impl ReviewApp {
     }
 
     /// The list's lines in `range`: section titles, and entries with their marker, label,
-    /// swatch and, when `details`, their detail.
+    /// swatch when `swatches` and, when `details`, their detail.
     fn render_settings_lines(
         &mut self,
         range: std::ops::Range<usize>,
         details: bool,
+        swatches: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let colors = self.palette();
@@ -249,6 +254,7 @@ impl ReviewApp {
                             position,
                             row_height,
                             details,
+                            swatches,
                         };
                         self.render_entry(*entry, row, &colors, cx)
                     }
@@ -269,6 +275,7 @@ impl ReviewApp {
             position,
             row_height,
             details,
+            swatches,
         } = row;
         let SettingsEntry {
             choice,
@@ -285,6 +292,7 @@ impl ReviewApp {
                 .as_ref()
                 .map_or(sizes.ui_size(), |panel| panel_sizes(panel).text_size),
         );
+        // The row's parts and gaps are the ones `label_room` counts.
         let label = ink::piece(label).min_w_0().truncate();
         // With details, labels share one column so swatches and details line up down the
         // list; without, the label takes the room and the swatch sits at the edge.
@@ -311,7 +319,11 @@ impl ReviewApp {
             )
             .child(ink::piece(marker).w(px((cell * 1.5).round())).flex_none())
             .child(label)
-            .children(swatch.map(|swatch| render_swatch(swatch, cell)))
+            .children(
+                swatch
+                    .filter(|_| swatches)
+                    .map(|swatch| render_swatch(swatch, cell)),
+            )
             .children(details.then(|| ink::piece(detail).flex_1().min_w_0().truncate()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let choice = choice.clone();
@@ -352,6 +364,18 @@ impl ReviewApp {
             "cursor_top": cursor_top,
         })
     }
+}
+
+/// The pixels an entry's row in a panel `width` wide with text cells `cell` wide leaves its
+/// label beside a swatch: what the panel's edge, the cursor's bar, the marker, the gaps, the
+/// right padding and the swatch with its frame do not take.
+fn label_room(width: f32, cell: f32) -> f32 {
+    let gap = GRID * 2.0;
+    let edge = 1.0;
+    let bar = 3.0;
+    let marker = (cell * 1.5).round();
+    let swatch = 4.0 * cell.round() + 2.0;
+    width - edge - bar - gap - marker - gap - gap - swatch - GRID * 3.0
 }
 
 /// A theme's swatch: four squares, each about a text cell `cell` pixels wide.

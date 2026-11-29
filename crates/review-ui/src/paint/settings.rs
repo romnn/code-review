@@ -1,5 +1,6 @@
 //! The settings list's content: its title, search, sections, entries and footer.
 
+use super::display::display_width;
 use super::{Palette, Piece, Weight};
 use crate::color::Hsla;
 use crate::model::Model;
@@ -20,6 +21,20 @@ pub const DETAILS_MIN_CELLS: f32 = 43.0;
 /// The cells of an entry's label column while details show beside it, so swatches and details
 /// line up down the list.
 pub const LABEL_CELLS: f32 = 20.0;
+
+/// Whether the themes' swatches show when a row with a swatch leaves `room` cells for its
+/// label: only while the longest theme name fits whole there, so a narrow panel drops the
+/// swatches before it cuts a name, and they come and go together.
+#[must_use]
+pub fn swatches_fit(model: &Model, room: f32) -> bool {
+    let longest = entries(model)
+        .iter()
+        .filter(|entry| matches!(entry.choice, Choice::Theme(_)))
+        .map(|entry| display_width(&entry.label))
+        .max()
+        .unwrap_or(0);
+    crate::scroll::float(longest) <= room
+}
 
 /// The panel's title, semibold.
 #[must_use]

@@ -3661,6 +3661,19 @@ fn the_file_header_names_a_reformatted_file_once() {
     let scope = header.scope.map(|scope| scope.text).unwrap_or_default();
     let said = format!("{scope} {}", header.details.text);
     assert_eq!(said.matches("reformatted only").count(), 1, "{said}");
+    assert!(
+        scope.ends_with("reformatted only · auto-approved"),
+        "the hunk's tag still shows: {scope}"
+    );
+}
+
+/// The themes' swatches give way before a name would be cut: they show while the longest
+/// name, Catppuccin Mocha's 16 cells, fits whole beside one.
+#[test]
+fn swatches_give_way_to_whole_theme_names() {
+    let model = Model::new(settings(), Scale::fixed(cells()), fixed_window());
+    assert!(crate::paint::settings::swatches_fit(&model, 16.0));
+    assert!(!crate::paint::settings::swatches_fit(&model, 15.0));
 }
 
 /// The cheat sheet's sign that more of it follows names the keys that scroll it, rebound
