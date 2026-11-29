@@ -238,9 +238,9 @@ fn a_jsonc_template_highlights_jsonc() {
     );
 }
 
-/// Every file under chezmoi's `.chezmoitemplates` is a Go template, its text the language its
-/// own name gives, as a `.tmpl` file's: JSON for a `.json` name, the row's own default without
-/// an extension.
+/// Every file under chezmoi's `.chezmoitemplates` is a Go template whatever its suffix, its
+/// text the language its own name gives, JSON for a `.json` name, and else plain, never Go's
+/// default HTML.
 #[test]
 fn chezmoi_shared_templates_are_go_templates() {
     let text = indoc! {"
@@ -252,7 +252,7 @@ fn chezmoi_shared_templates_are_go_templates() {
     expect_tones(
         "home/.chezmoitemplates/local-models",
         text,
-        &tree("gotmpl"),
+        &template_plain("gotmpl"),
         &[
             ("⟨/* The local models as JSON. */⟩", Tone::Comment),
             ("{{- ⟨range⟩", Tone::Keyword),
@@ -274,6 +274,24 @@ fn chezmoi_shared_templates_are_go_templates() {
             ("⟨false⟩", Tone::Constant),
             ("{{ .⟨model⟩", Tone::Property),
         ],
+    );
+    expect_tones(
+        "home/.chezmoitemplates/header",
+        "<strong>{{ .Title }}</strong>\n",
+        &template_plain("gotmpl"),
+        &[
+            ("<⟨strong⟩>", Tone::Plain),
+            ("⟨{{⟩ .Title", Tone::Punctuation),
+        ],
+    );
+    // The directory decides ahead of every suffix, and chezmoi's attributes never apply in it.
+    assert_eq!(
+        resolve("home/.chezmoitemplates/snippet.j2", "").syntax,
+        template_plain("gotmpl")
+    );
+    assert_eq!(
+        resolve("home/.chezmoitemplates/modify_config.json.tmpl", "{}").syntax,
+        template("gotmpl", "json")
     );
 }
 
@@ -354,6 +372,44 @@ fn a_jinja_template_highlights_yaml_and_its_branches() {
             ("level: ⟨info⟩", Tone::String),
         ],
     );
+}
+
+/// The `#!` line is read past leading actions only in Go templates and only where Go's lexer
+/// ends them: a `}}` inside a raw string or a comment is no end, an action that does not end
+/// finds no `#!` line, and other templates and plain files keep their first line.
+#[test]
+fn a_shebang_is_read_past_go_actions_only() {
+    let python = template("gotmpl", "python");
+    let cases: [(&str, &str, Syntax); 5] = [
+        (
+            "dotfiles/run_setup.tmpl",
+            "{{- $x := `\n}}\n#!/bin/sh\n` }}\n#!/usr/bin/env python3\n",
+            python.clone(),
+        ),
+        (
+            "dotfiles/run_setup.tmpl",
+            "{{/* see {{ .x }} */}}\n#!/usr/bin/env python3\n",
+            python,
+        ),
+        (
+            "dotfiles/modify_dot_config.tmpl",
+            "{{/* never closed }}\n#!/usr/bin/env python3\n",
+            template_plain("gotmpl"),
+        ),
+        (
+            "web/views/mail.erb",
+            "{{ client_side_value }}\n#!/usr/bin/env python3\n",
+            tree("erb"),
+        ),
+        (
+            "dotfiles/modify_notes",
+            "{{ value }}\n#!/usr/bin/env python3\n",
+            Syntax::Plain,
+        ),
+    ];
+    for (path, text, syntax) in cases {
+        assert_eq!(resolve(path, text).syntax, syntax, "{path}: {text:?}");
+    }
 }
 
 /// A template whose name merely looks like a chezmoi source is no chezmoi source: an ERB view

@@ -100,16 +100,17 @@ the project whose work it uses: `tree-house` and `bat`.
     script is what its `#!` line runs, or its target's language only as a modify template, a
     `run_` script is what its `#!` line runs before what its name says), then from the target
     name (`dot_gitconfig.tmpl` is bat's Git Config); then from the first line.
-    A template's first line, `#!` line included, is its first line of literal text, past the
-    `{{ }}` actions and comments it starts with, as a chezmoi script chooses its `#!` line in an
-    `{{ if }}`.
+    A Go template's first line, `#!` line included, is its first line of literal text, past the
+    actions and comments it starts with, as a chezmoi script chooses its `#!` line in an
+    `{{ if }}`; an action that does not end as Go's lexer ends it leaves no first line.
     bat's plain text is plain data, as Helm's `NOTES.txt` is.
     A template whose data has no language is its plain row, whose own injections give the data
     Helix's default, HTML for most and YAML for Helm.
   - A template's last extension decides ahead of every file name and glob: `Dockerfile.j2` is
     Jinja producing a Dockerfile.
-    So does a directory named `.chezmoitemplates` on the path: every file in it is a Go template
-    whose data its own name gives, as a `.tmpl` file's (`.chezmoitemplates/foo.json` is JSON).
+    A directory named `.chezmoitemplates` on the path decides ahead of it: every file in it is a
+    Go template, without chezmoi's attributes, whose data is the language of its name without a
+    template's extension (`.chezmoitemplates/foo.json` is JSON), and else plain, not HTML.
   - The ordinary fallback to chezmoi's target name also serves files whose path resolves to
     nothing, such as `dot_zshrc`.
   - A template file with data highlights as a variant of its row: a tree-house language of its

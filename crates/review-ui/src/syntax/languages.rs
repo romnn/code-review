@@ -338,9 +338,9 @@ fn configure(row: &Row, injections: &str) -> Result<LanguageConfig, ConfigError>
     Ok(config)
 }
 
-/// The interpreter a `#!` first line names, without a path or a version, as Helix reads it,
-/// and past `env`'s options and assignments, as `env` reads them:
-/// `#!/usr/bin/env -S PYTHONSAFEPATH=1 /usr/bin/python3.12 -u` names `python`.
+/// The interpreter a `#!` first line names, without a path or a version, as Helix reads it:
+/// `#!/usr/bin/python3.12 -u` names `python`, and `#!/usr/bin/env` the program `env` runs (see
+/// [`env_program`]).
 pub(super) fn interpreter(first_line: &str) -> Option<&str> {
     fn file_name(word: &str) -> &str {
         word.rsplit(['/', '\\']).next().unwrap_or(word)
@@ -348,14 +348,39 @@ pub(super) fn interpreter(first_line: &str) -> Option<&str> {
     let rest = first_line.strip_prefix("#!")?.trim_start();
     let mut words = rest.split_whitespace();
     let mut program = file_name(words.next()?);
-    // `env` runs the first word that is neither an option nor a `NAME=value` assignment.
     if program == "env" {
-        program = file_name(words.find(|word| !word.starts_with('-') && !word.contains('='))?);
+        program = file_name(env_program(words)?);
     }
     let end = program
         .find(|letter: char| letter == '.' || letter.is_ascii_digit())
         .unwrap_or(program.len());
     program.get(..end).filter(|name| !name.is_empty())
+}
+
+/// The options of `env` that take no operand, `-S` splitting the rest into the words that
+/// follow it.
+const ENV_FLAGS: &[&str] = &["-S", "-i", "--ignore-environment"];
+
+/// The program `env` runs given its arguments `words`, past [`ENV_FLAGS`], `--` and `NAME=value`
+/// assignments, as `env` reads them; none past any other option or a word with a quote or a
+/// backslash, which cr does not read as `env -S` does.
+fn env_program<'a>(words: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut options = true;
+    for word in words {
+        if word.contains(['"', '\'', '\\']) {
+            return None;
+        }
+        if options && word == "--" {
+            options = false;
+        } else if options && word.starts_with('-') {
+            if !ENV_FLAGS.contains(&word) {
+                return None;
+            }
+        } else if !word.contains('=') {
+            return Some(word);
+        }
+    }
+    None
 }
 
 /// Whether `path`, which starts with `/`, matches a Helix file-type glob: `*` matches any run of
@@ -404,8 +429,8 @@ fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// Shebang lines name their interpreter without paths, `env`, its options and assignments,
-    /// or versions.
+    /// Shebang lines name their interpreter without paths or versions, and past `env`'s
+    /// arguments only where cr reads them as `env` does.
     #[test]
     fn interpreters_are_read_as_helix_reads_them() {
         assert_eq!(interpreter("#!/bin/sh"), Some("sh"));
@@ -421,6 +446,14 @@ mod tests {
             interpreter("#!/usr/bin/env -i A=1 B=2 python3"),
             Some("python")
         );
+        assert_eq!(
+            interpreter("#!/usr/bin/env -- /usr/bin/python3"),
+            Some("python")
+        );
+        // An option with an operand, or a quote `-S` would read, names nothing.
+        assert_eq!(interpreter("#!/usr/bin/env -u HOME python3"), None);
+        assert_eq!(interpreter("#!/usr/bin/env -C /tmp python3"), None);
+        assert_eq!(interpreter(r#"#!/usr/bin/env -S X=" uv " /bin/bash"#), None);
         assert_eq!(interpreter("#!/usr/bin/env ts-node"), Some("ts-node"));
         assert_eq!(interpreter("#!node"), Some("node"));
         assert_eq!(interpreter("# not a shebang"), None);
