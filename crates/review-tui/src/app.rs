@@ -15,8 +15,8 @@
 //!
 //! The mouse acts as review-gui's pointer does, on the panes of the last frame: the wheel
 //! scrolls the list under it and, sideways or with Shift, pans the code; presses and drags
-//! select text, fold and open tree rows, and move the files' divider; and under an overlay
-//! only the overlay reacts.
+//! select code, tree names and the values headers and bars show, click tree rows once the
+//! button comes up, and move the files' divider; and under an overlay only the overlay reacts.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -35,12 +35,12 @@ use review_ui::model::{
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
 use review_ui::paint::settings::{SettingsLine, settings_lines};
-use review_ui::paint::{Palette, bars, files};
+use review_ui::paint::{Palette, bars};
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
 
 use crate::color::Colors;
-use crate::draw::{self, Scene, SheetScroll, first_row};
+use crate::draw::{self, Content, Scene, SheetScroll, first_row};
 use crate::graphics::{Graphics, Uploads};
 use crate::images::{self, CellSize, Images, Prepared};
 use crate::keys::{self, Focus};
@@ -156,6 +156,9 @@ pub struct App {
     colors: Colors,
     /// The panes of the last frame, which the mouse lands on.
     panes: Option<Panes>,
+    /// Where the last frame drew the pieces a reviewer may select outside the diff and the
+    /// buffer.
+    contents: Vec<Content>,
     press: Option<Press>,
     /// Where the cheat sheet or the overview is scrolled.
     sheet: SheetScroll,
@@ -195,6 +198,7 @@ impl App {
             quitting: false,
             colors,
             panes: None,
+            contents: Vec::new(),
             press: None,
             sheet: SheetScroll::default(),
             sheet_of: None,
@@ -626,8 +630,9 @@ impl App {
     }
 
     /// A press of the left button at `position`, extending a selection when `shift`: on the
-    /// divider it starts a drag or, double, resets the files' width; on a tree row, its click;
-    /// on the diff or the buffer, the text there.
+    /// divider it starts a drag or, double, resets the files' width; on a tree row's name or a
+    /// value, the text there; elsewhere on a tree row, its click; on the diff or the buffer,
+    /// the text there.
     fn press_at(&mut self, panes: &Panes, position: Position, shift: bool) {
         let count = self.count_press(position);
         if panes
@@ -645,17 +650,34 @@ impl App {
             }
             return;
         }
+        if let Some(content) = self
+            .contents
+            .iter()
+            .find(|content| content.area.contains(position))
+        {
+            let cell = usize::from(position.x - content.area.x);
+            let pos = TextPos {
+                row: content.source.row,
+                col: content.source.byte_at_cell(cell),
+            };
+            let press = TextPress {
+                pane: content.source.pane,
+                column: Column::Whole,
+                pos,
+                screen: pos.row,
+                clicks: count,
+                extend: shift,
+            };
+            self.update(|model| model.press_text(press));
+            return;
+        }
         if let Some(sidebar) = panes
             .sidebar
             .filter(|sidebar| sidebar.tree.contains(position))
         {
             let row = usize::from(position.y - sidebar.tree.y);
             let tree_row = first_row(self.model(), List::Tree) + row;
-            let palette = Palette::of(self.model());
-            let Some(node) = files::tree_row(self.model(), &palette, tree_row) else {
-                return;
-            };
-            self.update(|model| model.click_tree_row(tree_row, node.index, count));
+            self.update(|model| model.press_tree_row(tree_row, count));
             return;
         }
         if !panes.list.contains(position) {
@@ -701,25 +723,61 @@ impl App {
         let Some(pane) = self.model().dragging else {
             return;
         };
-        let list = list_of(pane);
-        let area = panes.list;
-        let overshoot = if position.y < area.top() {
-            -1.0
-        } else if position.y >= area.bottom() {
-            1.0
-        } else {
-            0.0
-        };
-        if overshoot != 0.0 {
-            self.update(|model| model.scroll_list_by(list, overshoot));
+        if let Some(list) = list_of(pane) {
+            let area = match (list, panes.sidebar) {
+                (List::Tree, Some(sidebar)) => sidebar.tree,
+                _ => panes.list,
+            };
+            let overshoot = if position.y < area.top() {
+                -1.0
+            } else if position.y >= area.bottom() {
+                1.0
+            } else {
+                0.0
+            };
+            if overshoot != 0.0 {
+                self.update(|model| model.scroll_list_by(list, overshoot));
+            }
         }
-        let column = self
-            .model()
-            .selection
-            .map_or(Column::Whole, |selection| selection.column);
-        if let Some((pos, _)) = self.text_pos(panes, pane, column, position) {
+        let pos = match pane {
+            Pane::Diff | Pane::Source => {
+                let column = self
+                    .model()
+                    .selection
+                    .map_or(Column::Whole, |selection| selection.column);
+                self.text_pos(panes, pane, column, position)
+                    .map(|(pos, _)| pos)
+            }
+            Pane::Tree | Pane::Value { .. } => self.content_drag(pane, position),
+        };
+        if let Some(pos) = pos {
             self.update(|model| model.drag_text(pane, pos));
         }
+    }
+
+    /// Where a drag of a selection in `pane` to `position` ends: in the piece of the pane the
+    /// last frame drew nearest the pointer, a tree row's name or a part of a value, kept
+    /// within its cells, so a selection stays in its source and never takes a tree row's
+    /// indent or state column.
+    fn content_drag(&self, pane: Pane, position: Position) -> Option<TextPos> {
+        let distance = |area: &Rect| {
+            let cells = if position.x < area.x {
+                area.x - position.x
+            } else {
+                position.x.saturating_sub(area.right())
+            };
+            (position.y.abs_diff(area.y), cells)
+        };
+        let content = self
+            .contents
+            .iter()
+            .filter(|content| content.source.pane == pane)
+            .min_by_key(|content| distance(&content.area))?;
+        let x = position.x.clamp(content.area.x, content.area.right());
+        Some(TextPos {
+            row: content.source.row,
+            col: content.source.byte_at_cell(usize::from(x - content.area.x)),
+        })
     }
 
     /// The column of the diff at `x`: a half of the side-by-side diff, or the whole width.
@@ -746,7 +804,7 @@ impl App {
         position: Position,
     ) -> Option<(TextPos, usize)> {
         let model = self.model();
-        let list = list_of(pane);
+        let list = list_of(pane)?;
         let area = panes.list;
         let last_row = model.list_rows(list).checked_sub(1)?;
         let first = first_row(model, list);
@@ -783,6 +841,7 @@ impl App {
                     col: col.min(len),
                 }
             }
+            Pane::Tree | Pane::Value { .. } => return None,
         };
         Some((pos, pointed))
     }
@@ -824,6 +883,7 @@ impl App {
                     skip,
                 )
             }
+            Pane::Tree | Pane::Value { .. } => return None,
         };
         let cell = usize::from(x.saturating_sub(code_at)) + skip;
         Some(DisplayLine::new(text).byte_at(cell))
@@ -937,6 +997,7 @@ impl App {
             sheet,
             colors,
             images,
+            contents,
             ..
         } = self;
         let model = driver.model();
@@ -951,7 +1012,7 @@ impl App {
                 comparison: comparison.as_ref(),
                 images: images.drawn(),
             };
-            draw::frame(frame.buffer_mut(), *colors, model, scene, now);
+            *contents = draw::frame(frame.buffer_mut(), *colors, model, scene, now);
         })?;
         Ok(())
     }

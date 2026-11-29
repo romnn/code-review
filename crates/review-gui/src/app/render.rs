@@ -31,7 +31,7 @@ use review_ui::paint::files::{self, ProgressLine};
 use review_ui::paint::header::{self, METER_BAR_CELLS, Meter, StateCard};
 use review_ui::paint::{self, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Note, Row};
-use review_ui::text::{Column, Pane};
+use review_ui::text::{Column, Pane, Value};
 
 use super::measure::FRAME;
 use super::{LaidOut, ReviewApp, ink, measure, scroll};
@@ -354,7 +354,7 @@ impl ReviewApp {
                         }
                     });
                 })),
-            Annotation::Header(header) => self.hunk_header(header, frame, pan, base, colors),
+            Annotation::Header(header) => self.hunk_header(*header, frame, pan, base, colors),
             Annotation::Note {
                 text,
                 tag,
@@ -406,7 +406,7 @@ impl ReviewApp {
                     tag,
                     location,
                     ..
-                } = header;
+                } = &**header;
                 // The innermost scope, then the location and the tag, each an aside after the
                 // tag's gap.
                 let mut width = scope.as_ref().map_or(0.0, |scope| cells(&scope.inner));
@@ -658,8 +658,7 @@ impl ReviewApp {
                 // The name cut in its middle to the whole cells it has, so its end shows too, as
                 // a file's extension or a folder chain's deepest folder.
                 let room = width - left - marker_room - column - TREE_ROW_RIGHT - NAME_SLACK;
-                let name =
-                    paint::display::ellipsize_middle(&row.name.text, scroll::whole(room / cell));
+                let name = row.name.fit(scroll::whole(room / cell), paint::Cut::Middle);
                 Some(
                     h_flex()
                         .id(("tree-node", index))
@@ -679,13 +678,11 @@ impl ReviewApp {
                             ),
                         )
                         .child(
-                            div()
+                            self.content(name, cx)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(to_gpui(row.name.color))
-                                .when(row.deleted, gpui::Styled::line_through)
-                                .child(SharedString::from(name)),
+                                .when(row.deleted, gpui::Styled::line_through),
                         )
                         .child(
                             div()
@@ -695,11 +692,12 @@ impl ReviewApp {
                                 .text_color(to_gpui(row.glyph.color))
                                 .child(row.glyph.text),
                         )
-                        .on_click(
-                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                                let clicks = event.click_count();
+                        // Off the name, a press clicks the row once the button comes up.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                                 this.update_model(window, cx, |model| {
-                                    model.click_tree_row(position, index, clicks);
+                                    model.press_tree_row(position, event.click_count);
                                 });
                             }),
                         )
@@ -766,7 +764,7 @@ impl ReviewApp {
     }
 
     /// The selected file's header: its change kind, path and details, and its progress.
-    fn render_file_header(&self) -> impl IntoElement + use<> {
+    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let cell = self.sizes().ui_cell();
         let gap = GRID * 3.0;
@@ -785,6 +783,13 @@ impl ReviewApp {
                 .text_color(to_gpui(colors.faint))
                 .child(header::no_file(self));
         };
+        // The directory gives way first, cut at its start to the whole cells the path's room
+        // leaves beside the file name and the scope, less the gap before the details.
+        let shown =
+            |piece: &Option<Piece>| piece.as_ref().map_or(0, |piece| display_width(&piece.text));
+        let dir_cells = scroll::whole((file.path_room - gap) / cell)
+            .saturating_sub(display_width(&file.name.text) + shown(&file.scope));
+        let dir = file.dir.fit(dir_cells, paint::Cut::Start);
         h_flex()
             .h(px(self.sizes().bar()))
             .flex_none()
@@ -798,16 +803,9 @@ impl ReviewApp {
             .child(
                 h_flex()
                     .min_w_0()
+                    .child(self.content(dir, cx).flex_none())
                     .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis_start()
-                            .text_color(to_gpui(file.dir.color))
-                            .child(ink::shown(&file.dir.text)),
-                    )
-                    .child(
-                        ink::shown_piece(file.name)
+                        self.content(file.name, cx)
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),
@@ -1102,7 +1100,7 @@ impl ReviewApp {
 
     /// The bottom bars: the status, then which revision shows and how fresh it is at the left
     /// and the keys of this mode at the right, `? keys` last at the edge.
-    fn render_bars(&self, window: &mut Window) -> impl IntoElement + use<> {
+    fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let hints = self.bar_hints(window, &colors);
@@ -1155,9 +1153,9 @@ impl ReviewApp {
                         label.into_iter().enumerate().map(|(index, piece)| {
                             // Only the last part gives way, cut with an ellipsis.
                             if index == last {
-                                ink::piece(piece).min_w_0().truncate()
+                                self.content(piece, cx).min_w_0().truncate()
                             } else {
-                                ink::piece(piece).flex_none()
+                                self.content(piece, cx).flex_none()
                             }
                         }),
                     ))
@@ -1521,6 +1519,7 @@ impl Render for ReviewApp {
             bench.render_started = Some(Instant::now());
         }
         self.painted.borrow_mut().clear();
+        self.contents.borrow_mut().clear();
         self.regions.begin_frame();
         let running = self.lay_out_frame(window, cx);
         if running || matches!(self.phase, Phase::Loading) || bars::flashing(self, Instant::now()) {
@@ -1545,12 +1544,12 @@ impl Render for ReviewApp {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header())
+                .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
                 .child(self.render_diff(cx))
                 .into_any_element()
         };
-        let bars = self.render_bars(window);
+        let bars = self.render_bars(window, cx);
         let find_bar = self.render_find_bar();
         let overlay = match self.overlay {
             Some(Overlay::Help) => Some(self.render_help(window).into_any_element()),
@@ -1576,6 +1575,9 @@ impl Render for ReviewApp {
             Mode::Diff => self.diff_focus.clone(),
             Mode::Buffer => self.buffer_focus.clone(),
         };
+        let title = files::value_piece(self, Value::Title, colors.text)
+            .map(|title| self.content(title, cx));
+        let copy_menu = self.render_copy_menu(cx);
         let content = v_flex()
             .key_context(Area::Window.context())
             .font(self.fonts.code.clone())
@@ -1593,7 +1595,7 @@ impl Render for ReviewApp {
             .text_size(px(self.sizes().ui_size()))
             .when(client_decorated, |content| {
                 content.child(super::chrome::title_bar(
-                    self.title().into(),
+                    title,
                     self.sizes().ui_size(),
                     window,
                     &self.regions,
@@ -1610,6 +1612,13 @@ impl Render for ReviewApp {
                     .w_full()
                     .key_context(mode_context.context())
                     .track_focus(&mode_focus)
+                    // A right click off the tree's names offers to copy the selection.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_copy_menu(event.position, None, 0, cx);
+                        }),
+                    )
                     .children(sidebar.map(|(sidebar, divider)| {
                         h_flex().h_full().flex_none().child(sidebar).child(divider)
                     }))
@@ -1640,6 +1649,7 @@ impl Render for ReviewApp {
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
+            .children(copy_menu)
             .child(Self::relayout_check(cx));
         window_border().child(content)
     }

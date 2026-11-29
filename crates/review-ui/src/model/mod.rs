@@ -85,7 +85,7 @@ pub use pending::{Checking, Step};
 use pool::Lane;
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
-pub use select::{Hit, TextPress, list_of};
+pub use select::{CopyItem, Hit, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
 
@@ -615,10 +615,13 @@ pub struct Model {
     /// question opens once the disk is found to hold what shows, and the lookup goes on once
     /// trust is granted, while its buffer and snapshot still show and no other key came.
     trust_resumes: Option<buffer::Lookup>,
-    /// The text selection in the diff or the buffer.
+    /// The text selection in the diff, the buffer, the tree or a value.
     pub selection: Option<Selection>,
     /// The pane a selection is being dragged in.
     pub dragging: Option<Pane>,
+    /// The tree row the button went down on, which the press clicks once it comes up without
+    /// having selected anything.
+    tree_click: Option<select::TreeClick>,
     /// The configuration and the look.
     pub settings: Settings,
     /// How the front end's sizes follow the code size.
@@ -727,6 +730,7 @@ impl Model {
             trust_resumes: None,
             selection: None,
             dragging: None,
+            tree_click: None,
             settings,
             scale,
             geometry,
@@ -818,11 +822,12 @@ impl Model {
         }
     }
 
-    /// The step every update ends with: saves the folded folders when they changed, quits
-    /// once nothing is left to save after the reviewer asked to, and hands over the effects
-    /// queued since the last update.
+    /// The step every update ends with: drops a selection of a value whose text changed, saves
+    /// the folded folders when they changed, quits once nothing is left to save after the
+    /// reviewer asked to, and hands over the effects queued since the last update.
     fn after_update(&mut self) -> Vec<Effect> {
         self.sync_folder_preview();
+        self.drop_stale_selection();
         self.save_view_state();
         self.finish_quitting();
         std::mem::take(&mut self.effects)

@@ -972,11 +972,11 @@ const DEFAULTS: &[Default] = &[
         // `y` yanks as vim does, the rest are the terminals' and the platforms' copy keys, which
         // reach a terminal app only where the terminal does not keep them for itself.
         &["y", "ctrl-c", "ctrl-insert", "ctrl-shift-c", "super-c"],
-        // The files too: a selection stays while they have the keys, and a press in the diff
-        // leaves them there when the mouse may not navigate.
-        &[Area::Tree, Area::Diff, Area::Buffer],
+        // Wherever a selection may be: it stays whichever pane has the keys, and a window
+        // selects the overview's values too.
+        &[Area::Tree, Area::Diff, Area::Buffer, Area::Overlay],
         "View",
-        "copy the selection · a right click too",
+        "copy the selection, else the path · a right click too",
         Some((9, "copy")),
         None,
     ),

@@ -346,17 +346,24 @@ key _
 state
 expect "screen":"Split"
 
-# The title bar: buttons, dragging the bar moves the window, a double click maximizes.
+# The title bar: buttons, dragging the bar beside the title moves the window, a double click
+# there maximizes, and a drag over the title's text selects it instead.
 hit 1583 18
 expect "region":"close","cursor":"pointer"
-hit 800 18
+hit 300 18
 expect "region":"title-bar"
-drag 800 18 860 80
+drag 300 18 360 80
 state
 expect "window_events":\{"move":1\}
-click 800 18 2
+click 300 18 2
 state
 expect "window_events":\{"move":1,"zoom":1\}
+drag 700 18 800 18
+state
+expect "window_events":\{"move":1,"zoom":1\}
+expect "selection":\{"pane":"Value \{ value: Title,
+# A click there leaves nothing selected, so Escape below goes back to the files.
+click 750 18
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.
@@ -688,6 +695,15 @@ expect "font":\{"family":"[^"]*","size":40\.0
 file src/engine.rs
 key 0
 shot 30-largest-font
+
+# The mouse selects a tree name and the bar's commit whole, the commit with all of its ID.
+launch --demo
+click 70 146 3
+state
+expect "selection":\{"pane":"Tree","column":"Whole","anchor":\[1,0\],"head":\[1,7\]\}
+click 120 986 3
+state
+expect "selection":\{"pane":"Value \{ value: Commit, [^}]*\}","column":"Whole","anchor":\[0,0\],"head":\[0,40\]\}
 
 include scripts/qa/smoke-quit.qa
 

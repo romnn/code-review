@@ -9,8 +9,8 @@
 //! focus.
 //! Here live only what gpui needs: focus handles, the lists' scroll handles, the inputs of the
 //! text fields, the key matcher and its timer, the text layouts the last frame painted, the
-//! title bar's regions, the fonts and what the last frames measured, and the scroll benchmark
-//! and latency samples.
+//! right-click menu, the title bar's regions, the fonts and what the last frames measured, and
+//! the scroll benchmark and latency samples.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,6 +34,7 @@ use review_ui::text::{self, Pane};
 use review_ui::worker;
 
 mod chrome;
+mod content;
 mod images;
 mod ink;
 mod keys;
@@ -178,6 +179,11 @@ pub struct ReviewApp {
     regions: Rc<chrome::Regions>,
     client_decorated: bool,
     painted: PaintedRows,
+    /// The pieces a reviewer may select outside the diff and the buffer that the last frame
+    /// painted.
+    contents: content::Contents,
+    /// The right-click menu, while it is open.
+    copy_menu: Option<content::CopyMenu>,
     fonts: Fonts,
     /// The gpui handles of the scrolled lists, which mirror the model's offsets each frame.
     lists: Lists,
@@ -256,6 +262,8 @@ impl ReviewApp {
             regions: Rc::new(chrome::Regions::default()),
             client_decorated: false,
             painted: PaintedRows::default(),
+            contents: content::Contents::default(),
+            copy_menu: None,
             fonts,
             lists,
             images: images::Images::default(),

@@ -1754,11 +1754,16 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.primary, [line[..4].to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
 
-    // A click without a drag leaves an empty selection, which reaches neither clipboard.
+    // A click without a drag leaves an empty selection, so a copy takes the path the diff
+    // shows instead.
     host.update(|model| model.press_text(text_press(row, 2)));
     host.update(Model::release_text);
     host.dispatch(Action::Copy);
-    assert_eq!(host.copied.len(), 1);
+    assert_eq!(
+        host.copied.last().map(String::as_str),
+        Some("src/engine.rs")
+    );
+    assert_eq!(host.model().status, "Copied src/engine.rs.");
 }
 
 /// With `[tui.mouse] copy_on_select`, ending a drag copies what it selected, as `y` does.
@@ -1775,6 +1780,216 @@ fn copy_on_select_copies_when_a_drag_ends() {
     assert_eq!(host.copied, [line[..4].to_owned()]);
     assert_eq!(host.primary, [line[..4].to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
+}
+
+/// The piece the tree draws for the visible node named `name`, cut to `cells` in its middle.
+fn tree_name(model: &Model, name: &str, cells: usize) -> crate::paint::Piece {
+    let palette = crate::paint::Palette::of(model);
+    let visible = model.visible_tree();
+    let position = visible
+        .iter()
+        .position(|&index| model.tree[index].name == name)
+        .unwrap();
+    let row = crate::paint::files::tree_row(model, &palette, position).unwrap();
+    row.name.fit(cells, crate::paint::Cut::Middle)
+}
+
+/// A press at cell `cell` of `piece`, the `clicks`th of a series, as a front end maps the
+/// pointer through the piece's source.
+fn piece_press(piece: &crate::paint::Piece, cell: usize, clicks: usize) -> TextPress {
+    let source = piece.source.as_ref().unwrap();
+    TextPress {
+        pane: source.pane,
+        column: Column::Whole,
+        pos: TextPos {
+            row: source.row,
+            col: source.byte_at_cell(cell),
+        },
+        screen: source.row,
+        clicks,
+        extend: false,
+    }
+}
+
+/// Drags over `piece` from cell `from` to cell `to`, then copies, returning what was copied.
+fn drag_and_copy(host: &mut Host, piece: &crate::paint::Piece, from: usize, to: usize) -> String {
+    let end = piece_press(piece, to, 1);
+    host.update(|model| model.press_text(piece_press(piece, from, 1)));
+    host.update(|model| model.drag_text(end.pane, end.pos));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    host.copied.last().cloned().unwrap_or_default()
+}
+
+/// A tree cut narrow copies its nodes' whole names, never what shows: a drag across the `…`
+/// of a shortened chain or of a name cut in its middle takes the bytes it hides, and a triple
+/// click takes the whole name.
+#[test]
+fn a_narrow_trees_names_copy_their_own_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = "airtype-oauth/src/providers/europace";
+    let client = format!("{chain}/Client.kt");
+    let file = "naïve-résumé-handler.rs";
+    let (review, _) = worktree_review_of(
+        dir.path(),
+        &[(&client, "a\n"), (file, "a\n")],
+        &[(&client, "b\n"), (file, "b\n")],
+    );
+    let mut host = Host::open_with(review, settings());
+
+    // The chain shows as `airtyp…opace`: a drag from its `r` to the `a` of `europace` takes
+    // all the `…` hides.
+    let piece = tree_name(host.model(), chain, 12);
+    assert_eq!(piece.text, "airtyp…opace");
+    assert_eq!(
+        drag_and_copy(&mut host, &piece, 2, 9),
+        "rtype-oauth/src/providers/europ"
+    );
+    host.update(|model| model.press_text(piece_press(&piece, 0, 3)));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied.last().map(String::as_str), Some(chain));
+
+    // The name shows as `naïve…r.rs`; a drag past its end takes the rest of it.
+    let piece = tree_name(host.model(), file, 10);
+    assert_eq!(piece.text, "naïve…r.rs");
+    assert_eq!(
+        drag_and_copy(&mut host, &piece, 1, 10),
+        "aïve-résumé-handler.rs"
+    );
+    assert_eq!(host.model().tree_collapsed.len(), 0, "no drag folds");
+}
+
+/// A folder folds only on a double click: a click shows its diff, and a drag that starts on
+/// its name selects without folding; with nothing selected, `y` copies the path of the node
+/// under the tree cursor.
+#[test]
+fn folders_fold_on_a_double_click_never_on_a_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let piece = tree_name(host.model(), "src", 3);
+    assert_eq!(drag_and_copy(&mut host, &piece, 0, 2), "sr");
+    assert!(
+        host.model().tree_collapsed.is_empty(),
+        "the drag folds nothing"
+    );
+
+    host.update(|model| model.press_text(piece_press(&piece, 1, 1)));
+    host.update(Model::release_text);
+    assert_eq!(
+        host.model().folder(),
+        Some("src"),
+        "a click shows the folder"
+    );
+    assert!(host.model().tree_collapsed.is_empty());
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied.last().map(String::as_str), Some("src"));
+
+    host.update(|model| model.press_text(piece_press(&piece, 1, 2)));
+    host.update(Model::release_text);
+    assert!(
+        host.model().tree_collapsed.contains("src"),
+        "a double click folds"
+    );
+}
+
+/// A gap's note is ours, never copied: a triple click on it selects nothing, so `y` copies
+/// the file's path instead.
+#[test]
+fn a_gaps_note_is_never_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = hunks_apart();
+    settings.mouse.navigate = false;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    let gap = host.model().rows.rows.iter().position(
+        |row| matches!(&row.body, rows::Body::Note(note) if note.kind == rows::RowKind::Gap),
+    );
+    let gap = gap.expect("the engine's hunks have a gap between them");
+    host.update(|model| {
+        model.press_text(TextPress {
+            clicks: 3,
+            ..text_press(gap, 0)
+        });
+    });
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert_eq!(
+        host.copied.last().map(String::as_str),
+        Some("src/engine.rs")
+    );
+}
+
+/// A selection whose text changed under it is dropped: a value whose text is another now, and
+/// tree rows that show other names once a fold moves them; `y` then copies the path.
+#[test]
+fn a_selection_whose_text_changed_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    let value = crate::paint::files::value_piece(
+        host.model(),
+        crate::text::Value::Path,
+        crate::color::rgb(0).into(),
+    )
+    .unwrap();
+    let press = piece_press(&value, 0, 3);
+    host.update(|model| model.press_text(press));
+    assert_eq!(
+        host.model().selected_text().as_deref(),
+        Some("src/engine.rs")
+    );
+    // The same value selected while its text was another.
+    let stale = crate::text::Pane::value(crate::text::Value::Path, "src/old.rs");
+    host.update(|model| {
+        model.press_text(TextPress {
+            pane: stale,
+            ..press
+        });
+    });
+    assert_eq!(host.model().selection, None);
+
+    host.dispatch(Action::FocusTree);
+    let piece = tree_name(host.model(), "engine.rs", 20);
+    host.update(|model| model.press_text(piece_press(&piece, 0, 3)));
+    host.update(Model::release_text);
+    assert_eq!(host.model().selected_text().as_deref(), Some("engine.rs"));
+    host.dispatch(Action::CloseAllFolds);
+    assert_eq!(host.model().selection, None, "the row shows another name");
+}
+
+/// `select = false` keeps names from selecting and the copy menu empty, while a click on a
+/// tree row still acts; `navigate = false` still selects a name, and a click moves nothing.
+#[test]
+fn the_mouse_settings_part_selecting_from_navigating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.select = false;
+    let mut host = Host::open_with(demo(dir.path()), settings.clone());
+    let piece = tree_name(host.model(), "src", 3);
+    host.update(|model| model.press_text(piece_press(&piece, 0, 3)));
+    host.update(Model::release_text);
+    assert_eq!(host.model().selection, None);
+    assert_eq!(host.model().folder(), Some("src"), "the click acts");
+    assert_eq!(host.model().copy_items(Some(Pane::Tree)), []);
+
+    settings.mouse.select = true;
+    settings.mouse.navigate = false;
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let cursor = host.model().tree_cursor;
+    let piece = tree_name(host.model(), "src", 3);
+    assert_eq!(drag_and_copy(&mut host, &piece, 0, 3), "src");
+    host.update(|model| model.press_text(piece_press(&piece, 0, 2)));
+    host.update(Model::release_text);
+    assert_eq!(host.model().tree_cursor, cursor, "the click moved nothing");
+    assert!(host.model().tree_collapsed.is_empty());
+    assert_eq!(
+        host.model().copy_items(Some(Pane::Tree)),
+        [CopyItem::Name, CopyItem::Path]
+    );
 }
 
 /// With `[tui.mouse] navigate` off, a press in the diff still selects text but neither selects its
@@ -2089,6 +2304,12 @@ fn long_lines_wrap_and_still_copy_as_lines() {
         host.model().selected_text().as_deref(),
         code.get(..second.end.min(code.len())),
         "one line, without a break where it wraps"
+    );
+    host.dispatch(Action::Copy);
+    assert_eq!(
+        host.copied.last().map(String::as_str),
+        code.get(..second.end.min(code.len())),
+        "the clipboard takes the one line"
     );
 
     host.dispatch(Action::ToggleWrap);
@@ -4984,7 +5205,7 @@ fn closing_takes_no_click_and_still_quits() {
         .iter()
         .position(|node| node.kind == NodeKind::Directory)
         .expect("the demo has a folder");
-    let clicked = host.try_update(|model| model.click_tree_row(folder, folder, 1));
+    let clicked = host.try_update(|model| model.click_tree_row(folder, folder, 2));
     assert!(clicked.is_none(), "the click acts");
     assert!(host.model().tree_collapsed.is_empty(), "the folder folds");
 

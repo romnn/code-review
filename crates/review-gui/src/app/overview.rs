@@ -115,9 +115,9 @@ impl ReviewApp {
                         h_flex()
                             .items_start()
                             .gap(px(GRID * 3.0))
-                            .child(ink::piece(pr.number).flex_none().text_size(title))
+                            .child(self.content(pr.number, cx).flex_none().text_size(title))
                             .child(
-                                ink::shown_piece(pr.title)
+                                self.content(pr.title, cx)
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(title),
@@ -129,7 +129,7 @@ impl ReviewApp {
                             .flex_wrap()
                             .child(pill(pr.state))
                             .child(ink::shown_piece(pr.author))
-                            .child(ink::shown_piece(pr.refs).font(code_font.clone()))
+                            .child(self.content(pr.refs, cx).font(code_font.clone()))
                             .children(pr.labels.into_iter().map(pill))
                             .child(ink::piece(pr.times))
                             .child(
@@ -243,6 +243,13 @@ impl ReviewApp {
             )
             .child(Scrollbar::vertical(&self.overview_scroll).mode(ScrollbarMode::Always))
             .on_click(cx.listener(|_, _, _, _| {}))
+            // The overlay keeps the pointer from the window under it, so a drag over the
+            // overview's values goes on here.
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.mouse_up(window, cx)),
+            )
     }
 }
 

@@ -106,7 +106,8 @@ impl Model {
     /// The cursor's node is resolved in the rows before, and the cursor goes back to it; when
     /// a filter hides it, to the nearest file left, the following one on a tie; when a fold
     /// does, to the folder that holds it.
-    /// It keeps its row on screen where the rows allow.
+    /// It keeps its row on screen where the rows allow, and a selection of tree rows stays
+    /// while the rows it covers show the same names.
     ///
     /// With a filter before or after, the diff follows the cursor: in the files, the file it
     /// lands on shows, and no file once no row is left; rows that show again start at the
@@ -118,8 +119,12 @@ impl Model {
             .tree_cursor
             .min(self.visible_tree().len().saturating_sub(1));
         let held = self.held_file();
+        let selected = self.selected_names();
         change(self);
         self.update_visible_tree(held.as_deref());
+        if selected.is_some() && self.selected_names() != selected {
+            self.selection = None;
+        }
         self.restore_cursor(was.as_ref());
         if was.is_some() {
             let after = self
@@ -548,9 +553,10 @@ impl Model {
     }
 
     /// A click on the tree row at `position`, node `index` of the tree, the `clicks`th of a
-    /// quick series: a folder folds or unfolds, a file shows and a double click opens its
-    /// diff, and the files take the keys back from another mode.
-    pub fn click_tree_row(&mut self, position: usize, index: usize, clicks: usize) {
+    /// quick series: a folder shows its diff and a double click folds or unfolds it, a file
+    /// shows and a double click opens its diff, and the files take the keys back from another
+    /// mode.
+    pub(super) fn click_tree_row(&mut self, position: usize, index: usize, clicks: usize) {
         if !self.settings.mouse.navigate {
             return;
         }
@@ -560,7 +566,9 @@ impl Model {
             .get(index)
             .is_some_and(|node| node.kind == NodeKind::Directory);
         if directory {
-            self.tree_fold(None);
+            if clicks == 2 {
+                self.tree_fold(None);
+            }
         } else if let Some(path) = self.tree.get(index).map(|node| node.path.clone()) {
             self.show_file(&path);
             if clicks > 1 {

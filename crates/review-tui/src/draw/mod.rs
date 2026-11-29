@@ -38,7 +38,7 @@ mod trust;
 
 pub(crate) use files::fit_cells;
 
-pub use painter::{Brush, Painter};
+pub use painter::{Brush, Content, Painter};
 
 /// `color` as the opaque color it shows over black, for the colors that are the bottom layer.
 #[must_use]
@@ -110,9 +110,16 @@ pub struct Scene<'a> {
     pub images: Option<Drawn<'a>>,
 }
 
-/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`.
+/// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns where
+/// it drew the pieces a reviewer may select.
 #[tracing::instrument(skip_all)]
-pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_>, now: Instant) {
+pub fn frame(
+    buffer: &mut Buffer,
+    colors: Colors,
+    model: &Model,
+    scene: Scene<'_>,
+    now: Instant,
+) -> Vec<Content> {
     let Scene {
         panes,
         editor,
@@ -122,6 +129,7 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
     } = scene;
     let palette = Palette::of(model);
     let mut painter = Painter::new(buffer, colors);
+    painter.select(model.selection, palette.selection);
     let background = opaque(palette.background);
     painter.fill(panes.area, background);
     if let Some(sidebar) = &panes.sidebar {
@@ -154,12 +162,13 @@ pub fn frame(buffer: &mut Buffer, colors: Colors, model: &Model, scene: Scene<'_
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
         None => {}
     }
-    painter.finish();
+    let contents = painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &images);
     }
+    contents
 }
 
 /// The hairline between the files and the diff.

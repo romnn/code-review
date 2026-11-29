@@ -10,6 +10,7 @@ use crate::color::Hsla;
 use crate::markdown::{self, Block, Inline, Span};
 use crate::model::overview::RevisionSummary;
 use crate::model::{Model, Trust};
+use crate::text::Value;
 
 /// How many characters of a commit ID show.
 const COMMIT_ID_CHARS: usize = 10;
@@ -170,12 +171,17 @@ pub fn overview(model: &Model, palette: &Palette) -> Overview {
                 "MERGED" => palette.collapsed,
                 _ => palette.flagged,
             };
+            // The values a reviewer may select, which a window's title bar may not show.
+            let value = |value, color| {
+                super::files::value_piece(model, value, color)
+                    .unwrap_or_else(|| Piece::new("", color))
+            };
             About::PullRequest(Box::new(PullRequestHead {
-                number: Piece::new(format!("#{}", pr.number), palette.dim),
-                title: Piece::new(pr.title.clone(), palette.text).weighted(Weight::Semibold),
+                number: value(Value::Number, palette.dim),
+                title: value(Value::PullRequestTitle, palette.text).weighted(Weight::Semibold),
                 state: pill(pr.state.to_lowercase(), state_color),
                 author: Piece::new(format!("by {}", pr.author), palette.dim),
-                refs: Piece::new(format!("{} ← {}", pr.base_ref, pr.head_ref), palette.text),
+                refs: value(Value::Refs, palette.text),
                 labels: pr
                     .labels
                     .iter()

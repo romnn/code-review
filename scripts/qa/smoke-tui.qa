@@ -595,6 +595,22 @@ key escape
 key escape
 resize 160x50
 
+# The mouse selects a tree name and the bar's commit, which copy whole, the commit with all of
+# its ID; a drag over part of a name copies that part.
+launch --demo
+click 6 5 3
+key y
+clipboard
+expect "ci\.yaml"
+click 11 49 3
+key y
+clipboard
+expect "f02093a[0-9a-f]{33}"
+drag 11 4 20 4
+key y
+clipboard
+expect "workflows"
+
 include scripts/qa/smoke-quit.qa
 
 include scripts/qa/smoke-file.qa

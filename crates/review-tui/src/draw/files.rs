@@ -4,7 +4,7 @@ use review_ui::color::Rgba;
 use review_ui::frame::List;
 use review_ui::model::Model;
 use review_ui::paint::files::{self, ProgressLine, TreeRow};
-use review_ui::paint::{Bar, Palette, Room};
+use review_ui::paint::{Bar, Cut, Palette, Room};
 
 use super::painter::{Brush, Painter, ellipsize_end, width};
 use super::{first_row, opaque};
@@ -93,8 +93,8 @@ fn header(
         Some(short) if width(&header.name.text) > room => short,
         _ => &header.name,
     };
-    let name = ellipsize_end(&shown.text, room);
-    painter.text(at, y, room, &name, Brush::piece(shown, surface));
+    let name = shown.fit(usize::from(room), Cut::End);
+    painter.piece(at, y, room, &name, surface);
 }
 
 /// The files and hunks progress lines, with the parts that fit.
@@ -233,10 +233,10 @@ fn tree_row(painter: &mut Painter<'_>, row: &TreeRow, x: u16, y: u16, cells: u16
     at += marker_cells;
     let room = glyph_at.saturating_sub(at + 1);
     // The name's end shows too, as a file's extension or a folder chain's deepest folder.
-    let name = review_ui::paint::display::ellipsize_middle(&row.name.text, usize::from(room));
+    let name = row.name.fit(usize::from(room), Cut::Middle);
     let mut brush = Brush::piece(&row.name, bg);
     brush.crossed = row.deleted;
-    painter.text(at, y, room, &name, brush);
+    painter.piece_in(at, y, room, &name, brush);
     painter.piece(glyph_at, y, COLUMN, &row.glyph, bg);
 }
 

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, Div, Hsla, MouseButton, Pixels, Point, SharedString, Stateful, Window,
+    App, Bounds, ClickEvent, Div, Hsla, MouseButton, Pixels, Point, Stateful, Window,
     WindowControlArea, canvas, div, px,
 };
 use gpui_component::h_flex;
@@ -130,8 +130,9 @@ fn button(
 /// close on the right, as GNOME places them. As in Zed's `platform_title_bar` on Linux, a press
 /// arms a move and the first motion starts it through the compositor, so a plain click still
 /// counts towards a double click, which toggles maximize; a right click opens the window menu.
+/// The title's text, which a reviewer may select, keeps its own presses.
 pub fn title_bar(
-    title: SharedString,
+    title: Option<Div>,
     text_size: f32,
     window: &Window,
     regions: &Rc<Regions>,
@@ -183,19 +184,23 @@ pub fn title_bar(
         })
         // Balances the buttons so the title stays centered.
         .child(div().w(px(GRID * 24.0)).flex_none())
+        // The title is as wide as its text, so the text a reviewer may select in it takes
+        // presses before the bar around it, and the bar keeps the rest.
         .child(
-            div()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_center()
+                .justify_center()
+                .whitespace_nowrap()
                 .text_size(px(text_size.min(TITLE_TEXT_MAX)))
-                .text_color(to_gpui(if window.is_window_active() {
-                    colors.text
-                } else {
-                    colors.dim
-                }))
-                .child(title),
+                .children(title.map(|title| {
+                    title
+                        .min_w_0()
+                        .truncate()
+                        .when(!window.is_window_active(), |title| {
+                            title.text_color(to_gpui(colors.dim))
+                        })
+                })),
         )
         .child(window_buttons(maximized, regions, &colors, close))
 }

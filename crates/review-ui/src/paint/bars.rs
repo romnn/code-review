@@ -9,15 +9,16 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use review_core::tree::NodeKind;
-use review_core::{RefreshStep, Replay};
+use review_core::{ObjectId, RefreshStep, Replay};
 
-use super::{Palette, Piece, Weight};
+use super::{Palette, Piece, Selectable, Weight};
 use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::sync::ago;
 use crate::model::{Field, Mode, Model, Phase, Replaced, Step, SyncStep, Trust, plural};
 use crate::scroll::{self, ease_out};
 use crate::state;
+use crate::text::{Pane, Value};
 
 /// How long the status line's tint lasts after a failure.
 pub const FLASH: Duration = Duration::from_millis(450);
@@ -43,6 +44,8 @@ struct SyncPart {
 /// When room runs out, the commit makes way first, then the time since the sync, then the
 /// newer revision; the revision and what a fetch is doing stay, and while the review state is
 /// checked, the revision makes way for how far that got.
+///
+/// A reviewer may select the revision on screen and its commit, which copies whole.
 #[must_use]
 pub fn sync_label(
     model: &Model,
@@ -62,13 +65,11 @@ pub fn sync_label(
         parts.push(part(Piece::new(head, palette.faint), 3));
     }
     if let Some(snapshot) = &model.snapshot {
-        parts.push(part(
-            Piece::new(format!("rev {}", snapshot.revision), palette.text),
-            0,
-        ));
+        if let Some(revision) = super::files::value_piece(model, Value::Revision, palette.text) {
+            parts.push(part(revision, 0));
+        }
         if let Some(record) = snapshot.view().and_then(|view| view.record()) {
-            let head = crate::model::abbreviated(&record.head);
-            parts.push(part(Piece::new(head, palette.faint), 3));
+            parts.push(part(commit_piece(&record.head, palette), 3));
         }
         if let Some(newer) = snapshot.newer() {
             parts.push(part(
@@ -157,6 +158,19 @@ pub fn sync_label(
     pieces
 }
 
+/// The head commit `head` of the revision on screen as the bar shows it, abbreviated, as a piece
+/// a reviewer may select, which copies whole.
+fn commit_piece(head: &ObjectId, palette: &Palette) -> Piece {
+    let text = head.as_str();
+    let origin = Selectable {
+        pane: Pane::value(Value::Commit, text),
+        row: 0,
+        text,
+        bytes: 0..crate::model::abbreviated(head).len(),
+    };
+    Piece::selectable(origin, palette.faint)
+}
+
 /// What the bar says while the review state is checked: how many revisions its verification
 /// replayed out of all of them, such as `Checking review state  37/100`, the count padded to the
 /// total's width so the text keeps its width while it counts.
@@ -236,7 +250,7 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
                 }
         }
         "Dismiss" => model.mode == Mode::Buffer,
-        "Copy" => model.selected_text().is_some_and(|text| !text.is_empty()),
+        "Copy" => model.copy_text().is_some_and(|text| !text.is_empty()),
         "ToggleDiffStyle" => model.mode != Mode::Buffer,
         _ => true,
     }

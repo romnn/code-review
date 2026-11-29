@@ -12,8 +12,10 @@ use ratatui::buffer::{Buffer, CellWidth as _};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
+use review_ui::paint::content::{self, Cut};
 use review_ui::paint::display::DisplayLine;
-use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
+use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Source, Styled, Weight, flatten};
+use review_ui::text::Selection;
 
 use crate::color::{Colors, over};
 
@@ -72,16 +74,43 @@ impl Brush {
     }
 }
 
+/// A piece a reviewer may select, where a frame drew it.
+#[derive(Debug, Clone)]
+pub struct Content {
+    /// The cells it took, on one row.
+    pub area: Rect,
+    /// Where its text comes from.
+    pub source: Source,
+}
+
 /// Writes into a frame's cells in the terminal's colors.
 pub struct Painter<'a> {
     buffer: &'a mut Buffer,
     colors: Colors,
+    /// The selection, which pieces a reviewer may select show over them.
+    selection: Option<Selection>,
+    /// The selection's color.
+    selection_color: Hsla,
+    /// The pieces a reviewer may select drawn so far.
+    contents: Vec<Content>,
 }
 
 impl<'a> Painter<'a> {
     /// A painter of `buffer` in `colors`.
     pub fn new(buffer: &'a mut Buffer, colors: Colors) -> Self {
-        Self { buffer, colors }
+        Self {
+            buffer,
+            colors,
+            selection: None,
+            selection_color: Hsla::default(),
+            contents: Vec::new(),
+        }
+    }
+
+    /// Shows `selection` in `color` over the pieces a reviewer may select.
+    pub fn select(&mut self, selection: Option<Selection>, color: Hsla) {
+        self.selection = selection;
+        self.selection_color = color;
     }
 
     /// The terminal's style of `brush`, in 24-bit colors until [`Self::finish`].
@@ -123,10 +152,11 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn.
-    pub fn finish(self) {
+    /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn,
+    /// and returns the pieces a reviewer may select that it drew.
+    pub fn finish(self) -> Vec<Content> {
         if self.colors == Colors::TrueColor {
-            return;
+            return self.contents;
         }
         let colors = self.colors;
         let terminal = |color: Color| match color {
@@ -140,6 +170,7 @@ impl<'a> Painter<'a> {
             cell.bg = terminal(cell.bg);
             cell.underline_color = terminal(cell.underline_color);
         }
+        self.contents
     }
 
     /// Fills `area` with blanks on `bg`.
@@ -182,7 +213,37 @@ impl<'a> Painter<'a> {
     /// Writes `piece` from `x` on row `y` over the opaque `bg`, at most `width` cells of it;
     /// returns the cells it took.
     pub fn piece(&mut self, x: u16, y: u16, width: u16, piece: &Piece, bg: Rgba) -> u16 {
-        self.text(x, y, width, &piece.text, Brush::piece(piece, bg))
+        self.piece_in(x, y, width, piece, Brush::piece(piece, bg))
+    }
+
+    /// Writes `piece` from `x` on row `y` in `brush`, at most `width` cells of it; returns the
+    /// cells it took.
+    /// A piece a reviewer may select shows the selection over it and is noted where it shows,
+    /// for the pointer.
+    pub fn piece_in(&mut self, x: u16, y: u16, width: u16, piece: &Piece, brush: Brush) -> u16 {
+        let line = DisplayLine::new(&piece.text);
+        let Some(source) = &piece.source else {
+            return self.line(x, y, width, 0, &line, |_| brush);
+        };
+        let selected = source.selected_cells(self.selection).unwrap_or_default();
+        let highlight = Brush {
+            bg: over(brush.bg, self.selection_color),
+            ..brush
+        };
+        let taken = self.line(x, y, width, 0, &line, |cell| {
+            if selected.contains(&cell) {
+                highlight
+            } else {
+                brush
+            }
+        });
+        if taken > 0 {
+            self.contents.push(Content {
+                area: Rect::new(x, y, taken, 1),
+                source: Source::clone(source),
+            });
+        }
+        taken
     }
 
     /// Writes the cells of `line` from its cell `skip` on, at `x` on row `y`, at most `width`
@@ -430,43 +491,13 @@ pub fn width(text: &str) -> u16 {
 /// `text` cut to `cells` with `…` at its end when it is wider.
 #[must_use]
 pub fn ellipsize_end(text: &str, cells: u16) -> String {
-    let shown = DisplayLine::new(text);
-    if shown.width() <= usize::from(cells) {
-        return shown.text().to_owned();
-    }
-    let room = usize::from(cells.saturating_sub(1));
-    let mut kept: String = shown
-        .glyphs()
-        .take_while(|glyph| glyph.cell + glyph.cells <= room)
-        .map(|glyph| glyph.text)
-        .collect();
-    if cells > 0 {
-        kept.push('…');
-    }
-    kept
+    content::ellipsize(text, usize::from(cells), Cut::End)
 }
 
 /// `text` cut to `cells` with `…` at its start when it is wider, as a path keeps its end.
 #[must_use]
 pub fn ellipsize_start(text: &str, cells: u16) -> String {
-    let shown = DisplayLine::new(text);
-    let width = shown.width();
-    if width <= usize::from(cells) {
-        return shown.text().to_owned();
-    }
-    let room = usize::from(cells.saturating_sub(1));
-    let first = width - room;
-    let mut kept = String::new();
-    if cells > 0 {
-        kept.push('…');
-    }
-    kept.extend(
-        shown
-            .glyphs()
-            .skip_while(|glyph| glyph.cell < first)
-            .map(|glyph| glyph.text),
-    );
-    kept
+    content::ellipsize(text, usize::from(cells), Cut::Start)
 }
 
 #[cfg(test)]

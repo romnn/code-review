@@ -1,4 +1,5 @@
-//! Text selection over the rows of a pane, and the word rules that clicks and tokens use.
+//! Text selection over the rows of a pane or a value, and the word rules that clicks and tokens
+//! use.
 
 use std::ops::Range;
 
@@ -11,13 +12,59 @@ pub struct TextPos {
     pub col: usize,
 }
 
-/// Which pane a selection belongs to.
+/// Where a selection's text comes from: a pane, or one value a header or a bar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pane {
     /// The hunk list.
     Diff,
     /// The read-only source view.
     Source,
+    /// The visible rows of the file tree, each row's text its node's whole name.
+    Tree,
+    /// One value, its text a single row.
+    Value {
+        /// Which value.
+        value: Value,
+        /// A hash of the value's text, so a value whose text changed is another source.
+        text: u64,
+    },
+}
+
+impl Pane {
+    /// The pane of `value` while its text is `text`.
+    #[must_use]
+    pub fn value(value: Value, text: &str) -> Self {
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(text, &mut hasher);
+        Self::Value {
+            value,
+            text: std::hash::Hasher::finish(&hasher),
+        }
+    }
+}
+
+/// A value of the review outside the diff that a reviewer may select and copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Value {
+    /// The path of the file or folder the diff shows, or the buffer's file.
+    Path,
+    /// The pull request's number, as `#128`.
+    Number,
+    /// What the review is of, in the files pane's header: the pull request's branch, the range,
+    /// or the checkout's branch and base.
+    Heading,
+    /// The heading's shorter form, for when it does not fit.
+    ShortHeading,
+    /// The window's title.
+    Title,
+    /// The pull request's title.
+    PullRequestTitle,
+    /// The pull request's base and head branches, as `main ← feature`.
+    Refs,
+    /// The revision on screen, as `rev 3`.
+    Revision,
+    /// The head commit of the revision on screen, its whole ID.
+    Commit,
 }
 
 /// Which column of a pane a line is painted in, and a selection takes its text from.

@@ -90,7 +90,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `u` | Back to unreviewed |
 | `gA` | In the checkout's review, approve every hunk its commits hold; `O` then hides the files left fully approved |
 | `=` | The whole file, with vim motions and `gd` to go to definition |
-| `y`, right click | Copy the text selected with the mouse; `Y` copies the hunk's unit ID |
+| `y`, right click | Copy the text selected with the mouse, or else the path of the file or folder in focus; `Y` copies the hunk's unit ID |
 | `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |
 | `O` | Show only the files that still need review |
 | `f`, `v` | The whole file around its changes, or each hunk apart |
@@ -101,6 +101,12 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `T` | Settings: themes, diff styles, density, layout |
 | `i` | Pull request overview |
 | `q` | Quit |
+
+The mouse selects code, the names in the files, the file's path above the diff, the branch and
+pull request number, and the revision and commit in the bottom bar: drag over part of one, or
+triple-click to select it whole, which copies its full text where it shows cut short.
+A click on a folder shows its diff and a double click folds it.
+In the desktop app, a right click offers to copy the selection, a name or a path.
 
 ## The terminal app
 

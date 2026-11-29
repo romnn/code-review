@@ -17,7 +17,7 @@ use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope,
 use review_ui::paint::code::{self, At, CodeCell, Frame};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
-use review_ui::paint::{Ink, Palette, Room};
+use review_ui::paint::{Cut, Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
 use review_ui::text::Column;
 
@@ -618,6 +618,8 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
         lines,
         counts,
         meter,
+        // The terminal works out the same room itself, in its own cells.
+        path_room: _,
     } = file;
     let right = x + budget;
     // The right edge: the file's length, the counts, then the meter.
@@ -657,11 +659,11 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
     let name_width = width(&name.text).min(room);
     let dir_room = room - name_width;
     if dir_room > 0 && !dir.text.is_empty() {
-        let shown = ellipsize_start(&dir.text, dir_room);
-        at += painter.text(at, y, dir_room, &shown, Brush::piece(&dir, surface));
+        let shown = dir.fit(usize::from(dir_room), Cut::Start);
+        at += painter.piece(at, y, dir_room, &shown, surface);
     }
-    let shown = ellipsize_end(&name.text, name_width);
-    at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
+    let shown = name.fit(usize::from(name_width), Cut::End);
+    at += painter.piece(at, y, name_width, &shown, surface);
     if let Some(scope) = &scope
         && at < left_end
     {
@@ -819,7 +821,7 @@ mod tests {
         assert_eq!(draw(&cut, 5.0), "cdefgh xyz");
 
         // A hunk header that just fits, the last cell kept free.
-        let header = Annotation::Header(HunkHeader {
+        let header = Annotation::Header(Box::new(HunkHeader {
             background: palette.band,
             fold: Piece::new("▾", palette.faint),
             glyph: Piece::new("○", palette.faint),
@@ -829,7 +831,7 @@ mod tests {
             }),
             location: None,
             tag: Some(Piece::new("tag", palette.faint)),
-        });
+        }));
         assert_eq!(reach(&header), room);
         assert_eq!(draw(&header, 3.0), "fn    tag ", "the tag stands apart");
     }

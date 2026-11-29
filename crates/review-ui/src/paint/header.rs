@@ -6,13 +6,14 @@ use review_core::analysis::FileUnit;
 use crate::images::Version;
 
 use super::display::display_width;
-use super::{Bar, Palette, Piece, Room, Weight, split_path};
+use super::{Bar, Palette, Piece, Room, Selectable, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
 use crate::model::{Model, Phase, Replaced};
 use crate::rows::FileSection;
 use crate::scroll::float;
 use crate::state;
+use crate::text::{Pane, Value};
 
 /// The cells of a progress meter's bar.
 pub const METER_BAR_CELLS: f32 = 5.0;
@@ -109,6 +110,9 @@ pub struct FileHeader {
     /// The hunks approved of the file's, when it fits; blank while the review state is
     /// checked, so the parts beside it keep their place once it counts.
     pub meter: Option<Meter>,
+    /// The room the path and the scope have beside the kind and the parts at the right, in
+    /// the front end's unit, which a window cuts the directory to.
+    pub path_room: f32,
 }
 
 /// The selected file's header, with the parts that fit `room`, or `None` with no file
@@ -131,7 +135,7 @@ pub fn file_header(
         return Some(folder_header(model, palette, folder, room, meter_gap));
     }
     let section = model.rows.files.first()?;
-    let (dir, name) = split_path(&section.path);
+    let (directory, name) = split_path(&section.path);
     let change = section.change.as_ref();
     // The meter counts units, so neither approving one change of a unit nor folding a unit
     // changes what it counts.
@@ -196,7 +200,7 @@ pub fn file_header(
         + if show_counts { counts_room } else { 0.0 }
         + lines.as_ref().map_or(0.0, |lines| gap + text(lines));
     let left = budget - right - change.map_or(0.0, |_| cell + gap);
-    let mut dir = dir.to_owned();
+    let mut dir = directory.to_owned();
     let mut dropped = false;
     let needs = |dir: &str, scopes: &[String], dropped: bool| {
         text(dir) + text(name) + text(&scope_text(scopes, dropped))
@@ -209,6 +213,7 @@ pub fn file_header(
         dropped = true;
     }
     let scope = scope_text(&scopes, dropped);
+    let [dir_piece, name_piece] = path_pieces(&section.path, dir != directory, palette);
     Some(FileHeader {
         kind: change.map(|change| {
             Piece::new(
@@ -217,8 +222,8 @@ pub fn file_header(
             )
             .weighted(Weight::Bold)
         }),
-        dir: Piece::new(dir, palette.dim),
-        name: Piece::new(name, palette.text).weighted(Weight::Bold),
+        dir: dir_piece,
+        name: name_piece,
         scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
         details: Piece::new(file_details(model, section).join(" · "), palette.faint),
         lines: lines.map(|lines| Piece::new(lines, palette.faint)),
@@ -229,6 +234,7 @@ pub fn file_header(
             ]
         }),
         meter: show_meter.then(|| header_meter(model, palette, approved, units.len())),
+        path_room: left,
     })
 }
 
@@ -290,16 +296,14 @@ fn folder_header(
     let counts_room = gap + text(&added) + gap + text(&removed);
     let show_meter = lead + meter_room <= budget;
     let show_counts = show_meter && lead + meter_room + counts_room <= budget;
-    let mut dir = dir.to_owned();
     let right =
         if show_meter { meter_room } else { 0.0 } + if show_counts { counts_room } else { 0.0 };
-    if model.settings.shorten_chains && text(&dir) + text(&name) > budget - right {
-        dir = super::shorten_middle(&dir);
-    }
+    let shorten = model.settings.shorten_chains && text(dir) + text(&name) > budget - right;
+    let [dir, name] = path_pieces(&format!("{dir}{name}"), shorten, palette);
     FileHeader {
         kind: None,
-        dir: Piece::new(dir, palette.dim),
-        name: Piece::new(name, palette.text).weighted(Weight::Bold),
+        dir,
+        name,
         scope: None,
         details: Piece::new(crate::model::plural(sections.len(), "file"), palette.faint),
         lines: None,
@@ -310,7 +314,33 @@ fn folder_header(
             ]
         }),
         meter: show_meter.then(|| header_meter(model, palette, approved, units.len())),
+        path_room: budget - right,
     }
+}
+
+/// The pieces of `path` a header shows, its directory, shortened when `shorten` asks, and its
+/// file name, which a reviewer may select as the path they are part of.
+fn path_pieces(path: &str, shorten: bool, palette: &Palette) -> [Piece; 2] {
+    let pane = Pane::value(Value::Path, path);
+    let (dir, _) = split_path(path.trim_end_matches('/'));
+    let part = |bytes, color| {
+        let origin = Selectable {
+            pane,
+            row: 0,
+            text: path,
+            bytes,
+        };
+        Piece::selectable(origin, color)
+    };
+    let dir_piece = part(0..dir.len(), palette.dim);
+    [
+        if shorten {
+            dir_piece.shortened()
+        } else {
+            dir_piece
+        },
+        part(dir.len()..path.len(), palette.text).weighted(Weight::Bold),
+    ]
 }
 
 /// The selected hunk's scopes, outermost first, and label for the file header, in either view:

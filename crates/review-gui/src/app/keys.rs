@@ -133,6 +133,12 @@ impl ReviewApp {
         {
             return;
         }
+        // A key closes the right-click menu, and does nothing more.
+        if self.copy_menu.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let key = KeyDown {
             keystroke: keystroke(&event.keystroke),
             prefer_character_input: event.prefer_character_input,

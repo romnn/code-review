@@ -7,9 +7,9 @@ use ratatui::layout::Rect;
 use review_ui::color::Rgba;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Field, Model};
-use review_ui::paint::Palette;
 use review_ui::paint::bars::{self, BarHint, HintRoom};
 use review_ui::paint::display::DisplayLine;
+use review_ui::paint::{Cut, Palette};
 
 use super::opaque;
 use super::painter::{Brush, Painter, ellipsize_end, width};
@@ -108,8 +108,8 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
     let mut at = area.x + 1;
     for piece in &label {
         let left = label_end.saturating_sub(at);
-        let shown = ellipsize_end(&piece.text, left);
-        at += painter.text(at, area.y, left, &shown, Brush::piece(piece, surface));
+        let shown = piece.fit(usize::from(left), Cut::End);
+        at += painter.piece(at, area.y, left, &shown, surface);
     }
 }
 

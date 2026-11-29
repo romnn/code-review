@@ -19,6 +19,7 @@ use crate::color::Hsla;
 pub mod annotation;
 pub mod bars;
 pub mod code;
+pub mod content;
 pub mod display;
 pub mod files;
 pub mod flatten;
@@ -30,6 +31,7 @@ pub mod picker;
 pub mod settings;
 pub mod trust;
 
+pub use content::{Cut, Selectable, Source};
 pub use flatten::{Flat, Ink, composite, flatten};
 pub use palette::{HunkTone, Palette};
 
@@ -186,6 +188,8 @@ pub struct Piece {
     /// Whether it is italic, as an aside about what is beside it; a terminal that cannot show
     /// italics shows it upright.
     pub italic: bool,
+    /// Where its text comes from, when a reviewer may select it; its text is then as it shows.
+    pub source: Option<Box<Source>>,
 }
 
 impl Piece {
@@ -197,6 +201,7 @@ impl Piece {
             color,
             weight: Weight::Regular,
             italic: false,
+            source: None,
         }
     }
 
@@ -262,31 +267,13 @@ pub fn split_path(path: &str) -> (&str, &str) {
     }
 }
 
-/// `path` with its middle folders shortened to their first letter, as fish shortens its prompt,
-/// its first and last whole: `airtype-oauth/src/providers/europace` as
-/// `airtype-oauth/s/p/europace`. A hidden folder keeps its dot, as `.c` for `.config`, and a
-/// trailing `/` stays.
+/// `path` as it shows, with its middle folders shortened to their first letter, as fish shortens
+/// its prompt, its first and last whole: `airtype-oauth/src/providers/europace` as
+/// `airtype-oauth/s/p/europace`.
+/// A hidden folder keeps its dot, as `.c` for `.config`, and a trailing `/` stays.
 #[must_use]
 pub fn shorten_middle(path: &str) -> String {
-    let (body, slash) = match path.strip_suffix('/') {
-        Some(body) => (body, "/"),
-        None => (path, ""),
-    };
-    let parts: Vec<&str> = body.split('/').collect();
-    let Some((last, rest)) = parts.split_last() else {
-        return path.to_owned();
-    };
-    let Some((first, middle)) = rest.split_first() else {
-        return path.to_owned();
-    };
-    let initial = |part: &str| {
-        let letters = if part.starts_with('.') { 2 } else { 1 };
-        part.chars().take(letters).collect::<String>()
-    };
-    let mut shortened = vec![(*first).to_owned()];
-    shortened.extend(middle.iter().map(|part| initial(part)));
-    shortened.push((*last).to_owned());
-    format!("{}{slash}", shortened.join("/"))
+    content::shorten(path)
 }
 
 #[cfg(test)]

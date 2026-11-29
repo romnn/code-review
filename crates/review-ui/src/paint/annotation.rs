@@ -24,8 +24,8 @@ pub enum Annotation {
         /// The rule's color.
         rule: Hsla,
     },
-    /// A hunk's header.
-    Header(HunkHeader),
+    /// A hunk's header, boxed, as it is the largest of them by far.
+    Header(Box<HunkHeader>),
     /// A note: italic yellow text with a yellow bar along its left, on a block tinted toward
     /// the yellow, so it never reads as code.
     Note {
@@ -147,7 +147,7 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
             ),
             rule: palette.hairline,
         },
-        RowKind::Header => Annotation::Header(hunk_header(model, palette, row, note)),
+        RowKind::Header => Annotation::Header(Box::new(hunk_header(model, palette, row, note))),
         RowKind::Note => Annotation::Note {
             text: Piece::new(note.text.clone(), palette.note).italicized(),
             tag: note

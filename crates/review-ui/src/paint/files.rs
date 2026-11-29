@@ -5,11 +5,12 @@ use review_core::tree::{NodeKind, TreeNode};
 use review_core::{ChangeKind, ReviewInfo, ReviewTarget};
 
 use super::display::display_width;
-use super::{Bar, Palette, Piece, Room, Weight};
+use super::{Bar, Palette, Piece, Room, Selectable, Weight};
 use crate::color::Hsla;
 use crate::model::{Model, Phase};
 use crate::scroll::float;
 use crate::state::Progress;
+use crate::text::{Pane, Value};
 
 /// The files pane's header, in a front end that has no title of its own to name the review
 /// (review-tui): what the review is of, and the tree's filter while one narrows it.
@@ -36,15 +37,21 @@ pub struct FilterLine {
     pub count: Piece,
 }
 
-/// The files pane's header: the pull request's number and head branch, or the range under
-/// review, and the filter.
-#[must_use]
-pub fn files_header(model: &Model, palette: &Palette) -> FilesHeader {
-    let focused = if tree_focused(model) {
-        palette.text
-    } else {
-        palette.dim
-    };
+/// What the files pane's header names.
+#[derive(Debug)]
+pub(crate) struct Heading {
+    /// The pull request's number.
+    pub number: Option<u64>,
+    /// The pull request's head branch, the range under review, or the checkout's branch with
+    /// its base.
+    pub name: String,
+    /// A shorter name, for when `name` does not fit.
+    pub short: Option<String>,
+}
+
+/// What the files pane's header names: the pull request's number and head branch, or the range
+/// under review; for the checkout, see [`checkout_heading`].
+pub(crate) fn heading(model: &Model) -> Heading {
     // The pull request's metadata names its branch; before it is fetched, the target its
     // number.
     let target = model.meta.as_ref().map(|meta| &meta.target);
@@ -59,18 +66,49 @@ pub fn files_header(model: &Model, palette: &Palette) -> FilesHeader {
         (_, Some(ReviewTarget::Checkout { .. })) => (None, "working tree".to_owned()),
         (_, None) => (None, String::new()),
     };
+    Heading {
+        number,
+        name,
+        short,
+    }
+}
+
+/// The whole text of `value` as a piece in `color` that a reviewer may select, or `None` while
+/// the value has no text.
+#[must_use]
+pub fn value_piece(model: &Model, value: Value, color: Hsla) -> Option<Piece> {
+    let text = model.value_text(value)?;
+    Some(Piece::selectable(
+        Selectable {
+            pane: Pane::value(value, &text),
+            row: 0,
+            text: &text,
+            bytes: 0..text.len(),
+        },
+        color,
+    ))
+}
+
+/// The files pane's header: the pull request's number and head branch, or the range under
+/// review, and the filter, each value a piece a reviewer may select.
+#[must_use]
+pub fn files_header(model: &Model, palette: &Palette) -> FilesHeader {
+    let focused = if tree_focused(model) {
+        palette.text
+    } else {
+        palette.dim
+    };
+    let number = value_piece(model, Value::Number, focused);
+    let name_color = if number.is_some() {
+        palette.dim
+    } else {
+        focused
+    };
     FilesHeader {
-        number: number
-            .map(|number| Piece::new(format!("#{number}"), focused).weighted(Weight::Semibold)),
-        name: Piece::new(
-            name,
-            if number.is_some() {
-                palette.dim
-            } else {
-                focused
-            },
-        ),
-        short: short.map(|short| Piece::new(short, focused)),
+        number: number.map(|number| number.weighted(Weight::Semibold)),
+        name: value_piece(model, Value::Heading, name_color)
+            .unwrap_or_else(|| Piece::new("", name_color)),
+        short: value_piece(model, Value::ShortHeading, focused),
         filter: filter_line(model, palette),
     }
 }
@@ -193,6 +231,25 @@ pub fn tree_name(node: &TreeNode, shorten: bool) -> String {
     }
 }
 
+/// The name [`tree_name`] shows, in `color`, as visible row `position`'s piece a reviewer may
+/// select, its glyphs mapped to the node's whole name.
+fn tree_name_piece(node: &TreeNode, position: usize, shorten: bool, color: Hsla) -> Piece {
+    let name = Piece::selectable(
+        Selectable {
+            pane: Pane::Tree,
+            row: position,
+            text: &node.name,
+            bytes: 0..node.name.len(),
+        },
+        color,
+    );
+    if shorten && node.kind == NodeKind::Directory {
+        name.shortened()
+    } else {
+        name
+    }
+}
+
 /// A row of the file tree, drawn as lazygit draws its file tree: the indent, one marker cell,
 /// a space and the name, with our review state's glyph at the right.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +264,7 @@ pub struct TreeRow {
     /// Whether the file was deleted, which strikes its name through.
     pub deleted: bool,
     /// The name, colored by review state; a folder's is a little quieter and, as in lazygit,
-    /// has no trailing `/`.
+    /// has no trailing `/`; a reviewer may select it.
     pub name: Piece,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,
@@ -264,8 +321,10 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
             .change
             .as_ref()
             .is_some_and(|change| change.kind == ChangeKind::Deleted),
-        name: Piece::new(
-            tree_name(node, model.settings.shorten_chains),
+        name: tree_name_piece(
+            node,
+            position,
+            model.settings.shorten_chains,
             if directory { folder_color } else { name_color },
         ),
         glyph: Piece::new(progress_glyph(progress), name_color),

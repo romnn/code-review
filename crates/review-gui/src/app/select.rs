@@ -1,6 +1,6 @@
 //! The mouse over text: finding the text under the pointer in the diff and the buffer for the
-//! model's selection, and dragging the divider between the files and the diff and the edge under
-//! the comparison.
+//! model's selection, and dragging it there or over the pieces of `content`, and dragging the
+//! divider between the files and the diff and the edge under the comparison.
 
 use std::time::Instant;
 
@@ -73,7 +73,7 @@ impl ReviewApp {
         column: Column,
         position: Point<Pixels>,
     ) -> Option<(TextPos, usize)> {
-        let list = list_of(pane);
+        let list = list_of(pane)?;
         let last_row = self.list_rows(list).checked_sub(1)?;
         let viewport = self.lists.handle(list).viewport_bounds();
         let y = f32::from(position.y - viewport.top()) + self.offset_px(list);
@@ -119,6 +119,7 @@ impl ReviewApp {
                     col: col.min(len),
                 }
             }
+            Pane::Tree | Pane::Value { .. } => return None,
         };
         Some((pos, pointed))
     }
@@ -195,23 +196,31 @@ impl ReviewApp {
             self.update_model(window, cx, Model::drop_drag);
             return;
         }
-        let list = list_of(pane);
-        let viewport = self.lists.handle(list).viewport_bounds();
-        let overshoot = if event.position.y < viewport.top() {
-            f32::from(event.position.y - viewport.top())
-        } else if event.position.y > viewport.bottom() {
-            f32::from(event.position.y - viewport.bottom())
-        } else {
-            0.0
-        };
-        if overshoot != 0.0 {
-            let rows = f64::from(overshoot.clamp(-60.0, 60.0)) / f64::from(self.row_px(list));
-            self.update_model(window, cx, |model| model.scroll_list_by(list, rows));
+        if let Some(list) = list_of(pane) {
+            let viewport = self.lists.handle(list).viewport_bounds();
+            let overshoot = if event.position.y < viewport.top() {
+                f32::from(event.position.y - viewport.top())
+            } else if event.position.y > viewport.bottom() {
+                f32::from(event.position.y - viewport.bottom())
+            } else {
+                0.0
+            };
+            if overshoot != 0.0 {
+                let rows = f64::from(overshoot.clamp(-60.0, 60.0)) / f64::from(self.row_px(list));
+                self.update_model(window, cx, |model| model.scroll_list_by(list, rows));
+            }
         }
-        let column = self
-            .selection
-            .map_or(Column::Whole, |selection| selection.column);
-        if let Some((pos, _)) = self.text_pos(pane, column, event.position)
+        let pos = match pane {
+            Pane::Diff | Pane::Source => {
+                let column = self
+                    .selection
+                    .map_or(Column::Whole, |selection| selection.column);
+                self.text_pos(pane, column, event.position)
+                    .map(|(pos, _)| pos)
+            }
+            Pane::Tree | Pane::Value { .. } => self.content_drag(pane, event.position),
+        };
+        if let Some(pos) = pos
             && self
                 .selection
                 .is_some_and(|selection| selection.pane == pane && selection.head != pos)
