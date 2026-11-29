@@ -3755,6 +3755,68 @@ fn the_file_header_says_how_long_the_file_is() {
     );
 }
 
+/// The header of a file whose every hunk is reformatted only says so once, in the selected
+/// hunk's tag, not again in the file's details.
+#[test]
+fn the_file_header_names_a_reformatted_file_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/parser.rs"));
+    host.settle();
+    let model = host.model();
+    let room = crate::paint::Room {
+        budget: 200.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let header =
+        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0)
+            .unwrap();
+    let scope = header.scope.map(|scope| scope.text).unwrap_or_default();
+    let said = format!("{scope} {}", header.details.text);
+    assert_eq!(said.matches("reformatted only").count(), 1, "{said}");
+    assert!(
+        scope.ends_with("reformatted only · auto-approved"),
+        "the hunk's tag still shows: {scope}"
+    );
+}
+
+/// The themes' swatches give way before a name would be cut: they show while the longest
+/// name, Catppuccin Mocha's 16 cells, fits whole beside one.
+#[test]
+fn swatches_give_way_to_whole_theme_names() {
+    let model = Model::new(settings(), Scale::fixed(cells()), fixed_window());
+    assert!(crate::paint::settings::swatches_fit(&model, 16.0));
+    assert!(!crate::paint::settings::swatches_fit(&model, 15.0));
+}
+
+/// The cheat sheet's sign that more of it follows names the keys that scroll it, rebound
+/// ones too.
+#[test]
+fn the_cheat_sheet_says_how_to_scroll_to_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let more = |keys: BTreeMap<String, Vec<String>>| {
+        let (keymap, _) = keymap::keymap(&keys);
+        let host = Host::open_with(
+            demo(dir.path()),
+            Settings {
+                keymap,
+                ..settings()
+            },
+        );
+        let model = host.model();
+        crate::paint::bars::help(model, &crate::paint::Palette::of(model), 1)
+            .more
+            .text
+    };
+    assert_eq!(more(BTreeMap::new()), "↓ more · j/k scroll");
+    let rebound = BTreeMap::from([
+        ("SheetDown".to_owned(), vec!["n".to_owned()]),
+        ("SheetUp".to_owned(), vec!["e".to_owned()]),
+    ]);
+    assert_eq!(more(rebound), "↓ more · n/e scroll");
+}
+
 /// Comfortable rows count as tall only where the front end draws them taller than normal ones,
 /// as a window does; a terminal's rows never grow, so its comfortable density is roomy instead.
 #[test]

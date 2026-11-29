@@ -1,6 +1,6 @@
 //! The settings list, as review-gui draws it: in the files pane's place, or over the left of
-//! the diff when the files pane is hidden or narrow, with its title, its search, its sections
-//! and entries, and a footer saying what the cursor's entry does.
+//! the diff when the files pane is hidden, with its title, its search, its sections and
+//! entries, and a footer saying what the cursor's entry does.
 
 use ratatui::layout::Rect;
 use review_ui::color::Rgba;
@@ -120,6 +120,10 @@ fn entries(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Re
         return;
     }
     let details = f32::from(area.width) >= DETAILS_MIN_CELLS;
+    // Beside a swatch at the edge, a label has the cells between the marker and the swatch's
+    // gap.
+    let room = area.width.saturating_sub(1 + MARKER + 1 + SWATCH + 1);
+    let swatches = settings::swatches_fit(model, f32::from(room));
     let first = first_row(model, List::Settings);
     for (line, y) in lines.iter().skip(first).zip(area.top()..area.bottom()) {
         match line {
@@ -141,19 +145,23 @@ fn entries(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Re
                     );
                 }
             }
-            SettingsLine::Entry(entry) => entry_row(painter, entry, area, y, details, surface),
+            SettingsLine::Entry(entry) => {
+                entry_row(painter, entry, area, y, details, swatches, surface);
+            }
         }
     }
 }
 
 /// An entry on row `y` of `area`: the cursor's bar and background, the applied marker, the
-/// label, the swatch at the edge or after the label column, and the detail.
+/// label, the swatch at the edge or after the label column when `swatches`, and the detail
+/// when `details`.
 fn entry_row(
     painter: &mut Painter<'_>,
     entry: &SettingsEntry,
     area: Rect,
     y: u16,
     details: bool,
+    swatches: bool,
     surface: Rgba,
 ) {
     let bg = entry
@@ -167,7 +175,8 @@ fn entry_row(
     let marker_at = area.x + 1;
     painter.piece(marker_at, y, 1, &entry.marker, bg);
     let label_at = marker_at + MARKER;
-    let swatch_width = entry.swatch.map_or(0, |_| SWATCH);
+    let swatch = entry.swatch.filter(|_| swatches);
+    let swatch_width = swatch.map_or(0, |_| SWATCH);
     // With details, labels share one column so swatches and details line up down the list;
     // without, the label takes the room and the swatch sits at the edge.
     let (label_room, swatch_at) = if details {
@@ -180,7 +189,8 @@ fn entry_row(
         (column, label_at + column + 1)
     } else {
         let swatch_at = right.saturating_sub(swatch_width);
-        (swatch_at.saturating_sub(label_at + 1), swatch_at)
+        let gap = u16::from(swatch.is_some());
+        (swatch_at.saturating_sub(label_at + gap), swatch_at)
     };
     let label = ellipsize_end(&entry.label.text, label_room);
     painter.text(
@@ -190,11 +200,11 @@ fn entry_row(
         &label,
         Brush::piece(&entry.label, bg),
     );
-    if let Some(swatch) = entry.swatch {
+    if let Some(swatch) = swatch {
         draw_swatch(painter, &swatch, swatch_at, y, bg);
     }
     if details {
-        let detail_at = swatch_at + swatch_width + u16::from(entry.swatch.is_some());
+        let detail_at = swatch_at + swatch_width + u16::from(swatch.is_some());
         let room = right.saturating_sub(detail_at);
         let shown = ellipsize_end(&entry.detail.text, room);
         painter.text(detail_at, y, room, &shown, Brush::piece(&entry.detail, bg));

@@ -118,8 +118,8 @@ pub struct PickerPanes {
     pub footer: Rect,
 }
 
-/// The settings list, in the files pane's place, or over the left of the diff when the files
-/// pane is hidden or too narrow, so the diff keeps its geometry for previews.
+/// The settings list, in the files pane's place, however narrow, or over the left of the diff
+/// when the files pane is hidden, so the diff keeps its geometry for previews.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SettingsPanes {
     /// The whole panel.
@@ -290,10 +290,7 @@ impl SettingsPanes {
     pub fn lay_out(panes: &Panes) -> Self {
         let screen = panes.area;
         let rows = panes.main.height;
-        let in_files = panes
-            .sidebar
-            .filter(|sidebar| f32::from(sidebar.area.width) >= settings::PANEL_MIN_CELLS);
-        let (area, edge) = if let Some(sidebar) = in_files {
+        let (area, edge) = if let Some(sidebar) = panes.sidebar {
             (sidebar.area, None)
         } else {
             let max = f32::from(screen.width) * settings::PANEL_MAX_SHARE;

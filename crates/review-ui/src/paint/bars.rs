@@ -495,6 +495,9 @@ pub struct Help {
     pub note: Piece,
     /// The sections, in columns.
     pub columns: Vec<Vec<HelpSection>>,
+    /// The sign at the sheet's foot while more of it follows below, such as
+    /// `↓ more · j/k scroll`, with the keys that scroll it.
+    pub more: Piece,
     /// The dimmed editor background over the window behind the sheet.
     pub backdrop: Hsla,
 }
@@ -538,10 +541,18 @@ pub fn help(model: &Model, palette: &Palette, count: usize) -> Help {
                 .collect()
         })
         .collect();
+    let scroll = keymap::hints(&model.settings.keymap, Area::Overlay, |_| true)
+        .into_iter()
+        .find(|hint| hint.action == "SheetDown");
+    let more = match scroll {
+        Some(hint) => format!("↓ more · {} scroll", hint.keys),
+        None => "↓ more".to_owned(),
+    };
     Help {
         title: Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold),
         note: Piece::new("[keys] in config.toml rebinds · Esc closes", palette.faint),
         columns,
+        more: Piece::new(more, palette.dim),
         backdrop: palette.background.alpha(0.6),
     }
 }

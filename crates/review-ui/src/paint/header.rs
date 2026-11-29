@@ -99,8 +99,8 @@ pub struct FileHeader {
     /// what kind of change it is, after ` › `, as the buffer's header names the scopes around
     /// its cursor; it truncates from its start, so the innermost scope stays.
     pub scope: Option<Piece>,
-    /// A rename, entry changes, what kind of change it is, and why side by side shows
-    /// unified, joined with ` · `.
+    /// A rename, entry changes, what kind of change it is where the scope's tag does not say
+    /// it, and why side by side shows unified, joined with ` · `.
     pub details: Piece,
     /// The file's length, such as `142 lines`, before the line counts, when it fits.
     pub lines: Option<Piece>,
@@ -209,6 +209,11 @@ pub fn file_header(
         dropped = true;
     }
     let scope = scope_text(&scopes, dropped);
+    // In a file all of one kind, such as reformatted only, the selected hunk's tag names the
+    // file's kind too, so the details leave out what the tag already says.
+    let tagged: Vec<&str> = tag.iter().flat_map(|tag| tag.split(" · ")).collect();
+    let mut details = file_details(model, section);
+    details.retain(|detail| !tagged.contains(&detail.as_str()));
     Some(FileHeader {
         kind: change.map(|change| {
             Piece::new(
@@ -220,7 +225,7 @@ pub fn file_header(
         dir: Piece::new(dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
         scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
-        details: Piece::new(file_details(model, section).join(" · "), palette.faint),
+        details: Piece::new(details.join(" · "), palette.faint),
         lines: lines.map(|lines| Piece::new(lines, palette.faint)),
         counts: show_counts.then(|| {
             [
