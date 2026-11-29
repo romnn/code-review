@@ -109,9 +109,9 @@ state.
   shown when a job ends starts next. The comparison keeps one result. The viewer keeps the
   renders it showed last, never more than its bounds in count and bytes, the least recently in
   view going first and never one in view: a render that does not fit beside those in view is
-  not kept, its pair showing a placeholder and not rendering again until the view changes, so
-  a still view never renders a pair twice, and what a pair's pixels showed stays known after
-  its render goes. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
+  not kept, its pair showing a placeholder. What a pair's pixels showed and how many bytes its
+  render took stay known after its render goes, and it renders again only once it fits beside
+  the renders in view, so no pair renders again only to be refused. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
   reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
   next boundary (before it reads, before it decodes or renders each version, inside pdfium
   before it rasterizes a page, before it compares a page pair's renders, and before each page's

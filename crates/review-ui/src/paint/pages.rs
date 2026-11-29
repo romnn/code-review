@@ -4,7 +4,8 @@
 //! Each side is labelled with its own page number, the head's with what changed: the pages'
 //! text and place at once, their size where it differs, and their pixels once they rendered.
 //! A page the pair lacks says so in its place; one not rendered yet leaves its place empty.
-//! A page zoomed past its column's width shows through its column, panned as the other is.
+//! A page wider than the part of its column that shows pans within it, at most until its right
+//! edge shows, and a narrower one is centered in it.
 
 use std::sync::Arc;
 

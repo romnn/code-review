@@ -4,8 +4,9 @@
 //! It shows the pairs the text diff's page navigator steps through, in its order, one row per
 //! pair with both pages top-aligned under their labels, in one viewport the front end measures.
 //! There is one place to scroll, the pair at the viewport's top and how far into its row, and one
-//! sideways pan: zoomed past its column's width, each page pans by it within its column, so the
-//! same part of both pages shows.
+//! sideways pan: each page wider than the part of its column that shows pans by it, at most until
+//! its right edge shows, so pages of one width show the same part and a narrower page never pans
+//! out of view; a page that fits is centered.
 //! A row's height follows from the page sizes the PDF's read found, so every row has its final
 //! height before any page renders.
 //! A zoom of 1 fits the wider page of each pair to its column, at one scale for both its pages;
@@ -18,15 +19,16 @@
 //! out of view lands nothing.
 //! The renders kept are bounded in count and bytes, the least recently in view going first, and
 //! those in view are never let go: a render that does not fit beside them is not kept, its pair
-//! showing a placeholder and not rendering again until the view changes, so a still view never
-//! renders a pair twice.
-//! What a rendered pair's pixels showed stays known after its render goes.
+//! showing a placeholder.
+//! What a rendered pair's pixels showed and how many bytes its render took stay known after its
+//! render goes, and it renders again only once it fits beside the renders in view, so no pair
+//! renders again only to be refused.
 //!
 //! The viewer belongs to the diff of the file it opened over: the files taking the keys or
 //! another file showing closes it.
 //! Review state is untouched: the PDF stays one unit, approved in the diff or the files.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use super::compare::{Compared, Page, Pair};
@@ -80,7 +82,7 @@ pub(crate) struct Row {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Layout {
     pub(crate) viewport: Viewport,
-    /// One column's width at the zoom, which its pages fill.
+    /// One column's width at the zoom, which the wider page of each pair fills.
     pub(crate) column: f32,
     /// The width of the part of each column that shows: the column's, at most the width that
     /// fits both columns in the viewport.
@@ -204,9 +206,15 @@ impl Layout {
     }
 
     /// Where a page `width` wide starts in the column whose shown part starts at `clip`, with
-    /// the pages panned `pan`: centered in its column, moved left by the pan.
+    /// the pages panned `pan`: centered in the shown part when it fits there, otherwise moved
+    /// left by the pan, at most until its right edge shows.
     pub(crate) fn page_left(&self, clip: f32, pan: f32, width: f32) -> f32 {
-        clip - pan + (self.column - width) / 2.0
+        let overflow = width - self.clip;
+        if overflow <= 0.0 {
+            clip - overflow / 2.0
+        } else {
+            clip - pan.min(overflow)
+        }
     }
 }
 
@@ -264,18 +272,20 @@ impl Pixels {
     }
 }
 
-/// The page pairs the viewer rendered, and what their pixels showed.
+/// What a pair's render showed, kept after its render goes.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    pixels: Pixels,
+    /// How many bytes its render took.
+    bytes: usize,
+}
+
+/// The page pairs the viewer rendered, and what their renders showed.
 #[derive(Debug, Default)]
 pub(crate) struct Kept {
     /// The renders, the least recently in view first.
     renders: VecDeque<Compared>,
-    /// What each pair rendered showed, kept after its render goes.
-    seen: HashMap<Pair, Pixels>,
-    /// The pairs in view when the renders were last touched.
-    shown: Vec<Pair>,
-    /// The pairs in view whose render did not fit beside the others in view, which render
-    /// again only once the view changes.
-    refused: HashSet<Pair>,
+    seen: HashMap<Pair, Seen>,
 }
 
 impl Kept {
@@ -286,7 +296,6 @@ impl Kept {
         };
         self.renders.retain(|compared| of(&compared.pair));
         self.seen.retain(|kept, _| of(kept));
-        self.refused.retain(of);
     }
 
     /// The render of `pair`, while it is kept.
@@ -299,12 +308,24 @@ impl Kept {
 
     /// What `pair`'s pixels showed, once it rendered.
     pub(crate) fn seen(&self, pair: &Pair) -> Option<Pixels> {
-        self.seen.get(pair).copied()
+        self.seen.get(pair).map(|seen| seen.pixels)
     }
 
-    /// Whether `pair` still wants a render: it has none, and none was refused in this view.
-    fn wants(&self, pair: &Pair) -> bool {
-        self.render(pair).is_none() && !self.refused.contains(pair)
+    /// Whether `pair`, among `shown`, wants a render: it has none, and it never rendered or its
+    /// render fits beside those of `shown`.
+    fn wants(&self, pair: &Pair, shown: &[Pair]) -> bool {
+        self.render(pair).is_none()
+            && self
+                .seen
+                .get(pair)
+                .is_none_or(|seen| room(self.in_view(shown), seen.bytes))
+    }
+
+    /// The renders of `shown`, which are never let go.
+    fn in_view<'a>(&'a self, shown: &'a [Pair]) -> impl Iterator<Item = &'a Compared> {
+        self.renders
+            .iter()
+            .filter(|kept| shown.contains(&kept.pair))
     }
 
     /// Every raster kept.
@@ -314,13 +335,8 @@ impl Kept {
             .flat_map(|compared| compared.comparison.rasters())
     }
 
-    /// Makes the renders of `shown` the most recently in view, in their order; a view other
-    /// than the last forgets the renders refused in it.
+    /// Makes the renders of `shown` the most recently in view, in their order.
     fn touch(&mut self, shown: &[Pair]) {
-        if self.shown != shown {
-            self.shown = shown.to_vec();
-            self.refused.clear();
-        }
         for pair in shown {
             if let Some(index) = self
                 .renders
@@ -333,34 +349,45 @@ impl Kept {
         }
     }
 
-    /// Keeps what `compared`'s pixels showed while it is among `shown`, and its render when it
-    /// fits within the bounds once the least recently shown renders out of view are let go;
-    /// otherwise it is refused, so it does not render again in this view.
+    /// Keeps what `compared`'s render showed while its pair is among `shown`, and the render
+    /// when it fits beside those of `shown`, letting go of the least recently shown renders out
+    /// of view to make room.
     fn keep(&mut self, compared: Compared, shown: &[Pair]) {
         if !shown.contains(&compared.pair) {
             return;
         }
+        let cost = bytes(&compared.comparison);
         self.seen.insert(
             compared.pair.clone(),
-            Pixels::of(&compared.comparison.changes),
+            Seen {
+                pixels: Pixels::of(&compared.comparison.changes),
+                bytes: cost,
+            },
         );
-        let fits = |renders: &VecDeque<Compared>| {
-            let taken: usize = renders.iter().map(|kept| bytes(&kept.comparison)).sum();
-            renders.len() < KEPT && taken + bytes(&compared.comparison) <= KEPT_BYTES
-        };
-        while !fits(&self.renders) {
-            let Some(index) = self
+        if !room(self.in_view(shown), cost) {
+            return;
+        }
+        while !room(self.renders.iter(), cost)
+            && let Some(index) = self
                 .renders
                 .iter()
                 .position(|kept| !shown.contains(&kept.pair))
-            else {
-                self.refused.insert(compared.pair);
-                return;
-            };
+        {
             self.renders.remove(index);
         }
         self.renders.push_back(compared);
     }
+}
+
+/// Whether a render taking `cost` bytes fits within the bounds beside `renders`.
+fn room<'a>(renders: impl Iterator<Item = &'a Compared>, cost: usize) -> bool {
+    let mut count = 0;
+    let mut taken = 0;
+    for kept in renders {
+        count += 1;
+        taken += bytes(&kept.comparison);
+    }
+    count < KEPT && taken + cost <= KEPT_BYTES
 }
 
 /// How many bytes `comparison`'s rasters take.
@@ -626,8 +653,8 @@ impl Model {
         if self.images.busy() {
             return;
         }
-        if let Some(pair) = shown.into_iter().find(|pair| self.pdfs.kept.wants(pair)) {
-            self.start_comparing(pair);
+        if let Some(pair) = shown.iter().find(|pair| self.pdfs.kept.wants(pair, &shown)) {
+            self.start_comparing(pair.clone());
         }
     }
 }
@@ -768,19 +795,46 @@ mod tests {
             assert_eq!(kept.pair, 2);
             assert!((kept.within - 0.25).abs() < 1e-4, "{kept:?}");
         }
-        // Zoomed past its column, each page pans within its column's fixed clip, so the same
-        // part of both pages shows: from 300 to 800 of the 1000 each is wide.
-        let zoomed = Layout::of(&pages, VIEWPORT, 2.0);
-        assert_eq!(zoomed.max_pan(), 500.0);
-        let shown = |clip: f32| {
-            let left = zoomed.page_left(clip, 300.0, 1000.0);
-            clip - left..clip + zoomed.clip - left
+    }
+
+    /// Zoomed past the part of its column that shows, each page pans within it by the one pan,
+    /// at most until its own right edge shows, and a page that fits is centered in it.
+    #[test]
+    fn each_page_pans_to_its_own_edges() {
+        let portrait = page(200.0, 300.0);
+        let landscape = page(400.0, 300.0);
+        let same = pages(&[portrait], &[portrait], &[(Some(0), Some(0))]);
+        let unequal = pages(&[portrait], &[landscape], &[(Some(0), Some(0))]);
+        // The part of a page `width` wide that shows through the clip at `clip`, panned `pan`.
+        let shown = |layout: &Layout, clip: f32, pan: f32, width: f32| {
+            let left = layout.page_left(clip, pan, width);
+            clip - left..clip + layout.clip - left
         };
+        // Pages of one width show the same part: from 300 to 800 of the 1000 each is wide.
+        let zoomed = Layout::of(&same, VIEWPORT, 2.0);
+        assert_eq!(zoomed.max_pan(), 500.0);
         let [base, head] = zoomed.clips();
-        assert_eq!(shown(base), 300.0..800.0);
-        assert_eq!(shown(head), shown(base));
+        assert_eq!(shown(&zoomed, base, 300.0, 1000.0), 300.0..800.0);
+        assert_eq!(shown(&zoomed, head, 300.0, 1000.0), 300.0..800.0);
+        // At 4 the head is 2000 wide and the base 1000: unpanned both show their left edges, and
+        // panned all the way both show their right edges.
+        let zoomed = Layout::of(&unequal, VIEWPORT, 4.0);
+        let pan = zoomed.max_pan();
+        assert_eq!(pan, 1500.0);
+        let [base, head] = zoomed.clips();
+        assert_eq!(shown(&zoomed, base, 0.0, 1000.0), 0.0..500.0);
+        assert_eq!(shown(&zoomed, head, 0.0, 2000.0), 0.0..500.0);
+        assert_eq!(shown(&zoomed, base, pan, 1000.0), 500.0..1000.0);
+        assert_eq!(shown(&zoomed, head, pan, 2000.0), 1500.0..2000.0);
+        // At 1.5 the base is 375 wide, fits its clip of 500, and stays centered in it however
+        // far the head pans.
+        let zoomed = Layout::of(&unequal, VIEWPORT, 1.5);
+        let [base, _] = zoomed.clips();
+        for pan in [0.0, zoomed.max_pan()] {
+            assert_eq!(shown(&zoomed, base, pan, 375.0), -62.5..437.5);
+        }
         // Zoomed out, both columns show whole, centered.
-        let small = Layout::of(&pages, VIEWPORT, 0.5);
+        let small = Layout::of(&same, VIEWPORT, 0.5);
         assert_eq!(small.max_pan(), 0.0);
         assert_eq!(small.clips(), [260.0, 520.0]);
     }
@@ -819,9 +873,9 @@ mod tests {
     }
 
     /// The renders kept never take more than the bounds: one that does not fit beside those in
-    /// view, which are never let go, is refused, its pair keeping a placeholder and wanting no
-    /// render again while the view stays, though what it showed is known; scrolled on, the
-    /// renders out of view make way, the least recently in view first.
+    /// view, which are never let go, is refused, its pair keeping a placeholder though what it
+    /// showed is known, and it renders again only once the renders in view leave room for it;
+    /// the renders out of view then make way, the least recently in view first.
     #[test]
     fn renders_stay_within_the_bounds() {
         let mut kept = Kept::default();
@@ -838,38 +892,59 @@ mod tests {
         let view = shown(0..4);
         kept.touch(&view);
         for page in 0..4 {
-            assert!(kept.wants(&at(page)));
+            assert!(kept.wants(&at(page), &view));
             kept.keep(render(page, third), &view);
         }
         assert_eq!(total(&kept), KEPT_BYTES);
         assert!(kept.render(&at(3)).is_none());
         assert_eq!(kept.seen(&at(3)), Some(Pixels::NotCompared));
-        kept.touch(&view);
         assert!(
-            view.iter().all(|pair| !kept.wants(pair)),
+            view.iter().all(|pair| !kept.wants(pair, &view)),
             "a still view renders again"
         );
-        // Scrolled on, the refused pair renders again, and the oldest render out of view makes
-        // way for it.
+        // A pair coming into view renders and is refused too, and while every kept render stays
+        // in view, neither renders again.
+        let view = shown(0..5);
+        kept.touch(&view);
+        assert!(kept.wants(&at(4), &view));
+        kept.keep(render(4, third), &view);
+        assert!(kept.render(&at(4)).is_none());
+        assert!(
+            view.iter().all(|pair| !kept.wants(pair, &view)),
+            "a refused pair renders again without room"
+        );
+        // Scrolled on, the refused pairs fit again, and the renders out of view make way for
+        // them, the least recently in view first.
         let view = shown(2..5);
         kept.touch(&view);
-        assert!(kept.wants(&at(3)));
+        assert!(kept.wants(&at(3), &view));
+        assert!(kept.wants(&at(4), &view));
         kept.keep(render(3, third), &view);
         assert!(kept.render(&at(0)).is_none());
         assert!(kept.render(&at(1)).is_some());
-        assert!(kept.render(&at(3)).is_some());
+        kept.keep(render(4, third), &view);
+        assert!(kept.render(&at(1)).is_none());
+        assert!(view.iter().all(|pair| kept.render(pair).is_some()));
         assert_eq!(total(&kept), KEPT_BYTES);
         // A render that lands out of view is not kept.
         kept.keep(render(9, 4), &view);
         assert!(kept.render(&at(9)).is_none());
-        // Never more than the count, whatever the bytes.
+        // Never more than the count, whatever the bytes: of thirteen small pairs in view the
+        // last is refused, and renders again only once another leaves the view.
         let mut small = Kept::default();
-        for page in 0..20 {
-            let view = shown(page..page + 1);
-            small.touch(&view);
+        let view = shown(0..13);
+        for page in 0..13 {
             small.keep(render(page, 4), &view);
         }
         assert_eq!(small.renders.len(), KEPT);
+        assert!(small.render(&at(12)).is_none());
+        assert!(!small.wants(&at(12), &shown(0..14)));
+        let view = shown(1..14);
+        assert!(small.wants(&at(12), &view));
+        small.keep(render(12, 4), &view);
+        assert_eq!(small.renders.len(), KEPT);
+        assert!(small.render(&at(0)).is_none());
+        assert!(small.render(&at(12)).is_some());
     }
 
     /// A render the reviewer scrolls past stops at each of its boundaries, before each page and
