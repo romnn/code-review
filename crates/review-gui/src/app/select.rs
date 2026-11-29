@@ -507,10 +507,19 @@ pub(super) struct AroundRow {
 impl AroundRow {
     /// The byte of the row's text at `position`: in the piece placed there, or after the last
     /// piece placed before it in reading order, by both coordinates, as where labels wrap.
+    ///
+    /// A row of its own is one line, read by `position`'s x alone, so the padding above and
+    /// below its text counts as the text beside it.
     fn col_at(&self, position: Point<Pixels>) -> usize {
         let mut col = 0;
         for (layout, &start) in self.pieces.iter().zip(&self.starts) {
             let bounds = layout.bounds();
+            let position = if self.bounds.is_some() {
+                let y = position.y.max(bounds.top()).min(bounds.bottom() - px(1.0));
+                point(position.x, y)
+            } else {
+                position
+            };
             if bounds.contains(&position) {
                 let index = match layout.index_for_position(position) {
                     Ok(index) | Err(index) => index,
