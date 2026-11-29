@@ -2,11 +2,12 @@
 //! files it holds, each under its path, as lazygit shows a folder's diff; a folder of one file
 //! shows that file's diff under the file's header alone, as the file shows it.
 //!
-//! The preview is the tree's alone: the diff and the buffer act on one file, so whatever gives
-//! them the keys first opens the file under the preview's reading line, or under a click, at
-//! the same place on screen. [`Model::sync_folder_preview`] runs after every update and keeps
-//! the preview on the folder under the cursor and on exactly the files the tree shows of it,
-//! so a folder's marks always act on the files its diff shows.
+//! The diff takes the keys on the folder as on a file, while the tree cursor stays on the
+//! folder: its hunk list, folds and reading line span every file it shows, so the review keys
+//! step through and mark the hunks of all of them. The buffer acts on one file, so `=` and
+//! Enter open the selected hunk's file. [`Model::sync_folder_preview`] runs after every update
+//! and keeps the diff on the folder under the cursor and on exactly the files the tree shows of
+//! it, so a folder's marks, and every hunk a key steps to, act on the files its diff shows.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -74,9 +75,10 @@ impl Model {
     }
 
     /// The preview the diff should show now: the folder under the tree cursor while the tree
-    /// has the keys.
+    /// has the keys, or while the diff took them from the folder's diff.
     fn wanted_preview(&self) -> Option<FolderPreview> {
-        if self.mode != Mode::Tree {
+        let keeps = self.mode == Mode::Diff && self.folder.is_some();
+        if self.mode != Mode::Tree && !keeps {
             return None;
         }
         let node = self
@@ -89,16 +91,16 @@ impl Model {
 
     /// Keeps the diff on what the tree cursor is on, after every update: the folder under it,
     /// with the files the tree shows of it now, or, once the cursor leaves the folder, the
-    /// selected file again. A preview still showing when another mode has the keys opens the
+    /// selected file again. A preview still showing when the buffer has the keys opens the
     /// file under its reading line, unless a buffer of a file outside the review took them,
     /// which leaves the diff to the selected file as before the preview.
     pub(super) fn sync_folder_preview(&mut self) {
-        if self.folder.is_some() && self.mode != Mode::Tree {
-            let elsewhere = self.mode == Mode::Buffer
-                && self.buffer.as_ref().is_some_and(|buffer| {
-                    !matches!(buffer.origin, super::buffer::Origin::Review(_))
-                });
-            if elsewhere || !self.open_from_folder(None) {
+        if self.folder.is_some() && self.mode == Mode::Buffer {
+            let elsewhere = self
+                .buffer
+                .as_ref()
+                .is_some_and(|buffer| !matches!(buffer.origin, super::buffer::Origin::Review(_)));
+            if elsewhere || !self.open_from_folder() {
                 self.leave_folder();
             }
             return;
@@ -228,15 +230,21 @@ impl Model {
         ))
     }
 
-    /// Opens the file the preview shows at screen row `row`, or else at its reading line, in
-    /// its own diff with that line where it was on screen, at its hunk there or the nearest
-    /// one of that file. Returns whether a file opened; the caller gives the diff the keys.
-    pub(super) fn open_from_folder(&mut self, row: Option<usize>) -> bool {
+    /// Opens the file of the preview the keys are on: the selected hunk's while the diff has
+    /// them, else the one at its reading line. The file opens in its own diff with that line
+    /// where it was on screen, at its hunk there or the nearest one of that file. Returns
+    /// whether a file opened.
+    pub(super) fn open_from_folder(&mut self) -> bool {
         if self.folder.is_none() || self.rows.screen.is_empty() {
             return false;
         }
         let offset = self.diff_scroll.offset();
-        let row = row.unwrap_or_else(|| {
+        let selected = self
+            .hunk_rows
+            .get(self.hunk)
+            .filter(|_| self.mode == Mode::Diff)
+            .map(|rows| rows.start);
+        let row = selected.unwrap_or_else(|| {
             let viewport = self.grid().viewports.diff.unwrap_or(0.0);
             scroll::whole_rows(offset + viewport * scroll::READING_LINE)
         });

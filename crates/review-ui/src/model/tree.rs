@@ -394,8 +394,8 @@ impl Model {
     }
 
     /// The position among the visible nodes of the file after (`forward`) or before the one
-    /// the keys act on: the tree cursor's node in the tree, elsewhere the shown file, or the
-    /// folded folder that holds it.
+    /// the keys act on: the tree cursor's node in the tree and in a folder's diff, elsewhere
+    /// the shown file, or the folded folder that holds it.
     ///
     /// Folders are no stops, and a folded folder's files are not visible, so they are skipped
     /// whole. `None` at either end, or when the tree has no other file.
@@ -403,10 +403,12 @@ impl Model {
     pub fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let visible = self.visible_tree();
         let from = match self.mode {
-            Mode::Tree => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
-            Mode::Diff | Mode::Buffer => self.selected.as_deref().and_then(|path| {
-                state::cursor_position(&self.tree, &visible, path, NodeKind::File)
-            }),
+            Mode::Diff | Mode::Buffer if self.folder.is_none() => {
+                self.selected.as_deref().and_then(|path| {
+                    state::cursor_position(&self.tree, &visible, path, NodeKind::File)
+                })
+            }
+            _ => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
         };
         let is_file = |position: &usize| {
             visible
@@ -499,14 +501,14 @@ impl Model {
     }
 
     /// `0`, and opening a file from the tree: focuses the diff of the file under the tree
-    /// cursor, or of the selected file; on a folder, of the file its diff shows at the reading
-    /// line.
+    /// cursor, or of the selected file; on a folder, the folder's diff, the tree cursor
+    /// staying on the folder.
     pub(super) fn open_diff(&mut self) {
-        // A folder's diff opens the file under its reading line, where it shows.
+        // The selected hunk stays where it shows, or the one nearest the reading line takes
+        // its place.
         if self.folder.is_some() {
-            if self.open_from_folder(None) {
-                self.enter_mode(Mode::Diff);
-            }
+            self.enter_mode(Mode::Diff);
+            self.follow_view();
             return;
         }
         if let Some(path) = self
@@ -638,7 +640,8 @@ impl Model {
         }
     }
 
-    /// The next file after the shown one, wrapping around, that still needs the reviewer.
+    /// The next file after the shown one, or after a folder's diff its files, wrapping around,
+    /// that still needs the reviewer.
     #[must_use]
     pub fn next_open_file(&self) -> Option<String> {
         self.open_file_toward(true)
@@ -664,7 +667,11 @@ impl Model {
                 .collect()
         };
         let count = files.len();
-        let selected = self.selected.as_deref();
+        // After a folder's diff, the files after the folder's.
+        let selected = match &self.folder {
+            Some(folder) => folder.files.last().map(String::as_str),
+            None => self.selected.as_deref(),
+        };
         let here = files
             .iter()
             .position(|node| Some(node.path.as_str()) == selected);

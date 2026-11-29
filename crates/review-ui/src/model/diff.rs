@@ -171,9 +171,10 @@ impl Model {
         }
     }
 
-    /// `j` and `k`: the next or previous hunk, reviewed or not; past the file's last or first
-    /// hunk, with `[diff] cross_files`, the next or previous file in the tree's visible order, at
-    /// its first or last hunk. In scroll mode they scroll the diff a line instead.
+    /// `j` and `k`: the next or previous hunk, reviewed or not, across the files of a folder's
+    /// diff; past the file's last or first hunk, with `[diff] cross_files`, the next or
+    /// previous file in the tree's visible order, at its first or last hunk. In scroll mode
+    /// they scroll the diff a line instead.
     pub(super) fn step_hunk(&mut self, forward: bool) {
         if self.scroll_mode {
             self.scroll_diff_lines(if forward { 1.0 } else { -1.0 });
@@ -188,12 +189,10 @@ impl Model {
             self.select_hunk(self.hunk - 1);
             return;
         }
-        if !self.look().cross_files {
-            self.set_view_status(if forward {
-                "This is the file's last hunk."
-            } else {
-                "This is the file's first hunk."
-            });
+        // A folder's diff keeps to the folder, which the tree cursor stays on.
+        if !self.look().cross_files || self.folder.is_some() {
+            let end = if forward { "last" } else { "first" };
+            self.set_view_status(format!("This is the {}'s {end} hunk.", self.whole()));
             return;
         }
         let Some(path) = self
@@ -227,9 +226,10 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
-        if !self.look().cross_files {
+        if !self.look().cross_files || self.folder.is_some() {
             let others =
                 (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
+            let whole = self.whole();
             let status = match (others, self.hunk_open(self.hunk), self.next_open_file()) {
                 (true, _, _) if forward => {
                     "No hunk further down needs review; some further up still do.".to_owned()
@@ -238,11 +238,11 @@ impl Model {
                     "No hunk further up needs review; some further down still do.".to_owned()
                 }
                 (false, true, Some(path)) => {
-                    format!("This is the file's last hunk to review; {path} is next.")
+                    format!("This is the {whole}'s last hunk to review; {path} is next.")
                 }
                 (false, true, None) => "This is the last hunk left to review.".to_owned(),
                 (false, false, Some(path)) => {
-                    format!("This file is done; {path} is next to review.")
+                    format!("This {whole} is done; {path} is next to review.")
                 }
                 (false, false, None) => "Nothing left to review.".to_owned(),
             };
@@ -269,6 +269,15 @@ impl Model {
         };
         self.select_hunk_at_once(hunk.unwrap_or(0));
         self.set_status(format!("On to {path}, which needs review."));
+    }
+
+    /// What the diff shows, as its messages name it: a folder's diff or a file's.
+    pub(super) fn whole(&self) -> &'static str {
+        if self.folder.is_some() {
+            "folder"
+        } else {
+            "file"
+        }
     }
 
     /// `s`, or `a` as lazygit switches between hunks and lines: scroll mode on or off, where `j`
@@ -342,7 +351,7 @@ impl Model {
 
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
-    /// hunk's code shows without `z a`.
+    /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
     pub(super) fn diff_activate(&mut self) {
         let Some(rows) = self
             .hunk_rows
@@ -377,6 +386,11 @@ impl Model {
                 self.folds.expanded.insert(unit);
             }
             self.rebuild();
+        } else if self.folder.is_some() {
+            // A folder's diff opens the selected hunk's file, in its own diff.
+            if self.open_from_folder() {
+                self.reveal_hunk();
+            }
         } else {
             self.toggle_fold();
         }
@@ -472,7 +486,7 @@ impl Model {
 
     /// Whether hunk `hunk` of the shown file still needs the reviewer: some unit of it is not
     /// approved, counting the marks still saving.
-    fn hunk_open(&self, hunk: usize) -> bool {
+    pub(super) fn hunk_open(&self, hunk: usize) -> bool {
         self.hunk_badge(hunk)
             .is_some_and(|badge| !state::is_approved(badge))
     }

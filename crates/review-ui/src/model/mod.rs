@@ -1256,6 +1256,13 @@ impl Model {
         self.rows.screen.get(screen).map(|piece| piece.row)
     }
 
+    /// The file section the selected hunk is in, which in a folder's diff names its file.
+    #[must_use]
+    pub(crate) fn hunk_section(&self) -> Option<&rows::FileSection> {
+        let row = self.rows.rows.get(self.hunk_start()?)?;
+        self.rows.files.get(row.file)
+    }
+
     /// Opens the cheat sheet or the overview over the window.
     fn open_overlay(&mut self, overlay: Overlay) {
         self.overlay = Some(overlay);
