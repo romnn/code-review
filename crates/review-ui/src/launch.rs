@@ -371,9 +371,10 @@ fn chain(err: &dyn Error) -> String {
 mod tests {
     use super::*;
 
-    /// A front end without a code size or a window of its own gets no keys for them, while
-    /// review-gui keeps every key, each reads its own pane width, and only review-tui reads
-    /// `[tui.mouse]`: review-gui always has the whole mouse.
+    /// A front end without a code size, a window of its own or a page viewer gets no keys for
+    /// them, while review-gui keeps every key but the one that hides a PDF's pages, each reads
+    /// its own pane width, and only review-tui reads `[tui.mouse]`: review-gui always has the
+    /// whole mouse.
     #[test]
     fn settings_follow_the_front_end() {
         let configured = || Configured {
@@ -394,15 +395,27 @@ mod tests {
                 .iter()
                 .any(|binding| binding.action == action)
         };
-        for action in ["ZoomIn", "ZoomReset", "ToggleFullscreen", "CloseWindow"] {
+        for action in [
+            "ZoomIn",
+            "ZoomReset",
+            "ToggleFullscreen",
+            "CloseWindow",
+            "ViewPages",
+        ] {
             assert!(bound(&window, action), "{action}");
             assert!(!bound(&terminal, action), "{action}");
         }
         assert!(bound(&terminal, "Quit"));
+        // A window reads a PDF's pages in its page viewer rather than hiding them.
+        assert!(bound(&terminal, "TogglePages"));
+        assert!(!bound(&window, "TogglePages"));
+        let all = keymap::keymap(&std::collections::BTreeMap::new()).0;
         assert_eq!(
             window.keymap.len(),
-            keymap::keymap(&std::collections::BTreeMap::new()).0.len(),
-            "a window keeps every key"
+            all.iter()
+                .filter(|binding| binding.action != "TogglePages")
+                .count(),
+            "a window keeps every other key"
         );
         assert_eq!(window.layout.sidebar, crate::panes::SidebarWidth::Fit);
         assert_eq!(terminal.layout.sidebar, crate::panes::SidebarWidth::Fit);

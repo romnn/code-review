@@ -595,6 +595,20 @@ key escape
 key escape
 resize 160x50
 
+# In a terminal, P hides a changed PDF's rendered pages and shows them again, and the navigator
+# says which it does.
+launch --demo
+file web/manual.pdf
+state
+expect "text":"Base 2/6 → Head 2/7 · text changed · \} next page · \{ previous · P hides the page
+action TogglePages
+state
+expect "comparison":null
+expect "viewer":null
+action TogglePages
+state
+expect "comparison":\{"base":\{"detail":"PDF page 2 · 298 × 420 pt","note":null
+
 include scripts/qa/smoke-quit.qa
 
 include scripts/qa/smoke-file.qa

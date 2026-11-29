@@ -2,11 +2,12 @@
 //! and the line under both, as [`review_ui::paint::images`] says.
 //!
 //! gpui draws a raster as a [`RenderImage`] of BGRA pixels: each of the model's rasters is
-//! converted on a thread of its own the first time it would draw, its half staying empty until
-//! the conversion lands, and installed once.
-//! A converted raster the model let go of is dropped at once, from the sprite atlas too, while a
-//! conversion still running stays until it lands, so a raster the model holds again meanwhile
-//! never converts twice.
+//! converted on a thread of its own the first time it would draw, its place staying empty until
+//! the conversion lands, and installed once; a few convert at a time, and the rest wait for a
+//! later frame.
+//! A converted raster the model let go of, the comparison's or the page viewer's, is dropped at
+//! once, from the sprite atlas too, while a conversion still running stays until it lands, so a
+//! raster the model holds again meanwhile never converts twice.
 //! An image draws only for a raster of the comparison shown, never under another file.
 
 use std::sync::Arc;
@@ -45,17 +46,30 @@ enum Found {
     Start,
 }
 
+/// How many rasters convert at a time, so a viewer full of pages never holds a copy of every
+/// page at once on top of the model's.
+const CONVERTING: usize = 2;
+
 /// The rasters converted for gpui.
 #[derive(Default)]
-pub(super) struct Images(Vec<Rendered>);
+pub(super) struct Images {
+    rendered: Vec<Rendered>,
+    /// Whether a raster this frame drew waits for a conversion to start, as many converting as
+    /// may.
+    deferred: bool,
+}
 
 impl Images {
-    /// Drops the converted rasters the model no longer holds, from the sprite atlas too.
+    /// Drops the converted rasters the model no longer holds, from the sprite atlas too, as a
+    /// frame starts.
     pub(super) fn retain(&mut self, model: &Model, window: &mut Window) {
+        self.deferred = false;
         let held: Vec<&Raster> = model
             .comparison()
-            .map(|compared| compared.comparison.rasters().collect())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|compared| compared.comparison.rasters())
+            .chain(model.page_rasters())
+            .collect();
         for image in self.release(&held) {
             // A failure leaves the image in the atlas, which only costs its memory.
             window.drop_image(image).ok();
@@ -66,7 +80,7 @@ impl Images {
     /// returns their images, to drop from the atlas.
     fn release(&mut self, held: &[&Raster]) -> Vec<Arc<RenderImage>> {
         let mut released = Vec::new();
-        self.0.retain(|rendered| {
+        self.rendered.retain(|rendered| {
             let Some(image) = &rendered.image else {
                 return true;
             };
@@ -81,22 +95,35 @@ impl Images {
         released
     }
 
-    /// Whether a conversion runs, which QA mode waits for.
+    /// Whether a conversion runs or waits to start, which QA mode waits for.
     pub(super) fn converting(&self) -> bool {
-        self.0.iter().any(|rendered| rendered.image.is_none())
+        self.deferred
+            || self
+                .rendered
+                .iter()
+                .any(|rendered| rendered.image.is_none())
     }
 
-    /// What there is of `raster`'s image, noting the conversion that [`Found::Start`] asks for.
+    /// What there is of `raster`'s image, noting the conversion that [`Found::Start`] asks for,
+    /// unless as many convert as may, which leaves it to a later frame.
     fn find(&mut self, raster: &Raster) -> Found {
         let found = self
-            .0
+            .rendered
             .iter()
             .find(|rendered| Arc::ptr_eq(&rendered.raster, raster));
         match found.map(|rendered| rendered.image.clone()) {
             Some(Some(image)) => Found::Ready(image),
             Some(None) => Found::Converting,
             None => {
-                self.0.push(Rendered {
+                let converting = self
+                    .rendered
+                    .iter()
+                    .filter(|rendered| rendered.image.is_none());
+                if converting.count() >= CONVERTING {
+                    self.deferred = true;
+                    return Found::Converting;
+                }
+                self.rendered.push(Rendered {
                     raster: Arc::clone(raster),
                     image: None,
                 });
@@ -108,7 +135,7 @@ impl Images {
     /// Installs `image`, converted from `raster`, unless it has one; returns whether it did.
     fn install(&mut self, raster: &Raster, image: Arc<RenderImage>) -> bool {
         let converting = self
-            .0
+            .rendered
             .iter_mut()
             .find(|rendered| Arc::ptr_eq(&rendered.raster, raster) && rendered.image.is_none());
         let Some(rendered) = converting else {
@@ -120,7 +147,11 @@ impl Images {
 
     /// The image of `raster`, once converted; the first time, the conversion starts on a
     /// thread of its own.
-    fn image(&mut self, raster: &Raster, cx: &mut Context<ReviewApp>) -> Option<Arc<RenderImage>> {
+    pub(super) fn image(
+        &mut self,
+        raster: &Raster,
+        cx: &mut Context<ReviewApp>,
+    ) -> Option<Arc<RenderImage>> {
         match self.find(raster) {
             Found::Ready(image) => return Some(image),
             Found::Converting => return None,
@@ -234,10 +265,16 @@ impl ReviewApp {
             });
         let base = self.comparison_half(&shown.base, &colors, cx);
         let head = self.comparison_half(&shown.head, &colors, cx);
+        // A PDF's pages open in the viewer from here as `P` opens them.
+        let view = self
+            .shows_pdf()
+            .then(|| super::pages::view_pages_button("View pages", &colors, cx));
         let status = h_flex()
             .h(px(bar))
             .whitespace_nowrap()
-            .children(shown.status.into_iter().map(ink::piece));
+            .children(shown.status.into_iter().map(ink::piece))
+            .child(div().flex_1())
+            .children(view);
         let label = |version: &VersionPaint| {
             h_flex()
                 .flex_1()

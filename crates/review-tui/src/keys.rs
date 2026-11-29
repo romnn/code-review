@@ -182,7 +182,8 @@ impl Focus {
         }
         match model.area() {
             Area::Tree => Self::Tree,
-            Area::Diff => Self::Diff,
+            // Only review-gui opens the page viewer, over the diff.
+            Area::Diff | Area::Pages => Self::Diff,
             Area::Buffer => Self::Buffer,
             Area::Overlay
             | Area::Picker

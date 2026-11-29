@@ -27,8 +27,8 @@ use indoc::formatdoc;
 use review_ui::frame::Grid;
 use review_ui::keymap::Area;
 use review_ui::model::{
-    Action, Completion, Driver, Effect, Field, FieldState, Model, Opener, Overlay, Phase, Quitting,
-    Settings, SheetStep, Updated, file_paths,
+    Action, Completion, Driver, Effect, Field, FieldState, Mode, Model, Opener, Overlay, Phase,
+    Quitting, Settings, SheetStep, Updated, file_paths,
 };
 use review_ui::text::{self, Pane};
 use review_ui::worker;
@@ -39,6 +39,7 @@ mod ink;
 mod keys;
 mod measure;
 mod overview;
+mod pages;
 mod pairs;
 mod picker;
 mod qa;
@@ -102,8 +103,8 @@ struct Latency {
 /// text.
 type PaintedRows = Rc<RefCell<HashMap<(Pane, text::Column, usize), PaintedLine>>>;
 
-/// What a frame's layout phase ran against: the grid, and the widths of the lists the code
-/// pans in, which the grid leaves out but the pan's room follows.
+/// What a frame's layout phase ran against: the grid, the widths of the lists the code pans
+/// in, which the grid leaves out but the pan's room follows, and the page viewer's viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LaidOut {
     /// The grid.
@@ -112,15 +113,23 @@ struct LaidOut {
     diff_list: f32,
     /// The buffer list's width.
     buffer_list: f32,
+    /// The page viewer's viewport, while it shows and once measured.
+    pages: Option<review_ui::model::Viewport>,
 }
 
 impl LaidOut {
-    /// What a layout phase in `geometry` runs against, with the grid `grid` it makes.
-    fn of(grid: Grid, geometry: &review_ui::frame::Geometry) -> Self {
+    /// What a layout phase in `geometry` runs against, with the grid `grid` it makes and the
+    /// page viewer's viewport `pages`.
+    fn of(
+        grid: Grid,
+        geometry: &review_ui::frame::Geometry,
+        pages: Option<review_ui::model::Viewport>,
+    ) -> Self {
         Self {
             grid,
             diff_list: geometry.diff_list,
             buffer_list: geometry.buffer_list,
+            pages,
         }
     }
 }
@@ -181,8 +190,10 @@ pub struct ReviewApp {
     fonts: Fonts,
     /// The gpui handles of the scrolled lists, which mirror the model's offsets each frame.
     lists: Lists,
-    /// The comparison's rasters as gpui draws them.
+    /// The comparison's and the page viewer's rasters as gpui draws them.
     images: images::Images,
+    /// The page viewer's viewport as gpui laid it out last.
+    pages_measured: pages::Measured,
     /// The diff pane's width in logical pixels, which follows the window each frame.
     diff_width: f32,
     /// The code size the lists were last laid out at, which their bounds reflect.
@@ -259,6 +270,7 @@ impl ReviewApp {
             fonts,
             lists,
             images: images::Images::default(),
+            pages_measured: pages::Measured::default(),
             diff_width,
             lists_code_size,
             extent_cell: 0.0,
@@ -520,8 +532,10 @@ impl ReviewApp {
             }
             Focus::Area(area) => {
                 let handle = match area {
+                    // The page viewer takes the keys of the mode it opened from.
+                    Area::Pages if self.mode == Mode::Tree => &self.tree_focus,
                     Area::Tree => &self.tree_focus,
-                    Area::Diff => &self.diff_focus,
+                    Area::Diff | Area::Pages => &self.diff_focus,
                     Area::Buffer => &self.buffer_focus,
                     Area::Overlay
                     | Area::Picker

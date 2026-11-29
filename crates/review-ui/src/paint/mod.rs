@@ -25,6 +25,7 @@ pub mod flatten;
 pub mod header;
 pub mod images;
 pub mod overview;
+pub mod pages;
 pub mod palette;
 pub mod picker;
 pub mod settings;

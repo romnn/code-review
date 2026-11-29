@@ -60,6 +60,7 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
     answer.insert("status".to_owned(), json!(model.status));
     answer.insert("comparison".to_owned(), comparison(model));
     answer.insert("pages".to_owned(), json!(model.page_navigator()));
+    answer.insert("viewer".to_owned(), viewer(model));
     // Nothing counts before the review state is checked.
     answer.insert(
         "progress".to_owned(),
@@ -401,6 +402,32 @@ fn comparison(model: &Model) -> Value {
             .iter()
             .map(|piece| piece.text.as_str())
             .collect::<String>(),
+    })
+}
+
+/// The page viewer, while it shows: the line over its rows, and each row it draws with each
+/// side's label, whether its page rendered and what shows in its place.
+fn viewer(model: &Model) -> Value {
+    let Some(shown) = crate::paint::pages::pages(model, &Palette::of(model)) else {
+        return Value::Null;
+    };
+    let text = |pieces: &[crate::paint::Piece]| -> String {
+        pieces.iter().map(|piece| piece.text.as_str()).collect()
+    };
+    let side = |side: &crate::paint::pages::SidePaint| {
+        json!({
+            "label": text(&side.label),
+            "rendered": side.raster.is_some(),
+            "note": side.note.as_ref().map(|note| &note.text),
+        })
+    };
+    json!({
+        "header": text(&shown.header),
+        "rows": shown.rows.iter().map(|row| json!({
+            "pair": row.pair,
+            "base": side(&row.base),
+            "head": side(&row.head),
+        })).collect::<Vec<Value>>(),
     })
 }
 

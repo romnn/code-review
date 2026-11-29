@@ -16,7 +16,8 @@
 //! it is decoding only once that takes longer than [`DECODING`], so a quick one never flashes.
 //!
 //! One job compares at a time, and one comparison is kept, for the pair compared last, failures
-//! included.
+//! included; the page viewer's renders take the same one job at a time (see the `viewer`
+//! module).
 //! A comparison lands only while its pair is still the one the selected file shows, so a late
 //! one never shows under another file, and the pair shown now starts once the job before it
 //! ends.
@@ -34,14 +35,14 @@ use review_core::{ObjectId, Review};
 
 use super::Model;
 use super::effects::{Because, Outcome, Subject};
-use super::pages::Read;
+use super::pages::{Read, render_pair};
 use super::pool::Lane;
 use super::sync::Tick;
-use crate::images::{Changes, Comparison, Encoded, MAX_BYTES, Version};
+use crate::images::{Changes, Comparison, Encoded, MAX_BYTES};
 
 /// The blobs of a changed file's base and head, in that order; either is absent for an
 /// addition or a deletion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Pair {
     /// The base's blob.
     pub base: Option<ObjectId>,
@@ -53,7 +54,7 @@ pub struct Pair {
 
 /// The page of each version of a PDF that its comparison renders, zero-based; either is
 /// absent for a page only one version has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Page {
     /// The base's page.
     pub base: Option<u32>,
@@ -159,10 +160,10 @@ impl Running {
         (running, wanted)
     }
 
-    /// Tells the job it is superseded unless `wanted`, the pair the selected file shows now,
-    /// is its own; once told, it stays superseded, even if its pair shows again before it ends.
-    pub(super) fn follow(&self, wanted: Option<&Pair>) {
-        if wanted != Some(&self.pair) {
+    /// Tells the job it is superseded unless `wanted` says its pair still shows; once told, it
+    /// stays superseded, even if its pair shows again before it ends.
+    pub(super) fn follow(&self, wanted: impl FnOnce(&Pair) -> bool) {
+        if !wanted(&self.pair) {
             self.superseded.store(true, Ordering::Relaxed);
         }
     }
@@ -221,6 +222,11 @@ impl Model {
         self.images.changes
     }
 
+    /// Shows the changed pixels over the head from now on, or hides them.
+    pub(super) fn flip_changed_pixels(&mut self) {
+        self.images.changes = !self.images.changes;
+    }
+
     /// Follows the selected file's pair in `view`, as its rows are laid out, and starts
     /// comparing it unless it is compared or another pair is being compared.
     pub(super) fn follow_comparison(&mut self, view: &review_core::Changes<'_>) {
@@ -229,10 +235,11 @@ impl Model {
             _ => None,
         };
         self.follow_pdf(opaque.as_ref());
-        // A PDF compares its selected page pair once its pages are read, and one that shows
-        // as a binary file compares nothing.
+        // A PDF compares its selected page pair once its pages are read, unless the viewer shows
+        // them, and one that shows as a binary file compares nothing.
+        let shows_pages = self.images.pages && self.pdfs.viewer.is_none();
         let wanted = opaque.and_then(|pair| match self.read_pdf(&pair) {
-            Some(Read::Pages(_)) => self.images.pages.then(|| Pair {
+            Some(Read::Pages { .. }) => shows_pages.then(|| Pair {
                 page: self.selected_page(),
                 ..pair
             }),
@@ -242,11 +249,19 @@ impl Model {
         if wanted != self.images.wanted {
             self.images.wanted = wanted;
             self.wait();
-            if let Some(running) = &self.images.comparing {
-                running.follow(self.images.wanted.as_ref());
-            }
+            self.follow_renders();
         }
         self.compare_wanted();
+    }
+
+    /// Tells the job that compares or renders a pair now that it is superseded, unless the
+    /// comparison or the viewer still shows its pair.
+    pub(super) fn follow_renders(&self) {
+        if let Some(running) = &self.images.comparing {
+            running.follow(|pair| {
+                self.images.wanted.as_ref() == Some(pair) || self.page_pair_shown(pair)
+            });
+        }
     }
 
     /// Starts the wait of the pair wanted now: its place says it is decoding once
@@ -287,36 +302,58 @@ impl Model {
         if done || unread || self.images.comparing.is_some() {
             return;
         }
+        self.start_comparing(pair);
+    }
+
+    /// Starts the one job that compares `pair` or renders its pages, a PDF's from the bytes its
+    /// read kept.
+    pub(super) fn start_comparing(&mut self, pair: Pair) {
         let (running, wanted) = Running::start(&pair);
         self.images.comparing = Some(running);
+        let pages = pair.page.zip(self.pdfs.versions(&pair));
         // Keyed by blobs, whose content never changes, so it lands whatever shows meanwhile and
         // `compared` decides whether it still applies.
         self.spawn_with(
             Lane::Selected,
             Subject::Always(Because::Content),
-            move |parts| Outcome::Compared(compare(&parts.review, pair, &wanted).map(Box::new)),
+            move |parts| {
+                let compared = match pages {
+                    Some((page, versions)) => render_pair(&versions, page, &wanted)
+                        .map(|comparison| Compared { pair, comparison }),
+                    None => compare(&parts.review, pair, &wanted),
+                };
+                Outcome::Compared(compared.map(Box::new))
+            },
         );
     }
 
     /// Takes in what a job's comparison found, if it ran to its end: keeps it while its pair is
-    /// the one shown, and starts the pair shown now.
+    /// the one shown, or in the viewer's renders while the viewer shows its pages, and starts
+    /// the pair shown now.
     pub(super) fn compared(&mut self, compared: Option<Compared>) {
-        if let Some(compared) = compared
-            && self.images.wanted.as_ref() == Some(&compared.pair)
-        {
-            self.images.compared = Some(compared);
+        if let Some(compared) = compared {
+            if self.images.wanted.as_ref() == Some(&compared.pair) {
+                self.images.compared = Some(compared);
+            } else {
+                self.page_pair_rendered(compared);
+            }
         }
         self.compare_wanted();
+        self.render_pages();
     }
 
     /// `o`: shows or hides the changed pixels over the head, or says why there are none.
     pub(super) fn toggle_changed_pixels(&mut self) {
+        if self.viewing_pages() {
+            self.toggle_viewer_pixels();
+            return;
+        }
         let changes = self
             .comparison()
             .map(|compared| &compared.comparison.changes);
         let refusal = match changes {
             Some(Changes::Pixels { changed: 1.., .. }) => {
-                self.images.changes = !self.images.changes;
+                self.flip_changed_pixels();
                 return;
             }
             Some(Changes::Pixels { .. }) => "The compared images show no pixel differences.",
@@ -376,37 +413,22 @@ fn compare(review: &Review, pair: Pair, wanted: &dyn Fn() -> bool) -> Option<Com
     if !wanted() {
         return None;
     }
-    let comparison = compare_versions(&pair, base, head, wanted)?;
+    let comparison = compare_versions(base, head, wanted)?;
     Some(Compared { pair, comparison })
 }
 
-/// Decodes `pair`'s versions read as `base` and `head`, or renders their pages of it, and
-/// compares them; once the pair is no longer `wanted` after the base, it ends with nothing
-/// before the head.
+/// Decodes versions read as `base` and `head` and compares them; once they are no longer
+/// `wanted` after the base, it ends with nothing before the head.
 pub(super) fn compare_versions(
-    pair: &Pair,
     base: Encoded,
     head: Encoded,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Comparison> {
-    let version = |encoded: Encoded, page: Option<Option<u32>>| match page {
-        None => crate::images::decode(encoded),
-        Some(page) => {
-            let page = page.ok_or(Version::Absent)?;
-            match encoded {
-                Encoded::Bytes(bytes) => crate::pdf::render(&bytes, page),
-                Encoded::TooLarge(size) => Err(Version::TooLarge(size)),
-                Encoded::Unreadable => Err(Version::Unreadable(None)),
-                Encoded::Absent => Err(Version::Absent),
-            }
-        }
-    };
-    let (base_page, head_page) = pair.page.map(|page| (page.base, page.head)).unzip();
-    let base = version(base, base_page);
+    let base = crate::images::decode(base);
     if !wanted() {
         return None;
     }
-    Some(Comparison::between(base, version(head, head_page)))
+    Some(Comparison::between(base, crate::images::decode(head)))
 }
 
 /// Reads `pair`'s versions within the comparison's bounds; runs in the background.
@@ -437,43 +459,18 @@ pub(super) fn read(review: &Review, pair: &Pair) -> (Encoded, Encoded) {
 mod tests {
     use super::*;
 
-    /// A comparison the reviewer moves past while it decodes or renders the base stops before
-    /// the head, for an image's versions and a PDF's pages alike.
+    /// A comparison the reviewer moves past while it decodes the base stops before the head.
     #[test]
     fn a_comparison_superseded_between_its_versions_stops() {
         let mut png = Vec::new();
         image::RgbaImage::new(1, 1)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
-        let cases = [
-            (
-                Pair {
-                    base: None,
-                    head: None,
-                    page: None,
-                },
-                png,
-            ),
-            #[cfg(feature = "pdf")]
-            (
-                Pair {
-                    base: None,
-                    head: None,
-                    page: Some(Page {
-                        base: Some(0),
-                        head: Some(0),
-                    }),
-                },
-                crate::pdf::testing::pdf(&["One"]),
-            ),
-        ];
-        for (pair, bytes) in cases {
-            let compared = |wanted: bool| {
-                let version = || Encoded::Bytes(bytes.clone());
-                compare_versions(&pair, version(), version(), &|| wanted)
-            };
-            assert!(compared(true).is_some_and(|comparison| comparison.has_image()));
-            assert_eq!(compared(false), None, "{pair:?} went on to the head");
-        }
+        let compared = |wanted: bool| {
+            let version = || Encoded::Bytes(png.clone());
+            compare_versions(version(), version(), &|| wanted)
+        };
+        assert!(compared(true).is_some_and(|comparison| comparison.has_image()));
+        assert_eq!(compared(false), None, "the comparison went on to the head");
     }
 }

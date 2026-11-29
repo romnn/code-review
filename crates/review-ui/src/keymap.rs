@@ -19,6 +19,8 @@ pub enum Area {
     Diff,
     /// One file in full, read like a vim buffer.
     Buffer,
+    /// A changed PDF's pages, read side by side in review-gui's page viewer.
+    Pages,
     /// The find bar of the buffer.
     Find,
     /// The cheat sheet or the pull request overview.
@@ -41,6 +43,7 @@ impl Area {
         Self::Tree,
         Self::Diff,
         Self::Buffer,
+        Self::Pages,
         Self::Find,
         Self::Overlay,
         Self::Picker,
@@ -66,6 +69,7 @@ impl Area {
             Self::Tree => "Tree",
             Self::Diff => "Diff",
             Self::Buffer => "Buffer",
+            Self::Pages => "Pages",
             Self::Find => "FindBar",
             Self::Overlay => "Overlay",
             Self::Picker => "Picker",
@@ -113,6 +117,7 @@ const TREE: &[Area] = &[Area::Tree];
 const DIFF: &[Area] = &[Area::Diff];
 const BUFFER: &[Area] = &[Area::Buffer];
 const REVIEW: &[Area] = &[Area::Diff, Area::Buffer];
+const PAGES: &[Area] = &[Area::Pages];
 const WINDOW: &[Area] = &[Area::Window];
 const PICKER: &[Area] = &[Area::Picker];
 const PICKER_LIST: &[Area] = &[Area::PickerList];
@@ -702,6 +707,79 @@ const DEFAULTS: &[Default] = &[
         "View",
         "previous page of a changed PDF",
         None,
+        None,
+    ),
+    (
+        "ViewPages",
+        &["shift-p"],
+        &[Area::Tree, Area::Diff],
+        "View",
+        "read a changed PDF's pages side by side",
+        None,
+        None,
+    ),
+    // A changed PDF's pages in the page viewer.
+    (
+        "ViewPages",
+        &["escape", "shift-p"],
+        PAGES,
+        "PDF pages",
+        "back to the text",
+        Some((1, "back")),
+        None,
+    ),
+    (
+        "NextPage",
+        &["}"],
+        PAGES,
+        "PDF pages",
+        "next page pair",
+        Some((2, "pages")),
+        Some("PreviousPage"),
+    ),
+    (
+        "PreviousPage",
+        &["{"],
+        PAGES,
+        "PDF pages",
+        "previous page pair",
+        None,
+        None,
+    ),
+    (
+        "ZoomPagesIn",
+        &["+", "="],
+        PAGES,
+        "PDF pages",
+        "larger pages",
+        Some((3, "zoom")),
+        Some("ZoomPagesOut"),
+    ),
+    (
+        "ZoomPagesOut",
+        &["-"],
+        PAGES,
+        "PDF pages",
+        "smaller pages",
+        None,
+        None,
+    ),
+    (
+        "FitPages",
+        &["0"],
+        PAGES,
+        "PDF pages",
+        "fit the pages to the width",
+        Some((4, "fit")),
+        None,
+    ),
+    (
+        "ToggleChangedPixels",
+        &["o"],
+        PAGES,
+        "PDF pages",
+        "tint the changed pixels",
+        Some((5, "tint")),
         None,
     ),
     (

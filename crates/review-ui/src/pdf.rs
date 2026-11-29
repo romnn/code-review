@@ -1,6 +1,6 @@
-//! A changed PDF's pages: each version's page text, read within fixed bounds, the pairs of
-//! pages the navigator steps through with each pair's text diff, and one page pair rendered
-//! for the image comparison.
+//! A changed PDF's pages: each version's page text and size, read within fixed bounds, the
+//! pairs of pages the navigator steps through with each pair's text diff, and a page pair
+//! rendered for the image comparison and the page viewer.
 //!
 //! pdfium reads and renders, behind the `pdf` feature, and is loaded the first time a PDF is
 //! read, never before; without the feature a changed PDF is a binary file.
@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use review_core::analysis::Chunk;
 
-use crate::images::{Decoded, Version};
+use crate::images::{Decoded, Extent, Version};
 use crate::rows::{MovedPassage, PageRows};
 
 /// The most pages a version may have to be read.
@@ -150,6 +150,16 @@ pub struct PagePair {
     pub rows: PageRows,
 }
 
+/// A page as pdfium reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageRead {
+    /// Its text, as extracted.
+    pub text: String,
+    /// Its width and height in points as it displays, turned as its rotation says, which is
+    /// the size it renders at.
+    pub size: Extent,
+}
+
 /// A changed PDF's pages, as reading both versions found them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pages {
@@ -160,20 +170,32 @@ pub struct Pages {
     /// Every page of both, in pairs, in the head's order with the base's other pages where
     /// they fall.
     pub pairs: Vec<PagePair>,
+    /// The size of each of the base's pages, as [`PageRead::size`] says.
+    pub base_sizes: Vec<Extent>,
+    /// The size of each of the head's pages.
+    pub head_sizes: Vec<Extent>,
 }
 
 impl Pages {
-    /// The pairs of `base`'s and `head`'s page texts as extracted, each `None` for an absent
+    /// The pairs of `base`'s and `head`'s pages as extracted, each `None` for an absent
     /// version.
     #[must_use]
-    pub fn of(base: Option<&[String]>, head: Option<&[String]>) -> Self {
-        let read = |pages: Option<&[String]>| -> Vec<String> {
+    pub fn of(base: Option<&[PageRead]>, head: Option<&[PageRead]>) -> Self {
+        let read = |pages: Option<&[PageRead]>| -> Vec<String> {
             pages
                 .unwrap_or_default()
                 .iter()
-                .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+                .map(|page| page.text.replace("\r\n", "\n").replace('\r', "\n"))
                 .collect()
         };
+        let sizes = |pages: Option<&[PageRead]>| -> Vec<Extent> {
+            pages
+                .unwrap_or_default()
+                .iter()
+                .map(|page| page.size)
+                .collect()
+        };
+        let (base_sizes, head_sizes) = (sizes(base), sizes(head));
         let (base, head) = (read(base), read(head));
         let count = |pages: &[String]| u32::try_from(pages.len()).unwrap_or(u32::MAX);
         let text = |pages: &[String], page: Option<usize>| -> String {
@@ -204,6 +226,8 @@ impl Pages {
             base: count(&base),
             head: count(&head),
             pairs,
+            base_sizes,
+            head_sizes,
         }
     }
 
@@ -418,16 +442,13 @@ fn rows(text: &str) -> String {
     rows
 }
 
-/// The text of each page of the PDF `bytes` as pdfium extracts it, within the bounds, or why
-/// the PDF shows as a binary file instead; runs in the background.
+/// Each page of the PDF `bytes` as pdfium reads it, within the bounds, or why the PDF shows as
+/// a binary file instead; runs in the background.
 ///
 /// Before each page it asks whether its text is still `wanted`, and once it is not, it stops
 /// and returns `None`, letting go of pdfium for the next reader.
 #[cfg(feature = "pdf")]
-pub fn page_texts(
-    bytes: &[u8],
-    wanted: &dyn Fn() -> bool,
-) -> Option<Result<Vec<String>, Fallback>> {
+pub fn extract(bytes: &[u8], wanted: &dyn Fn() -> bool) -> Option<Result<Vec<PageRead>, Fallback>> {
     let pdfium = match pdfium_embed::Pdfium::instance() {
         Ok(pdfium) => pdfium,
         Err(error) => return Some(Err(Fallback::NoPdfium(error.to_string()))),
@@ -443,23 +464,30 @@ pub fn page_texts(
                 return Err(Fallback::TooManyPages(pages));
             }
             let mut left = MAX_CHARS;
-            let mut texts = Vec::new();
+            let mut read = Vec::new();
             for page in 0..pages {
                 if !wanted() {
                     return Ok(None);
                 }
                 let text = document.page_text_limited(page, MAX_PAGE_CHARS.min(left))?;
                 left = left.saturating_sub(text.chars().count());
-                texts.push(text);
+                let size = document.page_dimensions(page)?;
+                read.push(PageRead {
+                    text,
+                    size: Extent {
+                        width: size.width_pts,
+                        height: size.height_pts,
+                    },
+                });
             }
-            Ok(Some(texts))
+            Ok(Some(read))
         })
         .transpose()
 }
 
 /// Without the `pdf` feature, no PDF is read: a PDF still wanted shows as a binary file.
 #[cfg(not(feature = "pdf"))]
-pub fn page_texts(_: &[u8], wanted: &dyn Fn() -> bool) -> Option<Result<Vec<String>, Fallback>> {
+pub fn extract(_: &[u8], wanted: &dyn Fn() -> bool) -> Option<Result<Vec<PageRead>, Fallback>> {
     wanted().then(|| Err(Fallback::NoPdfium("built without PDF support".to_owned())))
 }
 
@@ -479,34 +507,82 @@ impl From<pdfium_embed::DocumentError> for Fallback {
 ///
 /// Its size is the page's in points, so pages of other sizes are never compared
 /// pixel by pixel, even where both renders reach the display edge at one size.
-pub(crate) fn render(bytes: &[u8], page: u32) -> Result<Decoded, Version> {
+/// Once the page is no longer `wanted` as pdfium has the document open, before it renders, it
+/// returns `None`.
+pub(crate) fn render(
+    bytes: &[u8],
+    page: u32,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Result<Decoded, Version>> {
     let format = format!("PDF page {}", page + 1);
-    let Some((image, points)) = render_page(bytes, page) else {
-        return Err(Version::Unreadable(Some(format)));
+    let rendered = match render_page(bytes, page, wanted) {
+        Rendered::Page { image, points } => Ok(Decoded::sized(format, image, points)),
+        Rendered::Unwanted => return None,
+        Rendered::Failed => Err(Version::Unreadable(Some(format))),
     };
-    Ok(Decoded::sized(format, image, points))
+    Some(rendered)
 }
 
-/// Page `page` of the PDF `bytes` rendered on white, at most the display edge on its long side,
-/// and the page's width and height in points.
+/// What rendering a page gave.
+enum Rendered {
+    /// The page on white, at most the display edge on its long side, and its width and height
+    /// in points.
+    #[cfg_attr(
+        not(feature = "pdf"),
+        expect(
+            dead_code,
+            reason = "only pdfium renders a page, which the `pdf` feature builds"
+        )
+    )]
+    Page {
+        image: image::RgbaImage,
+        points: [f32; 2],
+    },
+    /// The page was no longer wanted once the document was open.
+    #[cfg_attr(
+        not(feature = "pdf"),
+        expect(
+            dead_code,
+            reason = "only pdfium renders a page, which the `pdf` feature builds"
+        )
+    )]
+    Unwanted,
+    /// The page could not be rendered.
+    Failed,
+}
+
+/// Page `page` of the PDF `bytes` rendered, unless it is no longer `wanted` once pdfium has
+/// the document open.
 #[cfg(feature = "pdf")]
-fn render_page(bytes: &[u8], page: u32) -> Option<(image::RgbaImage, [f32; 2])> {
-    let pdfium = pdfium_embed::Pdfium::instance().ok()?;
-    pdfium
-        .with_document(bytes, |document| {
-            if document.is_encrypted() {
-                return Err(pdfium_embed::DocumentError::InvalidRenderDimensions);
-            }
-            document.render_page(page, DPI, crate::images::DISPLAY_EDGE)
-        })
-        .ok()
-        .map(|rendered| (rendered.image, [rendered.width_pts, rendered.height_pts]))
+fn render_page(bytes: &[u8], page: u32, wanted: &dyn Fn() -> bool) -> Rendered {
+    let Ok(pdfium) = pdfium_embed::Pdfium::instance() else {
+        return Rendered::Failed;
+    };
+    let rendered = pdfium.with_document(bytes, |document| {
+        if document.is_encrypted() {
+            return Err(pdfium_embed::DocumentError::InvalidRenderDimensions);
+        }
+        if !wanted() {
+            return Ok(None);
+        }
+        document
+            .render_page(page, DPI, crate::images::DISPLAY_EDGE)
+            .map(Some)
+    });
+    match rendered {
+        Ok(Some(rendered)) => Rendered::Page {
+            image: rendered.image,
+            points: [rendered.width_pts, rendered.height_pts],
+        },
+        Ok(None) => Rendered::Unwanted,
+        Err(_) => Rendered::Failed,
+    }
 }
 
 /// Without the `pdf` feature, no page renders.
 #[cfg(not(feature = "pdf"))]
-fn render_page(_: &[u8], _: u32) -> Option<(image::RgbaImage, [f32; 2])> {
-    None
+fn render_page(_: &[u8], _: u32, _: &dyn Fn() -> bool) -> Rendered {
+    Rendered::Failed
 }
 
 /// Tiny PDFs written out for tests, which only pdfium reads.
@@ -516,12 +592,17 @@ pub(crate) mod testing {
 
     /// A PDF of one page for each of `pages`, each line of a page's text on a line of its own.
     pub(crate) fn pdf(pages: &[&str]) -> Vec<u8> {
-        write(pages, PAGE, false)
+        write(pages, PAGE, 0, false)
     }
 
     /// A PDF of `pages`, each `width` × `height` points large.
     pub(crate) fn sized(pages: &[&str], width: f32, height: f32) -> Vec<u8> {
-        write(pages, (width, height), false)
+        write(pages, (width, height), 0, false)
+    }
+
+    /// A PDF of `pages` whose rotation turns each a quarter clockwise as it displays.
+    pub(crate) fn turned(pages: &[&str]) -> Vec<u8> {
+        write(pages, PAGE, 90, false)
     }
 
     /// The `MediaBox` size the other writers give a page, in points.
@@ -529,10 +610,10 @@ pub(crate) mod testing {
 
     /// A PDF of `pages` that asks for a password no one knows.
     pub(crate) fn encrypted(pages: &[&str]) -> Vec<u8> {
-        write(pages, PAGE, true)
+        write(pages, PAGE, 0, true)
     }
 
-    fn write(pages: &[&str], (width, height): (f32, f32), encrypted: bool) -> Vec<u8> {
+    fn write(pages: &[&str], (width, height): (f32, f32), rotate: u16, encrypted: bool) -> Vec<u8> {
         // Objects: 1 the catalog, 2 the page tree, 3 the font, then each page and its content.
         let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -553,7 +634,7 @@ pub(crate) mod testing {
             }
             content.push_str(" ET");
             objects.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Rotate {rotate} \
                  /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
                 page + 1
             ));
@@ -611,9 +692,18 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
-    /// Page texts as the reading finds them.
-    fn texts(pages: &[&str]) -> Vec<String> {
-        pages.iter().map(|page| (*page).to_owned()).collect()
+    /// Pages as the reading finds them, each 200 × 280 points large.
+    fn texts(pages: &[&str]) -> Vec<PageRead> {
+        pages
+            .iter()
+            .map(|page| PageRead {
+                text: (*page).to_owned(),
+                size: Extent {
+                    width: 200.0,
+                    height: 280.0,
+                },
+            })
+            .collect()
     }
 
     /// Each pair's pages, one-based as the navigator numbers them, and kind.
@@ -870,32 +960,54 @@ mod tests {
     fn pdfium_reads_renders_and_refuses() {
         let pdf = testing::pdf(&[&["Hello", "world"].join("\n"), "second page"]);
         let wanted = || true;
-        let read: Vec<String> = page_texts(&pdf, &wanted)
-            .unwrap()
-            .unwrap()
+        let read = extract(&pdf, &wanted).unwrap().unwrap();
+        let texts: Vec<String> = read
             .iter()
-            .map(|text| text.replace("\r\n", "\n"))
+            .map(|page| page.text.replace("\r\n", "\n"))
             .collect();
         assert_eq!(
-            read,
+            texts,
             [["Hello", "world"].join("\n"), "second page".to_owned()]
         );
+        // Each page's size in points, which its render's size follows.
+        let page = Extent {
+            width: 200.0,
+            height: 280.0,
+        };
+        let sizes: Vec<Extent> = read.iter().map(|page| page.size).collect();
+        assert_eq!(sizes, [page, page]);
+        // A page its rotation turns reads turned, which is how it renders.
+        let turned = testing::turned(&["Turned"]);
+        let read = extract(&turned, &wanted).unwrap().unwrap();
         assert_eq!(
-            page_texts(&testing::encrypted(&["secret"]), &wanted),
+            read.iter().map(|page| page.size).collect::<Vec<_>>(),
+            [Extent {
+                width: 280.0,
+                height: 200.0
+            }]
+        );
+        let rendered = render(&turned, 0, &wanted).unwrap().ok().unwrap();
+        let version = crate::images::Comparison::between(Ok(rendered), Err(Version::Absent));
+        let crate::images::Version::Image(picture) = version.base else {
+            panic!("the turned page did not render");
+        };
+        assert_eq!(picture.raster.dimensions(), (560, 400));
+        assert_eq!(
+            extract(&testing::encrypted(&["secret"]), &wanted),
             Some(Err(Fallback::Encrypted))
         );
         let many = vec![""; usize::try_from(MAX_PAGES).unwrap() + 1];
         assert_eq!(
-            page_texts(&testing::pdf(&many), &wanted),
+            extract(&testing::pdf(&many), &wanted),
             Some(Err(Fallback::TooManyPages(MAX_PAGES + 1)))
         );
         assert_eq!(
-            page_texts(b"%PDF-1.4 broken", &wanted),
+            extract(b"%PDF-1.4 broken", &wanted),
             Some(Err(Fallback::Unreadable))
         );
         // A read no longer wanted stops before its first page.
-        assert_eq!(page_texts(&pdf, &|| false), None);
-        let rendered = render(&pdf, 1).ok().unwrap();
+        assert_eq!(extract(&pdf, &|| false), None);
+        let rendered = render(&pdf, 1, &wanted).unwrap().ok().unwrap();
         let version = crate::images::Comparison::between(Ok(rendered), Err(Version::Absent));
         let crate::images::Version::Image(picture) = version.base else {
             panic!("the page did not render");
@@ -911,7 +1023,9 @@ mod tests {
     #[test]
     fn pages_of_other_sizes_compare_no_pixels() {
         let compared = |base: (f32, f32), head: (f32, f32)| {
-            let render = |(width, height)| render(&testing::sized(&["Same"], width, height), 0);
+            let render = |(width, height)| {
+                render(&testing::sized(&["Same"], width, height), 0, &|| true).unwrap()
+            };
             crate::images::Comparison::between(render(base), render(head)).changes
         };
         assert_eq!(

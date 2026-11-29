@@ -159,3 +159,18 @@ state
 expect "pages":"Base 2/6 → Head 2/7 · text changed"
 expect "comparison":\{"base":\{"detail":"PDF page 2
 shot pdf-compare
+
+# The same PDF read side by side in review-gui's page viewer, which P opens at the page pair the
+# text shows, zoomed out to show more pairs, with the changed pixels tinted: each side labelled
+# with its page, the head's with what changed.
+# review-tui has no viewer, so README shows review-gui's.
+launch --demo --config target/screenshots/config/folded.toml
+file web/manual.pdf
+key 0
+action ViewPages
+action ZoomPagesOut
+action ZoomPagesOut
+action ToggleChangedPixels
+state
+expect "pages":"Base 2/6 → Head 2/7 · text changed"
+shot pdf-viewer
