@@ -251,24 +251,24 @@ expect "font":\{"family":"[^"]+","size":17.33
 expect "previewing":false
 
 # A preview that has to move a list to fit never moves the place for good: at the end of a
-# short file, a small font shows more of it, so the list moves up, and dropping the preview
-# scrolls back.
+# short file, its last row a fifth down, a small font shows more of it, so the list moves up,
+# and dropping the preview scrolls back.
 file src/engine.rs
 key u
 key 0
 scroll 5000
 state
-expect "scroll_offset":748.0,
+expect "scroll_offset":1448.0,
 key ,
 key tab
 key f o n t
 state
 expect "cursor":"Font size: 10 pt"
-expect "scroll_offset":324.0,
+expect "scroll_offset":1038.0,
 key escape
 key escape
 state
-expect "scroll_offset":(748\.0|747\.99[0-9]*),
+expect "scroll_offset":(1448\.0|1447\.99[0-9]*),
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.
@@ -291,10 +291,10 @@ state
 expect "overlay":null
 key escape
 
-# A file's place is kept by row, not pixels: scrolled in one density, it shows the same line at
-# the top after the settings below change the density.
+# A file's place is kept by row, not pixels: scrolled in one density, back up from its end, it
+# shows the same line at the top after the settings below change the density.
 file src/engine.rs
-scroll 300
+scroll -700
 state
 expect "rows":\[\{"row":26,"source":23,
 file src/compat.rs

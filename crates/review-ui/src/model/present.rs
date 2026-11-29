@@ -497,7 +497,7 @@ impl Model {
             tree: tree_viewport,
             ..
         } = grid.viewports;
-        let rows = self.rows.screen.len();
+        let rows = self.scroll_rows(frame::List::Diff);
         self.diff_scroll.jump(frame::clamp(
             diff_offset(&self.rows, diff),
             rows,

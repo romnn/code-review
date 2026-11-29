@@ -736,8 +736,8 @@ impl App {
     }
 
     /// The place in `pane`'s text at `position`, reading a pair's line from `column`, and the
-    /// screen row it is on: above the list, the start of its first row; below it, the end of
-    /// its last.
+    /// screen row it is on: above the list, the start of its first row; below it, or past the
+    /// last row, the end of its last, though the screen row stays the one the pointer is on.
     fn text_pos(
         &self,
         panes: &Panes,
@@ -750,14 +750,17 @@ impl App {
         let area = panes.list;
         let last_row = model.list_rows(list).checked_sub(1)?;
         let first = first_row(model, list);
-        let shown = |offset: u16| (first + usize::from(offset)).min(last_row);
-        let (row, edge) = if position.y < area.top() {
-            (shown(0), Some(false))
+        let (pointed, edge) = if position.y < area.top() {
+            (first, Some(false))
         } else if position.y >= area.bottom() {
-            (shown(area.height.saturating_sub(1)), Some(true))
+            (
+                first + usize::from(area.height.saturating_sub(1)),
+                Some(true),
+            )
         } else {
-            (shown(position.y - area.top()), None)
+            (first + usize::from(position.y - area.top()), None)
         };
+        let row = pointed.min(last_row);
         let byte = || self.byte_at(panes, pane, column, row, position.x);
         let pos = match pane {
             Pane::Diff => {
@@ -781,7 +784,7 @@ impl App {
                 }
             }
         };
-        Some((pos, row))
+        Some((pos, pointed))
     }
 
     /// The byte of the text screen row `row` draws in `pane` at column `x`, reading a pair's

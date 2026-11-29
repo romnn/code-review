@@ -16,6 +16,7 @@ use super::buffer::{Definition, Lookup};
 use super::effects::{Completion, Job, Outcome, Subject};
 use super::picker::{Found, PreviewText, Unchanged};
 use super::*;
+use crate::config::HunkPosition;
 use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::rows::Presentation;
@@ -1467,8 +1468,9 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
             assert_eq!(cell.number.color, palette.faint);
         }
     }
-    // The ruler marks where code still needs the reviewer, and not where it is approved.
-    let rows = crate::scroll::float(model.rows.rows.len());
+    // The ruler marks where code still needs the reviewer, and not where it is approved, along
+    // the rows the diff scrolls through.
+    let rows = crate::scroll::float(model.scroll_rows(List::Diff));
     let marked = |hunk: usize| {
         let start = crate::scroll::float(model.hunk_rows[hunk].start) / rows;
         ruler(model, &palette)
@@ -5495,7 +5497,7 @@ fn hunks_land_a_fifth_down() {
     lay_out(&mut host);
     let viewport = host.model().grid().viewports.diff.unwrap();
     let margin = (viewport * scroll::READING_LINE).floor();
-    let max = crate::frame::max_offset(host.model().rows.rows.len(), Some(viewport));
+    let max = crate::frame::max_offset(host.model().scroll_rows(List::Diff), Some(viewport));
     let count = host.model().hunk_rows.len();
     for hunk in (0..count).chain((0..count).rev()) {
         host.update(|model| model.select_hunk(hunk));
@@ -5528,7 +5530,7 @@ fn a_file_opens_at_its_first_change() {
     let viewport = model.grid().viewports.diff.unwrap();
     let start = scroll::rows(model.hunk_rows[2].start);
     let top = model.diff_scroll.offset();
-    let max = crate::frame::max_offset(model.rows.rows.len(), Some(viewport));
+    let max = crate::frame::max_offset(model.scroll_rows(List::Diff), Some(viewport));
     assert!(top > 0.0, "not from the file's first line");
     assert!(
         (start - top - (viewport * scroll::READING_LINE).floor()).abs() < f64::EPSILON
@@ -5864,7 +5866,7 @@ fn hunks_can_land_in_the_middle() {
             scroll::rows(rows.end),
             scroll::READING_LINE,
         );
-        let max = crate::frame::max_offset(model.rows.rows.len(), Some(viewport));
+        let max = crate::frame::max_offset(model.scroll_rows(List::Diff), Some(viewport));
         (model.diff_scroll.offset() - expected.min(max)).abs() < f64::EPSILON
     };
     host.dispatch(Action::FirstHunk);
@@ -5887,6 +5889,108 @@ fn hunks_can_land_in_the_middle() {
     host.dispatch(Action::CenterHunk);
     settle_scroll(&mut host);
     assert!(centered(host.model()));
+}
+
+/// Where a hunk on rows `top..bottom` of a viewport `viewport` rows tall lands at `position`.
+fn landing(position: HunkPosition, viewport: f64, top: usize, bottom: usize) -> f64 {
+    let (top, bottom) = (scroll::rows(top), scroll::rows(bottom));
+    match position {
+        HunkPosition::Margin => scroll::reading(viewport, top, scroll::READING_LINE),
+        HunkPosition::Center => scroll::centered(viewport, top, bottom, scroll::READING_LINE),
+    }
+}
+
+/// A hunk at a long file's end lands where every other does, a fifth down or in the middle,
+/// over blank rows past the file's end; paging down, the wheel and the scrollbar go no further
+/// than where the last row would land.
+#[test]
+fn the_last_hunk_of_a_long_file_lands_past_its_end() {
+    for position in [HunkPosition::Margin, HunkPosition::Center] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = whole_file();
+        settings.appearance.applied.hunk_position = position;
+        let mut host = Host::open_with(demo(dir.path()), settings);
+        host.update(|model| model.show_file("server.go"));
+        host.dispatch(Action::FocusDiff);
+        settle_scroll(&mut host);
+        host.dispatch(Action::LastHunk);
+        settle_scroll(&mut host);
+        let model = host.model();
+        let viewport = model.grid().viewports.diff.unwrap();
+        let rows = model.list_rows(List::Diff);
+        let hunk = model.hunk_rows[model.hunk].clone();
+        let lands = landing(position, viewport, hunk.start, hunk.end);
+        assert!(
+            lands > crate::frame::max_offset(rows, Some(viewport)),
+            "{position:?}: the last hunk lands past where the rows end"
+        );
+        assert_eq!(model.diff_scroll.offset(), lands, "{position:?}");
+
+        let end = landing(position, viewport, rows - 1, rows);
+        for _ in 0..rows {
+            host.dispatch(Action::HalfPageDown);
+        }
+        settle_scroll(&mut host);
+        assert_eq!(
+            host.model().diff_scroll.offset(),
+            end,
+            "{position:?}: paging down"
+        );
+        host.dispatch(Action::FirstHunk);
+        settle_scroll(&mut host);
+        host.update(|model| model.wheel_list(List::Diff, Wheel::Precise(scroll::rows(rows))));
+        assert_eq!(
+            host.model().diff_scroll.offset(),
+            end,
+            "{position:?}: the wheel"
+        );
+        host.update(|model| model.drag_list_to(List::Diff, 0.0));
+        assert_eq!(
+            host.model().diff_scroll.offset(),
+            0.0,
+            "{position:?}: the scrollbar"
+        );
+        host.update(|model| model.drag_list_to(List::Diff, scroll::rows(rows)));
+        assert_eq!(
+            host.model().diff_scroll.offset(),
+            end,
+            "{position:?}: the scrollbar"
+        );
+    }
+}
+
+/// A file whose rows fit stays at the top, even with its last hunk too far down to land, and
+/// the file tree, whatever it holds, ends at its last row.
+#[test]
+fn a_short_file_and_the_tree_end_at_their_last_row() {
+    for position in [HunkPosition::Margin, HunkPosition::Center] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = whole_file();
+        settings.appearance.applied.hunk_position = position;
+        let mut host = Host::open_with(demo(dir.path()), settings);
+        host.update(|model| model.show_file("deploy/chart/templates/deployment.yaml"));
+        host.dispatch(Action::FocusDiff);
+        settle_scroll(&mut host);
+        host.dispatch(Action::LastHunk);
+        settle_scroll(&mut host);
+        let model = host.model();
+        let viewport = model.grid().viewports.diff.unwrap();
+        let rows = model.list_rows(List::Diff);
+        let hunk = &model.hunk_rows[model.hunk];
+        assert!(scroll::rows(rows) <= viewport, "the file fits");
+        assert!(landing(position, viewport, hunk.start, hunk.end) > 0.0);
+        assert_eq!(model.scroll_rows(List::Diff), rows);
+        assert_eq!(model.diff_scroll.offset(), 0.0, "{position:?}");
+
+        let rows = model.list_rows(List::Tree);
+        let viewport = model.grid().viewports.tree;
+        assert_eq!(model.scroll_rows(List::Tree), rows);
+        host.update(|model| model.wheel_list(List::Tree, Wheel::Precise(scroll::rows(rows))));
+        assert_eq!(
+            host.model().tree_scroll.offset(),
+            crate::frame::max_offset(rows, viewport)
+        );
+    }
 }
 
 /// The unit of `install.sh` a few lines below the changes above it: its last change, the
@@ -8487,6 +8591,44 @@ fn a_click_in_a_folders_diff_selects_the_change_clicked() {
         model.hunk_units().contains(&unit),
         "the change clicked is selected"
     );
+}
+
+/// A press in the blank space below a diff's last row presses nothing: neither the last file
+/// of a folder's diff nor the last hunk of a file's, which front ends find the place of.
+#[test]
+fn a_press_below_the_last_row_presses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    let folder = (0..host.model().visible_tree().len())
+        .find(|&position| {
+            let model = host.model();
+            model.tree[model.visible_tree()[position]].kind == NodeKind::Directory
+        })
+        .unwrap();
+    host.update(|model| model.tree_move_to(folder));
+    lay_out(&mut host);
+    // The place a front end finds below the last row: on the last row, past the rows pressed.
+    let below = |model: &Model| {
+        let rows = model.list_rows(List::Diff);
+        TextPress {
+            screen: rows,
+            ..text_press(rows - 1, 0)
+        }
+    };
+    let press = below(host.model());
+    host.update(|model| model.press_text(press));
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Tree);
+    assert!(model.folder().is_some(), "the folder's diff still shows");
+
+    host.update(|model| model.show_file("server.go"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
+    lay_out(&mut host);
+    let press = below(host.model());
+    host.update(|model| model.press_text(press));
+    assert_eq!(host.model().hunk, 0, "the last hunk is not selected");
+    assert_eq!(host.model().selection, None);
 }
 
 /// The defaults with each hunk apart.

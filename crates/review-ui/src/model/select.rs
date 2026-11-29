@@ -64,7 +64,7 @@ pub struct TextPress {
     /// Where in the pane's text the press is.
     pub pos: TextPos,
     /// The screen row pressed, which is `pos.row` but in the diff, whose rows can take
-    /// several screen rows each.
+    /// several screen rows each, and past the last row in the blank space below it.
     pub screen: usize,
     /// Which click of a quick series it is: 2 selects a word, 3 or more a line.
     pub clicks: usize,
@@ -190,6 +190,10 @@ impl Model {
             clicks,
             extend,
         } = press;
+        // The blank space below the last row holds nothing to press.
+        if screen >= self.list_rows(list_of(pane)) {
+            return;
+        }
         if self.settings.mouse.navigate {
             match pane {
                 Pane::Diff => {

@@ -1152,7 +1152,7 @@ impl Model {
         self.diff_scroll.stop();
         self.diff_scroll.jump(frame::clamp(
             diff_offset(&self.rows, DiffAnchor::line(top)),
-            self.rows.screen.len(),
+            self.scroll_rows(frame::List::Diff),
             viewport,
         ));
 

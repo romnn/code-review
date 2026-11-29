@@ -844,9 +844,10 @@ impl ReviewApp {
         let row_height = self.sizes().row_height();
         // The list never scrolls sideways: rows move their code by the diff's text offset
         // instead, so gutters and the tool's own rows stay put; see `pairs`.
+        // The list runs on past the diff's end by blank rows the model scrolls through.
         let list = uniform_list(
             "rows",
-            self.rows.screen.len(),
+            self.scroll_rows(List::Diff),
             cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.lists.handles.diff)

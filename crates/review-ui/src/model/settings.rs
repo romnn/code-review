@@ -18,7 +18,7 @@ use super::{Model, Overlay, present::Places};
 use crate::config::{
     Approved, Density, DiffLayout, DiffView, HunkPosition, Remembered, points_to_pixels,
 };
-use crate::frame::{ListScroll, Request};
+use crate::frame::{List, ListScroll, Request};
 use crate::keymap::Area;
 use crate::look::{self, DiffStyle, FONT_SIZES, Look};
 use crate::theme::Theme;
@@ -917,7 +917,7 @@ impl Model {
             );
             self.diff_scroll.jump(crate::frame::clamp(
                 at - line.on_screen,
-                self.rows.screen.len(),
+                self.scroll_rows(List::Diff),
                 viewport,
             ));
         }
@@ -941,7 +941,7 @@ impl Model {
         if !shown && let Some(target) = self.hunk_target(offset) {
             self.diff_scroll.jump(crate::frame::clamp(
                 target,
-                self.rows.screen.len(),
+                self.scroll_rows(List::Diff),
                 viewport,
             ));
         }
