@@ -65,7 +65,8 @@ impl ReviewApp {
     }
 
     /// Maps a window position over `pane` to a place in its text, reading a pair's line from
-    /// `column`, and the screen row it is on.
+    /// `column`, and the screen row it is on, which may be past the last row: the place is
+    /// then on the last row.
     pub(super) fn text_pos(
         &self,
         pane: Pane,
@@ -76,7 +77,8 @@ impl ReviewApp {
         let last_row = self.list_rows(list).checked_sub(1)?;
         let viewport = self.lists.handle(list).viewport_bounds();
         let y = f32::from(position.y - viewport.top()) + self.offset_px(list);
-        let row = scroll::whole(y / self.sizes().row_height()).min(last_row);
+        let pointed = scroll::whole(y / self.sizes().row_height());
+        let row = pointed.min(last_row);
         // A pair's line is painted in its half; any other row across the whole width.
         let painted_in = match self.rows.row_on_screen(row).map(|row| &row.body) {
             Some(Body::Pair(_)) if pane == Pane::Diff => column,
@@ -118,7 +120,7 @@ impl ReviewApp {
                 }
             }
         };
-        Some((pos, row))
+        Some((pos, pointed))
     }
 
     /// A press in the diff or the buffer, handed to the model at the text under the pointer.

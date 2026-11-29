@@ -700,7 +700,9 @@ impl ReviewApp {
             }
             BenchMode::Animated => {
                 if !animating {
-                    model.ease_diff_to(current + viewport - 2.0);
+                    // No further than the end the bench stops at, never into the blank rows
+                    // past it.
+                    model.ease_diff_to((current + viewport - 2.0).min(max));
                 }
             }
         });

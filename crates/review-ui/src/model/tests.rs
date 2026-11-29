@@ -5945,6 +5945,11 @@ fn the_last_hunk_of_a_long_file_lands_past_its_end() {
             "{position:?}: the wheel"
         );
         host.update(|model| model.drag_list_to(List::Diff, 0.0));
+        assert_eq!(
+            host.model().diff_scroll.offset(),
+            0.0,
+            "{position:?}: the scrollbar"
+        );
         host.update(|model| model.drag_list_to(List::Diff, scroll::rows(rows)));
         assert_eq!(
             host.model().diff_scroll.offset(),
@@ -8586,6 +8591,44 @@ fn a_click_in_a_folders_diff_selects_the_change_clicked() {
         model.hunk_units().contains(&unit),
         "the change clicked is selected"
     );
+}
+
+/// A press in the blank space below a diff's last row presses nothing: neither the last file
+/// of a folder's diff nor the last hunk of a file's, which front ends find the place of.
+#[test]
+fn a_press_below_the_last_row_presses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    let folder = (0..host.model().visible_tree().len())
+        .find(|&position| {
+            let model = host.model();
+            model.tree[model.visible_tree()[position]].kind == NodeKind::Directory
+        })
+        .unwrap();
+    host.update(|model| model.tree_move_to(folder));
+    lay_out(&mut host);
+    // The place a front end finds below the last row: on the last row, past the rows pressed.
+    let below = |model: &Model| {
+        let rows = model.list_rows(List::Diff);
+        TextPress {
+            screen: rows,
+            ..text_press(rows - 1, 0)
+        }
+    };
+    let press = below(host.model());
+    host.update(|model| model.press_text(press));
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Tree);
+    assert!(model.folder().is_some(), "the folder's diff still shows");
+
+    host.update(|model| model.show_file("server.go"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
+    lay_out(&mut host);
+    let press = below(host.model());
+    host.update(|model| model.press_text(press));
+    assert_eq!(host.model().hunk, 0, "the last hunk is not selected");
+    assert_eq!(host.model().selection, None);
 }
 
 /// The defaults with each hunk apart.
