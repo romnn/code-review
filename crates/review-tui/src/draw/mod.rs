@@ -153,7 +153,10 @@ pub fn frame(
     }
     bars::status(&mut painter, model, &palette, panes.status, now);
     bars::hints(&mut painter, model, &palette, panes.hints);
-    let shown = around(&mut painter, model, &palette, panes);
+    let mut shown: Vec<(Pane, Vec<String>)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
+        .into_iter()
+        .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
+        .collect();
     match model.overlay {
         Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),
         Some(Overlay::Overview) => {
@@ -164,6 +167,14 @@ pub fn frame(
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
         None => {}
     }
+    let overview = (model.overlay == Some(Overlay::Overview)).then_some(panes.area);
+    shown.push(around(
+        &mut painter,
+        model,
+        &palette,
+        Pane::Overview,
+        overview,
+    ));
     painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
@@ -173,39 +184,51 @@ pub fn frame(
     shown
 }
 
-/// The text drawn in each pane around the lists, row by row, read back from the cells, with
-/// the selected text in one of them on the selection's color.
+/// The row of `pane`'s text the top of its area shows: the tree's rows count from its first,
+/// the other panes' from their top.
+#[must_use]
+pub fn first_around(model: &Model, pane: Pane) -> usize {
+    if pane == Pane::Tree {
+        first_row(model, List::Tree)
+    } else {
+        0
+    }
+}
+
+/// The text drawn in `pane` in `area`, one of the panes around the lists or the overview, row
+/// by row as read back from the cells and without the blank rows after it, with its selected
+/// text on the selection's color.
 fn around(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
-    panes: &Panes,
-) -> Vec<(Pane, Vec<String>)> {
-    Pane::AROUND
-        .into_iter()
-        .map(|pane| {
-            let Some(area) = panes.around(pane) else {
-                return (pane, Vec::new());
+    pane: Pane,
+    area: Option<Rect>,
+) -> (Pane, Vec<String>) {
+    let Some(area) = area else {
+        return (pane, Vec::new());
+    };
+    let first = first_around(model, pane);
+    let mut rows = vec![String::new(); first];
+    rows.extend((area.top()..area.bottom()).map(|y| painter.text_at(area.x, y, area.width)));
+    while rows.last().is_some_and(String::is_empty) {
+        rows.pop();
+    }
+    if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
+        for (row, y) in (first..rows.len()).zip(area.top()..) {
+            let text = rows.get(row).map_or("", String::as_str);
+            let Some(bytes) = selection.range_in_row(row, text.len()) else {
+                continue;
             };
-            let rows: Vec<String> = (area.top()..area.bottom())
-                .map(|y| painter.text_at(area.x, y, area.width))
-                .collect();
-            if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
-                for (row, (text, y)) in rows.iter().zip(area.top()..).enumerate() {
-                    let Some(bytes) = selection.range_in_row(row, text.len()) else {
-                        continue;
-                    };
-                    let cells = DisplayLine::new(text).cells(bytes);
-                    let x = area
-                        .x
-                        .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
-                    let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
-                    painter.behind(Rect::new(x, y, width, 1), palette.selection);
-                }
-            }
-            (pane, rows)
-        })
-        .collect()
+            let cells = DisplayLine::new(text).cells(bytes);
+            let x = area
+                .x
+                .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
+            let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
+            painter.behind(Rect::new(x, y, width, 1), palette.selection);
+        }
+    }
+    (pane, rows)
 }
 
 /// The hairline between the files and the diff.

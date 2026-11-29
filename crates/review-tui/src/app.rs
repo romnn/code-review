@@ -446,18 +446,35 @@ impl App {
         };
         let position = Position::new(event.column, event.row);
         match self.model().overlay {
-            Some(Overlay::Help | Overlay::Overview) => {
-                if let Some(rows) = wheel_rows(event.kind)
-                    && self.model().settings.mouse.scroll
-                {
-                    self.sheet.scroll_by(rows);
+            // The overview's text selects as the panes' under it does.
+            Some(Overlay::Overview) if self.model().settings.mouse.select => match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let clicks = self.count_press(position);
+                    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
+                    self.press_around(Pane::Overview, panes.area, position, clicks, shift);
                 }
-            }
+                MouseEventKind::Drag(MouseButton::Left) => self.drag_to(&panes, position),
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.update(Model::release_text);
+                }
+                MouseEventKind::Up(MouseButton::Right) => self.dispatch(Action::Copy),
+                _ => self.scroll_sheet(event),
+            },
+            Some(Overlay::Help | Overlay::Overview) => self.scroll_sheet(event),
             Some(Overlay::Picker) => self.picker_mouse(&panes, event, position),
             Some(Overlay::Settings) => self.settings_mouse(&panes, event, position),
             // The trust question takes an answer from the keyboard only.
             Some(Overlay::Trust) => {}
             None => self.main_mouse(&panes, event, position),
+        }
+    }
+
+    /// The wheel over the cheat sheet or the overview scrolls it.
+    fn scroll_sheet(&mut self, event: MouseEvent) {
+        if let Some(rows) = wheel_rows(event.kind)
+            && self.model().settings.mouse.scroll
+        {
+            self.sheet.scroll_by(rows);
         }
     }
 
@@ -644,20 +661,12 @@ impl App {
             }
             return;
         }
-        if let Some((pane, area)) = Pane::AROUND.into_iter().find_map(|pane| {
+        let around = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
+        if let Some((pane, area)) = around.into_iter().find_map(|pane| {
             let area = panes.around(pane)?;
             area.contains(position).then_some((pane, area))
         }) {
-            let pos = self.around_pos(pane, area, position);
-            let press = TextPress {
-                pane,
-                column: Column::Whole,
-                pos,
-                screen: pos.row,
-                clicks: count,
-                extend: shift,
-            };
-            self.update(|model| model.press_text(press));
+            self.press_around(pane, area, position, count, shift);
             return;
         }
         if !panes.list.contains(position) {
@@ -704,8 +713,9 @@ impl App {
             return;
         };
         if let Some(area) = panes.around(pane) {
-            let pos = self.around_pos(pane, area, position);
-            self.update(|model| model.drag_text(pane, pos));
+            if let Some((pos, _)) = self.around_pos(pane, area, position) {
+                self.update(|model| model.drag_text(pane, pos));
+            }
             return;
         }
         let Some(list) = list_of(pane) else {
@@ -792,31 +802,55 @@ impl App {
                     col: col.min(len),
                 }
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
         };
         Some((pos, pointed))
     }
 
+    /// A press of the left button at `position` on `pane`, drawn in `area`, the `clicks`th of a
+    /// series, extending a selection when `shift`.
+    fn press_around(
+        &mut self,
+        pane: Pane,
+        area: Rect,
+        position: Position,
+        clicks: usize,
+        shift: bool,
+    ) {
+        let Some((pos, screen)) = self.around_pos(pane, area, position) else {
+            return;
+        };
+        let press = TextPress {
+            pane,
+            column: Column::Whole,
+            pos,
+            screen,
+            clicks,
+            extend: shift,
+        };
+        self.update(|model| model.press_text(press));
+    }
+
     /// The place in the text drawn in `area`, where `pane` around the lists shows, at
-    /// `position`: above it, the start of its first row; below it, the end of its last.
-    fn around_pos(&self, pane: Pane, area: Rect, position: Position) -> TextPos {
-        let row = position
+    /// `position`, and the row the pointer is on, which may be past the last: above the area,
+    /// the start of its first row; below it or its last row, the end of the last.
+    fn around_pos(&self, pane: Pane, area: Rect, position: Position) -> Option<(TextPos, usize)> {
+        let model = self.model();
+        let last = model.shown_rows(pane).checked_sub(1)?;
+        let y = position
             .y
-            .clamp(area.top(), area.bottom().saturating_sub(1))
-            .saturating_sub(area.y);
-        let row = usize::from(row);
-        let text = self
-            .model()
-            .copyable(pane, Column::Whole, row)
-            .unwrap_or_default();
+            .clamp(area.top(), area.bottom().saturating_sub(1));
+        let pointed = draw::first_around(model, pane) + usize::from(y - area.y);
+        let row = pointed.min(last);
+        let text = model.copyable(pane, Column::Whole, row).unwrap_or_default();
         let col = if position.y < area.top() {
             0
-        } else if position.y >= area.bottom() {
+        } else if position.y >= area.bottom() || pointed > last {
             text.len()
         } else {
             DisplayLine::new(text).byte_at(usize::from(position.x.saturating_sub(area.x)))
         };
-        TextPos { row, col }
+        Some((TextPos { row, col }, pointed))
     }
 
     /// The byte of the text screen row `row` draws in `pane` at column `x`, reading a pair's
@@ -856,7 +890,7 @@ impl App {
                     skip,
                 )
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
         };
         let cell = usize::from(x.saturating_sub(code_at)) + skip;
         Some(DisplayLine::new(text).byte_at(cell))
@@ -1519,10 +1553,33 @@ mod tests {
         );
     }
 
-    /// A drag over the file header's path selects it as drawn, and a right click copies it;
-    /// once the header shows another file, the selection is gone.
+    /// Drags `from` → `to` on one screen row `y` with the left button, then copies with a
+    /// right click, and returns what was copied.
+    fn drag_and_copy(app: &mut App, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+        let _ = app.take_outgoing();
+        mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        mouse_at(app, MouseEventKind::Up(MouseButton::Right), to.0, to.1);
+        app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Where `text` starts on screen row `y` of `terminal`, in cells.
+    fn cell_of(terminal: &Terminal<TestBackend>, y: u16, text: &str) -> u16 {
+        let row = screen(terminal).swap_remove(usize::from(y));
+        let at = row.find(text).unwrap();
+        u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap()
+    }
+
+    /// A drag over the panes around the diff copies what the screen shows there: the file
+    /// header's path, a tree name and a bar's value; a drag from the tree's last row into the
+    /// blank rows under it copies no blank lines. Once the header shows another file, the
+    /// selection over its path is gone.
     #[test]
-    fn a_drag_over_the_header_copies_its_path_as_shown() {
+    fn a_drag_over_the_panes_copies_what_shows() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
         let (mut app, receiver) = demo(dir.path());
@@ -1530,26 +1587,53 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
-        let y = app.panes.unwrap().header.y;
-        let row = screen(&terminal).swap_remove(usize::from(y));
-        let at = row.find("src/engine.rs").unwrap();
-        let x = u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap();
-        let _ = app.take_outgoing();
+        let panes = app.panes.unwrap();
 
-        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 13, y);
-        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 13, y);
-        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Right), x, y);
+        let y = panes.status.y + 1;
+        let x = cell_of(&terminal, y, "rev 1");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 5, y));
+        assert_eq!(copied.as_deref(), Some("rev 1"));
+
+        let tree = panes.sidebar.unwrap().tree;
+        let y = (tree.top()..tree.bottom())
+            .find(|&y| screen(&terminal)[usize::from(y)].contains(" engine.rs "))
+            .unwrap();
+        let x = cell_of(&terminal, y, "engine.rs");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 9, y));
+        assert_eq!(copied.as_deref(), Some("engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+
+        let y = panes.header.y;
+        let x = cell_of(&terminal, y, "src/engine.rs");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 13, y));
+        assert_eq!(copied.as_deref(), Some("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(
-            app.take_outgoing()
-                .contains(&Outgoing::Copy("src/engine.rs".to_owned())),
-            "a right click copies the path as drawn"
+            app.model().selection.is_some(),
+            "the drawn path is unchanged"
         );
-
         app.update(|model| model.show_file("src/hash.rs"));
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().selection, None);
+
+        // Every folder folded leaves blank rows under the tree.
+        app.dispatch(Action::CloseAllFolds);
+        settle(&mut app, &receiver, &mut terminal);
+        let last = (tree.top()..tree.bottom())
+            .rev()
+            .find(|&y| {
+                screen(&terminal)[usize::from(y)]
+                    .chars()
+                    .take(usize::from(tree.width))
+                    .any(|ch| !ch.is_whitespace())
+            })
+            .unwrap();
+        assert!(
+            last + 2 < tree.bottom(),
+            "the folded tree leaves blank rows"
+        );
+        let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
+        assert!(copied.is_some_and(|text| !text.contains('\n')));
     }
 
     /// Dragging the divider sets the files' width, and a double press on it resets it.

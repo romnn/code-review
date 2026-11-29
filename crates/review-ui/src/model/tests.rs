@@ -1846,11 +1846,12 @@ fn select_around(host: &mut Host, pane: Pane, row: usize, from: usize, to: usize
     host.dispatch(Action::Copy);
 }
 
-/// Text around the lists selects as the code does and copies as drawn: a tree name, the
-/// header's path and a bar's value, and a drag across rows copies them whole, glyphs and all.
-/// A press in the tree also shows the file pressed.
+/// Text around the lists selects as the code does and copies as the front end handed it over:
+/// a tree name, the header's path and a bar's value, and a drag across rows copies them whole,
+/// glyphs and all. A press in the tree also shows the file pressed. review-tui's
+/// `a_drag_over_the_panes_copies_what_shows` checks the same from its screen.
 #[test]
-fn text_around_the_lists_copies_as_shown() {
+fn text_around_the_lists_copies_as_handed_over() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let tree = drawn_tree(host.model());
@@ -1908,14 +1909,13 @@ fn a_double_click_on_a_folder_folds_it() {
 
     let tree = drawn_tree(host.model());
     host.update(|model| model.show_text(Pane::Tree, tree.clone()));
-    let file = host.model().visible_tree()[..]
+    let file = tree
         .iter()
-        .position(|&index| host.model().tree[index].kind == NodeKind::File)
+        .position(|row| row.ends_with(" ci.yaml"))
         .unwrap();
-    let end = tree[file].len();
-    host.update(|model| model.press_text(around_press(Pane::Tree, file, end - 1, 2)));
-    let word = host.model().selected_text().unwrap();
-    assert!(!word.is_empty() && tree[file].ends_with(&word), "{word:?}");
+    let name = tree[file].len() - "ci.yaml".len();
+    host.update(|model| model.press_text(around_press(Pane::Tree, file, name + 1, 2)));
+    assert_eq!(host.model().selected_text().as_deref(), Some("ci"));
 }
 
 /// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
@@ -1942,8 +1942,9 @@ fn without_navigate_the_tree_only_selects() {
     assert!(host.model().tree_collapsed.is_empty());
 }
 
-/// A selection lives as long as the text it selects from: drawn again alike it stays, and once
-/// the rows change, as a fold changes them, it is dropped.
+/// A selection lives as long as the rows it covers: drawn again alike it stays, and so it does
+/// when another row of its pane or another pane changes, while once its rows change, as a fold
+/// changes them, it is dropped.
 #[test]
 fn a_selection_is_dropped_when_its_text_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -1955,6 +1956,11 @@ fn a_selection_is_dropped_when_its_text_changes() {
     assert!(host.model().selection.is_some());
     // Another pane's text changing leaves it.
     host.update(|model| model.show_text(Pane::Header, vec!["other".to_owned()]));
+    assert!(host.model().selection.is_some());
+    // So does another row of its pane, as a spinner on the bar under the status.
+    let mut later = tree.clone();
+    later.last_mut().unwrap().push_str(" ⠋");
+    assert!(!host.update(|model| model.show_text(Pane::Tree, later)));
     assert!(host.model().selection.is_some());
 
     host.dispatch(Action::CloseAllFolds);

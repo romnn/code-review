@@ -86,7 +86,8 @@ pub struct Panes {
 }
 
 impl Panes {
-    /// Where `pane`, one of the panes around the lists, is drawn, while it shows.
+    /// Where `pane`, one of the panes around the lists or the overview over them, is drawn,
+    /// while it shows.
     #[must_use]
     pub fn around(&self, pane: Pane) -> Option<Rect> {
         let area = match pane {
@@ -94,6 +95,7 @@ impl Panes {
             Pane::Files => self.sidebar?.header.union(self.sidebar?.progress),
             Pane::Header => self.header,
             Pane::Bars => self.status.union(self.hints),
+            Pane::Overview => self.area,
             Pane::Diff | Pane::Source => return None,
         };
         (!area.is_empty()).then_some(area)

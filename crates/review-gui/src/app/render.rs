@@ -599,17 +599,12 @@ impl ReviewApp {
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
                     .children([files_line, hunks_line].into_iter().enumerate().map(
                         |(row, line)| {
-                            progress_line(
-                                line,
-                                |piece| self.around_piece(Pane::Files, row, piece),
-                                self.selection_layer(Pane::Files, row),
-                            )
+                            progress_line(line, |piece| self.around_piece(Pane::Files, row, piece))
                         },
                     )),
             )
             .children(filter.map(|filter| {
                 h_flex()
-                    .relative()
                     .h(px(self.sizes().bar()))
                     .flex_none()
                     .px(px(GRID * 3.0))
@@ -618,7 +613,6 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
-                    .children(self.selection_layer(Pane::Files, 2))
                     .child(
                         self.around_piece(Pane::Files, 2, filter.query)
                             .flex_1()
@@ -662,16 +656,10 @@ impl ReviewApp {
             indent,
             column,
         } = TreeMetrics::of(cell);
-        // The tree's rows count from the first on screen, as the model's selection does.
-        let first = review_ui::scroll::whole_rows(
-            self.list_scroll(List::Tree)
-                .map_or(0.0, review_ui::frame::ListScroll::offset),
-        );
         range
             .filter_map(|position| {
                 let row = files::tree_row(self, &colors, position)?;
                 let index = row.index;
-                let screen = position.saturating_sub(first);
                 let left = TREE_ROW_LEFT + (scroll::float(row.depth) * indent).round();
                 // The name cut in its middle to the whole cells it has, so its end shows too, as
                 // a file's extension or a folder chain's deepest folder.
@@ -686,20 +674,18 @@ impl ReviewApp {
                         .pr(px(TREE_ROW_RIGHT))
                         .pl(px(left))
                         .cursor_pointer()
-                        .relative()
                         .when_some(row.background.map(to_gpui), gpui::Styled::bg)
                         .hover(|hovered| hovered.bg(to_gpui(colors.hairline)))
-                        .children(self.selection_layer(Pane::Tree, screen))
                         .child(
                             div().w(px(marker_room)).flex_none().child(
-                                self.around_piece(Pane::Tree, screen, row.marker)
+                                self.around_piece(Pane::Tree, position, row.marker)
                                     .w(px(marker)),
                             ),
                         )
                         .child(
                             self.around_piece(
                                 Pane::Tree,
-                                screen,
+                                position,
                                 Piece {
                                     text: name,
                                     ..row.name
@@ -711,7 +697,7 @@ impl ReviewApp {
                             .when(row.deleted, gpui::Styled::line_through),
                         )
                         .child(
-                            self.around_piece(Pane::Tree, screen, row.glyph)
+                            self.around_piece(Pane::Tree, position, row.glyph)
                                 .w(px(column))
                                 .flex_none()
                                 .text_center(),
@@ -790,14 +776,12 @@ impl ReviewApp {
         };
         let piece = |piece| self.around_piece(Pane::Header, 0, piece);
         let line = h_flex()
-            .relative()
             .h(px(self.sizes().bar()))
             .flex_none()
             .px(px(GRID * 3.0))
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
-            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
-            .children(self.selection_layer(Pane::Header, 0));
+            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
         let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
             return line.child(piece(Piece::new(header::no_file(self), colors.faint)));
         };
@@ -838,7 +822,7 @@ impl ReviewApp {
                 line.child(piece(added)).child(piece(removed))
             })
             .when_some(file.meter, |line, meter| {
-                line.child(progress_meter(meter, cell))
+                line.child(progress_meter(meter, cell, piece))
             })
     }
 
@@ -1035,7 +1019,6 @@ impl ReviewApp {
     ) -> Div {
         let piece = |piece| self.around_piece(Pane::Header, 0, piece);
         h_flex()
-            .relative()
             .h(px(self.sizes().bar()))
             .flex_none()
             .px(px(GRID * 3.0))
@@ -1045,7 +1028,6 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
-            .children(self.selection_layer(Pane::Header, 0))
             .child(
                 h_flex()
                     .min_w_0()
@@ -1135,7 +1117,6 @@ impl ReviewApp {
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Bars, cx))
             .child(
                 h_flex()
-                    .relative()
                     .h(px(self.sizes().strip()))
                     .px(px(GRID * 3.0))
                     .gap(px(GRID * 4.0))
@@ -1143,7 +1124,6 @@ impl ReviewApp {
                     .bg(to_gpui(status.background))
                     .border_t_1()
                     .border_color(to_gpui(colors.hairline))
-                    .children(self.selection_layer(Pane::Bars, 0))
                     .child(piece(0, status.text).flex_1().min_w_0().truncate())
                     .children(status.newer.map(|newer| {
                         piece(0, newer.text)
@@ -1154,13 +1134,11 @@ impl ReviewApp {
             )
             .child(
                 h_flex()
-                    .relative()
                     .h(px(self.sizes().strip()))
                     .px(px(GRID * 3.0))
                     .gap(px(GRID * 4.0))
                     .whitespace_nowrap()
                     .bg(to_gpui(colors.surface))
-                    .children(self.selection_layer(Pane::Bars, 1))
                     .child(h_flex().flex_1().min_w_0().overflow_hidden().children(
                         label.into_iter().enumerate().map(|(index, label)| {
                             // Only the last part gives way, cut with an ellipsis.
@@ -1367,8 +1345,9 @@ fn ruler(marks: Vec<code::RulerMark>) -> Div {
         }))
 }
 
-/// A reviewed/total meter, for text cells `cell` pixels wide.
-pub fn progress_meter(meter: Meter, cell: f32) -> Div {
+/// A reviewed/total meter, for text cells `cell` pixels wide, its counts as `piece` lays them
+/// out.
+pub fn progress_meter(meter: Meter, cell: f32, piece: impl FnOnce(Piece) -> Div) -> Div {
     let Meter { bar, counts } = meter;
     h_flex()
         .flex_none()
@@ -1386,19 +1365,15 @@ pub fn progress_meter(meter: Meter, cell: f32) -> Div {
                         .bg(to_gpui(bar.fill)),
                 ),
         )
-        .child(ink::piece(counts))
+        .child(piece(counts))
 }
 
 /// One labeled progress line of the files pane, with only the parts that fit, each as `piece`
-/// lays it out, over `layer`, what shows its selected text.
+/// lays it out.
 ///
 /// Its text never wraps, so in the monospace font the bars of lines with equally long labels
 /// line up at any font size.
-fn progress_line(
-    line: ProgressLine,
-    piece: impl Fn(Piece) -> Div,
-    layer: Option<impl IntoElement>,
-) -> Div {
+fn progress_line(line: ProgressLine, piece: impl Fn(Piece) -> Div) -> Div {
     let ProgressLine {
         label,
         bar,
@@ -1407,10 +1382,8 @@ fn progress_line(
     } = line;
     let has_bar = bar.is_some();
     h_flex()
-        .relative()
         .whitespace_nowrap()
         .gap(px(GRID * 2.0))
-        .children(layer)
         .children(label.map(|label| piece(label).flex_none()))
         .children(bar.map(|bar| {
             // The share marked by the reviewer, then the share approved automatically.

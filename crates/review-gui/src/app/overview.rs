@@ -1,57 +1,63 @@
 //! The overview: what the review is about (the pull request or the commits), its revisions and
 //! its progress.
 
+use std::cell::Cell;
+
 use gpui::prelude::*;
-use gpui::{Context, div, px};
+use gpui::{Context, MouseButton, div, px};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::paint::Piece;
 use review_ui::paint::overview::{About, MarkdownBlock, Pill, overview};
+use review_ui::text::Pane;
 
 use super::render::{GRID, progress_meter};
 use super::{ReviewApp, ink};
 use crate::color::to_gpui;
 
 /// Draws a description's Markdown blocks, with large headings a step above the body's
-/// `text_size`.
+/// `text_size`, each line of text the overview's row `row()` in `app`.
 fn render_markdown(
     blocks: Vec<MarkdownBlock>,
     text_size: f32,
     code_font: &gpui::Font,
+    app: &ReviewApp,
+    row: &dyn Fn() -> usize,
 ) -> gpui::Div {
+    let shown = |row, text| app.around_text(Pane::Overview, row, ink::styled(text));
     v_flex()
         .gap(px(GRID * 2.0))
         .children(blocks.into_iter().map(|block| {
             match block {
-                MarkdownBlock::Heading { large, text, color } => div()
+                MarkdownBlock::Heading { large, text, color } => shown(row(), text)
                     .pt(px(GRID * 2.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(to_gpui(color))
                     .when(large, |heading| heading.text_size(px(text_size * LARGE)))
-                    .child(ink::styled(text))
                     .into_any_element(),
-                MarkdownBlock::Paragraph { text, color } => div()
+                MarkdownBlock::Paragraph { text, color } => shown(row(), text)
                     .text_color(to_gpui(color))
-                    .child(ink::styled(text))
                     .into_any_element(),
                 MarkdownBlock::Item {
                     marker,
                     depth,
                     text,
                     color,
-                } => h_flex()
-                    .items_start()
-                    .pl(px(GRID * 4.0 * (super::scroll::float(depth) + 1.0)))
-                    .gap(px(GRID * 2.0))
-                    .child(ink::piece(marker))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(to_gpui(color))
-                            .child(ink::styled(text)),
-                    )
-                    .into_any_element(),
+                } => {
+                    let line = row();
+                    h_flex()
+                        .items_start()
+                        .pl(px(GRID * 4.0 * (super::scroll::float(depth) + 1.0)))
+                        .gap(px(GRID * 2.0))
+                        .child(app.overview_piece(line, marker))
+                        .child(
+                            shown(line, text)
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(to_gpui(color)),
+                        )
+                        .into_any_element()
+                }
                 MarkdownBlock::Code {
                     lines,
                     color,
@@ -67,7 +73,9 @@ fn render_markdown(
                     .children(
                         lines
                             .into_iter()
-                            .map(|line| div().child(line))
+                            .map(|line| {
+                                app.around_text(Pane::Overview, row(), gpui::StyledText::new(line))
+                            })
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element(),
@@ -82,12 +90,19 @@ fn render_markdown(
 const LARGE: f32 = 1.125;
 const TITLE: f32 = 1.25;
 
-/// A section title in the overview.
-fn section(title: Piece) -> gpui::Div {
-    ink::piece(title).pt(px(GRID * 4.0)).pb(px(GRID))
-}
-
 impl ReviewApp {
+    /// `piece` as text of row `row` of the overview, where it selects.
+    fn overview_piece(&self, row: usize, piece: Piece) -> gpui::Div {
+        self.around_piece(Pane::Overview, row, piece)
+    }
+
+    /// A section title in the overview, on row `row`.
+    fn section(&self, row: usize, title: Piece) -> gpui::Div {
+        self.overview_piece(row, title)
+            .pt(px(GRID * 4.0))
+            .pb(px(GRID))
+    }
+
     /// The overview pane.
     #[expect(
         clippy::too_many_lines,
@@ -101,6 +116,11 @@ impl ReviewApp {
         let cell = self.sizes().ui_cell();
         let code_cell = self.sizes().code_cell();
         let title = px(text_size * TITLE);
+        // Each line of the overview is a row of its text, counted down the page.
+        let next = Cell::new(0);
+        let row = || next.replace(next.get() + 1);
+        let piece = |row, piece| self.overview_piece(row, piece);
+        let shown = |row, shown| self.overview_piece(row, ink::shown_text(shown));
         let mut body = v_flex()
             .max_w(px((cell * 100.0).round()))
             .w_full()
@@ -110,28 +130,28 @@ impl ReviewApp {
             About::PullRequest(pr) => {
                 let pr = *pr;
                 let url = pr.url;
+                let (heading, values) = (row(), row());
                 body = body
                     .child(
                         h_flex()
                             .items_start()
                             .gap(px(GRID * 3.0))
-                            .child(ink::piece(pr.number).flex_none().text_size(title))
-                            .child(
-                                ink::shown_piece(pr.title)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(title),
-                            ),
+                            .child(piece(heading, pr.number).flex_none().text_size(title))
+                            .child(shown(heading, pr.title).flex_1().min_w_0().text_size(title)),
                     )
                     .child(
                         h_flex()
                             .gap(px(GRID * 3.0))
                             .flex_wrap()
-                            .child(pill(pr.state))
-                            .child(ink::shown_piece(pr.author))
-                            .child(ink::shown_piece(pr.refs).font(code_font.clone()))
-                            .children(pr.labels.into_iter().map(pill))
-                            .child(ink::piece(pr.times))
+                            .child(pill(pr.state, |text| piece(values, text)))
+                            .child(shown(values, pr.author))
+                            .child(shown(values, pr.refs).font(code_font.clone()))
+                            .children(
+                                pr.labels
+                                    .into_iter()
+                                    .map(|label| pill(label, |text| piece(values, text))),
+                            )
+                            .child(piece(values, pr.times))
                             .child(
                                 div()
                                     .id("open-in-browser")
@@ -145,8 +165,14 @@ impl ReviewApp {
                                     .on_click(move |_, _, cx| cx.open_url(&url)),
                             ),
                     )
-                    .child(section(pr.description_title))
-                    .child(render_markdown(pr.description, text_size, &code_font));
+                    .child(self.section(row(), pr.description_title))
+                    .child(render_markdown(
+                        pr.description,
+                        text_size,
+                        &code_font,
+                        self,
+                        &row,
+                    ));
             }
             About::Commits {
                 title: heading,
@@ -155,10 +181,11 @@ impl ReviewApp {
                 commits,
             } => {
                 body = body
-                    .child(ink::piece(heading).text_size(title))
-                    .children(details.into_iter().map(ink::shown_piece))
-                    .child(section(commits_title))
+                    .child(piece(row(), heading).text_size(title))
+                    .children(details.into_iter().map(|detail| shown(row(), detail)))
+                    .child(self.section(row(), commits_title))
                     .children(commits.into_iter().map(|commit| {
+                        let line = row();
                         v_flex()
                             .py(px(GRID * 1.5))
                             .gap(px(GRID))
@@ -167,17 +194,17 @@ impl ReviewApp {
                             .child(
                                 h_flex()
                                     .gap(px(GRID * 3.0))
-                                    .child(ink::piece(commit.id).font(code_font.clone()))
-                                    .child(ink::shown_piece(commit.subject).flex_1().min_w_0())
-                                    .child(ink::shown_piece(commit.byline).flex_none()),
+                                    .child(piece(line, commit.id).font(code_font.clone()))
+                                    .child(shown(line, commit.subject).flex_1().min_w_0())
+                                    .child(shown(line, commit.byline).flex_none()),
                             )
                             .children(commit.body.map(|text| {
-                                ink::piece(text).pl(px((code_cell * 10.0).round() + GRID * 3.0))
+                                piece(row(), text).pl(px((code_cell * 10.0).round() + GRID * 3.0))
                             }))
                     }));
             }
             About::Missing(note) => {
-                body = body.child(ink::piece(note));
+                body = body.child(piece(row(), note));
             }
         }
         // The revisions' columns hold their longest number and head, so they line up.
@@ -196,39 +223,50 @@ impl ReviewApp {
             * super::scroll::float(longest(|revision| revision.head.text.as_str()) + 1))
         .round();
         body = body
-            .child(section(content.progress_title))
-            .child(progress_meter(content.progress, cell))
-            .child(section(content.revisions_title))
+            .child(self.section(row(), content.progress_title))
+            .child(progress_meter(content.progress, cell, |counts| {
+                piece(row(), counts)
+            }))
+            .child(self.section(row(), content.revisions_title))
             .children(content.revisions.into_iter().map(|revision| {
+                let line = row();
                 h_flex()
                     .gap(px(GRID * 4.0))
                     .py(px(GRID))
                     .child(
-                        ink::piece(revision.number)
+                        piece(line, revision.number)
                             .w(px(number_width))
                             .flex_none()
                             .whitespace_nowrap(),
                     )
                     .child(
-                        ink::piece(revision.time)
+                        piece(line, revision.time)
                             .w(px((cell * 17.0).round()))
                             .flex_none()
                             .whitespace_nowrap(),
                     )
                     .child(
-                        ink::piece(revision.head)
+                        piece(line, revision.head)
                             .w(px(head_width))
                             .flex_none()
                             .truncate()
                             .font(code_font.clone()),
                     )
-                    .child(ink::piece(revision.summary).flex_1().min_w_0())
+                    .child(piece(line, revision.summary).flex_1().min_w_0())
             }))
-            .child(ink::piece(content.footer).pt(px(GRID * 4.0)));
+            .child(piece(row(), content.footer).pt(px(GRID * 4.0)));
         div()
             .id("overview")
             .relative()
             .size_full()
+            // The overview's text selects as the panes' under it does; the overlay keeps the
+            // pointer from them.
+            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overview, cx))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.mouse_up(window, cx)),
+            )
             .child(
                 div()
                     .id("overview-scroll")
@@ -246,9 +284,9 @@ impl ReviewApp {
     }
 }
 
-/// A label on a tint of its own color.
-fn pill(pill: Pill) -> gpui::Div {
-    ink::piece(pill.text)
+/// A label on a tint of its own color, its text as `piece` lays it out.
+fn pill(pill: Pill, piece: impl FnOnce(Piece) -> gpui::Div) -> gpui::Div {
+    piece(pill.text)
         .px(px(GRID * 2.0))
         .bg(to_gpui(pill.background))
 }

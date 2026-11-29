@@ -18,7 +18,8 @@ pub enum Pane {
     Diff,
     /// The read-only source view.
     Source,
-    /// The file tree's rows on screen, as the front end drew them.
+    /// The file tree's rows, by their place in the tree, as the front end drew the ones on
+    /// screen; the rest are blank.
     Tree,
     /// The files pane's lines above the tree, as drawn: what the review is of, its progress
     /// and the tree's filter.
@@ -27,11 +28,19 @@ pub enum Pane {
     Header,
     /// The status line and the bar under it, as drawn.
     Bars,
+    /// The overview, as drawn.
+    Overview,
 }
 
 impl Pane {
-    /// The panes around the lists, whose text is as the front end drew it.
-    pub const AROUND: [Self; 4] = [Self::Tree, Self::Files, Self::Header, Self::Bars];
+    /// The panes around the lists and over them, whose text is as the front end drew it.
+    pub const AROUND: [Self; 5] = [
+        Self::Tree,
+        Self::Files,
+        Self::Header,
+        Self::Bars,
+        Self::Overview,
+    ];
 }
 
 /// Which column of a pane a line is painted in, and a selection takes its text from.

@@ -103,9 +103,9 @@ struct Latency {
 /// text.
 type PaintedRows = Rc<RefCell<HashMap<(Pane, text::Column, usize), PaintedLine>>>;
 
-/// The text the last frame laid out in the panes around the lists, by pane and row, each row's
-/// pieces in order, for mapping the mouse to text and showing the selection.
-type AroundRows = Rc<RefCell<HashMap<(Pane, usize), Vec<TextLayout>>>>;
+/// The text the last frame laid out in the panes around the lists, by pane and row, for
+/// mapping the mouse to text, showing the selection and handing the model what shows.
+type AroundRows = Rc<RefCell<HashMap<(Pane, usize), select::AroundRow>>>;
 
 /// What a frame's layout phase ran against: the grid, the widths of the lists the code pans
 /// in, which the grid leaves out but the pan's room follows, and the page viewer's viewport.

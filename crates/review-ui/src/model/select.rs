@@ -15,7 +15,7 @@ pub fn list_of(pane: Pane) -> Option<List> {
     match pane {
         Pane::Diff => Some(List::Diff),
         Pane::Source => Some(List::Buffer),
-        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => None,
+        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => None,
     }
 }
 
@@ -89,7 +89,7 @@ impl Model {
                 .as_ref()
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => {
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {
                 self.drawn.get(&pane)?.get(row).map(String::as_str)
             }
         }
@@ -103,22 +103,32 @@ impl Model {
             .filter(|selection| list_of(selection.pane).is_none());
     }
 
+    /// The rows of text the last frame drew in `pane`, one of the panes around the lists.
+    #[must_use]
+    pub fn shown_rows(&self, pane: Pane) -> usize {
+        self.drawn.get(&pane).map_or(0, Vec::len)
+    }
+
     /// Takes in the text a frame drew in `pane`, one of the panes around the lists, row by
-    /// row; a selection there is dropped once the text it selects from changed. Returns
-    /// whether it dropped one, which the frame drawn showed.
+    /// row; a selection there is dropped once the rows it covers changed. Returns whether it
+    /// dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, rows: Vec<String>) -> bool {
-        if self.drawn.get(&pane) == Some(&rows) {
+        let before = self.drawn.insert(pane, rows);
+        let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
+            return false;
+        };
+        let (start, end) = selection.ordered();
+        let covered = start.row..=end.row;
+        let now = self
+            .drawn
+            .get(&pane)
+            .and_then(|rows| rows.get(covered.clone()));
+        if before.as_ref().and_then(|rows| rows.get(covered)) == now {
             return false;
         }
-        self.drawn.insert(pane, rows);
-        let dropped = self
-            .selection
-            .is_some_and(|selection| selection.pane == pane);
-        if dropped {
-            self.selection = None;
-            self.dragging = None;
-        }
-        dropped
+        self.selection = None;
+        self.dragging = None;
+        true
     }
 
     /// The text of `column` that screen row `screen` of the diff draws: a line's piece, its
@@ -192,7 +202,12 @@ impl Model {
                     .rows
                     .get(row)
                     .map_or(&[][..], |row| deleted(row, selection.column)),
-                Pane::Source | Pane::Tree | Pane::Files | Pane::Header | Pane::Bars => &[],
+                Pane::Source
+                | Pane::Tree
+                | Pane::Files
+                | Pane::Header
+                | Pane::Bars
+                | Pane::Overview => &[],
             };
             Some((text, skipped))
         }))
@@ -227,7 +242,7 @@ impl Model {
         } = press;
         let rows = match list_of(pane) {
             Some(list) => self.list_rows(list),
-            None => self.drawn.get(&pane).map_or(0, Vec::len),
+            None => self.shown_rows(pane),
         };
         // The blank space below the last row holds nothing to press.
         if screen >= rows {
@@ -261,11 +276,10 @@ impl Model {
                     }
                 }
                 Pane::Tree => {
-                    let position = crate::scroll::whole_rows(self.tree_scroll.offset()) + screen;
-                    let Some(&index) = self.visible_tree().get(position) else {
+                    let Some(&index) = self.visible_tree().get(screen) else {
                         return;
                     };
-                    self.click_tree_row(position, index, clicks);
+                    self.click_tree_row(screen, index, clicks);
                     // A double click on a folder folds it, changing the rows under it, and
                     // selects nothing.
                     let folder = self
@@ -276,7 +290,7 @@ impl Model {
                         return;
                     }
                 }
-                Pane::Files | Pane::Header | Pane::Bars => {}
+                Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {}
             }
         }
         if !self.settings.mouse.select {
