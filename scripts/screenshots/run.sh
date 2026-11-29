@@ -54,7 +54,7 @@ STYLES=(plain bold soft)
 # enough for the demo's tree.
 TUI_SIZE=150x44
 # review-gui's window in logical pixels, shot at twice its pixels for sharp text.
-GUI_SIZE=1600x1000
+GUI_SIZE=1200x750
 GUI_SCALE=2
 
 # The fonts the terminal shots are drawn in, as `<url> <sha256>`.
@@ -185,7 +185,9 @@ compress() {
 }
 
 # Writes the configuration `$1` with the theme `$2`, the diff style `$3`, and the approved hunks
-# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show.
+# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show, and the comfortable
+# density, which in review-tui sets each gap of unchanged lines apart with a blank row on both
+# sides.
 write_config() {
     mkdir -p "$(dirname "$1")"
     cat >"$1" <<EOF
@@ -195,6 +197,7 @@ name = "$2"
 
 [diff]
 style = "$3"
+density = "comfortable"
 approved = "$4"
 layout = "$5"
 view = "hunks"

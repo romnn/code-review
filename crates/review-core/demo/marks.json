@@ -8,6 +8,7 @@
     { "path": "tools/stats.py", "verdict": "flagged" }
   ],
   "notes": [
-    { "path": "src/engine.rs", "contains": "LIMIT", "text": "Why 250? The batch size was tuned for 100." }
+    { "path": "src/engine.rs", "contains": "LIMIT", "text": "Why 250? The batch size was tuned for 100." },
+    { "path": "tools/stats.py", "contains": "default=0", "text": "Divide by 100 once, in load()?" }
   ]
 }

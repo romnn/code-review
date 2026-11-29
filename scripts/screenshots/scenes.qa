@@ -4,13 +4,15 @@
 # Every scene rebuilds the demo, so none sees the marks an earlier one made.
 # The overview overlay is left out: it shows when each revision was recorded, which is the
 # clock's time and would change every image on every run.
-# A scene that shows one feature of the diff runs review-tui in a smaller terminal than the run's,
-# only as large as the feature needs, so that its text still reads where README.md shows it at the
-# column's width, and widens the diff over the files with `+`, as the hero already shows them.
+# Each scene that README.md shows runs review-tui in a smaller terminal than the run's, only as
+# large as the scene needs, so that its text still reads where README.md shows it at the column's
+# width; a scene that shows one feature of the diff also widens the diff over the files with `+`,
+# as the hero already shows them.
 
 # The hero: the files with their progress, a diff with an approved hunk and its note, a
 # reformatted-only hunk approved automatically and folded, and a hunk flagged for follow-up.
 launch --demo --config target/screenshots/config/folded.toml
+tui resize 120x44
 file src/engine.rs
 key 0
 key !
@@ -50,10 +52,16 @@ expect "mode":"Diff"
 expect "hunk":2,
 shot approved-folded
 
-# A hunk flagged for follow-up.
+# A hunk flagged for follow-up, with the note that says why. `!` twice unflags and flags it again,
+# which names it in the status line.
 launch --demo --config target/screenshots/config/folded.toml
+tui resize 100x11
 file tools/stats.py
 key 0
+key +
+find default=0
+key !
+key !
 state
 expect "hunk_badges":\["Flagged"\]
 shot flagged
@@ -91,10 +99,13 @@ expect "screen":"Full"
 expect "path":"src/format.rs"
 shot move
 
-# Side by side: the base's lines beside the head's.
+# Side by side: the base's lines beside the head's, on a Go file the hero does not show.
 launch --demo --config target/screenshots/config/side-by-side.toml
-file src/engine.rs
+tui resize 110x20
+file server.go
 key 0
+key +
+find readTimeout
 state
 expect "effective_layout":"side-by-side"
 shot side-by-side
@@ -120,11 +131,15 @@ state
 expect "overlay":"Picker"
 shot file-finder
 
-# The settings list over the diff: themes, diff styles, density and the rest.
+# The settings list over the diff, previewing the theme after the current one: themes, diff
+# styles, density and the rest.
 launch --demo --config target/screenshots/config/folded.toml
-file src/engine.rs
+tui resize 100x24
+file server.go
 key 0
+find readTimeout
 key shift-t
+key j
 state
 expect "overlay":"Settings"
 shot settings
@@ -133,6 +148,7 @@ shot settings
 launch --demo --config target/screenshots/config/folded.toml
 file src/engine.rs
 key 0
+tui resize 120x40
 key ?
 state
 expect "overlay":"Help"
@@ -142,8 +158,10 @@ shot help
 # that changed since it was approved shows how, with its note from revision 1.
 launch --demo --config target/screenshots/config/folded.toml
 launch --demo-revision 2 --config target/screenshots/config/folded.toml
+tui resize 100x10
 file src/engine.rs
 key 0
+key +
 find pub const LIMIT
 state
 expect "revision":"2"
@@ -161,20 +179,25 @@ expect "tinted":true
 shot image-compare
 
 # A changed PDF on its first changed page pair: the diff of their extracted text, its changed
-# words marked, which review-gui shows alone and review-tui under both pages rendered side by
-# side.
+# words marked, under the page navigator. review-gui shows it alone; review-tui shows it under both
+# pages rendered side by side, which it draws off screen without their graphics, so its scene
+# hides them with P, as a terminal without the kitty graphics protocol shows it.
 launch --demo --config target/screenshots/config/folded.toml
+tui resize 100x10
 file web/manual.pdf
 key 0
+tui key +
+tui key shift-p
 state
 expect "pages":"Base 2/6 → Head 2/7 · text changed"
 shot pdf-compare
 
 # The same PDF read side by side in review-gui's page viewer, which P opens at the page pair the
 # text shows, zoomed out to show more pairs, with the changed pixels tinted: each side labelled
-# with its page, the head's with what changed.
+# with its page, the head's with what changed. The files are hidden to give the pages the window.
 # review-tui has no viewer, so README shows review-gui's.
 launch --demo --config target/screenshots/config/folded.toml
+gui action ToggleSidebar
 file web/manual.pdf
 key 0
 action ViewPages
