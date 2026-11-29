@@ -247,6 +247,10 @@ impl Model {
             Some(overlay) => overlay == Overlay::Overview && selection.pane == Pane::Overview,
         });
         match self.selected_text().filter(|_| visible) {
+            // So the clipboard keeps what it held.
+            Some(text) if text.is_empty() => {
+                self.set_status("Nothing to copy: struck-out text is never copied.");
+            }
             Some(text) => {
                 let lines = text.lines().count().max(1);
                 // Linux's primary selection too, pasted with the middle button.
@@ -360,8 +364,11 @@ impl Model {
             (None, _) => Selection::caret(pane, column, pos),
         });
         self.dragging = Some(pane);
-        // Struck-out text is never copied, so a selection of it alone copies nothing.
-        if clicks == 2 && self.selected_text().is_some_and(|text| !text.is_empty()) {
+        if clicks == 2
+            && self
+                .selection
+                .is_some_and(|selection| !selection.is_empty())
+        {
             self.copy();
         }
     }
