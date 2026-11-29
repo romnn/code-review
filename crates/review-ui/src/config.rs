@@ -45,7 +45,8 @@
 //! [tui.mouse]       # what the mouse may do in review-tui; each part is on unless set off.
 //!                   # review-gui always has the whole mouse
 //! enabled = true    # false ignores the mouse and leaves it to the terminal
-//! select = true     # a drag, double or triple click selects text; a right click copies it
+//! select = true     # a drag, double or triple click selects text, a double click copying
+//!                   # it at once; a right click copies it
 //! navigate = true   # a click selects files, hunks, entries and settings, opens gaps, a double
 //!                   # click folds a folder, and the divider drags
 //! scroll = true     # the wheel and the scrollbars scroll and pan
@@ -289,7 +290,8 @@ struct MouseSection {
 /// every part off, and in review-gui always the default, the whole mouse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mouse {
-    /// Whether a drag, a double or a triple click selects text, and a right click copies it.
+    /// Whether a drag, a double or a triple click selects text, a double click copying it at
+    /// once, and a right click copies it.
     pub select: bool,
     /// Whether a click acts on what it lands on: selects a file, a hunk, a picker entry or a
     /// setting, opens a gap, moves the buffer's cursor, folds a folder on a double click,

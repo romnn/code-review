@@ -88,7 +88,8 @@ pub struct TextPress {
     /// The screen row pressed, which is `pos.row` but in the diff, whose rows can take
     /// several screen rows each, and past the last row in the blank space below it.
     pub screen: usize,
-    /// Which click of a quick series it is: 2 selects a word, 3 or more a line.
+    /// Which click of a quick series it is: 2 selects and copies a word in the code or a value
+    /// around it, 3 or more selects a line.
     pub clicks: usize,
     /// Whether it extends the selection, as Shift does.
     pub extend: bool,
@@ -246,6 +247,10 @@ impl Model {
             Some(overlay) => overlay == Overlay::Overview && selection.pane == Pane::Overview,
         });
         match self.selected_text().filter(|_| visible) {
+            // So the clipboard keeps what it held.
+            Some(text) if text.is_empty() => {
+                self.set_status("Nothing to copy: struck-out text is never copied.");
+            }
             Some(text) => {
                 let lines = text.lines().count().max(1);
                 // Linux's primary selection too, pasted with the middle button.
@@ -260,7 +265,8 @@ impl Model {
     /// A press on text: where the mouse may navigate, selects the clicked hunk, moves the
     /// cursor and expands a clicked gap, or acts on the clicked tree row, a double click
     /// folding a folder; where it may select, starts a text selection, a double click
-    /// selecting a word, a triple click a line.
+    /// selecting and copying a word in the code or the run of non-space text around it, a
+    /// triple click selecting a line.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -329,43 +335,42 @@ impl Model {
             return;
         }
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
-        self.selection = Some(match clicks {
-            2 => {
-                let word = text::word_at(line, pos.col);
-                Selection {
-                    pane,
-                    column,
-                    anchor: TextPos {
-                        row: pos.row,
-                        col: word.start,
-                    },
-                    head: TextPos {
-                        row: pos.row,
-                        col: word.end,
-                    },
-                }
-            }
-            count if count >= 3 => Selection {
+        // A double click takes the word of the code it is on, or around the code the value
+        // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
+        // triple click takes the line.
+        let range = match clicks {
+            0 | 1 => None,
+            2 if list_of(pane).is_some() => Some(text::word_at(line, pos.col)),
+            2 => Some(text::value_at(line, pos.col)),
+            _ => Some(0..line.len()),
+        };
+        self.selection = Some(match (range, self.selection) {
+            (Some(range), _) => Selection {
                 pane,
                 column,
                 anchor: TextPos {
                     row: pos.row,
-                    col: 0,
+                    col: range.start,
                 },
                 head: TextPos {
                     row: pos.row,
-                    col: line.len(),
+                    col: range.end,
                 },
             },
-            _ => match self.selection {
-                Some(selection) if extend && selection.pane == pane => Selection {
-                    head: pos,
-                    ..selection
-                },
-                _ => Selection::caret(pane, column, pos),
+            (None, Some(selection)) if extend && selection.pane == pane => Selection {
+                head: pos,
+                ..selection
             },
+            (None, _) => Selection::caret(pane, column, pos),
         });
         self.dragging = Some(pane);
+        if clicks == 2
+            && self
+                .selection
+                .is_some_and(|selection| !selection.is_empty())
+        {
+            self.copy();
+        }
     }
 
     /// The pointer moved to `pos` of `pane` while a selection is dragged there.

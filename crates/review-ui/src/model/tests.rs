@@ -1891,10 +1891,10 @@ fn text_around_the_lists_copies_as_handed_over() {
     assert_eq!(host.copied.last().unwrap(), &tree[..2].join("\n"));
 }
 
-/// A double click on a folder folds it and selects nothing, where a single press only puts the
-/// cursor on it; a double click on a file's name selects a word, as in the code.
+/// A double click on a folder folds it and selects and copies nothing, where a single press
+/// only puts the cursor on it; a double click on a file copies its name whole, as shown.
 #[test]
-fn a_double_click_on_a_folder_folds_it() {
+fn a_double_click_folds_a_folder_and_copies_a_file_name() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_text(Pane::Tree, from_top(drawn_tree(model))));
@@ -1911,6 +1911,7 @@ fn a_double_click_on_a_folder_folds_it() {
         "a double click folds"
     );
     assert!(host.model().selected_text().is_none());
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
 
     let tree = drawn_tree(host.model());
     host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
@@ -1920,7 +1921,103 @@ fn a_double_click_on_a_folder_folds_it() {
         .unwrap();
     let name = tree[file].len() - "ci.yaml".len();
     host.update(|model| model.press_text(around_press(Pane::Tree, file, name + 1, 2)));
-    assert_eq!(host.model().selected_text().as_deref(), Some("ci"));
+    assert_eq!(host.copied, ["ci.yaml".to_owned()]);
+    assert_eq!(host.primary, ["ci.yaml".to_owned()]);
+    assert_eq!(host.model().status, "Copied 1 line.");
+}
+
+/// A double click outside the code selects and copies the run of non-space text under it, so
+/// a path, a branch or a pull request's number comes whole; in the code it copies a word.
+#[test]
+fn a_double_click_copies_the_value_under_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let header = "M  crates/review-ui/src/model/select.rs › fn copy   +12  −3";
+    host.update(|model| model.show_text(Pane::Header, from_top(vec![header.to_owned()])));
+    host.update(|model| model.press_text(around_press(Pane::Header, 0, 20, 2)));
+    assert_eq!(
+        host.copied.last().unwrap(),
+        "crates/review-ui/src/model/select.rs"
+    );
+
+    let bars = vec!["feat/select-copy · Revision 2 of 3".to_owned()];
+    host.update(|model| model.show_text(Pane::Bars, from_top(bars)));
+    host.update(|model| model.press_text(around_press(Pane::Bars, 0, 8, 2)));
+    assert_eq!(host.copied.last().unwrap(), "feat/select-copy");
+
+    let (row, line) = engine_line(&mut host);
+    assert_eq!(line, "        self.balances.iter()");
+    host.update(|model| {
+        model.press_text(TextPress {
+            clicks: 2,
+            ..text_press(row, 15)
+        });
+    });
+    assert_eq!(host.copied.last().unwrap(), "balances");
+    assert_eq!(host.primary.last().unwrap(), "balances");
+
+    host.dispatch(Action::ToggleOverview);
+    let overview = vec!["#128 Split ledger helpers".to_owned()];
+    host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
+    host.update(|model| model.press_text(around_press(Pane::Overview, 0, 1, 2)));
+    assert_eq!(host.copied.last().unwrap(), "#128");
+}
+
+/// A double click selects and copies only text it is on: past the end of a tree name, on the
+/// spaces of a bar, and on an annotation of the diff, which has no byte under the pointer, it
+/// selects nothing, so even with `copy_on_select` its release copies nothing.
+#[test]
+fn a_double_click_off_text_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.copy_on_select = true;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let double_click = |host: &mut Host, press: TextPress| {
+        host.update(|model| model.press_text(TextPress { clicks: 2, ..press }));
+        host.update(Model::release_text);
+        assert_eq!(host.model().selected_text(), None, "{press:?}");
+    };
+
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+    let file = tree
+        .iter()
+        .position(|row| row.ends_with(" ci.yaml"))
+        .unwrap();
+    double_click(
+        &mut host,
+        around_press(Pane::Tree, file, tree[file].len(), 2),
+    );
+
+    let bars = vec!["feat/select-copy  Revision 2 of 3".to_owned()];
+    host.update(|model| model.show_text(Pane::Bars, from_top(bars)));
+    double_click(&mut host, around_press(Pane::Bars, 0, 17, 2));
+
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    let note = (0..model.rows.screen.len())
+        .find(|&screen| {
+            let row = model.rows.row_on_screen(screen).unwrap();
+            matches!(&row.body, rows::Body::Note(note) if note.kind != rows::RowKind::Gap)
+        })
+        .expect("the diff has an annotation");
+    let pos = model.diff_pos(note, Column::Whole, Hit::End).unwrap();
+    double_click(
+        &mut host,
+        TextPress {
+            pos,
+            screen: note,
+            ..text_press(pos.row, pos.col)
+        },
+    );
+
+    assert!(
+        host.copied.is_empty() && host.primary.is_empty(),
+        "{:?}",
+        host.copied
+    );
 }
 
 /// A press just below the last tree row a frame drew lands on nothing: no file shows and no
@@ -1974,7 +2071,7 @@ fn an_overlay_copies_only_its_own_selection() {
 }
 
 /// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
-/// file shows and a double click folds nothing.
+/// file shows, and a double click on a folder copies its name and folds nothing.
 #[test]
 fn without_navigate_the_tree_only_selects() {
     let dir = tempfile::tempdir().unwrap();
@@ -1992,9 +2089,12 @@ fn without_navigate_the_tree_only_selects() {
     assert_eq!(host.copied.last().unwrap(), &tree[row]);
     assert_eq!(host.model().shown_file().map(str::to_owned), shown);
 
+    // A double click on a folder copies its name as shown and folds nothing.
     let folder = folder_at(host.model(), "src");
-    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 2)));
+    let name = tree[folder].len() - "src".len();
+    host.update(|model| model.press_text(around_press(Pane::Tree, folder, name, 2)));
     assert!(host.model().tree_collapsed.is_empty());
+    assert_eq!(host.copied.last().unwrap(), "src");
 }
 
 /// A selection lives as long as the rows it covers: drawn again alike it stays, and so it does
@@ -2689,13 +2789,18 @@ fn a_resize_rewraps_and_keeps_the_selection_and_the_place() {
     host.dispatch(Action::ToggleWrap);
     lay_out(&mut host);
     let (row, screen) = wrapped_row(&host.model().rows);
+    let code = host
+        .model()
+        .copyable(Pane::Diff, Column::Whole, row)
+        .unwrap();
+    let word = code.len() - code.trim_start().len();
     // The second piece of the line at the top, and a word of the line selected.
     host.update(|model| {
         model.drag_list_to(List::Diff, scroll::rows(screen.start + 1));
         model.press_text(TextPress {
             clicks: 2,
             screen: screen.start,
-            ..text_press(row, 0)
+            ..text_press(row, word)
         });
     });
     let top = |model: &Model| {
