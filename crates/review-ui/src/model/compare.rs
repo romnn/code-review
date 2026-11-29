@@ -235,15 +235,20 @@ impl Model {
             _ => None,
         };
         self.follow_pdf(opaque.as_ref());
-        // A PDF compares its selected page pair once its pages are read, unless the viewer shows
-        // them, and one that shows as a binary file compares nothing.
-        let shows_pages = self.images.pages && self.pdfs.viewer.is_none();
+        // A PDF compares its selected page pair once its pages are read, until the reviewer
+        // hides it, where its pages do not open in the page viewer; one that shows as a binary
+        // file compares nothing.
+        let viewer = self.settings.front_end.capabilities().page_viewer;
+        let shows_pages = self.images.pages && !viewer;
         let wanted = opaque.and_then(|pair| match self.read_pdf(&pair) {
             Some(Read::Pages { .. }) => shows_pages.then(|| Pair {
                 page: self.selected_page(),
                 ..pair
             }),
             Some(Read::Binary(_) | Read::TooLarge(_)) => None,
+            // Where PDFs open in the viewer, a file named as one takes no image's place while
+            // it is read, as it will not take one once it is.
+            None if viewer && self.names_pdf() => None,
             Some(Read::NotPdf) | None => Some(pair),
         });
         if wanted != self.images.wanted {

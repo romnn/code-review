@@ -150,14 +150,14 @@ state
 expect "tinted":true
 shot image-compare
 
-# A changed PDF on its first changed page pair: both pages rendered side by side above the diff
-# of their extracted text, its changed words marked.
+# A changed PDF on its first changed page pair: the diff of their extracted text, its changed
+# words marked, which review-gui shows alone and review-tui under both pages rendered side by
+# side.
 launch --demo --config target/screenshots/config/folded.toml
 file web/manual.pdf
 key 0
 state
 expect "pages":"Base 2/6 → Head 2/7 · text changed"
-expect "comparison":\{"base":\{"detail":"PDF page 2
 shot pdf-compare
 
 # The same PDF read side by side in review-gui's page viewer, which P opens at the page pair the

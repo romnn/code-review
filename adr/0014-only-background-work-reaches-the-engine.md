@@ -21,9 +21,9 @@ server starts on code the reviewer did not trust, and none keeps running once th
 revocation took effect.
 
 Previews read and process whole files. A changed image is decoded and fitted, and a changed PDF
-has each version's page text extracted and diffed and its page pairs rendered, one beside its
-text or, in review-gui's page viewer, those in view, through pdfium, a C++ library that is not
-thread-safe and is loaded only when needed. Each takes far longer than a frame on a large file,
+has each version's page text extracted and diffed and its page pairs rendered, in review-tui
+the one beside its text and in review-gui's page viewer those in view, through pdfium, a C++
+library that is not thread-safe and is loaded only when needed. Each takes far longer than a frame on a large file,
 and the reviewer keeps moving between files, pages and through the viewer meanwhile.
 
 Background work is finite or it waits. The finite kind, such as opening and verifying the
@@ -100,19 +100,22 @@ state.
   file: a PDF's page text and page sizes, paired and diffed, keeping both versions' bytes, or
   else, where the front end shows images, both images decoded and fitted for their comparison.
   Another renders a page pair from the bytes the read kept into the image comparison's rasters,
-  at one fixed resolution: the pair the navigator selects while the reviewer shows the pages,
-  or, in review-gui's page viewer, a pair in its view. Each is keyed by both blobs, a render by
+  at one fixed resolution: in review-tui the pair the navigator selects while the reviewer
+  shows the pages, and in review-gui, which shows a PDF's pages only in its page viewer, a pair
+  in the viewer's view. Each is keyed by both blobs, a render by
   both page indices as well, and lands only while its key still shows, the selected file's pair
   or a pair in the viewer's view, so a late result never shows under another file or page. One
   read and one render run at a time, the viewer's renders in the comparison's one slot; the key
   shown when a job ends starts next. The comparison keeps one result. The viewer keeps the
-  renders it showed last, bounded in count and bytes, the least recently in view going first
-  and never one in view: once those in view fill the bounds, the rest of the view shows
-  placeholders until it moves, so a still view never renders a pair again, and what a pair's
-  pixels showed stays known after its render goes. A job whose key no longer shows, as once the
+  renders it showed last, never more than its bounds in count and bytes, the least recently in
+  view going first and never one in view: a render that does not fit beside those in view is
+  not kept, its pair showing a placeholder and not rendering again until the view changes, so
+  a still view never renders a pair twice, and what a pair's pixels showed stays known after
+  its render goes. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
   reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
   next boundary (before it reads, before it decodes or renders each version, inside pdfium
-  before it rasterizes a page, and before each page's text) and lands nothing, so it lets go of
+  before it rasterizes a page, before it compares a page pair's renders, and before each page's
+  text) and lands nothing, so it lets go of
   pdfium, which every render waits for, as soon as it can; once told, it stays stopped even if
   its key shows again, which starts it anew. Every bound holds before the memory it guards is
   taken: a blob's size before it is read, a PDF's page count before any page and each page's

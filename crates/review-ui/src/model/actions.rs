@@ -299,6 +299,8 @@ impl Model {
             Action::PreviousOpenHunk => self.step_open_hunk(false),
             Action::FirstHunk => self.select_hunk(0),
             Action::LastHunk => self.select_hunk(usize::MAX),
+            Action::HalfPageDown if self.viewing_pages() => self.scroll_viewer_half(true),
+            Action::HalfPageUp if self.viewing_pages() => self.scroll_viewer_half(false),
             Action::HalfPageDown => self.half_page(true),
             Action::HalfPageUp => self.half_page(false),
             Action::PanRight => self.pan(true),

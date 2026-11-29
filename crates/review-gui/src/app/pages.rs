@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 use review_ui::model::{Action, Viewport};
-use review_ui::paint::pages::{self, SidePaint};
+use review_ui::paint::pages::{self, PagePlace, SidePaint};
 use review_ui::paint::{Palette, Piece};
 
 use super::render::GRID;
@@ -137,25 +137,38 @@ impl ReviewApp {
         ];
         let note = |note: &Piece| ink::piece(note.clone());
         match side.page {
-            Some(page) => {
+            Some(PagePlace { clip, page }) => {
+                // At the raster's own size: the page draws scaled anyway, and a copy grown for
+                // sharpness would take several times its memory for every page kept.
                 let image = side
                     .raster
                     .as_ref()
-                    .and_then(|raster| self.images.image(raster, cx));
+                    .and_then(|raster| self.images.image(raster, false, cx));
+                let page = div()
+                    .absolute()
+                    .left(px(page.origin.x - clip.origin.x))
+                    .top_0()
+                    .w(px(page.size.width))
+                    .h(px(page.size.height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // The hairline's tone until the page renders, as the comparison's halves,
+                    // and around it after, so a white page shows its edge on a light theme.
+                    .bg(to_gpui(colors.hairline))
+                    .border_1()
+                    .border_color(to_gpui(colors.hairline))
+                    .children(image.map(|image| img(image).size_full()))
+                    .children(side.note.as_ref().map(note));
                 drawn.push(
                     div()
                         .absolute()
-                        .left(px(page.origin.x))
-                        .top(px(page.origin.y))
-                        .w(px(page.size.width))
-                        .h(px(page.size.height))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        // The hairline's tone until the page renders, as the comparison's halves.
-                        .bg(to_gpui(colors.hairline))
-                        .children(image.map(|image| img(image).size_full()))
-                        .children(side.note.as_ref().map(note)),
+                        .left(px(clip.origin.x))
+                        .top(px(clip.origin.y))
+                        .w(px(clip.size.width))
+                        .h(px(clip.size.height))
+                        .overflow_hidden()
+                        .child(page),
                 );
             }
             None => drawn.extend(

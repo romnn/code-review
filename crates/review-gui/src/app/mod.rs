@@ -27,8 +27,8 @@ use indoc::formatdoc;
 use review_ui::frame::Grid;
 use review_ui::keymap::Area;
 use review_ui::model::{
-    Action, Completion, Driver, Effect, Field, FieldState, Mode, Model, Opener, Overlay, Phase,
-    Quitting, Settings, SheetStep, Updated, file_paths,
+    Action, Completion, Driver, Effect, Field, FieldState, Model, Opener, Overlay, Phase, Quitting,
+    Settings, SheetStep, Updated, file_paths,
 };
 use review_ui::text::{self, Pane};
 use review_ui::worker;
@@ -532,9 +532,8 @@ impl ReviewApp {
             }
             Focus::Area(area) => {
                 let handle = match area {
-                    // The page viewer takes the keys of the mode it opened from.
-                    Area::Pages if self.mode == Mode::Tree => &self.tree_focus,
                     Area::Tree => &self.tree_focus,
+                    // The page viewer shows in the diff's place, with its keys.
                     Area::Diff | Area::Pages => &self.diff_focus,
                     Area::Buffer => &self.buffer_focus,
                     Area::Overlay

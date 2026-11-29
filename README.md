@@ -141,12 +141,12 @@ none, which leaves the mouse to the terminal. The desktop app always has the who
 </p>
 
 A changed image shows its base and head side by side, and `o` tints the pixels that changed.
-A changed PDF shows its selected page pair rendered the same way above the diff of the pages'
-extracted text, its changed words marked, and `}` and `{` step through the pages. `P` or **View
-pages** reads the whole PDF as a document: both versions' pages side by side, scrolled together,
-each pair marked with what changed, `+` and `-` to zoom, `0` to fit the width, and `Esc` back
-to the text. Both are one unit to approve. Dragging the edge under the side-by-side versions
-sets their height, which the configuration file's `[layout]` remembers.
+Dragging the edge under them sets their height, which the configuration file's `[layout]`
+remembers. A changed PDF shows the diff of its pages' extracted text, its changed words marked,
+under a page navigator that `}` and `{` step through. `P` or **View pages** reads the whole PDF
+as a document: both versions' pages side by side, scrolled together, each pair marked with what
+changed, `+` and `-` to zoom, `0` to fit the width, `o` to tint the changed pixels and `Esc`
+back to the text. Both are one unit to approve.
 
 <p align="center">
   <br>
@@ -163,10 +163,10 @@ sets their height, which the configuration file's `[layout]` remembers.
   <br>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare-light.png">
-    <img width="90%" alt="review-gui on a changed PDF: page 2 of base and head rendered side by side, the page navigator, and the changed sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare.png">
+    <img width="90%" alt="review-gui on a changed PDF: the page navigator on page 2, and the changed sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare.png">
   </picture>
   <br>
-  A changed PDF on its changed page pair.
+  A changed PDF's text on its changed page pair.
   <br><br>
 </p>
 
@@ -174,7 +174,7 @@ sets their height, which the configuration file's `[layout]` remembers.
   <br>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer-light.png">
-    <img width="90%" alt="review-gui's page viewer on a changed PDF: base and head pages side by side in rows, each labelled with its page number and what changed, an added page beside the words No paired page" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer.png">
+    <img width="90%" alt="review-gui's page viewer on a changed PDF: base and head pages side by side in rows, each labelled with its page number and what changed, the changed sentence's pixels tinted magenta" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer.png">
   </picture>
   <br>
   The same PDF read side by side in the page viewer.

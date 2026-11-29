@@ -7,10 +7,11 @@
 //! no blob is read twice. Without the `pdf` feature nothing is read here and every such file
 //! is no PDF.
 //!
-//! Where the front end shows images, a PDF's selected page pair renders above its text until the
-//! reviewer hides it, for the rest of the session; nothing renders while it is hidden.
-//! review-gui reads the pages as a document in the page viewer instead of hiding them (see the
-//! `viewer` module).
+//! Where the front end shows images and has no page viewer, a PDF's selected page pair renders
+//! above its text until the reviewer hides it, for the rest of the session; nothing renders
+//! while it is hidden.
+//! review-gui shows the text alone and reads the pages as a document in the page viewer instead
+//! (see the `viewer` module).
 //! A PDF whose pages were read keeps both versions' bytes, which every page pair renders from.
 //!
 //! One job reads at a time, and one result is kept, for the pair read last. A result lands
@@ -150,14 +151,17 @@ impl Model {
             return Some(&Read::NotPdf);
         }
         let (_, read) = self.pdfs.read.as_ref().filter(|(read, _)| read == pair)?;
-        let named = self
-            .selected
-            .as_deref()
-            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf"));
         match read {
-            Read::TooLarge(_) if !named => Some(&Read::NotPdf),
+            Read::TooLarge(_) if !self.names_pdf() => Some(&Read::NotPdf),
             read => Some(read),
         }
+    }
+
+    /// Whether the selected file's name says it is a PDF.
+    pub(super) fn names_pdf(&self) -> bool {
+        self.selected
+            .as_deref()
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf"))
     }
 
     /// Follows the pair the selected file shows, when its content is opaque, and starts
@@ -167,9 +171,15 @@ impl Model {
             return;
         }
         self.pdfs.wanted = wanted.cloned();
-        // The viewer and its renders belong to the PDF they show.
-        if self.pdfs.viewer.as_ref().map(Viewer::pair) != wanted {
-            self.pdfs.viewer = None;
+        // The viewer belongs to the diff it opened over, and its renders to the PDF's blobs.
+        let selected = self.selected.as_deref();
+        if self
+            .pdfs
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| !viewer.shows(wanted, selected))
+        {
+            self.close_viewer();
         }
         self.pdfs.kept.retain(wanted);
         if let Some(running) = &self.pdfs.reading {
@@ -447,23 +457,23 @@ fn read_pages(
 }
 
 /// Renders the pages `page` of `versions` and compares them; runs in the background, and ends
-/// with nothing once the pair is no longer `wanted` before it renders each page.
+/// with nothing once the pair is no longer `wanted` before it renders each page or compares
+/// them.
 pub(super) fn render_pair(
     versions: &Versions,
     page: Page,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Comparison> {
-    let side = |bytes: Option<&Vec<u8>>, page: Option<u32>| match (bytes, page) {
-        (Some(bytes), Some(page)) => crate::pdf::render(bytes, page, wanted),
-        _ => Some(Err(Version::Absent)),
+    let side = |bytes: Option<&Vec<u8>>, page: Option<u32>| {
+        if !wanted() {
+            return None;
+        }
+        match (bytes, page) {
+            (Some(bytes), Some(page)) => crate::pdf::render(bytes, page, wanted),
+            _ => Some(Err(Version::Absent)),
+        }
     };
-    if !wanted() {
-        return None;
-    }
     let base = side(versions.base.as_ref(), page.base)?;
-    if !wanted() {
-        return None;
-    }
     let head = side(versions.head.as_ref(), page.head)?;
-    Some(Comparison::between(base, head))
+    wanted().then(|| Comparison::between(base, head))
 }

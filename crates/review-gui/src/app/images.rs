@@ -145,11 +145,12 @@ impl Images {
         true
     }
 
-    /// The image of `raster`, once converted; the first time, the conversion starts on a
-    /// thread of its own.
+    /// The image of `raster`, once converted, grown for sharpness when `grow`; the first time,
+    /// the conversion starts on a thread of its own.
     pub(super) fn image(
         &mut self,
         raster: &Raster,
+        grow: bool,
         cx: &mut Context<ReviewApp>,
     ) -> Option<Arc<RenderImage>> {
         match self.find(raster) {
@@ -162,7 +163,7 @@ impl Images {
             let raster = Arc::clone(raster);
             move || {
                 // The window is gone once the app quits; nothing waits for this.
-                sender.send(bgra(&raster)).ok();
+                sender.send(bgra(&raster, grow)).ok();
             }
         });
         let raster = Arc::clone(raster);
@@ -182,12 +183,16 @@ impl Images {
     }
 }
 
-/// `raster` as gpui draws it: a small one grown by a whole number of pixels for each, as large
-/// as fits the display edge, so gpui, which samples smoothly, only scales it
-/// down and its pixels stay sharp; and its red and blue swapped.
-fn bgra(raster: &Raster) -> Arc<RenderImage> {
+/// `raster` as gpui draws it, its red and blue swapped; when `grow`, a small one grown by a
+/// whole number of pixels for each, as large as fits the display edge, so gpui, which samples
+/// smoothly, only scales it down and its pixels stay sharp.
+fn bgra(raster: &Raster, grow: bool) -> Arc<RenderImage> {
     let (width, height) = raster.dimensions();
-    let factor = (DISPLAY_EDGE / width.max(height).max(1)).max(1);
+    let factor = if grow {
+        (DISPLAY_EDGE / width.max(height).max(1)).max(1)
+    } else {
+        1
+    };
     let mut pixels = if factor > 1 {
         image::imageops::resize(
             &**raster,
@@ -265,16 +270,10 @@ impl ReviewApp {
             });
         let base = self.comparison_half(&shown.base, &colors, cx);
         let head = self.comparison_half(&shown.head, &colors, cx);
-        // A PDF's pages open in the viewer from here as `P` opens them.
-        let view = self
-            .shows_pdf()
-            .then(|| super::pages::view_pages_button("View pages", &colors, cx));
         let status = h_flex()
             .h(px(bar))
             .whitespace_nowrap()
-            .children(shown.status.into_iter().map(ink::piece))
-            .child(div().flex_1())
-            .children(view);
+            .children(shown.status.into_iter().map(ink::piece));
         let label = |version: &VersionPaint| {
             h_flex()
                 .flex_1()
@@ -334,7 +333,7 @@ impl ReviewApp {
             // Empty until the raster's conversion lands.
             (Some(raster), _) => half.children(
                 self.images
-                    .image(raster, cx)
+                    .image(raster, true, cx)
                     .map(|image| img(image).object_fit(ObjectFit::Contain).size_full()),
             ),
             (None, Some(note)) => half.child(ink::piece(note.clone())),
@@ -363,10 +362,10 @@ mod tests {
             matches!(images.find(&raster), Found::Converting),
             "a second conversion started"
         );
-        let first = bgra(&raster);
+        let first = bgra(&raster, true);
         assert!(images.install(&raster, Arc::clone(&first)));
         assert!(
-            !images.install(&raster, bgra(&raster)),
+            !images.install(&raster, bgra(&raster, true)),
             "an installed image was replaced"
         );
         assert!(matches!(images.find(&raster), Found::Ready(image) if Arc::ptr_eq(&image, &first)));
@@ -386,7 +385,7 @@ mod tests {
         let mut raster = RgbaImage::new(2, 1);
         raster.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
         raster.put_pixel(1, 0, image::Rgba([0, 0, 255, 255]));
-        let grown = bgra(&Arc::new(raster));
+        let grown = bgra(&Arc::new(raster), true);
         let frame = grown.as_bytes(0).unwrap();
         let factor = DISPLAY_EDGE / 2;
         assert_eq!(grown.size(0).width.0, i32::try_from(2 * factor).unwrap());

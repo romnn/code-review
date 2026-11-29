@@ -766,7 +766,7 @@ impl ReviewApp {
     }
 
     /// The selected file's header: its change kind, path and details, and its progress.
-    fn render_file_header(&self) -> impl IntoElement + use<> {
+    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let cell = self.sizes().ui_cell();
         let gap = GRID * 3.0;
@@ -828,6 +828,11 @@ impl ReviewApp {
                     .truncate()
                     .text_color(to_gpui(file.details.color))
                     .child(file.details.text),
+            )
+            // A changed PDF's pages open in the viewer from here, as `P` opens them.
+            .children(
+                (self.shows_pdf() && !self.viewing_pages())
+                    .then(|| super::pages::view_pages_button("View pages", &colors, cx)),
             )
             .children(file.lines.map(ink::piece))
             .when_some(file.counts, |line, [added, removed]| {
@@ -1551,7 +1556,7 @@ impl Render for ReviewApp {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header())
+                .child(self.render_file_header(cx))
                 .child(self.render_pages(cx))
                 .into_any_element()
         } else {
@@ -1559,7 +1564,7 @@ impl Render for ReviewApp {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header())
+                .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
                 .child(self.render_diff(cx))
                 .into_any_element()
@@ -1581,7 +1586,7 @@ impl Render for ReviewApp {
             Some(Overlay::Picker | Overlay::Settings) | None => None,
         };
         let mode_context = match self.mode {
-            Mode::Tree | Mode::Diff if self.viewing_pages() => Area::Pages,
+            Mode::Diff if self.viewing_pages() => Area::Pages,
             Mode::Tree => Area::Tree,
             Mode::Diff => Area::Diff,
             Mode::Buffer => Area::Buffer,

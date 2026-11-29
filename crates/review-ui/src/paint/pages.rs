@@ -4,6 +4,7 @@
 //! Each side is labelled with its own page number, the head's with what changed: the pages'
 //! text and place at once, their size where it differs, and their pixels once they rendered.
 //! A page the pair lacks says so in its place; one not rendered yet leaves its place empty.
+//! A page zoomed past its column's width shows through its column, panned as the other is.
 
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ pub struct SidePaint {
     /// The label, such as `Base 2/6`, the head's followed by what changed.
     pub label: Vec<Piece>,
     /// Where its page goes, none for a page the pair lacks.
-    pub page: Option<Bounds>,
+    pub page: Option<PagePlace>,
     /// The page's render, once it rendered.
     pub raster: Option<Raster>,
     /// What shows in the page's place instead, at the top of its column.
@@ -56,6 +57,15 @@ pub struct Point {
     pub x: f32,
     /// From the top.
     pub y: f32,
+}
+
+/// Where a page goes in the viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PagePlace {
+    /// The part of the viewport the page shows through: its column, as high as the page.
+    pub clip: Bounds,
+    /// The whole page, which reaches past the clip once zoomed past the column's width.
+    pub page: Bounds,
 }
 
 /// A box in the viewport, from its top left, in the front end's units.
@@ -123,19 +133,32 @@ fn row(view: &PageView<'_>, index: usize, tinted: bool, palette: &Palette) -> Op
     };
     let render = kept.render(&key);
     let label_y = row.top + layout.viewport.gap - layout.offset(viewer.top);
-    let [base_column, head_column] = layout.columns(viewer.pan);
+    let page_y = label_y + layout.viewport.label;
+    let [base_column, head_column] = layout.clips();
     let side = |column: f32, size: Option<Extent>, version: Option<&Version>| {
         let page = size.map(|size| {
             let size = Extent {
                 width: size.width * row.scale,
                 height: size.height * row.scale,
             };
-            Bounds {
-                origin: Point {
-                    x: column + (layout.column - size.width) / 2.0,
-                    y: label_y + layout.viewport.label,
+            PagePlace {
+                clip: Bounds {
+                    origin: Point {
+                        x: column,
+                        y: page_y,
+                    },
+                    size: Extent {
+                        width: layout.clip,
+                        height: size.height,
+                    },
                 },
-                size,
+                page: Bounds {
+                    origin: Point {
+                        x: layout.page_left(column, viewer.pan, size.width),
+                        y: page_y,
+                    },
+                    size,
+                },
             }
         });
         let (raster, note) = match (size, version) {

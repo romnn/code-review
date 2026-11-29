@@ -10180,9 +10180,9 @@ fn pdf_review(dir: &Path) -> Review {
     )
 }
 
-/// A changed PDF is one unit that approves the whole PDF, shows the text diff of its first
-/// changed page pair under a navigator, and renders that pair for the comparison; the
-/// navigator steps through every page, and a page only the head has says so.
+/// A changed PDF is one unit that approves the whole PDF and shows the text diff of its first
+/// changed page pair under a navigator, which steps through every page; in a window, whose page
+/// viewer reads the pages, nothing renders above the text.
 #[cfg(feature = "pdf")]
 #[test]
 fn a_changed_pdf_shows_its_pages() {
@@ -10217,17 +10217,8 @@ fn a_changed_pdf_shows_its_pages() {
     };
     let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
     assert_eq!(header.details.text, "PDF");
-    // The page pair renders above the text.
-    assert_eq!(compared_page(&host), Some((Some(2), Some(2))));
-    let shown =
-        crate::paint::images::comparison(host.model(), &crate::paint::Palette::of(host.model()))
-            .unwrap();
-    assert_eq!(shown.head.detail.text, "PDF page 2 · 200 × 280 pt");
-    assert!(
-        line_of(&shown.status).contains("pixels changed"),
-        "{:?}",
-        line_of(&shown.status)
-    );
+    assert!(host.model().comparison().is_none());
+    assert!(host.model().pending_comparison().is_none());
 
     for _ in 0..2 {
         host.dispatch(Action::NextPage);
@@ -10237,14 +10228,7 @@ fn a_changed_pdf_shows_its_pages() {
         host.model().page_navigator().as_deref(),
         Some("Head 4/5 · added page")
     );
-    assert_eq!(compared_page(&host), Some((None, Some(4))));
-    let shown =
-        crate::paint::images::comparison(host.model(), &crate::paint::Palette::of(host.model()))
-            .unwrap();
-    assert_eq!(
-        shown.base.note.as_ref().map(|note| note.text.as_str()),
-        Some("none: the page is new")
-    );
+    assert!(host.model().comparison().is_none());
     host.dispatch(Action::NextPage);
     host.dispatch(Action::NextPage);
     assert_eq!(host.model().status, "This is the last page.");
@@ -10259,13 +10243,13 @@ fn a_changed_pdf_shows_its_pages() {
     assert!(view.standing(unit).unwrap().is_approved());
 }
 
-/// Pages switched fast while a page renders never show a page late: the render for a page left
-/// lands under no other page, and the page shown now renders next.
+/// In a terminal, pages switched fast while a page renders never show a page late: the render
+/// for a page left lands under no other page, and the page shown now renders next.
 #[cfg(feature = "pdf")]
 #[test]
 fn fast_page_switches_show_no_stale_page() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(pdf_review(dir.path()));
+    let mut host = in_terminal(pdf_review(dir.path()));
     host.update(|model| model.show_file("doc.pdf"));
     host.settle();
     assert_eq!(compared_page(&host), Some((Some(2), Some(2))));
@@ -10361,10 +10345,11 @@ fn without_pdf_support_a_pdf_is_a_binary_file() {
         host.model().status,
         "Only a changed PDF has pages to step through."
     );
-    // No page viewer opens on it either.
+    // A window without PDF support has no page viewer, and `P` says there are no pages.
     host.dispatch(Action::ViewPages);
-    assert_eq!(host.model().status, "Only a changed PDF has pages to show.");
     assert!(!host.model().viewing_pages());
+    host.dispatch(Action::TogglePages);
+    assert_eq!(host.model().status, "Only a changed PDF has pages to show.");
 }
 
 /// A folder's diff shows a PDF's unit without the page rows of its file's own diff, which
@@ -10569,7 +10554,7 @@ fn viewer_top(host: &Host) -> usize {
 /// after an inserted page too: each side labelled with its own page number, the page the pair
 /// lacks saying so, and what changed marked at once.
 /// `}` and `{` step by pair, `+` keeps the pair at the top, and Esc goes back to the text where
-/// it was, its comparison showing again.
+/// it was; the files taking the keys close it too.
 #[cfg(feature = "pdf")]
 #[test]
 fn the_page_viewer_opens_at_the_text_s_page_pair() {
@@ -10585,13 +10570,11 @@ fn the_page_viewer_opens_at_the_text_s_page_pair() {
         Some("Head 4/5 · added page")
     );
 
-    // The viewer takes the comparison's place and the keys; nothing renders before its
-    // viewport is measured.
+    // The viewer takes the diff's place and the keys; nothing renders before its viewport is
+    // measured.
     host.dispatch(Action::ViewPages);
     assert!(host.model().viewing_pages());
     assert_eq!(host.model().area(), crate::keymap::Area::Pages);
-    assert!(host.model().comparison().is_none());
-    assert!(host.model().pending_comparison().is_none());
     host.settle();
     host.update(|model| model.measure_pages(PAGES_VIEWPORT));
     assert_eq!(viewer_top(&host), 3);
@@ -10645,23 +10628,34 @@ fn the_page_viewer_opens_at_the_text_s_page_pair() {
     host.dispatch(Action::FitPages);
     assert_eq!(header(&host), "page pair 4 of 5 · fit width");
 
-    // Esc goes back to the text at the page it showed, with its comparison.
+    // `PgDn` scrolls half the viewport down within the pair.
+    host.dispatch(Action::HalfPageDown);
+    let top = host.model().page_view().unwrap().viewer.top;
+    assert_eq!(top.pair, 3);
+    assert!((top.within - 300.0 / 730.0).abs() < 1e-4, "{top:?}");
+
+    // Esc goes back to the text at the page it showed, which has the keys.
     host.dispatch(Action::ViewPages);
     assert!(!host.model().viewing_pages());
-    assert_eq!(host.model().area(), crate::keymap::Area::Tree);
+    assert_eq!(host.model().area(), crate::keymap::Area::Diff);
     assert_eq!(
         host.model().page_navigator().as_deref(),
         Some("Head 4/5 · added page")
     );
-    host.settle();
-    assert_eq!(compared_page(&host), Some((None, Some(4))));
+    // The files taking the keys close the viewer, which never keeps them.
+    host.dispatch(Action::ViewPages);
+    assert!(host.model().viewing_pages());
+    host.dispatch(Action::FocusTree);
+    assert!(!host.model().viewing_pages());
+    assert_eq!(host.model().area(), crate::keymap::Area::Tree);
 }
 
 /// Only the pairs in view render, one at a time in the comparison's job: a render whose pair
 /// scrolled away stops before it renders, one that ends with its pair out of view lands
 /// nothing, and the pair in view now renders next.
-/// What a render's pixels showed marks its pair, and `o` tints them; another file closes the
-/// viewer, whose renders never show under it.
+/// What a render's pixels showed marks its pair, and `o` tints them; another file shown while a
+/// render waits closes the viewer, whose render stops and never shows under it, and the other
+/// file's comparison lands.
 #[cfg(feature = "pdf")]
 #[test]
 fn the_page_viewer_renders_only_what_shows() {
@@ -10670,10 +10664,16 @@ fn the_page_viewer_renders_only_what_shows() {
     let pages = ["One", "Two", "Three", "Four", "Five"];
     let mut changed = pages;
     changed[3] = "4";
+    let png = |shade| {
+        image_file(
+            &filled(2, 2, [shade, shade, shade, 255]),
+            image::ImageFormat::Png,
+        )
+    };
     let review = review_of(
         dir.path(),
-        &[("doc.pdf", pdf(&pages)), ("other.pdf", pdf(&["A"]))],
-        &[("doc.pdf", pdf(&changed)), ("other.pdf", pdf(&["B"]))],
+        &[("doc.pdf", pdf(&pages)), ("other.png", png(1))],
+        &[("doc.pdf", pdf(&changed)), ("other.png", png(2))],
     );
     let mut host = Host::open(review);
     host.update(|model| model.show_file("doc.pdf"));
@@ -10730,21 +10730,55 @@ fn the_page_viewer_renders_only_what_shows() {
     host.dispatch(Action::ToggleChangedPixels);
     assert!(host.model().changed_pixels_shown());
 
-    // Another file closes the viewer, and its renders go with it.
-    host.update(|model| model.show_file("other.pdf"));
-    host.settle();
+    // Another file shown while the next pair's render waits closes the viewer: the render
+    // stops, its renders go with it, and the other file's comparison lands.
+    host.update(|model| model.scroll_pages(730.0, 0.0));
+    let waiting = host.jobs.pop_front().unwrap();
+    host.update(|model| model.show_file("other.png"));
     assert!(!host.model().viewing_pages());
+    let stopped = waiting.run();
+    assert!(matches!(*stopped.outcome, Outcome::Compared(None)));
+    host.complete(stopped);
+    host.settle();
     assert_eq!(host.model().page_rasters().count(), 0);
+    assert!(host.model().comparison().is_some());
 }
 
-/// In a terminal, `P` shows and hides the rendered pages as it did, and opens no viewer.
+/// In a terminal, the selected page pair renders above the text, a page only the head has
+/// saying so, `P` shows and hides it, and no viewer opens.
 #[cfg(feature = "pdf")]
 #[test]
-fn a_terminal_opens_no_page_viewer() {
+fn a_terminal_renders_the_page_pair_above_the_text() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = in_terminal(pdf_review(dir.path()));
     host.update(|model| model.show_file("doc.pdf"));
     host.settle();
+    assert_eq!(compared_page(&host), Some((Some(2), Some(2))));
+    let comparison = |host: &Host| {
+        crate::paint::images::comparison(host.model(), &crate::paint::Palette::of(host.model()))
+            .unwrap()
+    };
+    let shown = comparison(&host);
+    assert_eq!(shown.head.detail.text, "PDF page 2 · 200 × 280 pt");
+    assert!(
+        line_of(&shown.status).contains("pixels changed"),
+        "{:?}",
+        line_of(&shown.status)
+    );
+    host.dispatch(Action::NextPage);
+    host.dispatch(Action::NextPage);
+    host.settle();
+    assert_eq!(compared_page(&host), Some((None, Some(4))));
+    assert_eq!(
+        comparison(&host)
+            .base
+            .note
+            .as_ref()
+            .map(|note| note.text.as_str()),
+        Some("none: the page is new")
+    );
+    host.dispatch(Action::PreviousPage);
+    host.dispatch(Action::PreviousPage);
     host.dispatch(Action::ViewPages);
     assert!(!host.model().viewing_pages());
     host.dispatch(Action::TogglePages);
@@ -11630,8 +11664,8 @@ fn a_superseded_preview_reads_nothing_and_lands_nothing() {
     assert!(navigator(&host).contains("1/2"), "{}", navigator(&host));
 }
 
-/// Stepping through a PDF's pages faster than they render renders only the page pair that
-/// shows: a render of a page pair stepped past while it waited renders nothing.
+/// In a terminal, stepping through a PDF's pages faster than they render renders only the page
+/// pair that shows: a render of a page pair stepped past while it waited renders nothing.
 #[cfg(feature = "pdf")]
 #[test]
 fn a_page_stepped_past_renders_nothing() {
@@ -11642,7 +11676,7 @@ fn a_page_stepped_past_renders_nothing() {
         &[("a.pdf", pdf(&["One", "Two", "Three"]))],
         &[("a.pdf", pdf(&["1", "2", "3"]))],
     );
-    let mut host = Host::open(review);
+    let mut host = in_terminal(review);
     host.update(|model| model.show_file("a.pdf"));
     host.settle();
     assert_eq!(compared_page(&host), Some((Some(1), Some(1))));

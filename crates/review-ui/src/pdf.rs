@@ -502,61 +502,22 @@ impl From<pdfium_embed::DocumentError> for Fallback {
     }
 }
 
-/// Page `page` of the PDF `bytes` rendered within the comparison's display edge, or what shows
-/// in its place; runs in the background.
+/// Page `page` of the PDF `bytes` rendered on white within the comparison's display edge, or
+/// what shows in its place; runs in the background.
 ///
 /// Its size is the page's in points, so pages of other sizes are never compared
 /// pixel by pixel, even where both renders reach the display edge at one size.
 /// Once the page is no longer `wanted` as pdfium has the document open, before it renders, it
 /// returns `None`.
+#[cfg(feature = "pdf")]
 pub(crate) fn render(
     bytes: &[u8],
     page: u32,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Result<Decoded, Version>> {
     let format = format!("PDF page {}", page + 1);
-    let rendered = match render_page(bytes, page, wanted) {
-        Rendered::Page { image, points } => Ok(Decoded::sized(format, image, points)),
-        Rendered::Unwanted => return None,
-        Rendered::Failed => Err(Version::Unreadable(Some(format))),
-    };
-    Some(rendered)
-}
-
-/// What rendering a page gave.
-enum Rendered {
-    /// The page on white, at most the display edge on its long side, and its width and height
-    /// in points.
-    #[cfg_attr(
-        not(feature = "pdf"),
-        expect(
-            dead_code,
-            reason = "only pdfium renders a page, which the `pdf` feature builds"
-        )
-    )]
-    Page {
-        image: image::RgbaImage,
-        points: [f32; 2],
-    },
-    /// The page was no longer wanted once the document was open.
-    #[cfg_attr(
-        not(feature = "pdf"),
-        expect(
-            dead_code,
-            reason = "only pdfium renders a page, which the `pdf` feature builds"
-        )
-    )]
-    Unwanted,
-    /// The page could not be rendered.
-    Failed,
-}
-
-/// Page `page` of the PDF `bytes` rendered, unless it is no longer `wanted` once pdfium has
-/// the document open.
-#[cfg(feature = "pdf")]
-fn render_page(bytes: &[u8], page: u32, wanted: &dyn Fn() -> bool) -> Rendered {
     let Ok(pdfium) = pdfium_embed::Pdfium::instance() else {
-        return Rendered::Failed;
+        return Some(Err(Version::Unreadable(Some(format))));
     };
     let rendered = pdfium.with_document(bytes, |document| {
         if document.is_encrypted() {
@@ -570,19 +531,24 @@ fn render_page(bytes: &[u8], page: u32, wanted: &dyn Fn() -> bool) -> Rendered {
             .map(Some)
     });
     match rendered {
-        Ok(Some(rendered)) => Rendered::Page {
-            image: rendered.image,
-            points: [rendered.width_pts, rendered.height_pts],
-        },
-        Ok(None) => Rendered::Unwanted,
-        Err(_) => Rendered::Failed,
+        Ok(Some(rendered)) => Some(Ok(Decoded::sized(
+            format,
+            rendered.image,
+            [rendered.width_pts, rendered.height_pts],
+        ))),
+        Ok(None) => None,
+        Err(_) => Some(Err(Version::Unreadable(Some(format)))),
     }
 }
 
-/// Without the `pdf` feature, no page renders.
+/// Without the `pdf` feature, no page renders: a page still wanted shows as unreadable.
 #[cfg(not(feature = "pdf"))]
-fn render_page(_: &[u8], _: u32, _: &dyn Fn() -> bool) -> Rendered {
-    Rendered::Failed
+pub(crate) fn render(
+    _: &[u8],
+    page: u32,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Result<Decoded, Version>> {
+    wanted().then(|| Err(Version::Unreadable(Some(format!("PDF page {}", page + 1)))))
 }
 
 /// Tiny PDFs written out for tests, which only pdfium reads.

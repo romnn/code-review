@@ -1094,7 +1094,7 @@ impl Model {
             (Some(Overlay::Settings), ..) => self.settings_area(),
             (Some(_), ..) => Area::Overlay,
             (None, true, _) => Area::Find,
-            (None, _, Mode::Tree | Mode::Diff) if self.viewing_pages() => Area::Pages,
+            (None, _, Mode::Diff) if self.viewing_pages() => Area::Pages,
             (None, _, Mode::Tree) => Area::Tree,
             (None, _, Mode::Diff) => Area::Diff,
             (None, _, Mode::Buffer) => Area::Buffer,
@@ -1118,6 +1118,10 @@ impl Model {
         // A search belongs to the mode it searches.
         if self.find.as_ref().is_some_and(|find| find.target != mode) {
             self.find = None;
+        }
+        // The page viewer belongs to the diff, so the files or the buffer close it.
+        if mode != Mode::Diff {
+            self.close_viewer();
         }
         self.mode = mode;
         self.selection = None;
