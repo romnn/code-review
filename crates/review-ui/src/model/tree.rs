@@ -697,7 +697,7 @@ impl Model {
             .iter()
             .chain(self.queued_marks().filter_map(|job| match &job.mark {
                 crate::state::Mark::Run(run) => Some(run),
-                crate::state::Mark::Units { .. } => None,
+                crate::state::Mark::Units { .. } | crate::state::Mark::Committed { .. } => None,
             }))
             .map(|run| run.unit)
             .collect();

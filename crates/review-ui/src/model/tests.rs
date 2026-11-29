@@ -6272,6 +6272,189 @@ fn a_replaced_checkout_stops_and_says_so() {
     assert!(host.jobs.is_empty(), "nothing is captured any more");
 }
 
+/// The state of the one unit of the view on screen that adds `needle`.
+fn state_adding(model: &Model, needle: &str) -> review_core::UnitState {
+    let view = model.view().unwrap();
+    let mut found = view.unit_ids().into_iter().filter(|&unit| {
+        view.unit(unit)
+            .unwrap()
+            .chunk()
+            .is_some_and(|chunk| chunk.added.contains(needle))
+    });
+    let unit = found.next().expect("a unit adds the needle");
+    assert!(found.next().is_none(), "several units add {needle:?}");
+    view.state(unit).unwrap()
+}
+
+/// The verdict of the one unit of the view on screen that adds `needle`, if it has one.
+fn verdict_adding(model: &Model, needle: &str) -> Option<review_core::Verdict> {
+    match state_adding(model, needle) {
+        review_core::UnitState::Reviewed { verdict, .. } => Some(verdict),
+        _ => None,
+    }
+}
+
+/// The window over the review of a checkout in `dir`, on a branch `feat` whose commit edits
+/// both hunks of `a.rs` to `top` and `bottom`, settled; returns it with the working tree.
+fn feature_host(dir: &Path, top: &str, bottom: &str) -> (Host, std::path::PathBuf) {
+    let (mut host, repo) = checkout_host(dir);
+    git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+    std::fs::write(repo.join("a.rs"), two_hunks(top, bottom)).unwrap();
+    git_in(&repo, &["commit", "--quiet", "-am", "feature"]);
+    host.update(Model::changed);
+    host.settle();
+    (host, repo)
+}
+
+/// `gA` queues one save that approves what the commits hold, says how many units it
+/// approved, and leaves a flag the reviewer set and the uncommitted file as they were; again,
+/// it finds nothing left to approve.
+#[test]
+fn approving_what_is_committed_keeps_every_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = feature_host(dir.path(), "committed top", "committed bottom");
+    std::fs::write(repo.join("b.rs"), "fn local() {}\n").unwrap();
+    host.update(Model::changed);
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::LastHunk);
+    host.dispatch(Action::ToggleFlag);
+    host.settle();
+
+    host.dispatch(Action::ApproveCommitted);
+    assert_eq!(host.model().saves_waiting(), 1, "one save for the batch");
+    assert_eq!(host.model().status, "Approving what the commits hold…");
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.status, "Approved 1 unit the commits hold.");
+    assert_eq!(
+        verdict_adding(model, "committed top"),
+        Some(review_core::Verdict::Accepted)
+    );
+    assert_eq!(
+        verdict_adding(model, "committed bottom"),
+        Some(review_core::Verdict::Flagged)
+    );
+    assert_eq!(state_adding(model, "fn local"), review_core::UnitState::New);
+
+    host.dispatch(Action::ApproveCommitted);
+    host.settle();
+    assert_eq!(
+        host.model().status,
+        "Nothing to approve: no unit still to review comes whole from the commits."
+    );
+}
+
+/// `gA` approves the capture the last frame showed, even with a newer one waiting for the
+/// next frame, which then shows its edit as new beside the approval it carries.
+#[test]
+fn approving_what_is_committed_marks_the_capture_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = feature_host(dir.path(), "committed top", "2");
+    std::fs::write(
+        repo.join("a.rs"),
+        two_hunks("committed top", "local bottom"),
+    )
+    .unwrap();
+    host.update(Model::changed);
+    host.settle();
+    let model = host.model();
+    let shown = model.shown;
+    let shown_head = model.view().unwrap().record().unwrap().head.clone();
+    std::fs::write(repo.join("b.rs"), "fn later() {}\n").unwrap();
+    host.update(Model::changed);
+    let capture = host.run_newest_job();
+    host.complete(capture);
+    assert!(host.model().live.as_ref().unwrap().has_waiting());
+
+    host.dispatch(Action::ApproveCommitted);
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.status, "Approved 1 unit the commits hold.");
+    assert!(model.shown > shown, "the newer capture shows");
+    let snapshot = model.snapshot.as_ref().unwrap();
+    let recorded = snapshot.history.view(RevisionNumber::FIRST).unwrap();
+    assert_eq!(
+        recorded.record().unwrap().head,
+        shown_head,
+        "the capture on screen at the key is recorded"
+    );
+    assert_eq!(
+        verdict_adding(model, "committed top"),
+        Some(review_core::Verdict::Accepted)
+    );
+    assert_eq!(
+        state_adding(model, "local bottom"),
+        review_core::UnitState::New
+    );
+    assert_eq!(state_adding(model, "fn later"), review_core::UnitState::New);
+}
+
+/// A key bound to approving what is committed acts only on a fresh press: held from before
+/// the verified review showed, its repeats approve nothing, and so does a repeat of a press
+/// that acted.
+#[test]
+fn approving_what_is_committed_takes_a_fresh_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded, repo) = open_checkout(dir.path());
+    git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("committed top", "2")).unwrap();
+    git_in(&repo, &["commit", "--quiet", "-am", "feature"]);
+    let mut host = Host::opening(loaded, settings());
+    // Pressed while the review opens, which refuses it.
+    host.key(Action::ApproveCommitted, false);
+    assert_eq!(host.model().saves_waiting(), 0);
+    host.settle();
+
+    host.key(Action::ApproveCommitted, true);
+    let model = host.model();
+    assert_eq!(model.saves_waiting(), 0, "{}", model.status);
+    assert!(
+        model.status.starts_with("Not marked: the key is held down"),
+        "{}",
+        model.status
+    );
+
+    host.key(Action::ApproveCommitted, false);
+    assert_eq!(host.model().saves_waiting(), 1);
+    host.key(Action::ApproveCommitted, true);
+    assert_eq!(host.model().saves_waiting(), 1, "the repeat queues nothing");
+    host.settle();
+    assert_eq!(host.model().status, "Approved 1 unit the commits hold.");
+}
+
+/// `gA` queues nothing where nothing tells what is committed: in a review of a range or of
+/// the working tree against a ref, and in the checkout's review while its last recorded
+/// revision shows because git is busy.
+#[test]
+fn approving_what_is_committed_needs_a_capture_of_the_checkout() {
+    let refused = |mut host: Host, why: &str| {
+        host.dispatch(Action::ApproveCommitted);
+        let model = host.model();
+        assert_eq!(model.saves_waiting(), 0, "{}", model.status);
+        assert!(
+            model.status.starts_with("Nothing approved: ") && model.status.contains(why),
+            "{}",
+            model.status
+        );
+    };
+    let dir = tempfile::tempdir().unwrap();
+    refused(
+        Host::open(demo(&dir.path().join("demo"))),
+        "only the review of the checkout",
+    );
+    let (worktree, _repo) = live_host(&dir.path().join("worktree"));
+    refused(worktree, "only the review of the checkout");
+    let busy_dir = dir.path().join("busy");
+    std::fs::create_dir_all(&busy_dir).unwrap();
+    let (mut busy, repo) = recorded_checkout(&busy_dir, false);
+    std::fs::write(repo.join(".git/MERGE_HEAD"), "").unwrap();
+    show_opened(&mut busy);
+    busy.settle();
+    refused(busy, "the last recorded revision shows");
+}
+
 /// The event log of the review of the checkout in `dir`, as [`open_checkout`] opens it.
 fn log_of(dir: &Path) -> std::path::PathBuf {
     let reviews = dir.join("data").join("reviews");

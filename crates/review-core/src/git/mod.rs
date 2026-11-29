@@ -697,6 +697,18 @@ impl Repo {
         Ok(ObjectId::parse(&text)?)
     }
 
+    /// Returns the parents of `commit`, the first one first, or none for a root commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `commit` is not a commit in the repository.
+    pub(crate) fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
+        // `rev-parse` prints an option it does not take, `--end-of-options` among them, as it
+        // is, and an object ID never reads as an option.
+        let output = self.run(["rev-parse", &format!("{commit}^@")])?;
+        parse_oid_lines(&output.stdout)
+    }
+
     /// Lists the changed entries between two commits, with rename detection.
     ///
     /// # Errors

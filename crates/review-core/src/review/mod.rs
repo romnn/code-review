@@ -13,6 +13,7 @@ mod archive;
 mod cache;
 mod checkout;
 mod clone;
+mod committed;
 pub mod github;
 mod info;
 mod live;

@@ -174,6 +174,10 @@ pub enum Error {
         /// The unit whose change was to be approved.
         unit: UnitId,
     },
+    /// What the checkout's commits hold cannot be told in the revision shown, so nothing was
+    /// approved as committed; see [`crate::Review::approve_committed`].
+    #[error("cannot tell what is committed: {0}")]
+    CommittedUnknown(&'static str),
     /// A unit ID is out of range for its revision.
     #[error("unit {0} does not exist")]
     UnknownUnit(UnitId),

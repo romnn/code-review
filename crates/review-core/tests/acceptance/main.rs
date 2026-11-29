@@ -3,6 +3,7 @@
 mod auto_approval;
 mod carry;
 mod checkout;
+mod committed;
 mod common;
 mod demo;
 mod fetch;

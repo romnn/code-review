@@ -158,6 +158,11 @@ enum Command {
         /// seen, accepted, flagged or unseen.
         #[arg(required = true, num_args = 1..)]
         args: Vec<String>,
+        /// Approve instead every unit of a capture of the checkout that its commits hold and
+        /// its working tree leaves as committed, but those marked already: `--committed
+        /// accepted`.
+        #[arg(long, conflicts_with_all = ["category", "files", "revision"])]
+        committed: bool,
         /// Mark every unit of this category in the current revision instead.
         #[arg(long, value_enum)]
         category: Option<commands::Category>,
@@ -270,6 +275,7 @@ fn main() -> eyre::Result<()> {
         ),
         Command::Mark {
             args,
+            committed,
             category,
             files,
             revision,
@@ -277,6 +283,7 @@ fn main() -> eyre::Result<()> {
             &context,
             &commands::MarkOptions {
                 args: &args,
+                committed,
                 category,
                 files: &files,
                 revision: revision.as_ref(),

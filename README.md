@@ -88,6 +88,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `Space` | Approve or unapprove the hunk, file or folder |
 | `!` | Flag as needing review |
 | `u` | Back to unreviewed |
+| `gA` | In the checkout's review, approve every hunk its commits hold; `O` then hides the files left fully approved |
 | `=` | The whole file, with vim motions and `gd` to go to definition |
 | `y`, right click | Copy the text selected with the mouse; `Y` copies the hunk's unit ID |
 | `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |
@@ -181,6 +182,7 @@ cr show              # render the changes, step by step: u1-0003@3fa2b1c0, ...
 cr mark u1-0003@3fa2b1c0 accepted   # seen, accepted, flagged or unseen
 cr note u1-0003@3fa2b1c0 "Why 250?"
 cr mark --file src --revision 1@3fa2b1c0 seen   # every unit below src in the revision shown
+cr mark --committed accepted   # every unit the checkout's commits hold, as gA does
 cr export            # flagged, accepted and annotated units, for an agent
 cr drop <key>        # remove a review you are done with, also once its checkout is gone
 ```

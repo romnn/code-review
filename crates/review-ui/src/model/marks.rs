@@ -1,15 +1,16 @@
 //! Approving, flagging and resetting, the queue of saves waiting for the engine, and moving to
 //! a new revision.
 //!
-//! A mark resolves its units when the reviewer acts and keeps the revision they were shown in;
-//! the engine refuses it if that revision is no longer current.
+//! A mark resolves its units when the reviewer acts, or leaves finding them in what showed to
+//! the engine, as approving what the commits hold does, and keeps the revision they were shown
+//! in; the engine refuses it if that revision is no longer current.
 //! Marks and decisions on trust are saved one at a time in the order made, and every
 //! completion, success or failure, starts the next save, so none is ever left waiting; a mark's
 //! completion also derives the view again from the current state.
 
 use std::sync::Arc;
 
-use review_core::{History, MarkVerdict, Recorded, ShownRun, UnitId};
+use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId};
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
@@ -277,6 +278,81 @@ impl Model {
         }
     }
 
+    /// `gA`: queues the approval of every unit of the capture on screen that the checkout's
+    /// commits hold and the working tree leaves as committed, as the engine finds them
+    /// ([`review_core::Review::approve_committed`]); once saved, the status line says how many.
+    ///
+    /// It names the capture the last frame showed and what that capture was taken of, so one
+    /// that landed since changes nothing; the two keys are its confirmation.
+    pub(super) fn approve_committed(&mut self) {
+        if self.quitting.waits() {
+            self.set_status(format!(
+                "Not marked while quitting. {}",
+                self.quitting_status()
+            ));
+            return;
+        }
+        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
+        // of its key acts, whatever it shows. It reads the held flag alone, since resolving
+        // what the selection marks can scan a large folder.
+        if self.input.is_some_and(|input| input.held) {
+            self.set_status("Not marked: the key is held down; press it again.");
+            return;
+        }
+        if let Some(why) = self.refusal() {
+            self.set_status(why);
+            return;
+        }
+        let Some(snapshot) = self.snapshot.clone() else {
+            let why = self.checking.as_ref().map_or_else(
+                || "Nothing here to review.".to_owned(),
+                super::pending::Pending::refusal,
+            );
+            self.set_status(why);
+            return;
+        };
+        let checkout = self
+            .meta
+            .as_ref()
+            .is_some_and(|meta| matches!(meta.target, ReviewTarget::Checkout { .. }));
+        if !checkout {
+            self.set_status(
+                "Nothing approved: only the review of the checkout, which cr opens without a \
+                 target, knows what is committed.",
+            );
+            return;
+        }
+        // Only a capture tells what its `HEAD` was; the last recorded revision shows without
+        // one while git is busy or cr's data is full.
+        let Some((subject, filtered)) = self
+            .live
+            .as_ref()
+            .and_then(|live| Some((Box::new(live.subject()?.clone()), live.filtered().to_vec())))
+        else {
+            self.set_status(
+                "Nothing approved: the last recorded revision shows until the checkout is \
+                 captured; press gA again once it is.",
+            );
+            return;
+        };
+        if let Some(newer) = snapshot.newer() {
+            self.fail(format!(
+                "Revision {newer} is available; press R to switch to it before reviewing."
+            ));
+            return;
+        }
+        if self.quitting == Quitting::Stopped {
+            self.quitting = Quitting::No;
+        }
+        self.saves.push_back(Save::Mark(MarkJob {
+            mark: Mark::Committed { subject, filtered },
+            revision: snapshot.revision,
+            history: snapshot.history,
+        }));
+        self.set_status("Approving what the commits hold…");
+        self.next_save();
+    }
+
     /// Whether the approval of `change` is saving or waiting to.
     pub(super) fn approving_change(&self, change: &ShownRun) -> bool {
         self.approving.as_ref() == Some(change)
@@ -389,7 +465,7 @@ impl Model {
             Save::Mark(job) => {
                 self.approving = match &job.mark {
                     Mark::Run(run) => Some(run.clone()),
-                    Mark::Units { .. } => None,
+                    Mark::Units { .. } | Mark::Committed { .. } => None,
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
                     let saved = job.save(&parts.review);
@@ -442,8 +518,12 @@ impl Model {
             }
         }
         let mut failures = Vec::new();
+        let mut committed = None;
         let unsaved = match (saved, &job.mark) {
-            (Ok(()), _) => false,
+            (Ok(count), _) => {
+                committed = count;
+                false
+            }
             // The rows are read again below, so the reviewer sees what the change is now; the
             // message says where it is, since Space has moved on from it.
             (Err(err @ review_core::Error::ChangedSinceShown { .. }), Mark::Run(run)) => {
@@ -470,6 +550,20 @@ impl Model {
         match history {
             Ok(history) => self.take_history(history),
             Err(err) => failures.push(format!("Could not reread the review: {err}")),
+        }
+        match committed {
+            Some(0) => {
+                self.set_status(
+                    "Nothing to approve: no unit still to review comes whole from the commits.",
+                );
+            }
+            Some(count) => {
+                self.set_status(format!(
+                    "Approved {} the commits hold.",
+                    plural(count, "unit")
+                ));
+            }
+            None => {}
         }
         // Failures go last, so a newer revision's notice never hides them.
         if unsaved && let Some(hint) = self.stop_quitting() {
@@ -684,8 +778,9 @@ impl Model {
 pub(super) struct Marked {
     /// The mark.
     pub(super) job: MarkJob,
-    /// Whether the engine recorded it.
-    pub(super) saved: Result<(), review_core::Error>,
+    /// Whether the engine recorded it, with how many units the approval of what the commits
+    /// hold approved.
+    pub(super) saved: Result<Option<usize>, review_core::Error>,
     /// The history read after it.
     pub(super) history: Result<History, review_core::Error>,
 }
@@ -721,5 +816,6 @@ fn what(mark: &Mark) -> String {
     match mark {
         Mark::Units { units, .. } => format!("the mark of {}", plural(units.len(), "unit")),
         Mark::Run(run) => format!("the approval of a change of {}", run.unit),
+        Mark::Committed { .. } => "the approval of what the commits hold".to_owned(),
     }
 }

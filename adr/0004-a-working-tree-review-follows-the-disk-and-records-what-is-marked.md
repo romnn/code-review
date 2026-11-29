@@ -1,6 +1,6 @@
 # 4. A working-tree review follows the disk, and records a capture only when it is marked
 
-**Status:** accepted · **Date:** 2026-11-27
+**Status:** accepted · **Date:** 2026-11-28
 
 ## Context
 
@@ -235,6 +235,21 @@ processes left behind.
   an unchanged link requires the change byte-for-byte equal at a trusted position, so it is
   exactly a change the reviewer marked.
   Once a capture in between is marked, it is recorded, and the chain runs through it as before.
+- **What the checkout's commits hold is approved in one step,** with `gA` in the files or the
+  diff, or `cr mark --committed accepted` (`Review::approve_committed`).
+  A unit of the capture on screen qualifies only when the correspondence from its base against
+  its `HEAD` links a unit there to it unchanged, at the same head path or deleted on both.
+  So a unit that touches an uncommitted line, staged or not, or that the working tree merged,
+  split, renamed or deleted, stays open, and so does every unit of a path the capture kept at
+  its staged version; whole units decide, never display hunks.
+  The capture must be `HEAD` itself or a snapshot whose only parent is `HEAD`; before the first
+  commit nothing is committed, and a shallow clone compared with the empty tree is refused.
+  Under the lock the units' states are derived again, and only those still new get an ordinary
+  accepted mark, after the capture is recorded as for any mark; a mark, an approval of a change
+  or a reset made before stays, and with nothing left nothing is recorded.
+  It needs a capture of the checkout: a `--worktree`, range or pull request review, and the last
+  recorded revision shown while git is busy or cr's data is full, say why it approves nothing.
+  The two keys are its confirmation, and the status line says how many units it approved.
 - **A capture derives only what changed.**
   The review keeps the history it last read, of the log up to just past its last complete
   record, and the last capture on top of it, by what was captured.
@@ -346,6 +361,9 @@ processes left behind.
   ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
 - A storage path whose `..` climbs out of a directory that does not exist yet is refused before
   anything is made, since where it leads cannot be checked.
+- Approving what is committed analyzes the capture's base against `HEAD` and links it to the
+  capture, caching neither, and derives the history from the start under the lock, as a
+  partial approval does.
 - Changes the watch cannot see show within 30 seconds: a ref moving without the index changing,
   a submodule's commit, `info/exclude` and `core.excludesFile`.
 - Captures keep the copied index's modification time.
@@ -397,6 +415,10 @@ processes left behind.
 - **A lease file in the review's directory:** it moves with the directory, so a drop cannot
   hold it through the removal, and on Windows a held file keeps its directory from being
   renamed.
+- **A flag on opening, `cr --approve-committed`, beside the `cr mark` form, and a confirmation
+  that counts what it would approve:** the flag is a second path that acts before any frame
+  shows what it approves, and a count needs a pass of its own and a second decision about
+  which capture it describes; the two keys and the count said once it is saved cover both.
 - **Reading a replaced log again from the start.** The window orders the histories it gets by
   the log's length, which compares only within one log: a history of another log as long
   passed for the one on screen, so approvals the log no longer holds stayed, and a slow read
@@ -416,6 +438,8 @@ processes left behind.
   `crates/review-core/src/git/scratch.rs` (`Scratch`), `crates/review-core/src/git/ignore.rs`
   (`IgnoreRules`)
 - `crates/review-core/src/review/checkout.rs` (`Review::capture`)
+- `crates/review-core/src/review/committed.rs` (`Review::approve_committed`),
+  `crates/review-ui/src/model/marks.rs` (`approve_committed`)
 - `crates/review-core/src/git/fetch.rs` (`FetchRepo`)
 - `crates/review-core/src/review/archive.rs` (`Review::open_archive`)
 - `crates/review-core/src/review/retention.rs` (`Held`, `maintain`, `Review::admit`,
@@ -424,4 +448,4 @@ processes left behind.
   (`PrivateRepo::compact`)
 - `crates/review-ui/src/watch.rs` (`Watch`, `Waiter`)
 - `crates/review-ui/src/model/live.rs`
-- `crates/review-core/tests/acceptance/live.rs`, `isolation.rs`, `migration.rs`
+- `crates/review-core/tests/acceptance/live.rs`, `isolation.rs`, `migration.rs`, `committed.rs`
