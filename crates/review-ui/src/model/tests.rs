@@ -8615,6 +8615,17 @@ fn a_key_mid_glide_keeps_the_revealed_row() {
     assert!(host.model().tree_scroll.offset() > 1.0);
     assert!(host.model().busy(), "the files pane glides");
     host.dispatch(Action::TreeDown);
+    // A notch before the next frame still gives way to the reveal the key queued.
+    let notch = at + scroll::DURATION / 4;
+    host.update(|model| {
+        model.wheel_list(
+            List::Tree,
+            Wheel::Glide {
+                rows: 3.0,
+                at: notch,
+            },
+        );
+    });
     let cursor = host.model().tree_cursor;
     for later in [2, 4, 10] {
         frame(&mut host, at + scroll::DURATION * later / 4);

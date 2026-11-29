@@ -524,8 +524,13 @@ impl ListScroll {
 
     /// Puts the list at `offset` at once, within the list.
     pub(crate) fn scroll_to(&mut self, offset: f64, count: usize, viewport: Option<f64>) {
-        self.end_glide();
-        self.offset = clamp(offset, count, viewport);
+        let offset = clamp(offset, count, viewport);
+        // Only a move ends a glide: a call that leaves the list where it is, such as a rebuild
+        // that keeps the cursor's row, lets it run.
+        if (offset - self.offset).abs() > f64::EPSILON {
+            self.end_glide();
+            self.offset = offset;
+        }
     }
 
     /// Moves the list by `delta` rows at once, within the list.
@@ -651,6 +656,11 @@ impl ListScroll {
         if shown {
             if let Some(viewport) = viewport {
                 self.offset = clamp(self.offset, count, Some(viewport));
+            }
+            // A waiting request, such as a cursor's reveal, comes after any notch that came
+            // before this frame, so the glide gives way to it.
+            if self.request.is_some() {
+                self.end_glide();
             }
             self.resolve(count, viewport);
         }
