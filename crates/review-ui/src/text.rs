@@ -169,8 +169,8 @@ fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-/// The word (or run of other non-space characters) around byte `col` of `text`, for a double
-/// click in the code.
+/// The word (or run of other non-space characters) at byte `col` of `text`, for a double click
+/// in the code; empty on a space or past the end.
 #[must_use]
 pub fn word_at(text: &str, col: usize) -> Range<usize> {
     run_at(text, col, |ch| {
@@ -184,21 +184,18 @@ pub fn word_at(text: &str, col: usize) -> Range<usize> {
     })
 }
 
-/// The run of non-space text (or of spaces) around byte `col` of `text`, such as a path, a
-/// branch or `#128`, for a double click outside the code.
+/// The run of non-space text at byte `col` of `text`, such as a path, a branch or `#128`, for a
+/// double click outside the code; empty on a space or past the end.
 #[must_use]
 pub fn value_at(text: &str, col: usize) -> Range<usize> {
     run_at(text, col, |ch| u8::from(ch.is_whitespace()))
 }
 
-/// The run of characters of one `class` around byte `col` of `text`, or before it at the end.
+/// The run of characters of one `class` around the character at byte `col` of `text`; empty
+/// when that is a space or `col` is past the end, so a double click takes only text it is on.
 fn run_at(text: &str, col: usize, class: impl Fn(char) -> u8) -> Range<usize> {
     let col = floor_char_boundary(text, col.min(text.len()));
-    let Some(here) = text[col..]
-        .chars()
-        .next()
-        .or_else(|| text[..col].chars().next_back())
-    else {
+    let Some(here) = text[col..].chars().next().filter(|ch| !ch.is_whitespace()) else {
         return col..col;
     };
     let kind = class(here);
@@ -291,12 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn words_group_identifiers_spaces_and_punctuation() {
+    fn words_group_identifiers_and_punctuation_never_spaces() {
         let text = "let total = sum(a_b);";
         assert_eq!(&text[word_at(text, 5)], "total");
-        assert_eq!(&text[word_at(text, 9)], " ");
+        assert_eq!(word_at(text, 9), 9..9);
         assert_eq!(&text[word_at(text, 15)], "(");
-        assert_eq!(&text[word_at(text, text.len())], ");");
+        assert_eq!(&text[word_at(text, 19)], ");");
+        assert_eq!(word_at(text, text.len()), text.len()..text.len());
         assert_eq!(word_at("", 3), 0..0);
         assert_eq!(&"aé b"[word_at("aé b", 2)], "aé");
     }
@@ -306,8 +304,9 @@ mod tests {
         let text = "M  feat/select-copy  #128 ci.yaml";
         assert_eq!(&text[value_at(text, 8)], "feat/select-copy");
         assert_eq!(&text[value_at(text, 21)], "#128");
-        assert_eq!(&text[value_at(text, text.len())], "ci.yaml");
-        assert_eq!(&text[value_at(text, 1)], "  ");
+        assert_eq!(&text[value_at(text, text.len() - 1)], "ci.yaml");
+        assert_eq!(value_at(text, text.len()), text.len()..text.len());
+        assert_eq!(value_at(text, 1), 1..1);
         assert_eq!(value_at("", 3), 0..0);
     }
 

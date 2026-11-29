@@ -1945,10 +1945,6 @@ fn a_double_click_copies_the_value_under_it() {
     host.update(|model| model.press_text(around_press(Pane::Bars, 0, 8, 2)));
     assert_eq!(host.copied.last().unwrap(), "feat/select-copy");
 
-    // A double click on a space copies nothing.
-    host.update(|model| model.press_text(around_press(Pane::Bars, 0, 16, 2)));
-    assert_eq!(host.copied.len(), 2);
-
     let (row, line) = engine_line(&mut host);
     assert_eq!(line, "        self.balances.iter()");
     host.update(|model| {
@@ -1965,6 +1961,63 @@ fn a_double_click_copies_the_value_under_it() {
     host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
     host.update(|model| model.press_text(around_press(Pane::Overview, 0, 1, 2)));
     assert_eq!(host.copied.last().unwrap(), "#128");
+}
+
+/// A double click selects and copies only text it is on: past the end of a tree name, on the
+/// spaces of a bar, and on an annotation of the diff, which has no byte under the pointer, it
+/// selects nothing, so even with `copy_on_select` its release copies nothing.
+#[test]
+fn a_double_click_off_text_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.copy_on_select = true;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let double_click = |host: &mut Host, press: TextPress| {
+        host.update(|model| model.press_text(TextPress { clicks: 2, ..press }));
+        host.update(Model::release_text);
+        assert_eq!(host.model().selected_text(), None, "{press:?}");
+    };
+
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+    let file = tree
+        .iter()
+        .position(|row| row.ends_with(" ci.yaml"))
+        .unwrap();
+    double_click(
+        &mut host,
+        around_press(Pane::Tree, file, tree[file].len(), 2),
+    );
+
+    let bars = vec!["feat/select-copy  Revision 2 of 3".to_owned()];
+    host.update(|model| model.show_text(Pane::Bars, from_top(bars)));
+    double_click(&mut host, around_press(Pane::Bars, 0, 17, 2));
+
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    let note = (0..model.rows.screen.len())
+        .find(|&screen| {
+            let row = model.rows.row_on_screen(screen).unwrap();
+            matches!(&row.body, rows::Body::Note(note) if note.kind != rows::RowKind::Gap)
+        })
+        .expect("the diff has an annotation");
+    let pos = model.diff_pos(note, Column::Whole, Hit::End).unwrap();
+    double_click(
+        &mut host,
+        TextPress {
+            pos,
+            screen: note,
+            ..text_press(pos.row, pos.col)
+        },
+    );
+
+    assert!(
+        host.copied.is_empty() && host.primary.is_empty(),
+        "{:?}",
+        host.copied
+    );
 }
 
 /// A press just below the last tree row a frame drew lands on nothing: no file shows and no
@@ -2736,13 +2789,18 @@ fn a_resize_rewraps_and_keeps_the_selection_and_the_place() {
     host.dispatch(Action::ToggleWrap);
     lay_out(&mut host);
     let (row, screen) = wrapped_row(&host.model().rows);
+    let code = host
+        .model()
+        .copyable(Pane::Diff, Column::Whole, row)
+        .unwrap();
+    let word = code.len() - code.trim_start().len();
     // The second piece of the line at the top, and a word of the line selected.
     host.update(|model| {
         model.drag_list_to(List::Diff, scroll::rows(screen.start + 1));
         model.press_text(TextPress {
             clicks: 2,
             screen: screen.start,
-            ..text_press(row, 0)
+            ..text_press(row, word)
         });
     });
     let top = |model: &Model| {

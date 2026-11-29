@@ -331,8 +331,9 @@ impl Model {
             return;
         }
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
-        // A double click takes a word of the code, or around it a value whole, a path or a
-        // branch not split at `/`; a triple click takes the line.
+        // A double click takes the word of the code it is on, or around the code the value
+        // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
+        // triple click takes the line.
         let range = match clicks {
             0 | 1 => None,
             2 if list_of(pane).is_some() => Some(text::word_at(line, pos.col)),
@@ -359,11 +360,10 @@ impl Model {
             (None, _) => Selection::caret(pane, column, pos),
         });
         self.dragging = Some(pane);
-        // A double click copies what it selected, unless it only hit spaces.
         if clicks == 2
             && self
-                .selected_text()
-                .is_some_and(|text| !text.trim().is_empty())
+                .selection
+                .is_some_and(|selection| !selection.is_empty())
         {
             self.copy();
         }
