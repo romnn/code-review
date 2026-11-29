@@ -292,13 +292,13 @@ impl Model {
             ));
             return;
         }
-        if let Some(why) = self.held_refusal() {
-            self.set_status(why);
+        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
+        // of its key acts, whatever it shows. It reads the held flag alone, since resolving
+        // what the selection marks can scan a large folder.
+        if self.input.is_some_and(|input| input.held) {
+            self.set_status("Not marked: the key is held down; press it again.");
             return;
         }
-        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
-        // of its key acts, whatever it shows.
-        self.revealed();
         if let Some(why) = self.refusal() {
             self.set_status(why);
             return;
