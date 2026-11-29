@@ -26,8 +26,17 @@ use crate::scroll::{self, Animation};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Wheel {
     /// Notches of a mouse wheel, arriving at `at`, which build momentum as they keep coming
-    /// fast; see [`scroll::WheelMomentum`].
+    /// fast (see [`scroll::WheelMomentum`]) and scroll at once, as a terminal draws whole
+    /// cells.
     Notches {
+        /// The rows the notches scroll at rest.
+        rows: f64,
+        /// When they arrived.
+        at: Instant,
+    },
+    /// Notches of a mouse wheel that build momentum as [`Self::Notches`] do, but glide there
+    /// over a few frames instead of jumping, as a window, which draws rows in part, scrolls.
+    Glide {
         /// The rows the notches scroll at rest.
         rows: f64,
         /// When they arrived.
@@ -537,6 +546,20 @@ impl ListScroll {
         }
     }
 
+    /// Eases the list `delta` rows on from where it is heading, within the list: a wheel's
+    /// notch, so notches that come faster than they glide add up instead of cutting each other
+    /// short.
+    pub(crate) fn glide_by(
+        &mut self,
+        delta: f64,
+        count: usize,
+        viewport: Option<f64>,
+        now: Instant,
+    ) {
+        self.page = None;
+        self.ease_to(self.target() + delta, count, viewport, now);
+    }
+
     /// Stops the eased scroll and drops a track click's page that has not started, as when the
     /// wheel takes over or the rows change under them.
     pub fn stop(&mut self) {
@@ -875,6 +898,34 @@ mod tests {
         assert!(!list.lay_out(100, Some(20.0), true, now + scroll::DURATION));
         assert_eq!(list.offset(), 80.0);
         assert!(!list.animating());
+    }
+
+    /// A wheel's notch glides to its rows over the frames of one eased scroll, in fractions of
+    /// a row on the way, and notches that come faster than they glide add up; at either end of
+    /// the list a glide stops there, never past it.
+    #[test]
+    fn notches_glide_and_add_up_within_the_list() {
+        let now = Instant::now();
+        let mut list = at(10.0);
+        list.glide_by(3.0, 100, Some(20.0), now);
+        assert_eq!(list.offset(), 10.0, "nothing moves before the next frame");
+        assert!(list.lay_out(100, Some(20.0), true, now + scroll::DURATION / 4));
+        let early = list.offset();
+        assert!(early > 10.0 && early < 13.0, "{early}");
+        assert!(early.fract() != 0.0, "between whole rows: {early}");
+        list.glide_by(3.0, 100, Some(20.0), now + scroll::DURATION / 4);
+        assert_eq!(list.target(), 16.0, "the second notch adds to the first");
+        assert!(!list.lay_out(100, Some(20.0), true, now + scroll::DURATION * 2));
+        assert_eq!(list.offset(), 16.0);
+
+        list.glide_by(500.0, 100, Some(20.0), now);
+        assert_eq!(list.target(), 80.0, "the bottom");
+        list.lay_out(100, Some(20.0), true, now + scroll::DURATION);
+        assert_eq!(list.offset(), 80.0);
+        list.glide_by(-500.0, 100, Some(20.0), now);
+        assert_eq!(list.target(), 0.0, "the top");
+        list.lay_out(100, Some(20.0), true, now + scroll::DURATION);
+        assert_eq!(list.offset(), 0.0);
     }
 
     /// A track click pages toward the click, keeping some context, and starts easing only in

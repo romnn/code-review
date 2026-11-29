@@ -8541,6 +8541,56 @@ fn the_wheel_builds_momentum_in_the_diff() {
     assert!((host.model().diff_scroll.offset() - before - 3.0).abs() < f64::EPSILON);
 }
 
+/// A desktop wheel's notch glides the diff and the files pane to its rows over the frames of
+/// one eased scroll, never jumping, and stops at either end of the list, past-end rows included;
+/// a touchpad's pixels move them at once, by fractions of a row.
+#[test]
+fn notches_glide_in_the_diff_and_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    host.update(|model| model.show_file("scheduler.rs"));
+    // A short files pane, so the tree scrolls too.
+    let window = Geometry {
+        heights: Heights {
+            tree: Some(5.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let frame = |host: &mut Host, now: Instant| host.update(|model| model.layout(window, now));
+    let start = Instant::now();
+    frame(&mut host, start);
+    for list in [List::Diff, List::Tree] {
+        let offset = |host: &Host| host.model().list_scroll(list).unwrap().offset();
+        let end = {
+            let model = host.model();
+            crate::frame::max_offset(model.scroll_rows(list), model.grid().viewports.of(list))
+        };
+        assert!(end > 6.0, "{list:?} scrolls: {end}");
+        host.update(|model| model.drag_list_to(list, 0.0));
+        let at = start + Duration::from_secs(1);
+        host.update(|model| model.wheel_list(list, Wheel::Glide { rows: 3.0, at }));
+        assert_eq!(offset(&host), 0.0, "{list:?}: the notch does not jump");
+        frame(&mut host, at + scroll::DURATION / 3);
+        let midway = offset(&host);
+        assert!(midway > 0.0 && midway < 3.0, "{list:?}: {midway}");
+        frame(&mut host, at + scroll::DURATION);
+        assert_eq!(offset(&host), 3.0, "{list:?}");
+
+        host.update(|model| model.wheel_list(list, Wheel::Precise(0.25)));
+        assert_eq!(offset(&host), 3.25, "{list:?}: a touchpad moves at once");
+
+        let at = start + Duration::from_secs(3);
+        host.update(|model| model.wheel_list(list, Wheel::Glide { rows: -30.0, at }));
+        frame(&mut host, at + scroll::DURATION);
+        assert_eq!(offset(&host), 0.0, "{list:?}: the top");
+        let at = start + Duration::from_secs(5);
+        host.update(|model| model.wheel_list(list, Wheel::Glide { rows: 9999.0, at }));
+        frame(&mut host, at + scroll::DURATION);
+        assert_eq!(offset(&host), end, "{list:?}: the end");
+    }
+}
+
 /// `f` switches between the whole file and hunks apart wherever `v` does.
 #[test]
 fn f_switches_the_view() {
