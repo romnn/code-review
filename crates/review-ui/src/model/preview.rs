@@ -2,11 +2,12 @@
 //! files it holds, each under its path, as lazygit shows a folder's diff; a folder of one file
 //! shows that file's diff under the file's header alone, as the file shows it.
 //!
-//! The preview is the tree's alone: the diff and the buffer act on one file, so whatever gives
-//! them the keys first opens the file under the preview's reading line, or under a click, at
-//! the same place on screen. [`Model::sync_folder_preview`] runs after every update and keeps
-//! the preview on the folder under the cursor and on exactly the files the tree shows of it,
-//! so a folder's marks always act on the files its diff shows.
+//! The diff takes the keys on the folder as on a file, while the tree cursor stays on the
+//! folder: its hunk list, folds and reading line span every file it shows, so the review keys
+//! step through and mark the hunks of all of them. The buffer acts on one file, so `=` and
+//! Enter open the selected hunk's file. [`Model::sync_folder_preview`] runs after every update
+//! and keeps the diff on the folder under the cursor and on exactly the files the tree shows of
+//! it, so a folder's marks, and every hunk a key steps to, act on the files its diff shows.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,6 +29,25 @@ pub(super) struct FolderPreview {
     /// The files the preview shows, in tree order: the folder's files that the tree's filters
     /// keep, whether or not a folded folder hides them.
     pub(super) files: Vec<String>,
+}
+
+/// A file opened from a folder's diff, to land at the hunk it opened at once its rows lay out.
+#[derive(Debug, Clone)]
+pub(super) struct Opening {
+    /// The file.
+    path: String,
+    /// The folder's rows it opened from.
+    from: Arc<Layout>,
+    /// The screen row of those rows it opened at, the first of the selected hunk.
+    row: usize,
+    /// What that row showed, to find it in the file's rows.
+    key: RowKey,
+    /// How far down the diff that row was.
+    on_screen: f64,
+    /// The selected hunk.
+    hunk: Option<crate::rows::Hunk>,
+    /// Whether it opens as the whole file, as `=` opens it.
+    buffer: bool,
 }
 
 impl Model {
@@ -73,12 +93,8 @@ impl Model {
         )
     }
 
-    /// The preview the diff should show now: the folder under the tree cursor while the tree
-    /// has the keys.
+    /// The preview the diff should show now: the folder under the tree cursor.
     fn wanted_preview(&self) -> Option<FolderPreview> {
-        if self.mode != Mode::Tree {
-            return None;
-        }
         let node = self
             .tree_node()
             .filter(|node| node.kind == NodeKind::Directory)?;
@@ -87,20 +103,13 @@ impl Model {
         Some(FolderPreview { path, files })
     }
 
-    /// Keeps the diff on what the tree cursor is on, after every update: the folder under it,
-    /// with the files the tree shows of it now, or, once the cursor leaves the folder, the
-    /// selected file again. A preview still showing when another mode has the keys opens the
-    /// file under its reading line, unless a buffer of a file outside the review took them,
-    /// which leaves the diff to the selected file as before the preview.
+    /// Keeps the diff on what the tree cursor is on, after every update, the tree cursor being
+    /// the one owner of what it shows: the folder under it, with the files the tree shows of
+    /// it now, or, once the cursor leaves the folder, the file it is on. The buffer acts on one
+    /// file, which a review buffer opened from the folder's diff, and a buffer of another
+    /// file leaves the folder's diff behind it.
     pub(super) fn sync_folder_preview(&mut self) {
-        if self.folder.is_some() && self.mode != Mode::Tree {
-            let elsewhere = self.mode == Mode::Buffer
-                && self.buffer.as_ref().is_some_and(|buffer| {
-                    !matches!(buffer.origin, super::buffer::Origin::Review(_))
-                });
-            if elsewhere || !self.open_from_folder(None) {
-                self.leave_folder();
-            }
+        if self.mode == Mode::Buffer {
             return;
         }
         match (self.wanted_preview(), &self.folder) {
@@ -139,18 +148,23 @@ impl Model {
         self.pump_highlights();
     }
 
-    /// Ends the preview and shows the selected file again where the reviewer left it, or no
-    /// rows without one.
+    /// Ends the preview once the tree cursor left the folder: the file it is on shows, where
+    /// the reviewer left it, or no file without one.
     fn leave_folder(&mut self) {
+        if let Some(path) = self
+            .tree_node()
+            .filter(|node| node.kind == NodeKind::File)
+            .map(|node| node.path.clone())
+        {
+            self.show_file(&path);
+            return;
+        }
         self.folder = None;
+        self.selected = None;
         self.drop_list_selection();
         self.wheel_momentum.stop();
-        if self.selected.is_some() {
-            self.show_selected();
-        } else {
-            self.hunk = 0;
-            self.build_selected();
-        }
+        self.hunk = 0;
+        self.build_selected();
     }
 
     /// Lays the folder's rows out again, keeping the line at the top where it is: rows of
@@ -228,43 +242,56 @@ impl Model {
         ))
     }
 
-    /// Opens the file the preview shows at screen row `row`, or else at its reading line, in
-    /// its own diff with that line where it was on screen, at its hunk there or the nearest
-    /// one of that file. Returns whether a file opened; the caller gives the diff the keys.
-    pub(super) fn open_from_folder(&mut self, row: Option<usize>) -> bool {
-        if self.folder.is_none() || self.rows.screen.is_empty() {
-            return false;
-        }
-        let offset = self.diff_scroll.offset();
-        let row = row.unwrap_or_else(|| {
-            let viewport = self.grid().viewports.diff.unwrap_or(0.0);
-            scroll::whole_rows(offset + viewport * scroll::READING_LINE)
-        });
-        let row = row.min(self.rows.screen.len() - 1);
-        let Some(target) = self.rows.row_on_screen(row) else {
-            return false;
+    /// `=` and Enter in a folder's diff: opens the selected hunk's file in its own diff, the
+    /// hunk's first line where it was on screen and the hunk selected, and with `buffer`, as
+    /// the whole file at it. A file whose text is still being read opens once its rows lay
+    /// out; see [`Self::land_opening`].
+    pub(super) fn open_from_folder(&mut self, buffer: bool) {
+        let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {
+            self.set_status("No hunk is selected.");
+            return;
         };
-        let old = Arc::clone(&self.rows);
-        let file = target.file;
+        let Some(target) = self.rows.row_on_screen(row) else {
+            return;
+        };
         let Some(path) = self
             .rows
             .files
-            .get(file)
+            .get(target.file)
             .map(|section| section.path.clone())
         else {
-            return false;
+            return;
         };
-        let key = RowKey::of(&old, target);
-        // A row of a change names its unit, which may share a hunk here with others it does
-        // not share in the file's own diff.
-        let opened = target
-            .hunk
-            .and_then(|hunk| self.rows.hunks.get(hunk))
-            .cloned();
-        let on_screen = scroll::rows(row) - offset;
+        let opening = Opening {
+            key: RowKey::of(&self.rows, target),
+            // A row of a change names its unit, which may share a hunk here with others it
+            // does not share in the file's own diff.
+            hunk: self.rows.hunks.get(self.hunk).cloned(),
+            from: Arc::clone(&self.rows),
+            row,
+            on_screen: scroll::rows(row) - self.diff_scroll.offset(),
+            path,
+            buffer,
+        };
         // The preview ends here, so the file's own rows replace it.
-        self.show_file(&path);
-        let landed = key.find(&self.rows).map(|source| {
+        self.show_file(&opening.path);
+        self.opening = Some(opening);
+        self.land_opening();
+    }
+
+    /// Lands the file opened from a folder's diff at its hunk, once its rows are laid out:
+    /// at once, or as its text lands.
+    pub(super) fn land_opening(&mut self) {
+        if self.rows.rows.is_empty() {
+            return;
+        }
+        let Some(opening) = self.opening.take() else {
+            return;
+        };
+        if self.selected.as_deref() != Some(opening.path.as_str()) {
+            return;
+        }
+        let landed = opening.key.find(&self.rows).map(|source| {
             diff_offset(
                 &self.rows,
                 DiffAnchor {
@@ -272,33 +299,21 @@ impl Model {
                         row: source,
                         fraction: 0.0,
                     },
-                    start: same_start(&old, row, &self.rows, source),
+                    start: same_start(&opening.from, opening.row, &self.rows, source),
                 },
             )
         });
         if let Some(landed) = landed {
-            self.diff_scroll.jump((landed - on_screen).max(0.0));
+            self.diff_scroll.stop();
+            self.diff_scroll.jump((landed - opening.on_screen).max(0.0));
         }
-        // The hunk of the unit opened at, or else the one nearest the line opened at.
-        let hunk = opened
-            .and_then(|hunk| self.rows.hunk_like(&hunk))
-            .or_else(|| {
-                let at = scroll::whole_rows(landed?);
-                self.hunk_rows
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, rows)| {
-                        if rows.contains(&at) {
-                            0
-                        } else {
-                            rows.start.abs_diff(at).min(rows.end.abs_diff(at + 1))
-                        }
-                    })
-                    .map(|(hunk, _)| hunk)
-            });
-        if let Some(hunk) = hunk {
+        if let Some(hunk) = opening.hunk.and_then(|hunk| self.rows.hunk_like(&hunk)) {
             self.hunk = hunk;
         }
-        true
+        if opening.buffer {
+            self.enter_buffer();
+        } else {
+            self.reveal_hunk();
+        }
     }
 }

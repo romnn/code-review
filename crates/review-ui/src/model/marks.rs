@@ -8,6 +8,7 @@
 //! completion, success or failure, starts the next save, so none is ever left waiting; a mark's
 //! completion also derives the view again from the current state.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId};
@@ -31,7 +32,8 @@ impl Model {
     /// The units the current mode's review keys act on, and what to call them, resolved from
     /// what the screen shows, or why nothing there can be marked. Every mark goes through
     /// here, so a key never acts on something other than what the reviewer sees: the tree's
-    /// file must be the file whose diff shows, the diff's rows must be that file's, and the
+    /// file must be the file whose diff shows, the diff's rows must be that file's, or in a
+    /// folder's diff the selected hunk's file one the tree shows of the folder, and the
     /// buffer must be that file's.
     /// Only a verified review has units to mark: the pending view has none.
     pub(super) fn review_target(&self) -> Result<(Vec<UnitId>, String), String> {
@@ -87,6 +89,20 @@ impl Model {
                         .to_owned());
                 }
                 Ok((view.units_of_file(&node.path), node.path.clone()))
+            }
+            Mode::Diff if self.folder.is_some() => {
+                let file = self.hunk_section().ok_or_else(nothing)?;
+                let members = self
+                    .folder()
+                    .and_then(|folder| self.folder_members(folder))
+                    .unwrap_or_default();
+                if !members.contains(&file.path) {
+                    return Err(nothing());
+                }
+                Ok((
+                    self.hunk_units(),
+                    format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
+                ))
             }
             Mode::Diff | Mode::Buffer
                 if self.folder.is_some() || shown.is_none() || shown != selected =>
@@ -185,11 +201,13 @@ impl Model {
         } else {
             state::toggled(&badges, toward)
         };
+        let after = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted)
+            .then(|| self.hunks_after());
         if !self.queue_mark(units, verdict, &what) {
             return;
         }
-        if self.mode == Mode::Diff && verdict == MarkVerdict::Accepted {
-            self.after_approval();
+        if let Some(after) = after {
+            self.after_approval(&after);
         }
     }
 
@@ -274,7 +292,8 @@ impl Model {
         });
         self.next_save();
         if self.mode == Mode::Diff {
-            self.after_approval();
+            let after = self.hunks_after();
+            self.after_approval(&after);
         }
     }
 
@@ -376,29 +395,66 @@ impl Model {
         self.saves.len() + usize::from(self.saving) + usize::from(self.revoking)
     }
 
-    /// After approving a hunk, selects the next one in the file that needs the reviewer, as
-    /// lazygit moves on after staging a hunk, coming around from the file's start; or, when the
-    /// file has nothing left to review, keeps the hunk and says which file is next. It never
-    /// leaves the file by itself, so a held Space never approves code of a file the reviewer
-    /// has not seen.
-    fn after_approval(&mut self) {
-        if let Some(next) = self
-            .open_hunk_after(Some(self.hunk))
-            .or_else(|| self.open_hunk_after(None))
-        {
+    /// The hunks after the selected one, coming around to it, as their units and the lines
+    /// of their changes, which an approval moves on along: the rows it lays out again may drop
+    /// hunks, as a folder's diff folds a done file to its path.
+    fn hunks_after(&self) -> Vec<(UnitId, Option<usize>)> {
+        let hunks = &self.rows.hunks;
+        let next = (self.hunk + 1).min(hunks.len());
+        let (before, after) = hunks.split_at(next);
+        after
+            .iter()
+            .chain(before)
+            .map(|hunk| (hunk.unit, hunk.at()))
+            .collect()
+    }
+
+    /// After approving a hunk, selects the next hunk that needs the reviewer, from the first
+    /// hunk of `after`, the hunks that came after it, still there, as lazygit moves on after
+    /// staging a hunk, coming around from the start of the file, or of the folder in a
+    /// folder's diff; or, when it has nothing left to review, keeps the hunk and says what is
+    /// next. It never leaves the diff by itself, so a held Space never approves code of a file
+    /// the reviewer has not seen.
+    fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
+        // Each unit's hunks, found as [`rows::Layout::hunk_of`] finds them, in one pass.
+        let mut own: HashMap<UnitId, Vec<(Option<usize>, usize)>> = HashMap::new();
+        for (index, hunk) in self.rows.hunks.iter().enumerate() {
+            own.entry(hunk.unit).or_default().push((hunk.at(), index));
+        }
+        let found = |&(unit, at): &(UnitId, Option<usize>)| {
+            let hunks = own.get(&unit)?;
+            let hunk = match at {
+                Some(line) => hunks
+                    .iter()
+                    .find(|(start, _)| start.is_some_and(|start| start >= line))
+                    .or(hunks.last()),
+                None => hunks.first(),
+            };
+            hunk.map(|&(_, index)| index)
+        };
+        let count = self.rows.hunks.len();
+        let next = after.iter().find_map(found).and_then(|start| {
+            (0..count)
+                .map(|step| (start + step) % count)
+                .find(|&hunk| self.hunk_open(hunk))
+        });
+        if let Some(next) = next {
             self.select_hunk(next);
             return;
         }
         // The approved hunk may have folded under the view; it stays in sight.
         self.reveal_hunk();
-        let next = self.next_open_file();
-        self.set_view_status(match next {
-            Some(path) if self.look().cross_files => {
+        let status = match (self.folded_open_file(), self.next_open_file()) {
+            (Some(path), _) => format!("{path} still needs review; its hunks are folded."),
+            (None, Some(path)) if self.look().cross_files && self.folder.is_none() => {
                 format!("This file is done; ] goes on to {path}.")
             }
-            Some(path) => format!("This file is done; {path} is next to review."),
-            None => "This file is done, and so is every other file.".to_owned(),
-        });
+            (None, Some(path)) => {
+                format!("This {} is done; {path} is next to review.", self.whole())
+            }
+            (None, None) => format!("This {} is done, and so is every other file.", self.whole()),
+        };
+        self.set_view_status(status);
     }
 
     /// Queues `verdict` for exactly `units` of the shown revision and shows it at once; returns
@@ -753,15 +809,21 @@ impl Model {
         self.selected = None;
         self.folder = None;
         self.refresh_tree();
-        // The cursor stays on its node, or goes to the nearest file left: its file shows, and
-        // in the files, a folder previews.
-        match self.tree_node().map(|node| (node.kind, node.path.clone())) {
-            Some((review_core::tree::NodeKind::File, path)) => self.show_file(&path),
-            Some(_) if self.mode == Mode::Tree => {}
-            _ => self.select_first_file(),
-        }
+        // The cursor stays on its node, or goes to the nearest file left: its file shows, or
+        // its folder's diff, which the update's end lays out.
+        let on_folder = match self.tree_node().map(|node| (node.kind, node.path.clone())) {
+            Some((review_core::tree::NodeKind::File, path)) => {
+                self.show_file(&path);
+                false
+            }
+            Some(_) => true,
+            None => {
+                self.select_first_file();
+                false
+            }
+        };
         let mode = match self.mode {
-            _ if self.selected.is_none() => Mode::Tree,
+            _ if self.selected.is_none() && !on_folder => Mode::Tree,
             Mode::Buffer => Mode::Diff,
             mode => mode,
         };

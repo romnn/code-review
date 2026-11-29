@@ -1219,15 +1219,20 @@ it, muted, so it never reads as code.
     unapproves the file or folder, `!` flags it and `u` resets it. On a folder the diff shows
     the folder's diff, as lazygit does: every change of the files the tree shows of it, folded
     folders' files too, each file under its path, always in the hunks view so a broad folder
-    reads as its changes alone, a file whose hunks all fold folding to its path. The folder's
-    diff is the tree's alone: Tab, `0`, a click in it or anything else that gives the diff the
-    keys opens the file under its reading line (or the click) at the same place on screen, so
-    the diff's keys only ever act on one file, and a folder's marks act on exactly the files its
-    diff shows. `/` filters the tree as
+    reads as its changes alone, a file whose hunks all fold folding to its path. Tab, `0`, a
+    click in it or anything else that gives the diff the keys focuses the folder's diff as
+    lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
+    step through the hunks of all its files in tree order across their separators, Space, `!`
+    and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
+    the header names the selected hunk's file and scope, and `=` and Enter open that file
+    ([ADR 15](adr/0015-a-folders-diff-takes-the-keys-across-its-files.md)). A folder's marks,
+    and every hunk its diff's keys step to, act on exactly the files its diff shows. `/` filters
+    the tree as
     lazygit does: typing narrows it to the files whose path contains the query (and their
     folders), Enter keeps the filter and returns to the list, Esc clears it. `O` narrows the
     tree to the files that still need review for the window's session, saying how many it
-    hides; a file approved under the cursor stays until the cursor leaves it. A filtered tree
+    hides; a file approved under the cursor stays until the cursor leaves it, and so do the files
+    of a folder under it. A filtered tree
     shows its folders open, and a filtered folder cannot be marked as a whole, since it hides
     some of its files. Folded folders are saved with
     the review whenever they change and fold again when it reopens, except folders the shown

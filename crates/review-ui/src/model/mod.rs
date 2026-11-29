@@ -477,6 +477,8 @@ pub struct Model {
     /// The folder whose diff shows in place of the selected file's while the tree cursor is
     /// on it; only while the files have the keys.
     folder: Option<preview::FolderPreview>,
+    /// A file opened from a folder's diff that waits for its rows to land at its hunk.
+    opening: Option<preview::Opening>,
     /// The mode that owns the keyboard when no overlay does.
     pub mode: Mode,
     /// How the window divides its width.
@@ -664,6 +666,7 @@ impl Model {
             tree_scroll: ListScroll::default(),
             selected: None,
             folder: None,
+            opening: None,
             mode: Mode::Tree,
             screen: Screen::Split,
             overlay: None,
@@ -1132,6 +1135,11 @@ impl Model {
         if mode != Mode::Diff {
             self.close_viewer();
         }
+        // A file opened from a folder's diff opens only while the keys stay where it was
+        // opened, so it never takes them back.
+        if mode != self.mode {
+            self.opening = None;
+        }
         self.mode = mode;
         self.drop_list_selection();
     }
@@ -1258,6 +1266,13 @@ impl Model {
     pub(crate) fn hunk_start(&self) -> Option<usize> {
         let screen = self.hunk_rows.get(self.hunk)?.start;
         self.rows.screen.get(screen).map(|piece| piece.row)
+    }
+
+    /// The file section the selected hunk is in, which in a folder's diff names its file.
+    #[must_use]
+    pub(crate) fn hunk_section(&self) -> Option<&rows::FileSection> {
+        let row = self.rows.rows.get(self.hunk_start()?)?;
+        self.rows.files.get(row.file)
     }
 
     /// Opens the cheat sheet or the overview over the window.

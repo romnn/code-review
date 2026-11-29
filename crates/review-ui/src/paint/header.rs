@@ -9,7 +9,7 @@ use super::display::display_width;
 use super::{Bar, Palette, Piece, Room, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
-use crate::model::{Model, Phase, Replaced};
+use crate::model::{Mode, Model, Phase, Replaced};
 use crate::rows::FileSection;
 use crate::scroll::float;
 use crate::state;
@@ -124,13 +124,18 @@ pub fn file_header(
     room: Room,
     meter_gap: f32,
 ) -> Option<FileHeader> {
-    // A folder's diff of one file shows that file's header, as the file's own diff does.
-    if let Some(folder) = model.folder()
-        && model.rows.files.len() != 1
-    {
-        return Some(folder_header(model, palette, folder, room, meter_gap));
-    }
-    let section = model.rows.files.first()?;
+    // A folder's diff names the folder while the tree has the keys, and the selected hunk's
+    // file and scope once the diff has them; a folder of one file shows that file's header, as
+    // the file's own diff does.
+    let section = match model.folder() {
+        Some(folder) if model.rows.files.len() != 1 => {
+            match model.hunk_section().filter(|_| model.mode == Mode::Diff) {
+                Some(section) => section,
+                None => return Some(folder_header(model, palette, folder, room, meter_gap)),
+            }
+        }
+        _ => model.rows.files.first()?,
+    };
     let (dir, name) = split_path(&section.path);
     let change = section.change.as_ref();
     // The meter counts units, so neither approving one change of a unit nor folding a unit

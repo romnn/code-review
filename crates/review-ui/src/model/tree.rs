@@ -42,22 +42,29 @@ impl Model {
         self.needs_review || self.filter_query().is_some()
     }
 
-    /// The file the tree cursor keeps shown while the tree shows only the files that need
-    /// review: the file under the cursor, which stays though it is approved, until the cursor
-    /// leaves it.
-    fn held_file(&self) -> Option<String> {
+    /// The files the tree cursor keeps shown while the tree shows only the files that need
+    /// review: the file under the cursor, or the files the tree shows of the folder under it,
+    /// which stay though they are approved, until the cursor leaves them. They come from the
+    /// cursor and the tree alone, so whatever the diff shows, leaving lets them go.
+    fn held_files(&self) -> HashSet<String> {
         if !self.needs_review {
-            return None;
+            return HashSet::new();
         }
-        self.tree_node()
-            .filter(|node| node.kind == NodeKind::File)
-            .map(|node| node.path.clone())
+        match self.tree_node() {
+            Some(node) if node.kind == NodeKind::File => HashSet::from([node.path.clone()]),
+            Some(node) => self
+                .folder_members(&node.path)
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            None => HashSet::new(),
+        }
     }
 
     /// Recomputes the visible tree nodes, `held` among them however it stands, and counts the
     /// files the review filter hides; see [`Self::reproject`].
     #[tracing::instrument(skip_all)]
-    fn update_visible_tree(&mut self, held: Option<&str>) {
+    fn update_visible_tree(&mut self, held: &HashSet<String>) {
         let mut hidden = 0;
         let visible = if self.tree_filtered() {
             let needle = self.filter_query().map(str::to_ascii_lowercase);
@@ -70,7 +77,7 @@ impl Model {
                 let kept = matched
                     && (!self.needs_review
                         || Progress::of(&node.counts).needs_attention()
-                        || held == Some(node.path.as_str()));
+                        || held.contains(&node.path));
                 hidden += usize::from(matched && !kept);
                 kept
             })
@@ -117,9 +124,9 @@ impl Model {
         let before = self
             .tree_cursor
             .min(self.visible_tree().len().saturating_sub(1));
-        let held = self.held_file();
+        let held = self.held_files();
         change(self);
-        self.update_visible_tree(held.as_deref());
+        self.update_visible_tree(&held);
         self.restore_cursor(was.as_ref());
         if was.is_some() {
             let after = self
@@ -147,10 +154,11 @@ impl Model {
     /// for it, the tree is projected again without that file, the node it lands on kept at its
     /// row on screen.
     pub(super) fn put_cursor(&mut self, position: usize) {
-        let kept = self.held_file().is_some()
-            && self
-                .tree_node()
-                .is_some_and(|node| !Progress::of(&node.counts).needs_attention());
+        let held = self.held_files();
+        let kept = !held.is_empty()
+            && self.tree.iter().any(|node| {
+                held.contains(&node.path) && !Progress::of(&node.counts).needs_attention()
+            });
         let from = self.cursor_identity();
         self.tree_cursor = position;
         if kept && self.cursor_identity() != from {
@@ -235,6 +243,7 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
+        self.opening = None;
         self.reveal_in_tree(path);
         let previewing = self.folder.take().is_some();
         if previewing || self.selected.as_deref() != Some(path) {
@@ -394,8 +403,9 @@ impl Model {
     }
 
     /// The position among the visible nodes of the file after (`forward`) or before the one
-    /// the keys act on: the tree cursor's node in the tree, elsewhere the shown file, or the
-    /// folded folder that holds it.
+    /// the keys act on: the tree cursor's node in the tree, a folder's diff and its files,
+    /// whose diff the reviewer has just read, elsewhere the shown file, or the folded folder
+    /// that holds it.
     ///
     /// Folders are no stops, and a folded folder's files are not visible, so they are skipped
     /// whole. `None` at either end, or when the tree has no other file.
@@ -403,10 +413,27 @@ impl Model {
     pub fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let visible = self.visible_tree();
         let from = match self.mode {
+            Mode::Diff | Mode::Buffer if self.folder.is_none() => {
+                self.selected.as_deref().and_then(|path| {
+                    state::cursor_position(&self.tree, &visible, path, NodeKind::File)
+                })
+            }
             Mode::Tree => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
-            Mode::Diff | Mode::Buffer => self.selected.as_deref().and_then(|path| {
-                state::cursor_position(&self.tree, &visible, path, NodeKind::File)
-            }),
+            Mode::Diff | Mode::Buffer => {
+                let cursor = self.tree_cursor.min(visible.len().saturating_sub(1));
+                let depth = self.tree_node().map_or(0, |node| node.depth);
+                let below = |position: &usize| {
+                    visible
+                        .get(*position)
+                        .and_then(|&index| self.tree.get(index))
+                        .is_some_and(|node| node.depth > depth)
+                };
+                let last = (cursor + 1..visible.len())
+                    .take_while(below)
+                    .last()
+                    .unwrap_or(cursor);
+                Some(if forward { last } else { cursor })
+            }
         };
         let is_file = |position: &usize| {
             visible
@@ -499,14 +526,14 @@ impl Model {
     }
 
     /// `0`, and opening a file from the tree: focuses the diff of the file under the tree
-    /// cursor, or of the selected file; on a folder, of the file its diff shows at the reading
-    /// line.
+    /// cursor, or of the selected file; on a folder, the folder's diff, the tree cursor
+    /// staying on the folder.
     pub(super) fn open_diff(&mut self) {
-        // A folder's diff opens the file under its reading line, where it shows.
+        // The selected hunk stays where it shows, or the one nearest the reading line takes
+        // its place.
         if self.folder.is_some() {
-            if self.open_from_folder(None) {
-                self.enter_mode(Mode::Diff);
-            }
+            self.enter_mode(Mode::Diff);
+            self.follow_view();
             return;
         }
         if let Some(path) = self
@@ -638,7 +665,31 @@ impl Model {
         }
     }
 
-    /// The next file after the shown one, wrapping around, that still needs the reviewer.
+    /// A file of the folder's diff that still needs the reviewer though no hunk of it is to
+    /// review in its rows, as when the reviewer folded them; `None` outside a folder's diff.
+    /// What is left to review comes from the review state, never from what the rows show.
+    #[must_use]
+    pub fn folded_open_file(&self) -> Option<String> {
+        let folder = self.folder.as_ref()?;
+        let files: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
+        let reviewable: HashSet<&str> = (0..self.rows.hunks.len())
+            .filter(|&hunk| self.hunk_open(hunk))
+            .filter_map(|hunk| {
+                let row = self.rows.row_on_screen(self.hunk_rows.get(hunk)?.start)?;
+                Some(self.rows.files.get(row.file)?.path.as_str())
+            })
+            .collect();
+        self.tree
+            .iter()
+            .filter(|node| node.kind == NodeKind::File && files.contains(node.path.as_str()))
+            .filter(|node| !reviewable.contains(node.path.as_str()))
+            .filter(|node| Progress::of(&node.counts).needs_attention())
+            .find(|node| self.file_has_open_stop(&node.path))
+            .map(|node| node.path.clone())
+    }
+
+    /// The next file after the shown one, or after a folder's diff its files, wrapping around,
+    /// that still needs the reviewer.
     #[must_use]
     pub fn next_open_file(&self) -> Option<String> {
         self.open_file_toward(true)
@@ -664,7 +715,11 @@ impl Model {
                 .collect()
         };
         let count = files.len();
-        let selected = self.selected.as_deref();
+        // After a folder's diff, the files after the folder's.
+        let selected = match &self.folder {
+            Some(folder) => folder.files.last().map(String::as_str),
+            None => self.selected.as_deref(),
+        };
         let here = files
             .iter()
             .position(|node| Some(node.path.as_str()) == selected);

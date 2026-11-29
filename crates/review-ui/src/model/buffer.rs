@@ -146,8 +146,13 @@ impl Model {
         }
     }
 
-    /// Opens the selected file as a buffer, with the cursor on the selected hunk.
+    /// Opens the selected file as a buffer, with the cursor on the selected hunk; from a
+    /// folder's diff, the selected hunk's file.
     pub(super) fn enter_buffer(&mut self) {
+        if self.folder.is_some() {
+            self.open_from_folder(true);
+            return;
+        }
         let Some(path) = self.selected.clone() else {
             return;
         };

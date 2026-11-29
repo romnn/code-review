@@ -395,7 +395,7 @@ const DEFAULTS: &[Default] = &[
         &["enter"],
         DIFF,
         "Diff",
-        "follow move · expand · fold or unfold",
+        "follow move · expand · fold, or open a folder's file",
         None,
         None,
     ),
