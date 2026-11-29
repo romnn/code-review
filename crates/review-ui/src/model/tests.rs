@@ -8591,6 +8591,44 @@ fn notches_glide_in_the_diff_and_the_tree() {
     }
 }
 
+/// A key that moves the tree cursor while the files pane glides keeps the row it reveals: the
+/// glide ends and never resumes over it. The model counts as busy while the pane glides.
+#[test]
+fn a_key_mid_glide_keeps_the_revealed_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let window = Geometry {
+        heights: Heights {
+            tree: Some(5.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let frame = |host: &mut Host, now: Instant| host.update(|model| model.layout(window, now));
+    let start = Instant::now();
+    frame(&mut host, start);
+    host.update(|model| model.tree_move_to(0));
+    frame(&mut host, start);
+    let at = start + Duration::from_secs(1);
+    host.update(|model| model.wheel_list(List::Tree, Wheel::Glide { rows: 30.0, at }));
+    frame(&mut host, at + scroll::DURATION / 4);
+    assert!(host.model().tree_scroll.offset() > 1.0);
+    assert!(host.model().busy(), "the files pane glides");
+    host.dispatch(Action::TreeDown);
+    let cursor = host.model().tree_cursor;
+    for later in [2, 4, 10] {
+        frame(&mut host, at + scroll::DURATION * later / 4);
+        let model = host.model();
+        let viewport = model.grid().viewports.tree;
+        assert!(
+            scroll::shows(&(cursor..cursor + 1), model.tree_scroll.offset(), viewport),
+            "{later}: row {cursor} at {}",
+            model.tree_scroll.offset()
+        );
+    }
+    assert!(!host.model().tree_scroll.animating());
+}
+
 /// `f` switches between the whole file and hunks apart wherever `v` does.
 #[test]
 fn f_switches_the_view() {

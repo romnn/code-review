@@ -488,6 +488,9 @@ pub struct ListScroll {
     /// Rows scrolled past the top; the one place a list's position lives.
     offset: f64,
     animation: Option<Animation>,
+    /// Whether the eased scroll is a wheel's glide, which anything else that moves the list
+    /// ends, so the glide never resumes over it.
+    glide: bool,
     request: Option<Request>,
     /// A track click's page, the offset it eases to.
     page: Option<f64>,
@@ -515,11 +518,13 @@ impl ListScroll {
 
     /// Puts the list at `offset` at once; the layout phase keeps it within the list.
     pub fn jump(&mut self, offset: f64) {
+        self.end_glide();
         self.offset = offset;
     }
 
     /// Puts the list at `offset` at once, within the list.
     pub(crate) fn scroll_to(&mut self, offset: f64, count: usize, viewport: Option<f64>) {
+        self.end_glide();
         self.offset = clamp(offset, count, viewport);
     }
 
@@ -539,6 +544,12 @@ impl ListScroll {
         viewport: Option<f64>,
         now: Instant,
     ) {
+        self.end_glide();
+        self.ease(target, count, viewport, now);
+    }
+
+    /// Starts or retargets the eased scroll to `target`, within the list.
+    fn ease(&mut self, target: f64, count: usize, viewport: Option<f64>, now: Instant) {
         let target = clamp(target, count, viewport);
         match &mut self.animation {
             Some(animation) => animation.retarget(target, now),
@@ -546,9 +557,9 @@ impl ListScroll {
         }
     }
 
-    /// Eases the list `delta` rows on from where it is heading, within the list: a wheel's
-    /// notch, so notches that come faster than they glide add up instead of cutting each other
-    /// short.
+    /// Glides the list `delta` rows, within the list: a wheel's notch. A notch the way a glide
+    /// already heads goes on from where it heads, so notches that come faster than they glide
+    /// add up; any other starts from where the list is.
     pub(crate) fn glide_by(
         &mut self,
         delta: f64,
@@ -556,19 +567,32 @@ impl ListScroll {
         viewport: Option<f64>,
         now: Instant,
     ) {
-        self.page = None;
-        self.ease_to(self.target() + delta, count, viewport, now);
+        let onward = self.glide && (self.target() - self.offset) * delta >= 0.0;
+        if !onward {
+            self.stop();
+        }
+        self.ease(self.target() + delta, count, viewport, now);
+        self.glide = true;
+    }
+
+    /// Ends a running glide where the list is, as anything else that moves the list does.
+    fn end_glide(&mut self) {
+        if self.glide {
+            self.stop();
+        }
     }
 
     /// Stops the eased scroll and drops a track click's page that has not started, as when the
     /// wheel takes over or the rows change under them.
     pub fn stop(&mut self) {
         self.animation = None;
+        self.glide = false;
         self.page = None;
     }
 
     /// Asks for `request` once the list is laid out, replacing an earlier one.
     pub(crate) fn request(&mut self, request: Request) {
+        self.end_glide();
         self.request = Some(request);
     }
 
@@ -587,6 +611,7 @@ impl ListScroll {
         viewport: Option<f64>,
         context: f64,
     ) {
+        self.end_glide();
         let height = viewport.unwrap_or(0.0);
         let page = (height - context).max(context);
         let target = if toward > self.offset {
@@ -617,6 +642,7 @@ impl ListScroll {
                 self.offset = animation.value_at(now);
                 if animation.done(now) {
                     self.animation = None;
+                    self.glide = false;
                 }
                 self.animation.is_some()
             }
@@ -926,6 +952,52 @@ mod tests {
         assert_eq!(list.target(), 0.0, "the top");
         list.lay_out(100, Some(20.0), true, now + scroll::DURATION);
         assert_eq!(list.offset(), 0.0);
+    }
+
+    /// A notch the other way, or after a key's eased scroll, glides from where the list is;
+    /// anything else that moves the list ends a glide, which never resumes over it.
+    #[test]
+    fn a_glide_gives_way_to_anything_else() {
+        let now = Instant::now();
+        let quarter = now + scroll::DURATION / 4;
+        let mut list = at(10.0);
+        list.glide_by(12.0, 100, Some(20.0), now);
+        list.lay_out(100, Some(20.0), true, quarter);
+        let reached = list.offset();
+        assert!(reached > 10.0 && reached < 22.0, "{reached}");
+        list.glide_by(-3.0, 100, Some(20.0), quarter);
+        assert_eq!(list.target(), reached - 3.0, "turning back");
+
+        let mut list = at(10.0);
+        list.ease_to(50.0, 100, Some(20.0), now);
+        list.lay_out(100, Some(20.0), true, quarter);
+        let reached = list.offset();
+        list.glide_by(3.0, 100, Some(20.0), quarter);
+        assert_eq!(list.target(), reached + 3.0, "after a key");
+
+        // Each move puts the list at row 5, above where the glide has taken it.
+        let gliding = || {
+            let mut list = at(10.0);
+            list.glide_by(30.0, 100, Some(20.0), now);
+            list.lay_out(100, Some(20.0), true, quarter);
+            list
+        };
+        let settled = |mut list: ListScroll, name: &str| {
+            list.lay_out(100, Some(20.0), true, now + scroll::DURATION * 10);
+            assert_eq!(list.offset(), 5.0, "{name}");
+        };
+        let mut list = gliding();
+        list.jump(5.0);
+        settled(list, "a jump");
+        let mut list = gliding();
+        list.scroll_to(5.0, 100, Some(20.0));
+        settled(list, "a drag");
+        let mut list = gliding();
+        list.request(Request::Top(5));
+        settled(list, "a reveal");
+        let mut list = gliding();
+        list.ease_to(5.0, 100, Some(20.0), quarter);
+        settled(list, "a key");
     }
 
     /// A track click pages toward the click, keeping some context, and starts easing only in

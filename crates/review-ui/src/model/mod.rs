@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use review_core::tree::{NodeKind, TreeNode};
 use review_core::{History, MarkVerdict, ObjectId, Review, ReviewMeta, ReviewTarget, UnitId};
 
-use crate::frame::{Geometry, ListScroll, Scale, TextPan};
+use crate::frame::{Geometry, List, ListScroll, Scale, TextPan};
 use crate::front_end::FrontEnd;
 use crate::keymap::Area;
 use crate::rows::{self, Folds, Layout};
@@ -849,8 +849,9 @@ impl Model {
             || self.refreshing
             || self.live.as_ref().is_some_and(live::Live::capturing)
             || self.folders.busy()
-            || self.diff_scroll.animating()
-            || self.buffer_scroll.animating()
+            || List::ALL
+                .into_iter()
+                .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
             || matches!(self.phase, Phase::Loading)
             || self
                 .checking
