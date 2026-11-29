@@ -383,27 +383,45 @@ fn a_shebang_is_read_past_go_actions_only() {
     let cases: [(&str, &str, Syntax); 5] = [
         (
             "dotfiles/run_setup.tmpl",
-            "{{- $x := `\n}}\n#!/bin/sh\n` }}\n#!/usr/bin/env python3\n",
+            indoc! {"
+                {{- $x := `
+                }}
+                #!/bin/sh
+                ` }}
+                #!/usr/bin/env python3
+            "},
             python.clone(),
         ),
         (
             "dotfiles/run_setup.tmpl",
-            "{{/* see {{ .x }} */}}\n#!/usr/bin/env python3\n",
+            indoc! {"
+                {{/* see {{ .x }} */}}
+                #!/usr/bin/env python3
+            "},
             python,
         ),
         (
             "dotfiles/modify_dot_config.tmpl",
-            "{{/* never closed }}\n#!/usr/bin/env python3\n",
+            indoc! {"
+                {{/* never closed }}
+                #!/usr/bin/env python3
+            "},
             template_plain("gotmpl"),
         ),
         (
             "web/views/mail.erb",
-            "{{ client_side_value }}\n#!/usr/bin/env python3\n",
+            indoc! {"
+                {{ client_side_value }}
+                #!/usr/bin/env python3
+            "},
             tree("erb"),
         ),
         (
             "dotfiles/modify_notes",
-            "{{ value }}\n#!/usr/bin/env python3\n",
+            indoc! {"
+                {{ value }}
+                #!/usr/bin/env python3
+            "},
             Syntax::Plain,
         ),
     ];
