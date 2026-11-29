@@ -1,7 +1,8 @@
 //! The `?` cheat sheet, as review-gui draws it: a box over a dimmed screen with the title,
 //! how to rebind and close, and every bound action in sections, in as many columns as fit.
 //!
-//! A sheet taller than the screen scrolls; see [`SheetScroll`].
+//! A sheet taller than the screen scrolls, saying under its text while more follows; see
+//! [`SheetScroll`].
 
 use ratatui::layout::Rect;
 use review_ui::model::Model;
@@ -79,6 +80,10 @@ pub fn draw(
     border(painter, palette.hairline, area, surface);
     let left = area.x + 1 + PAD;
     let top = area.y + 2;
+    // What the sheet cuts off below, it says follows, in the row under its text.
+    if scroll.offset < scroll.max {
+        painter.piece(left, top + viewport, inner, &help.more, surface);
+    }
     for (y, row) in (top..top + viewport).zip(scroll.offset..) {
         if row < title_rows {
             let piece = if row == 0 { &help.title } else { &help.note };

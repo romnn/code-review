@@ -1,6 +1,6 @@
 //! The settings list, as review-gui draws it: in the files pane's place, or over the left of
-//! the diff when the files pane is hidden or narrow, with its title, its search, its sections
-//! and entries, and a footer saying what the cursor's entry does.
+//! the diff when the files pane is hidden, with its title, its search, its sections and
+//! entries, and a footer saying what the cursor's entry does.
 
 use ratatui::layout::Rect;
 use review_ui::color::Rgba;

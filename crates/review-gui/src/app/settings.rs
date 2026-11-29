@@ -1,8 +1,8 @@
 //! Drawing the settings list; what it lists and does is [`review_ui::model::settings`].
 //!
 //! The panel takes the files pane's place while it is open, so the diff beside it keeps its
-//! exact geometry; when the files pane is hidden or too narrow, it covers the left of the diff
-//! instead.
+//! exact geometry, however narrow the pane is; when the files pane is hidden, it covers the left
+//! of the diff instead.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, MouseButton, Window, div, px, uniform_list};
@@ -13,8 +13,8 @@ use review_ui::model::settings::{Line, Panel, lines};
 use review_ui::model::{Action, Field};
 use review_ui::paint::Palette;
 use review_ui::paint::settings::{
-    self, DETAILS_MIN_CELLS, LABEL_CELLS, PANEL_CELLS, PANEL_MAX_SHARE, PANEL_MIN_CELLS,
-    SettingsEntry, SettingsLine, Swatch,
+    self, DETAILS_MIN_CELLS, LABEL_CELLS, PANEL_CELLS, PANEL_MAX_SHARE, SettingsEntry,
+    SettingsLine, Swatch,
 };
 
 use super::measure::PanelSizes;
@@ -134,11 +134,10 @@ impl ReviewApp {
     }
 
     /// The panel's width: the files pane's, whose place it takes so the diff keeps its own, or
-    /// its own over the diff when the files pane is hidden or too narrow.
+    /// its own over the diff when the files pane is hidden.
     fn settings_width(&self, window: &Window, cell: f32) -> f32 {
-        let files = self.shown_sidebar_width(window);
-        if files >= cell * PANEL_MIN_CELLS {
-            files
+        if self.sidebar_shown() {
+            self.shown_sidebar_width(window)
         } else {
             (cell * PANEL_CELLS)
                 .min(f32::from(window.viewport_size().width) * PANEL_MAX_SHARE)

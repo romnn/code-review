@@ -1573,9 +1573,9 @@ it, muted, so it never reads as code.
   header says why. Out of scope: a PDF viewer, OCR, fuzzy matching of moved pages, page-level
   review state, prefetching and a persistent cache.
 - **Settings.** `T` or `,` opens a keyboard-first settings list in the files pane's place (over the
-  left of the diff when the files pane is hidden or narrower than 260 px), so the diff keeps its
-  exact geometry: themes, diff styles, density, layout, token emphasis, approved hunks (folded or
-  shown) and font size, with a search over every entry and the cursor's detail in a footer. The list
+  left of the diff when the files pane is hidden), so the diff keeps its exact geometry: themes,
+  diff styles, density, layout, token emphasis, approved hunks (folded or shown) and font size,
+  with a search over every entry and the cursor's detail in a footer. The list
   and its search field are two key contexts (Tab or a click into the field switches; the field takes
   everything typed). Every entry under the cursor previews over what is applied, through the
   presentation transition, always from where the lists were when the list opened, so a preview that

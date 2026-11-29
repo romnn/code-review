@@ -83,7 +83,7 @@ impl Model {
                 field: Field::SettingsSearch,
                 id: panel.id,
                 text: panel.query.clone(),
-                placeholder: "Search settings",
+                placeholder: "Search",
                 typing: self.typing_field() == Some(Field::SettingsSearch),
             });
         }

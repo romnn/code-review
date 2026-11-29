@@ -2,19 +2,16 @@
 
 use super::{Palette, Piece, Weight};
 use crate::color::Hsla;
+use crate::model::Model;
 use crate::model::settings::{Choice, Entry, Line, entries, lines};
-use crate::model::{Model, plural};
 use crate::theme::Theme;
 
-/// How wide the settings panel is over the diff, when the files pane has no room for it, in
-/// cells of the panel's text.
+/// How wide the settings panel is over the diff, when the files pane is hidden, in cells of
+/// the panel's text.
 pub const PANEL_CELLS: f32 = 46.0;
 
 /// The most of the window's width the panel takes over the diff, so a preview stays in view.
 pub const PANEL_MAX_SHARE: f32 = 0.6;
-
-/// The narrowest files pane the panel takes the place of, in cells of the panel's text.
-pub const PANEL_MIN_CELLS: f32 = 28.0;
 
 /// The narrowest panel that lists each entry's detail beside its label, in cells of the
 /// panel's text; a narrower one shows only the cursor's, in its footer.
@@ -44,7 +41,8 @@ pub fn empty(palette: &Palette) -> Piece {
 pub struct Search {
     /// The `/` before the field.
     pub slash: Piece,
-    /// How many settings there are, or how many of them the search shows.
+    /// How many settings there are, such as `37`, or how many of them the search shows, such
+    /// as `5/37`; bare, so the row fits the narrowest files pane beside the field's `Search`.
     pub count: Piece,
     /// The rule under the row.
     pub rule: Hsla,
@@ -56,7 +54,7 @@ pub fn search(model: &Model, palette: &Palette) -> Option<Search> {
     let panel = model.settings_panel.as_ref()?;
     let total = entries(model).len();
     let count = if panel.query.is_empty() {
-        plural(total, "setting")
+        total.to_string()
     } else {
         format!("{}/{total}", model.shown_entries().len())
     };

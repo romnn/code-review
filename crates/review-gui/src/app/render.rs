@@ -1222,6 +1222,56 @@ impl ReviewApp {
         let count = bars::help_column_count(inner, cell * bars::HELP_COLUMN_CELLS, gap);
         let keys_width = (cell * bars::HELP_KEYS_CELLS).round();
         let help = bars::help(self, &colors, count);
+        let sheet = v_flex()
+            .id("help-sheet")
+            .track_scroll(&self.help_scroll)
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(padding))
+            .gap(px(GRID * 4.0))
+            .text_size(px(small))
+            .child(
+                // A narrow sheet puts the note under the title.
+                h_flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_x(px(GRID * 4.0))
+                    .child(ink::piece(help.title))
+                    .child(ink::piece(help.note)),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(gap))
+                    .children(help.columns.into_iter().map(|column| {
+                        v_flex().flex_1().min_w_0().gap(px(GRID * 4.0)).children(
+                            column.into_iter().map(|section| {
+                                v_flex()
+                                    .child(
+                                        ink::piece(section.title)
+                                            .pb(px(GRID * 0.5))
+                                            .mb(px(GRID))
+                                            .truncate()
+                                            .border_b_1()
+                                            .border_color(to_gpui(colors.hairline)),
+                                    )
+                                    .children(section.entries.into_iter().map(|entry| {
+                                        // Help wraps rather than hiding its end.
+                                        h_flex()
+                                            .items_start()
+                                            .gap(px(GRID * 2.0))
+                                            .child(
+                                                ink::piece(entry.keys)
+                                                    .w(px(keys_width))
+                                                    .flex_none()
+                                                    .truncate(),
+                                            )
+                                            .child(ink::piece(entry.help).flex_1().min_w_0())
+                                    }))
+                            }),
+                        )
+                    })),
+            );
         div()
             .absolute()
             .inset_0()
@@ -1230,58 +1280,18 @@ impl ReviewApp {
             .justify_center()
             .bg(to_gpui(help.backdrop))
             .child(
+                // The sheet's frame, its scrollbar showing that more follows when it does not
+                // fit the window.
                 v_flex()
-                    .id("help-sheet")
-                    .track_scroll(&self.help_scroll)
+                    .relative()
                     .w(px(width))
                     .max_w(relative(0.94))
                     .max_h_full()
-                    .overflow_y_scroll()
-                    .p(px(padding))
-                    .gap(px(GRID * 4.0))
                     .bg(to_gpui(colors.surface))
                     .border_1()
                     .border_color(to_gpui(colors.hairline))
-                    .text_size(px(small))
-                    .child(
-                        // A narrow sheet puts the note under the title.
-                        h_flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_x(px(GRID * 4.0))
-                            .child(ink::piece(help.title))
-                            .child(ink::piece(help.note)),
-                    )
-                    .child(h_flex().items_start().gap(px(gap)).children(
-                        help.columns.into_iter().map(|column| {
-                            v_flex().flex_1().min_w_0().gap(px(GRID * 4.0)).children(
-                                column.into_iter().map(|section| {
-                                    v_flex()
-                                        .child(
-                                            ink::piece(section.title)
-                                                .pb(px(GRID * 0.5))
-                                                .mb(px(GRID))
-                                                .truncate()
-                                                .border_b_1()
-                                                .border_color(to_gpui(colors.hairline)),
-                                        )
-                                        .children(section.entries.into_iter().map(|entry| {
-                                            // Help wraps rather than hiding its end.
-                                            h_flex()
-                                                .items_start()
-                                                .gap(px(GRID * 2.0))
-                                                .child(
-                                                    ink::piece(entry.keys)
-                                                        .w(px(keys_width))
-                                                        .flex_none()
-                                                        .truncate(),
-                                                )
-                                                .child(ink::piece(entry.help).flex_1().min_w_0())
-                                        }))
-                                }),
-                            )
-                        }),
-                    )),
+                    .child(sheet)
+                    .child(Scrollbar::vertical(&self.help_scroll).mode(ScrollbarMode::Always)),
             )
     }
 }
