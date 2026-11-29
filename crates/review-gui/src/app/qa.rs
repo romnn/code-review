@@ -17,8 +17,9 @@
 //! - `hit <x> <y>` names the innermost marked region at a window position and the pointer it
 //!   shows, for example `{"region":"close","cursor":"pointer"}`: title-bar buttons, the
 //!   title bar, pane dividers and the tree header.
-//! - `wheel <dy> [<x> <y>] [shift]` turns the wheel by `dy` pixels, down when positive, over
-//!   the hunk list or at a window position, with Shift held when it says so.
+//! - `wheel <dy> [<x> <y>] [shift] [lines]` turns the wheel by `dy` pixels, down when
+//!   positive, as a touchpad does, over the hunk list or at a window position, with Shift held
+//!   when it says so; with `lines`, by `dy` lines, as a mouse wheel's notches do.
 //! - `resize <width>x<height>` asks for a new window size.
 //! - `file <path>` shows a file's diff and puts the tree cursor on it, as moving there does.
 //! - `find <text>` selects the hunk of the next diff row containing `text`, wrapping around.
@@ -31,8 +32,8 @@
 //!   and the input-to-frame latency over the burst as JSON. The keystrokes after the first come
 //!   as gpui reports a held key's repeats, which the window's key bindings take but a text
 //!   field does not type.
-//! - `sample` prints the hunk list's scroll offset at once, without waiting for animations,
-//!   to observe a scroll animation in flight.
+//! - `sample` prints the hunk list's and the file tree's scroll offsets at once, without
+//!   waiting for animations, to observe a scroll animation in flight.
 //! - `state` prints the observable UI state as one line of JSON.
 //! - `quit` quits as `q` does: once the marks and folded folders still being saved are saved,
 //!   answering first.
@@ -93,6 +94,8 @@ enum Command {
         at: Option<(f32, f32)>,
         /// Whether Shift is held, which turns the wheel sideways where a list pans.
         shift: bool,
+        /// Whether `dy` counts lines, as a mouse wheel's notches do, rather than pixels.
+        lines: bool,
     },
     Resize {
         width: f32,
@@ -180,20 +183,7 @@ impl Command {
                 number(words.next(), "x")?,
                 number(words.next(), "y")?,
             )),
-            "wheel" => {
-                let dy = number(words.next(), "a pixel delta")?;
-                let rest: Vec<&str> = words.collect();
-                let (shift, rest) = match rest.split_last() {
-                    Some((&"shift", rest)) => (true, rest),
-                    _ => (false, rest.as_slice()),
-                };
-                let at = match rest {
-                    [] => None,
-                    [x, y] => Some((number(Some(x), "x")?, number(Some(y), "y")?)),
-                    _ => return Err("wheel takes <dy> [<x> <y>] [shift]".to_owned()),
-                };
-                Ok(Self::Wheel { dy, at, shift })
-            }
+            "wheel" => Self::wheel(words),
             "resize" => {
                 let parsed = argument
                     .split_once('x')
@@ -212,6 +202,31 @@ impl Command {
             "quit" => Ok(Self::Quit),
             _ => Err(format!("unknown command {line:?}")),
         }
+    }
+
+    /// `wheel <dy> [<x> <y>] [shift] [lines]`, from the words after `wheel`.
+    fn wheel<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<Self, String> {
+        let dy = number(words.next(), "a delta")?;
+        let mut rest: Vec<&str> = words.collect();
+        let lines = rest.last() == Some(&"lines");
+        if lines {
+            rest.pop();
+        }
+        let (shift, rest) = match rest.split_last() {
+            Some((&"shift", rest)) => (true, rest),
+            _ => (false, rest.as_slice()),
+        };
+        let at = match rest {
+            [] => None,
+            [x, y] => Some((number(Some(x), "x")?, number(Some(y), "y")?)),
+            _ => return Err("wheel takes <dy> [<x> <y>] [shift] [lines]".to_owned()),
+        };
+        Ok(Self::Wheel {
+            dy,
+            at,
+            shift,
+            lines,
+        })
     }
 }
 
@@ -332,7 +347,11 @@ async fn run(
     if matches!(command, Command::Sample) {
         return this
             .update(cx, |this, _| {
-                json!({ "scroll_offset": this.offset_px(List::Diff) }).to_string()
+                json!({
+                    "scroll_offset": this.offset_px(List::Diff),
+                    "tree_offset": this.offset_px(List::Tree),
+                })
+                .to_string()
             })
             .unwrap_or_else(|err| format!("error: {err}"));
     }
@@ -422,7 +441,12 @@ async fn run(
                 )
             })
         }
-        Command::Wheel { dy, at, shift } => {
+        Command::Wheel {
+            dy,
+            at,
+            shift,
+            lines,
+        } => {
             let modifiers = Modifiers {
                 shift: *shift,
                 ..Modifiers::default()
@@ -448,7 +472,11 @@ async fn run(
                     cx,
                     PlatformInput::Scroll(ScrollEvent {
                         position,
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(-dy))),
+                        delta: if *lines {
+                            ScrollDelta::Lines(point(0.0, -dy))
+                        } else {
+                            ScrollDelta::Pixels(point(px(0.0), px(-dy)))
+                        },
                         modifiers,
                         touch_phase: gpui::TouchPhase::Moved,
                         source: ScrollSource::Pointer,

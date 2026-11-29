@@ -269,6 +269,13 @@ key escape
 key escape
 state
 expect "scroll_offset":(1448\.0|1447\.99[0-9]*),
+# A mouse wheel's notch glides three lines up, and six lines down stop at the end, never past it.
+wheel -3 lines
+state
+expect "scroll_offset":(1364\.0|1363\.99[0-9]*),
+wheel 6 lines
+state
+expect "scroll_offset":1448.0,
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.

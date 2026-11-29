@@ -1253,7 +1253,9 @@ it, muted, so it never reads as code.
     fast the wheel turns, about twice as far at ten a second and nine times at twenty, up to
     twelve times, while an easy turn scrolls exactly its notches; turning back, another list or
     other content starts from rest, and a touchpad's precise scrolling, which has momentum of
-    its own, is left as it is. Either way the
+    its own, is left as it is. In review-gui, which draws rows in part, the touchpad moves the
+    lists by its pixels and a notch glides to its rows over the frames of one eased scroll, a
+    notch that comes while one glides going on from where that one heads. Either way the
     selected hunk follows the view: when it leaves it, the hunk in view nearest the reading
     line a fifth down becomes the selected one, so the review keys act on what shows. With
     `[diff] cross_files = true` (or the settings list) `j`/`k` go on

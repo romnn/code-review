@@ -345,12 +345,12 @@ impl ReviewApp {
         }
         let rows = -f64::from(f32::from(down)) / f64::from(self.row_px(list));
         let cells = -f64::from(f32::from(across)) / f64::from(self.sizes().code_cell());
-        // A touchpad's or a touchscreen's scroll has momentum of its own; a wheel's notches
-        // build it in the model.
+        // A touchpad's or a touchscreen's scroll moves by its pixels, with momentum of its
+        // own; a wheel's notches build it in the model and glide there.
         let wheel = if event.delta.precise() || event.source == ScrollSource::Touch {
             Wheel::Precise(rows)
         } else {
-            Wheel::Notches {
+            Wheel::Glide {
                 rows,
                 at: Instant::now(),
             }

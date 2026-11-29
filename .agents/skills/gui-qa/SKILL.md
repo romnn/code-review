@@ -64,8 +64,8 @@ comment in `crates/review-gui/src/app/qa.rs`; read it when a command here fails.
 | `drag <x1> <y1> <x2> <y2>` | Press, render a frame, move in steps, release; use it for selection, pane dividers and the title bar. |
 | `hover <x> <y>` | Moves the pointer there and waits long enough for a tooltip; take a `shot` to see it. |
 | `hit <x> <y>` | Names the innermost marked region there and its pointer: `close`, `maximize`, `minimize`, `title-bar`, `sidebar-divider`, `source-divider`, `tree-header`. |
-| `wheel <dy> [<x> <y>] [shift]` / `scroll <px>` | Wheel input over the hunk list, or at a window position such as over the tree, a picker or the page viewer, with Shift held to pan; or a direct scroll of the hunk list. |
-| `sample` | The scroll offset right now, without waiting; call it several times during an animation. |
+| `wheel <dy> [<x> <y>] [shift] [lines]` / `scroll <px>` | Wheel input over the hunk list, or at a window position such as over the tree, a picker or the page viewer, with Shift held to pan: `dy` pixels as a touchpad scrolls, or with `lines` that many lines as a mouse wheel's notches glide; or a direct scroll of the hunk list. |
+| `sample` | The diff's and the tree's scroll offsets right now, without waiting; call it several times during an animation, after a `rapid` wheel or key. |
 | `find <text>` | Selects the hunk of the next row containing the text. |
 | `resize <W>x<H>` | Resizes the window. |
 | `clipboard` | Prints the clipboard as a JSON string; use it after selecting and copying. |

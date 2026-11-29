@@ -205,26 +205,36 @@ impl Model {
         }
     }
 
-    /// The wheel over `list`: it takes over from an eased scroll, which would otherwise pull
-    /// the list back to its target on the next frames, and scrolls by its rows, further as a
-    /// mouse wheel keeps turning fast.
+    /// The wheel over `list`: it scrolls by its rows, further as a mouse wheel keeps turning
+    /// fast. Gliding notches ease on from where the list is heading; anything else takes over
+    /// from an eased scroll, which would otherwise pull the list back to its target on the
+    /// next frames, and scrolls at once.
     /// In the diff, the selected hunk follows the view.
     pub fn wheel_list(&mut self, list: List, wheel: Wheel) {
         if !self.settings.mouse.scroll {
             return;
         }
-        if let Some(scroll) = self.list_scroll_mut(list) {
-            scroll.stop();
-        }
-        let delta = match wheel {
-            Wheel::Notches { rows, at } => self.wheel_momentum.turn(list, rows, at),
+        let (delta, glide) = match wheel {
+            Wheel::Notches { rows, at } => (self.wheel_momentum.turn(list, rows, at), None),
+            Wheel::Glide { rows, at } => (self.wheel_momentum.turn(list, rows, at), Some(at)),
             Wheel::Precise(rows) => {
                 self.wheel_momentum.stop();
-                rows
+                (rows, None)
             }
         };
-        if delta != 0.0 {
-            self.scroll_list_by(list, delta);
+        let count = self.scroll_rows(list);
+        let viewport = self.grid().viewports.of(list);
+        if let Some(scroll) = self.list_scroll_mut(list) {
+            match glide {
+                Some(at) if delta != 0.0 => scroll.glide_by(delta, count, viewport, at),
+                Some(_) => {}
+                None => {
+                    scroll.stop();
+                    if delta != 0.0 {
+                        scroll.scroll_by(delta, count, viewport);
+                    }
+                }
+            }
         }
         if list == List::Diff {
             self.follow_view();

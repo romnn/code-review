@@ -209,7 +209,8 @@ const MOMENTUM_MAX: f64 = 12.0;
 /// What momentum adds is whole rows, the fraction carried to the next notch, so a notch of
 /// whole rows keeps the list at a whole row, as a terminal draws it.
 /// Turning the other way, or another list, starts from rest.
-/// Nothing glides on after the wheel stops: the rows scroll as the notches arrive.
+/// Nothing glides on after the wheel stops: the rows scroll as the notches arrive, at once or
+/// each over its own short glide.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WheelMomentum {
     /// The faded count of the notches the wheel turned.
