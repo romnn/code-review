@@ -18,8 +18,7 @@ pub enum Pane {
     Diff,
     /// The read-only source view.
     Source,
-    /// The file tree's rows, by their place in the tree, as the front end drew the ones on
-    /// screen; the rest are blank.
+    /// The file tree's rows on screen, by their place in the tree, as the front end drew them.
     Tree,
     /// The files pane's lines above the tree, as drawn: what the review is of, its progress
     /// and the tree's filter.

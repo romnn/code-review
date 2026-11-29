@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{Mode, Model, Overlay, SheetStep};
+use review_ui::model::{DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
 use review_ui::text::Pane;
@@ -121,7 +121,7 @@ pub fn frame(
     model: &Model,
     scene: Scene<'_>,
     now: Instant,
-) -> Vec<(Pane, Vec<String>)> {
+) -> Vec<(Pane, DrawnText)> {
     let Scene {
         panes,
         editor,
@@ -153,7 +153,7 @@ pub fn frame(
     }
     bars::status(&mut painter, model, &palette, panes.status, now);
     bars::hints(&mut painter, model, &palette, panes.hints);
-    let mut shown: Vec<(Pane, Vec<String>)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
+    let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
         .into_iter()
         .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
         .collect();
@@ -184,17 +184,6 @@ pub fn frame(
     shown
 }
 
-/// The row of `pane`'s text the top of its area shows: the tree's rows count from its first,
-/// the other panes' from their top.
-#[must_use]
-pub fn first_around(model: &Model, pane: Pane) -> usize {
-    if pane == Pane::Tree {
-        first_row(model, List::Tree)
-    } else {
-        0
-    }
-}
-
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overview, row
 /// by row as read back from the cells and without the blank rows after it, with its selected
 /// text on the selection's color.
@@ -204,19 +193,24 @@ fn around(
     palette: &Palette,
     pane: Pane,
     area: Option<Rect>,
-) -> (Pane, Vec<String>) {
+) -> (Pane, DrawnText) {
     let Some(area) = area else {
-        return (pane, Vec::new());
+        return (pane, DrawnText::default());
     };
-    let first = first_around(model, pane);
-    let mut rows = vec![String::new(); first];
-    rows.extend((area.top()..area.bottom()).map(|y| painter.text_at(area.x, y, area.width)));
+    // The tree's rows count from its first on screen, the other panes' from their top.
+    let first = if pane == Pane::Tree {
+        first_row(model, List::Tree)
+    } else {
+        0
+    };
+    let mut rows: Vec<String> = (area.top()..area.bottom())
+        .map(|y| painter.text_at(area.x, y, area.width))
+        .collect();
     while rows.last().is_some_and(String::is_empty) {
         rows.pop();
     }
     if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
-        for (row, y) in (first..rows.len()).zip(area.top()..) {
-            let text = rows.get(row).map_or("", String::as_str);
+        for ((row, text), y) in (first..).zip(&rows).zip(area.top()..) {
             let Some(bytes) = selection.range_in_row(row, text.len()) else {
                 continue;
             };
@@ -228,7 +222,7 @@ fn around(
             painter.behind(Rect::new(x, y, width, 1), palette.selection);
         }
     }
-    (pane, rows)
+    (pane, DrawnText { first, rows })
 }
 
 /// The hairline between the files and the diff.

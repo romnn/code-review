@@ -3,10 +3,28 @@
 
 use review_core::tree::NodeKind;
 
-use super::{Effect, Mode, Model, plural};
+use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
 use crate::text::{self, Column, Pane, Selection, TextPos};
+
+/// The text a frame drew in one of the panes around the lists: its rows from row `first` on,
+/// those of the tree from the first on screen, the rest from the top.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrawnText {
+    /// The row the first of `rows` is.
+    pub first: usize,
+    /// The rows as drawn, without the blank ones after them.
+    pub rows: Vec<String>,
+}
+
+impl DrawnText {
+    /// Rows `start` to `end`, both included, while all of them were drawn.
+    fn rows(&self, start: usize, end: usize) -> Option<&[String]> {
+        self.rows
+            .get(start.checked_sub(self.first)?..=end.checked_sub(self.first)?)
+    }
+}
 
 /// The scrolled list a pane's text is in; none for a pane around the lists, whose text is as
 /// the front end drew it.
@@ -90,7 +108,11 @@ impl Model {
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
             Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {
-                self.drawn.get(&pane)?.get(row).map(String::as_str)
+                let drawn = self.drawn.get(&pane)?;
+                drawn
+                    .rows
+                    .get(row.checked_sub(drawn.first)?)
+                    .map(String::as_str)
             }
         }
     }
@@ -103,27 +125,30 @@ impl Model {
             .filter(|selection| list_of(selection.pane).is_none());
     }
 
-    /// The rows of text the last frame drew in `pane`, one of the panes around the lists.
+    /// The text the last frame drew in `pane`, one of the panes around the lists, which a
+    /// press or a drag there resolves against.
     #[must_use]
-    pub fn shown_rows(&self, pane: Pane) -> usize {
-        self.drawn.get(&pane).map_or(0, Vec::len)
+    pub fn drawn(&self, pane: Pane) -> Option<&DrawnText> {
+        self.drawn.get(&pane)
     }
 
-    /// Takes in the text a frame drew in `pane`, one of the panes around the lists, row by
-    /// row; a selection there is dropped once the rows it covers changed. Returns whether it
-    /// dropped one, which the frame drawn showed.
-    pub fn show_text(&mut self, pane: Pane, rows: Vec<String>) -> bool {
-        let before = self.drawn.insert(pane, rows);
+    /// Takes in the text a frame drew in `pane`, one of the panes around the lists; a
+    /// selection there is dropped once the rows it covers changed. Returns whether it dropped
+    /// one, which the frame drawn showed.
+    pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
+        let before = self.drawn.insert(pane, drawn);
         let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
             return false;
         };
         let (start, end) = selection.ordered();
-        let covered = start.row..=end.row;
+        let was = before
+            .as_ref()
+            .and_then(|drawn| drawn.rows(start.row, end.row));
         let now = self
             .drawn
             .get(&pane)
-            .and_then(|rows| rows.get(covered.clone()));
-        if before.as_ref().and_then(|rows| rows.get(covered)) == now {
+            .and_then(|drawn| drawn.rows(start.row, end.row));
+        if was == now {
             return false;
         }
         self.selection = None;
@@ -213,9 +238,14 @@ impl Model {
         }))
     }
 
-    /// Copies the selected text to the clipboard and the primary selection.
+    /// Copies the selected text to the clipboard and the primary selection, while it shows:
+    /// over the panes, only a selection in the overview open over them.
     pub(super) fn copy(&mut self) {
-        match self.selected_text() {
+        let visible = self.selection.is_some_and(|selection| match self.overlay {
+            None => selection.pane != Pane::Overview,
+            Some(overlay) => overlay == Overlay::Overview && selection.pane == Pane::Overview,
+        });
+        match self.selected_text().filter(|_| visible) {
             Some(text) => {
                 let lines = text.lines().count().max(1);
                 // Linux's primary selection too, pasted with the middle button.
@@ -242,7 +272,9 @@ impl Model {
         } = press;
         let rows = match list_of(pane) {
             Some(list) => self.list_rows(list),
-            None => self.shown_rows(pane),
+            None => self
+                .drawn(pane)
+                .map_or(0, |drawn| drawn.first + drawn.rows.len()),
         };
         // The blank space below the last row holds nothing to press.
         if screen >= rows {

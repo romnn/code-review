@@ -600,6 +600,7 @@ impl ReviewApp {
                     .children([files_line, hunks_line].into_iter().enumerate().map(
                         |(row, line)| {
                             progress_line(line, |piece| self.around_piece(Pane::Files, row, piece))
+                                .child(self.around_row(Pane::Files, row))
                         },
                     )),
             )
@@ -613,6 +614,7 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
+                    .child(self.around_row(Pane::Files, 2))
                     .child(
                         self.around_piece(Pane::Files, 2, filter.query)
                             .flex_1()
@@ -676,6 +678,7 @@ impl ReviewApp {
                         .cursor_pointer()
                         .when_some(row.background.map(to_gpui), gpui::Styled::bg)
                         .hover(|hovered| hovered.bg(to_gpui(colors.hairline)))
+                        .child(self.around_row(Pane::Tree, position))
                         .child(
                             div().w(px(marker_room)).flex_none().child(
                                 self.around_piece(Pane::Tree, position, row.marker)
@@ -781,7 +784,8 @@ impl ReviewApp {
             .px(px(GRID * 3.0))
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
-            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
+            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
+            .child(self.around_row(Pane::Header, 0));
         let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
             return line.child(piece(Piece::new(header::no_file(self), colors.faint)));
         };
@@ -1028,6 +1032,7 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
+            .child(self.around_row(Pane::Header, 0))
             .child(
                 h_flex()
                     .min_w_0()
@@ -1124,6 +1129,7 @@ impl ReviewApp {
                     .bg(to_gpui(status.background))
                     .border_t_1()
                     .border_color(to_gpui(colors.hairline))
+                    .child(self.around_row(Pane::Bars, 0))
                     .child(piece(0, status.text).flex_1().min_w_0().truncate())
                     .children(status.newer.map(|newer| {
                         piece(0, newer.text)
@@ -1139,6 +1145,7 @@ impl ReviewApp {
                     .gap(px(GRID * 4.0))
                     .whitespace_nowrap()
                     .bg(to_gpui(colors.surface))
+                    .child(self.around_row(Pane::Bars, 1))
                     .child(h_flex().flex_1().min_w_0().overflow_hidden().children(
                         label.into_iter().enumerate().map(|(index, label)| {
                             // Only the last part gives way, cut with an ellipsis.

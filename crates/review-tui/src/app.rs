@@ -831,16 +831,18 @@ impl App {
         self.update(|model| model.press_text(press));
     }
 
-    /// The place in the text drawn in `area`, where `pane` around the lists shows, at
-    /// `position`, and the row the pointer is on, which may be past the last: above the area,
-    /// the start of its first row; below it or its last row, the end of the last.
+    /// The place in the text the last frame drew in `area`, where `pane` around the lists
+    /// shows, at `position`, and the row the pointer is on, which may be past the last: above
+    /// the area, the start of its first row; below it or its last row, the end of the last.
     fn around_pos(&self, pane: Pane, area: Rect, position: Position) -> Option<(TextPos, usize)> {
         let model = self.model();
-        let last = model.shown_rows(pane).checked_sub(1)?;
+        // As that frame drew it, whatever moved since, as a turn of the wheel before the press.
+        let drawn = model.drawn(pane)?;
+        let last = drawn.first + drawn.rows.len().checked_sub(1)?;
         let y = position
             .y
             .clamp(area.top(), area.bottom().saturating_sub(1));
-        let pointed = draw::first_around(model, pane) + usize::from(y - area.y);
+        let pointed = drawn.first + usize::from(y - area.y);
         let row = pointed.min(last);
         let text = model.copyable(pane, Column::Whole, row).unwrap_or_default();
         let col = if position.y < area.top() {
@@ -1634,6 +1636,30 @@ mod tests {
         );
         let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
         assert!(copied.is_some_and(|text| !text.contains('\n')));
+    }
+
+    /// A press that arrives after the tree scrolled, before a frame shows the scroll, lands on
+    /// the row the last frame drew under the pointer, as a turn of the wheel queued with it.
+    #[test]
+    fn a_press_after_a_scroll_lands_on_what_was_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let tree = app.panes.unwrap().sidebar.unwrap().tree;
+        let y = tree.top() + 4;
+        let drawn = screen(&terminal)[usize::from(y)]
+            .chars()
+            .take(usize::from(tree.width))
+            .collect::<String>();
+        let name = drawn.split_whitespace().last().unwrap().to_owned();
+        let x = cell_of(&terminal, y, &name);
+
+        app.update(|model| model.scroll_list_by(List::Tree, 3.0));
+        assert_eq!(first_row(app.model(), List::Tree), 3, "the tree scrolled");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 20, y));
+        assert_eq!(copied, Some(name));
     }
 
     /// Dragging the divider sets the files' width, and a double press on it resets it.

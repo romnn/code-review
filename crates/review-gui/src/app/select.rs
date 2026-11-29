@@ -12,7 +12,7 @@ use gpui::{
     StyledText, TextLayout, Window, canvas, div, fill, point, px,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
-use review_ui::model::{Hit, Model, TextPress, Updated, list_of};
+use review_ui::model::{DrawnText, Hit, Model, TextPress, Updated, list_of};
 use review_ui::paint::Piece;
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
@@ -80,9 +80,7 @@ impl ReviewApp {
         column: Column,
         position: Point<Pixels>,
     ) -> Option<(TextPos, usize)> {
-        let Some(list) = list_of(pane) else {
-            return self.around_pos(pane, position);
-        };
+        let list = list_of(pane)?;
         let last_row = self.list_rows(list).checked_sub(1)?;
         let viewport = self.lists.handle(list).viewport_bounds();
         let y = f32::from(position.y - viewport.top()) + self.offset_px(list);
@@ -186,67 +184,71 @@ impl ReviewApp {
         div().child(keep.absolute()).child(styled)
     }
 
-    /// The place in the text drawn in `pane`, one of the panes around the lists, at window
-    /// position `position`, in the row nearest it, and the row the pointer is on: above every
-    /// row the start of the first, and below them the end of the last with the row after it.
-    fn around_pos(&self, pane: Pane, position: Point<Pixels>) -> Option<(TextPos, usize)> {
+    /// What keeps the bounds gpui placed row `row` of `pane` in, where a press lands on it:
+    /// the row's child.
+    pub(super) fn around_row(&self, pane: Pane, row: usize) -> impl IntoElement + use<> {
+        let kept = Rc::clone(&self.around);
+        canvas(
+            move |bounds, _, _| {
+                kept.borrow_mut().entry((pane, row)).or_default().bounds = Some(bounds);
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The place in the text the last frame drew in `pane`, one of the panes around the lists,
+    /// at window position `position`, in the row placed there; with `clamp`, as a drag goes
+    /// on, also off every row: in the nearest one, above them all at the start of the first
+    /// and below them at the end of the last.
+    fn around_pos(&self, pane: Pane, position: Point<Pixels>, clamp: bool) -> Option<TextPos> {
         let around = self.around.borrow();
         let mut rows: Vec<(usize, &AroundRow, Bounds<Pixels>)> = around
             .iter()
             .filter(|((shown, _), _)| *shown == pane)
             .filter_map(|(&(_, row), shown)| {
+                let text = shown.pieces.iter().map(TextLayout::bounds);
                 let bounds = shown
-                    .pieces
-                    .iter()
-                    .map(TextLayout::bounds)
-                    .reduce(|one, other| one.union(&other))?;
+                    .bounds
+                    .or_else(|| text.reduce(|one, other| one.union(&other)))?;
                 Some((row, shown, bounds))
             })
             .collect();
         rows.sort_by_key(|&(row, _, _)| row);
+        if let Some(&(row, shown, _)) = rows
+            .iter()
+            .find(|(_, _, bounds)| bounds.contains(&position))
+        {
+            let col = shown.col_at(position);
+            return Some(TextPos { row, col });
+        }
+        if !clamp {
+            return None;
+        }
         let (&(first, _, top), &(last, shown, bottom)) = (rows.first()?, rows.last()?);
         if position.y < top.top() {
-            return Some((TextPos { row: first, col: 0 }, first));
+            return Some(TextPos { row: first, col: 0 });
         }
-        // Below the last row by more than half of it is the blank space after it.
-        if position.y > bottom.bottom() + bottom.size.height / 2.0 {
-            let pos = TextPos {
-                row: last,
-                col: shown.text.len(),
-            };
-            return Some((pos, last + 1));
+        if position.y >= bottom.bottom() {
+            let col = shown.text.len();
+            return Some(TextPos { row: last, col });
         }
         let off = |bounds: &Bounds<Pixels>| {
             let y = position.y.clamp(bounds.top(), bounds.bottom());
             f32::from((y - position.y).abs())
         };
-        let &(row, shown, _) = rows
+        let &(row, shown, bounds) = rows
             .iter()
             .min_by(|(_, _, one), (_, _, other)| off(one).total_cmp(&off(other)))?;
-        for (layout, &start) in shown.pieces.iter().zip(&shown.starts) {
-            let bounds = layout.bounds();
-            if position.x < bounds.left() {
-                return Some((TextPos { row, col: start }, row));
-            }
-            if position.x <= bounds.right() {
-                let y = position.y.clamp(bounds.top(), bounds.bottom() - px(1.0));
-                let index = match layout.index_for_position(point(position.x, y)) {
-                    Ok(index) | Err(index) => index,
-                };
-                return Some((
-                    TextPos {
-                        row,
-                        col: start + index,
-                    },
-                    row,
-                ));
-            }
-        }
-        let pos = TextPos {
+        let inside = point(
+            position.x.clamp(bounds.left(), bounds.right() - px(1.0)),
+            position.y.clamp(bounds.top(), bounds.bottom() - px(1.0)),
+        );
+        Some(TextPos {
             row,
-            col: shown.text.len(),
-        };
-        Some((pos, row))
+            col: shown.col_at(inside),
+        })
     }
 
     /// An empty element after everything else that, once gpui laid the frame out, puts
@@ -259,18 +261,31 @@ impl ReviewApp {
             move |_, window, cx| {
                 let dropped = this
                     .update(cx, |this, cx| {
-                        let mut shown = Pane::AROUND.map(|pane| (pane, Vec::new()));
-                        for (&(pane, row), around) in this.around.borrow_mut().iter_mut() {
-                            (around.text, around.starts) = row_text(&around.pieces);
-                            if let Some((_, rows)) = shown.iter_mut().find(|(at, _)| *at == pane) {
-                                if rows.len() <= row {
-                                    rows.resize(row + 1, String::new());
-                                }
-                                if let Some(text) = rows.get_mut(row) {
-                                    text.clone_from(&around.text);
-                                }
-                            }
+                        let mut around = this.around.borrow_mut();
+                        for row in around.values_mut() {
+                            (row.text, row.starts) = row_text(&row.pieces);
                         }
+                        // Each pane's rows from the first placed, as the frame drew them.
+                        let shown = Pane::AROUND.map(|pane| {
+                            let placed = around.keys().filter(|(at, _)| *at == pane);
+                            let (first, last) = (
+                                placed.clone().map(|&(_, row)| row).min(),
+                                placed.map(|&(_, row)| row).max(),
+                            );
+                            let rows = first.zip(last).map_or_else(Vec::new, |(first, last)| {
+                                (first..=last)
+                                    .map(|row| {
+                                        around
+                                            .get(&(pane, row))
+                                            .map(|shown| shown.text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .collect()
+                            });
+                            let first = first.unwrap_or(0);
+                            (pane, DrawnText { first, rows })
+                        });
+                        drop(around);
                         let Updated { value, effects } = this.driver.update(|model| {
                             shown.into_iter().fold(false, |dropped, (pane, rows)| {
                                 model.show_text(pane, rows) || dropped
@@ -304,7 +319,14 @@ impl ReviewApp {
             Some(selection) if event.modifiers.shift && selection.pane == pane => selection.column,
             _ => self.column_at(pane, event.position.x),
         };
-        let Some((pos, screen)) = self.text_pos(pane, column, event.position) else {
+        // Around the lists, a press lands only on a row the last frame placed.
+        let found = match list_of(pane) {
+            Some(_) => self.text_pos(pane, column, event.position),
+            None => self
+                .around_pos(pane, event.position, false)
+                .map(|pos| (pos, pos.row)),
+        };
+        let Some((pos, screen)) = found else {
             return;
         };
         let press = TextPress {
@@ -386,7 +408,13 @@ impl ReviewApp {
         let column = self
             .selection
             .map_or(Column::Whole, |selection| selection.column);
-        if let Some((pos, _)) = self.text_pos(pane, column, event.position)
+        let found = match list_of(pane) {
+            Some(_) => self
+                .text_pos(pane, column, event.position)
+                .map(|(pos, _)| pos),
+            None => self.around_pos(pane, event.position, true),
+        };
+        if let Some(pos) = found
             && self
                 .selection
                 .is_some_and(|selection| selection.pane == pane && selection.head != pos)
@@ -466,12 +494,37 @@ impl ReviewApp {
 /// A row of text in a pane around the lists, as the last frame laid it out.
 #[derive(Default)]
 pub(super) struct AroundRow {
+    /// Where it was placed, where it is a row of its own; else it is where its pieces are.
+    bounds: Option<Bounds<Pixels>>,
     /// Its pieces, in order.
     pieces: Vec<TextLayout>,
     /// Its text as drawn, once the frame is laid out; see [`row_text`].
     text: String,
     /// Where each piece's text starts in `text`.
     starts: Vec<usize>,
+}
+
+impl AroundRow {
+    /// The byte of the row's text at `position`: in the piece placed there, or after the last
+    /// piece placed before it in reading order, by both coordinates, as where labels wrap.
+    fn col_at(&self, position: Point<Pixels>) -> usize {
+        let mut col = 0;
+        for (layout, &start) in self.pieces.iter().zip(&self.starts) {
+            let bounds = layout.bounds();
+            if bounds.contains(&position) {
+                let index = match layout.index_for_position(position) {
+                    Ok(index) | Err(index) => index,
+                };
+                return start + index;
+            }
+            let before = bounds.bottom() <= position.y
+                || (bounds.top() <= position.y && bounds.right() <= position.x);
+            if before {
+                col = col.max(start + layout.len());
+            }
+        }
+        col
+    }
 }
 
 /// Paints the bytes `bytes` of `layout` on `color`, line by line where it wraps.
