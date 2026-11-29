@@ -338,20 +338,20 @@ fn configure(row: &Row, injections: &str) -> Result<LanguageConfig, ConfigError>
     Ok(config)
 }
 
-/// The interpreter a `#!` first line names, without a version, as Helix reads it:
-/// `#!/usr/bin/env -S python3.12 -u` names `python`.
+/// The interpreter a `#!` first line names, without a path or a version, as Helix reads it,
+/// and past `env`'s options and assignments, as `env` reads them:
+/// `#!/usr/bin/env -S PYTHONSAFEPATH=1 /usr/bin/python3.12 -u` names `python`.
 pub(super) fn interpreter(first_line: &str) -> Option<&str> {
+    fn file_name(word: &str) -> &str {
+        word.rsplit(['/', '\\']).next().unwrap_or(word)
+    }
     let rest = first_line.strip_prefix("#!")?.trim_start();
     let mut words = rest.split_whitespace();
-    let command = words.next()?;
-    let program = match command.rfind(['/', '\\']) {
-        // A path to `env` runs the next word that is not an option.
-        Some(slash) if command.get(slash + 1..) == Some("env") => {
-            words.find(|word| !word.starts_with('-'))?
-        }
-        Some(slash) => command.get(slash + 1..)?,
-        None => command,
-    };
+    let mut program = file_name(words.next()?);
+    // `env` runs the first word that is neither an option nor a `NAME=value` assignment.
+    if program == "env" {
+        program = file_name(words.find(|word| !word.starts_with('-') && !word.contains('='))?);
+    }
     let end = program
         .find(|letter: char| letter == '.' || letter.is_ascii_digit())
         .unwrap_or(program.len());
@@ -404,7 +404,8 @@ fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// Shebang lines name their interpreter without paths, `env`, its options or versions.
+    /// Shebang lines name their interpreter without paths, `env`, its options and assignments,
+    /// or versions.
     #[test]
     fn interpreters_are_read_as_helix_reads_them() {
         assert_eq!(interpreter("#!/bin/sh"), Some("sh"));
@@ -412,6 +413,14 @@ mod tests {
         assert_eq!(interpreter("#!/usr/bin/env python3"), Some("python"));
         assert_eq!(interpreter("#!/usr/bin/env -S deno run -A"), Some("deno"));
         assert_eq!(interpreter("#!/usr/bin/env -S uv run --script"), Some("uv"));
+        assert_eq!(
+            interpreter("#!/usr/bin/env -S PYTHONSAFEPATH=1 /opt/homebrew/bin/uv run --script"),
+            Some("uv")
+        );
+        assert_eq!(
+            interpreter("#!/usr/bin/env -i A=1 B=2 python3"),
+            Some("python")
+        );
         assert_eq!(interpreter("#!/usr/bin/env ts-node"), Some("ts-node"));
         assert_eq!(interpreter("#!node"), Some("node"));
         assert_eq!(interpreter("# not a shebang"), None);

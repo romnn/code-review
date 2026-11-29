@@ -131,12 +131,13 @@ impl Resolved {
 
 /// Resolves the syntax of the file at `path` holding `text`, by precedence:
 ///
-/// 1. a template row's extension as the file's last, such as `.j2`;
+/// 1. a template row's extension as the file's last, such as `.j2`, then chezmoi's shared
+///    templates, Go templates under `.chezmoitemplates`;
 /// 2. the registry's exact file names, globs, then extensions (`.h` is C);
 /// 3. bat's syntaxes by file name and extension;
 /// 4. chezmoi's target name, for a chezmoi source such as `dot_zshrc`;
 /// 5. the registry's interpreters, from a `#!` first line, `/usr/bin/env -S` and versions such as
-///    `python3.12` read as Helix reads them;
+///    `python3.12` read as Helix reads them, and `env`'s `NAME=value` assignments as `env` does;
 /// 6. bat's syntaxes by first line, `#!` lines included;
 /// 7. plain.
 ///
@@ -197,6 +198,11 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
         let chezmoi = path.ends_with(chezmoi::TEMPLATE_SUFFIX);
         return template(languages, index, inner, text, chezmoi);
     }
+    if chezmoi::is_shared_template(path)
+        && let Some(index) = languages.by_name("gotmpl")
+    {
+        return template(languages, index, path, text, false);
+    }
     // By path
     if let Some(index) = languages.by_path(path) {
         if languages.row(index).is_some_and(Row::is_template) {
@@ -240,6 +246,9 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
 ///    bat's plain text is plain data;
 /// 3. chezmoi's target name;
 /// 4. the first line, by the registry's interpreters and then bat's.
+///
+/// A template's first line, for its kind and for 4., is its first line of literal text (see
+/// [`past_actions`]).
 ///
 /// chezmoi's names count only for `chezmoi`, a template with chezmoi's suffix, so a view such as
 /// `modify_user.html.erb` is HTML, not a modify script.
@@ -320,19 +329,52 @@ fn path_data(languages: &Languages, path: &str) -> Option<Data> {
     })
 }
 
-/// The data language the interpreter of `text`'s `#!` line names, apart from template rows.
+/// The data language the interpreter of `text`'s `#!` line names, apart from template rows,
+/// with the `#!` line past leading template actions.
 fn interpreter_data(languages: &Languages, text: &str) -> Option<Data> {
-    let interpreter = text.lines().next().and_then(languages::interpreter)?;
+    let interpreter = past_actions(text)
+        .lines()
+        .next()
+        .and_then(languages::interpreter)?;
     languages
         .data_by_interpreter(interpreter)
         .and_then(|index| row_data(languages, index))
         .or_else(|| bat::by_interpreter(interpreter).map(|found| Data::Bat(found.name.clone())))
 }
 
-/// The data language `text`'s first line selects: an interpreter, then bat's first-line rules.
+/// The data language `text`'s first line past leading template actions selects: an
+/// interpreter, then bat's first-line rules.
 fn first_line_data(languages: &Languages, text: &str) -> Option<Data> {
-    interpreter_data(languages, text)
-        .or_else(|| bat::by_first_line(text).map(|found| Data::Bat(found.name.clone())))
+    interpreter_data(languages, text).or_else(|| {
+        bat::by_first_line(past_actions(text)).map(|found| Data::Bat(found.name.clone()))
+    })
+}
+
+/// `text` from its first literal text on, past the Go template actions and comments it starts
+/// with, such as the `{{ if }}` before a chezmoi script's `#!` line; `text` itself when it starts
+/// with none.
+///
+/// An action ends at the first `}}`, a comment at the first `}}` after its `*/`; an action left
+/// open ends the search.
+fn past_actions(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(action) = rest.trim_start().strip_prefix("{{") {
+        let body = action.strip_prefix('-').unwrap_or(action).trim_start();
+        let from = if body.starts_with("/*") {
+            action.find("*/")
+        } else {
+            Some(0)
+        };
+        let Some(close) = from.and_then(|from| Some(from + action.get(from..)?.find("}}")?)) else {
+            break;
+        };
+        rest = action.get(close + 2..).unwrap_or_default();
+    }
+    if rest.len() == text.len() {
+        text
+    } else {
+        rest.trim_start()
+    }
 }
 
 /// The data language of the row at `index`: its own in the tree-house tier, its bat syntax in

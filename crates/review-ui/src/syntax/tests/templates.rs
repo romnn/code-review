@@ -238,6 +238,70 @@ fn a_jsonc_template_highlights_jsonc() {
     );
 }
 
+/// Every file under chezmoi's `.chezmoitemplates` is a Go template, its text the language its
+/// own name gives, as a `.tmpl` file's: JSON for a `.json` name, the row's own default without
+/// an extension.
+#[test]
+fn chezmoi_shared_templates_are_go_templates() {
+    let text = indoc! {"
+        {{- /* The local models as JSON. */ -}}
+        {{- range $name, $model := .local_model }}
+        {{-   $_ := set $models $name $model }}
+        {{- end }}
+    "};
+    expect_tones(
+        "home/.chezmoitemplates/local-models",
+        text,
+        &tree("gotmpl"),
+        &[
+            ("⟨/* The local models as JSON. */⟩", Tone::Comment),
+            ("{{- ⟨range⟩", Tone::Keyword),
+            ("{{- ⟨end⟩", Tone::Keyword),
+        ],
+    );
+    let json = indoc! {r#"
+        {
+          "model": {{ .model | toJson }},
+          "debug": false
+        }
+    "#};
+    expect_tones(
+        "home/.chezmoitemplates/models.json",
+        json,
+        &template("gotmpl", "json"),
+        &[
+            ("⟨\"debug\"⟩", Tone::Property),
+            ("⟨false⟩", Tone::Constant),
+            ("{{ .⟨model⟩", Tone::Property),
+        ],
+    );
+}
+
+/// A chezmoi script's `#!` line is its first line of literal text, past the actions that
+/// choose it, so a modify script whose `#!` sits inside an `{{ if }}` highlights as Python.
+#[test]
+fn a_shebang_past_template_actions_picks_the_language() {
+    let text = indoc! {r#"
+        {{- if eq .chezmoi.os "darwin" -}}
+        #!/usr/bin/env -S PYTHONSAFEPATH=1 /opt/homebrew/bin/uv run --script
+        {{- else -}}
+        #!/usr/bin/env -S PYTHONSAFEPATH=1 /home/linuxbrew/.linuxbrew/bin/uv run --script
+        {{- end }}
+        import json
+        print("done")
+    "#};
+    expect_tones(
+        "home/dot_config/opencode/modify_opencode.json.tmpl",
+        text,
+        &template("gotmpl", "python"),
+        &[
+            ("⟨import⟩ json", Tone::Keyword),
+            ("⟨\"done\"⟩", Tone::String),
+            ("{{- ⟨if⟩", Tone::Keyword),
+        ],
+    );
+}
+
 /// A template whose data is a bat syntax goes through the bridge to bat: nginx's directives in
 /// a Jinja template take bat's tones, comments included, which contain anonymous tokens.
 #[test]
