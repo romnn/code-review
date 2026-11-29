@@ -3871,6 +3871,132 @@ fn edit_and_capture(host: &mut Host, repo: &Path, top: &str, bottom: &str) {
     host.settle();
 }
 
+/// A file renamed within a folder whose diff shows keeps its header where it was: the line at
+/// the top follows the file's unit to its new path.
+#[test]
+fn a_renamed_files_header_stays_at_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[
+            ("dir/a.rs", &two_hunks("1", "2")),
+            ("dir/b.rs", &two_hunks("3", "4")),
+        ],
+        &[
+            ("dir/a.rs", &two_hunks("one", "two")),
+            ("dir/b.rs", &two_hunks("three", "four")),
+        ],
+    );
+    let mut host = Host::open_with(review, hunks_apart());
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    // The section whose header is at the top, and the path it was renamed from.
+    let top = |model: &Model| {
+        let row = model
+            .rows
+            .row_on_screen(scroll::whole_rows(model.diff_scroll.offset()))
+            .filter(|row| row.kind() == rows::RowKind::FileHeader)?;
+        let section = &model.rows.files[row.file];
+        Some((section.path.clone(), section.old_path.clone()))
+    };
+    let folder = folder_at(host.model(), "dir");
+    host.update(|model| model.tree_move_to(folder));
+    settle(&mut host);
+    assert_eq!(top(host.model()), Some(("dir/a.rs".to_owned(), None)));
+
+    std::fs::rename(repo.join("dir/a.rs"), repo.join("dir/c.rs")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    assert_eq!(host.model().folder(), Some("dir"));
+    assert_eq!(
+        top(host.model()),
+        Some(("dir/c.rs".to_owned(), Some("dir/a.rs".to_owned())))
+    );
+}
+
+/// A line whose hunk a capture reverted is looked for only in its own file: the next capture
+/// may give the freed unit id to another file's hunk, whose file shows the same line number.
+#[test]
+fn a_reverted_hunks_line_is_not_found_in_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[
+            ("dir/a.rs", &two_hunks("1", "2")),
+            ("dir/b.rs", &two_hunks("3", "4")),
+        ],
+        &[
+            ("dir/a.rs", &two_hunks("one", "two")),
+            ("dir/b.rs", &two_hunks("three", "four")),
+        ],
+    );
+    let mut host = Host::open_with(review, hunks_apart());
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
+    let folder = folder_at(host.model(), "dir");
+    host.update(|model| model.tree_move_to(folder));
+    // A capture the review does not record, whose revision the next capture replaces.
+    std::fs::write(repo.join("dir/a.rs"), two_hunks("one", "two!")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    // A line of a.rs's second hunk, whose number b.rs's second hunk shows too.
+    let model = host.model();
+    let second = model.rows.hunks[1].unit;
+    let (top, number) = model
+        .rows
+        .rows
+        .iter()
+        .filter(|row| row.unit == second && row.kind() == rows::RowKind::Context)
+        .find_map(|row| Some((row.source, head(row)?)))
+        .expect("a.rs's second hunk shows a line around its change");
+    let screen = model.rows.screen_rows(top).start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen)));
+    settle(&mut host);
+
+    // Reverted, the hunk frees its unit id, which b.rs's first hunk takes.
+    std::fs::write(repo.join("dir/a.rs"), two_hunks("one", "2")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    settle(&mut host);
+    let model = host.model();
+    let in_b = |row: &rows::Row| model.rows.files[row.file].path == "dir/b.rs";
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .any(|row| row.unit == second && in_b(row)),
+        "b.rs's first hunk takes the freed unit id"
+    );
+    let shown = model
+        .rows
+        .row_on_screen(scroll::whole_rows(model.diff_scroll.offset()))
+        .unwrap();
+    assert!(
+        !(in_b(shown) && head(shown) == Some(number)),
+        "b.rs's line {number} is another line"
+    );
+}
+
 /// A job queued on a capture reads it whatever the window shows meanwhile, and holds the review
 /// for as long as it waits: while it waits to read a PDF the capture staged, the window moves on
 /// two captures that stage other files, the PDF as it was, and closes, and another open finds
@@ -7623,6 +7749,77 @@ fn a_folders_diff_follows_the_filter() {
     assert_eq!(target, shown);
 }
 
+/// A filter that narrows a folder's diff to one file keeps a line of a file it hides from
+/// finding the same line number in the file left: a line number names a line only in its file.
+#[test]
+fn a_hidden_files_line_is_not_found_in_the_file_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        approved: crate::config::Approved::Shown,
+        ..hunks_apart()
+    };
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
+    let sections = |model: &Model| -> Vec<String> {
+        model
+            .rows
+            .files
+            .iter()
+            .map(|section| section.path.clone())
+            .collect()
+    };
+    let top_head = |model: &Model| {
+        let top = scroll::whole_rows(model.diff_scroll.offset());
+        model.rows.row_on_screen(top).and_then(head)
+    };
+    let folder = folder_at(host.model(), "config");
+    host.update(|model| model.tree_move_to(folder));
+    settle(&mut host);
+    let model = host.model();
+    assert_eq!(
+        sections(model),
+        ["config/rules.lua", "config/settings.json"]
+    );
+    // A line of the approved settings.json whose number rules.lua shows too.
+    let rows = &model.rows.rows;
+    let (top, number) = rows
+        .iter()
+        .filter(|row| row.file == 1)
+        .find_map(|row| {
+            let number = head(row)?;
+            let in_rules = rows
+                .iter()
+                .any(|other| other.file == 0 && head(other) == Some(number));
+            in_rules.then_some((row.source, number))
+        })
+        .expect("both files show a line of the same number");
+    let screen = model.rows.screen_rows(top).start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen)));
+    settle(&mut host);
+    assert_eq!(top_head(host.model()), Some(number));
+
+    host.dispatch(Action::ToggleNeedsReview);
+    settle(&mut host);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("config"));
+    assert_eq!(sections(model), ["config/rules.lua"]);
+    assert_ne!(
+        top_head(model),
+        Some(number),
+        "rules.lua's line of that number is another line"
+    );
+}
+
 /// Types `query` into the tree's `/` filter as the reviewer does, and keeps it with Enter;
 /// an empty query clears it.
 fn filter_tree(host: &mut Host, query: &str) {
@@ -8231,7 +8428,7 @@ fn switching_the_view_keeps_the_code_in_place() {
 fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), hunks_apart());
-    let folder = folder_at(host.model(), "src/generated");
+    let folder = folder_at(host.model(), "android");
     host.update(|model| model.tree_move_to(folder));
     let lines = |model: &Model| -> Vec<Option<usize>> {
         model
@@ -8243,12 +8440,56 @@ fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
             .collect()
     };
     let in_folder = lines(host.model());
-    assert_eq!(host.model().rows.files.len(), 1, "the folder has one file");
+    assert_eq!(host.model().rows.files.len(), 2, "the folder has two files");
     host.dispatch(Action::TreeDown);
-    assert_eq!(host.model().shown_file(), Some("src/generated/schema.rs"));
+    assert_eq!(host.model().shown_file(), Some("android/LedgerBridge.java"));
     lay_out(&mut host);
     assert!((host.model().diff_scroll.offset()).abs() < f64::EPSILON);
     assert_eq!(lines(host.model()), in_folder);
+}
+
+/// A folder's diff of one file shows only the file's header, as the file's own diff does,
+/// while a folder of two files keeps the folder's header with its count over their headers.
+#[test]
+fn a_folder_of_one_file_shows_only_the_files_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), hunks_apart());
+    let header = |model: &Model| {
+        let room = crate::paint::Room {
+            budget: 160.0,
+            cell: 1.0,
+            gap: 1.0,
+        };
+        let palette = crate::paint::Palette::of(model);
+        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
+    };
+    let file_headers = |model: &Model| {
+        model
+            .rows
+            .rows
+            .iter()
+            .filter(|row| row.kind() == rows::RowKind::FileHeader)
+            .count()
+    };
+
+    let folder = folder_at(host.model(), "src/generated");
+    host.update(|model| model.tree_move_to(folder));
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src/generated"));
+    let shown = header(model);
+    assert_eq!(shown.dir.text, "src/generated/");
+    assert_eq!(shown.name.text, "schema.rs");
+    assert!(!shown.details.text.contains("file"), "{:?}", shown.details);
+    assert_eq!(file_headers(model), 0);
+
+    let folder = folder_at(host.model(), "android");
+    host.update(|model| model.tree_move_to(folder));
+    let model = host.model();
+    assert_eq!(model.folder(), Some("android"));
+    let shown = header(model);
+    assert_eq!(shown.name.text, "android/");
+    assert_eq!(shown.details.text, "2 files");
+    assert_eq!(file_headers(model), 2);
 }
 
 /// The window over a working-tree review of `path`, a 60-line function accepted at one

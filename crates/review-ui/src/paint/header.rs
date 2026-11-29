@@ -124,7 +124,10 @@ pub fn file_header(
     room: Room,
     meter_gap: f32,
 ) -> Option<FileHeader> {
-    if let Some(folder) = model.folder() {
+    // A folder's diff of one file shows that file's header, as the file's own diff does.
+    if let Some(folder) = model.folder()
+        && model.rows.files.len() != 1
+    {
         return Some(folder_header(model, palette, folder, room, meter_gap));
     }
     let section = model.rows.files.first()?;
@@ -244,8 +247,8 @@ fn meter_room(units: usize, room: Room, meter_gap: f32) -> f32 {
     room.gap + meter_width(units, room.cell, meter_gap)
 }
 
-/// The header of a folder's diff: the folder's path, how many files it shows, and the line
-/// counts and the meter over all of their units, where they fit.
+/// The header of a folder's diff of several files: the folder's path, how many files it shows,
+/// and the line counts and the meter over all of their units, where they fit.
 fn folder_header(
     model: &Model,
     palette: &Palette,

@@ -892,7 +892,9 @@ impl Model {
         // show, as for one that only removes lines; any other hunk by its line.
         let hunk = match selected.filter(|hunk| hunk.change.is_some()) {
             Some(change) if in_diff => self.rows.hunk_like(&change),
-            _ => hunk_line.and_then(|line| self.hunk_of(line.key.unit())),
+            _ => hunk_line
+                .as_ref()
+                .and_then(|line| self.hunk_of(line.key.unit())),
         };
         if let Some(hunk) = hunk {
             self.hunk = hunk;
@@ -974,7 +976,7 @@ impl Model {
                     (
                         index,
                         LookedAt {
-                            key: super::present::RowKey::of(row),
+                            key: super::present::RowKey::of(&self.rows, row),
                             on_screen: at - offset,
                             screen: index,
                         },
@@ -1058,7 +1060,7 @@ pub(super) fn error_chain(err: &dyn std::error::Error) -> String {
 }
 
 /// A line of code on screen, which a change of view keeps in place.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct LookedAt {
     /// What the line shows, to find it in the other view's rows.
     key: super::present::RowKey,
