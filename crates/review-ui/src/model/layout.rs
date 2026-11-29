@@ -5,8 +5,8 @@
 //! requests and eased scrolls the review's keys start.
 //! [`Model::layout`] runs once at the start of each frame with the geometry the front end
 //! measured, and does what waits for it: following the diff's width, taking track clicks'
-//! pages, stepping eased scrolls, keeping each shown list within its rows, and resolving the
-//! requests that wait for a list's viewport.
+//! pages, stepping eased scrolls, keeping each shown list within its rows, resolving the
+//! requests that wait for a list's viewport, and ending a copy's flash.
 //! Between frames, the model works out its grid from that geometry at its metrics, which a
 //! zoom or a font size's preview may have changed since.
 
@@ -64,7 +64,7 @@ impl Model {
     /// The layout phase of a frame the front end laid out in `geometry`, at `now`; see the
     /// module documentation.
     ///
-    /// Returns whether an eased scroll still runs, so the next frame follows.
+    /// Returns whether an eased scroll or a copy's flash still runs, so the next frame follows.
     #[tracing::instrument(skip_all)]
     pub fn layout(&mut self, geometry: Geometry, now: Instant) -> bool {
         let buffer_room = self.buffer_room();
@@ -124,6 +124,7 @@ impl Model {
         if self.list_shown(List::Diff) {
             self.follow_view();
         }
+        running |= self.step_flash(now);
         running
     }
 

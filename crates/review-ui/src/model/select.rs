@@ -1,12 +1,24 @@
 //! Selecting and copying text in the diff, the buffer and the panes around them, and clicking
 //! hunks, gaps and tree rows, once the front end has found which text the pointer is over.
 
+use std::time::{Duration, Instant};
+
 use review_core::tree::NodeKind;
 
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
 use crate::text::{self, Column, Pane, Selection, TextPos};
+
+/// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
+const FLASH: Duration = Duration::from_millis(180);
+
+/// What a copy copied and when, which flashes for [`FLASH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Copied {
+    selection: Selection,
+    at: Instant,
+}
 
 /// The text a frame drew in one of the panes around the lists: its rows from row `first` on,
 /// those of the tree from the first on screen, the rest from the top.
@@ -257,16 +269,42 @@ impl Model {
                 self.effect(Effect::CopyPrimary(text.clone()));
                 self.effect(Effect::Copy(text));
                 self.set_status(format!("Copied {}.", plural(lines, "line")));
+                self.copied = self.selection.map(|selection| Copied {
+                    selection,
+                    at: Instant::now(),
+                });
             }
             None => self.set_status("Nothing is selected; drag over text to select it."),
         }
     }
 
-    /// A press on text: where the mouse may navigate, selects the clicked hunk, moves the
-    /// cursor and expands a clicked gap, or acts on the clicked tree row, a double click
-    /// folding a folder; where it may select, starts a text selection, a double click
-    /// selecting and copying a word in the code or the run of non-space text around it, a
-    /// triple click selecting a line.
+    /// Whether the selection is what a copy just copied, which flashes in a stronger tint.
+    #[must_use]
+    pub(crate) fn flashes(&self) -> bool {
+        self.copied
+            .is_some_and(|copied| Some(copied.selection) == self.selection)
+    }
+
+    /// When the flash of what a copy copied ends, for a front end that wakes to draw the frame
+    /// that ends it.
+    #[must_use]
+    pub fn flash_ends(&self) -> Option<Instant> {
+        self.copied.map(|copied| copied.at + FLASH)
+    }
+
+    /// Ends a copy's flash in the frame at `now` once it has shown long enough.
+    ///
+    /// Returns whether it still shows, so the next frame follows.
+    pub(super) fn step_flash(&mut self, now: Instant) -> bool {
+        self.copied = self.copied.filter(|copied| now < copied.at + FLASH);
+        self.copied.is_some()
+    }
+
+    /// A press on text: ends a copy's flash; where the mouse may navigate, selects the clicked
+    /// hunk, moves the cursor and expands a clicked gap, or acts on the clicked tree row, a
+    /// double click folding a folder; where it may select, starts a text selection, a double
+    /// click selecting and copying a word in the code or the run of non-space text around it,
+    /// a triple click selecting a line.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -276,6 +314,8 @@ impl Model {
             clicks,
             extend,
         } = press;
+        // As a key does; a double click's copy flashes anew.
+        self.copied = None;
         let rows = match list_of(pane) {
             Some(list) => self.list_rows(list),
             None => self

@@ -621,6 +621,8 @@ pub struct Model {
     pub selection: Option<Selection>,
     /// The pane a selection is being dragged in.
     pub dragging: Option<Pane>,
+    /// What the last copy copied, while it flashes.
+    copied: Option<select::Copied>,
     /// The text the last frame drew in each pane around the lists, row by row, which a
     /// selection there selects from.
     drawn: HashMap<Pane, select::DrawnText>,
@@ -732,6 +734,7 @@ impl Model {
             trust_resumes: None,
             selection: None,
             dragging: None,
+            copied: None,
             drawn: HashMap::new(),
             settings,
             scale,
@@ -834,8 +837,8 @@ impl Model {
         std::mem::take(&mut self.effects)
     }
 
-    /// Whether background work the model started, or an eased scroll, is still running, or the
-    /// opened review or a capture waits to show with the next frame.
+    /// Whether background work the model started, an eased scroll or a copy's flash is still
+    /// running, or the opened review or a capture waits to show with the next frame.
     #[must_use]
     pub fn busy(&self) -> bool {
         self.publishes()
@@ -853,6 +856,7 @@ impl Model {
             || self.refreshing
             || self.live.as_ref().is_some_and(live::Live::capturing)
             || self.folders.busy()
+            || self.copied.is_some()
             || List::ALL
                 .into_iter()
                 .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))

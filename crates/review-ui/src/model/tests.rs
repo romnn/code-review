@@ -1761,6 +1761,120 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.copied.len(), 1);
 }
 
+/// A copy flashes what it copied in the flash's tint, and keeps the model busy so a front end
+/// draws the frame that ends it; the first frame after the flash's time paints the selection
+/// again. A copy that copies nothing flashes nothing.
+#[test]
+fn a_copy_flashes_what_it_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    lay_out(&mut host);
+    let tint = |model: &Model| crate::paint::Palette::of(model).selection_tint(model);
+    let palette = crate::paint::Palette::of(host.model());
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
+    host.update(Model::release_text);
+    assert!(!host.model().busy(), "nothing runs before the copy");
+    assert_eq!(tint(host.model()), palette.selection);
+
+    // The copy flashes until its time has passed, and the model is busy meanwhile.
+    host.dispatch(Action::Copy);
+    let ends = host.model().flash_ends().unwrap();
+    assert_eq!(tint(host.model()), palette.copied);
+    assert!(host.model().busy());
+    let early = ends.checked_sub(Duration::from_millis(1)).unwrap();
+    let running = host.update(|model| model.layout(fixed_window(), early));
+    assert!(running, "the frame before the end asks for the next");
+    assert_eq!(tint(host.model()), palette.copied);
+    let running = host.update(|model| model.layout(fixed_window(), ends));
+    assert!(!running);
+    assert_eq!(host.model().flash_ends(), None);
+    assert_eq!(tint(host.model()), palette.selection);
+    assert!(!host.model().busy());
+
+    // An empty selection and struck-out text alone copy nothing, so nothing flashes.
+    host.update(|model| model.press_text(text_press(row, 2)));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert_eq!(host.model().flash_ends(), None);
+    let (row, struck) = (0..host.model().rows.rows.len())
+        .find_map(|row| match &host.model().rows.rows[row].body {
+            rows::Body::Code(cell) => Some((row, cell.deleted.first()?.clone())),
+            rows::Body::Pair(_) | rows::Body::Note(_) => None,
+        })
+        .unwrap();
+    let end = TextPos {
+        row,
+        col: struck.end,
+    };
+    host.update(|model| model.press_text(text_press(row, struck.start)));
+    host.update(|model| model.drag_text(Pane::Diff, end));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert!(host.model().status.starts_with("Nothing to copy"));
+    assert_eq!(host.model().flash_ends(), None);
+    assert!(!host.model().busy());
+}
+
+/// The next input ends a copy's flash: a fold right after a copy moves other code into the
+/// copied range, which must not show as copied.
+#[test]
+fn a_fold_ends_the_flash_of_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    lay_out(&mut host);
+    let palette = crate::paint::Palette::of(host.model());
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert!(host.model().flash_ends().is_some());
+
+    host.dispatch(Action::ToggleFold);
+    assert_eq!(host.model().flash_ends(), None);
+    let model = host.model();
+    assert_eq!(palette.selection_tint(model), palette.selection);
+}
+
+/// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
+/// flash under the cursor's block; the block is back once the flash ends.
+#[test]
+fn a_copy_under_the_buffers_cursor_flashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+    let press = TextPress {
+        pane: Pane::Source,
+        column: Column::Whole,
+        pos: TextPos { row: 0, col: 0 },
+        screen: 0,
+        clicks: 1,
+        extend: false,
+    };
+    host.update(|model| model.press_text(press));
+    host.update(|model| model.drag_text(Pane::Source, TextPos { row: 0, col: 1 }));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    let palette = crate::paint::Palette::of(host.model());
+    let first = |model: &Model| {
+        let lines = crate::paint::code::BufferLines::of(model, palette).unwrap();
+        let runs = crate::paint::merge(1, &lines.line(0).unwrap().layers);
+        runs.first().unwrap().style.background
+    };
+
+    // The copied character shows the flash, not the cursor's block.
+    assert_eq!(first(host.model()), Some(palette.copied));
+    let ends = host.model().flash_ends().unwrap();
+    host.update(|model| model.layout(fixed_window(), ends));
+    // Then the cursor's block again.
+    assert_eq!(first(host.model()), Some(palette.text));
+}
+
 /// With `[tui.mouse] copy_on_select`, ending a drag copies what it selected, as `y` does.
 #[test]
 fn copy_on_select_copies_when_a_drag_ends() {

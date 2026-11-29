@@ -53,9 +53,9 @@ impl Model {
         self.act(KeyInput { action, held });
     }
 
-    /// Does what the key `input` does; a key of another action ends a review key's press, and a
-    /// key other than a grant of trust the wait of a definition for that grant, before or while
-    /// its trust question shows.
+    /// Does what the key `input` does; a key of another action ends a review key's press, a key
+    /// other than a grant of trust the wait of a definition for that grant, before or while its
+    /// trust question shows, and every key a copy's flash.
     pub(super) fn act(&mut self, input: KeyInput) {
         if self
             .press
@@ -68,6 +68,8 @@ impl Model {
         if input.action != Action::TrustCheckout {
             self.trust_resumes = None;
         }
+        // A copy's flash ends with the next input, which may move other text into its range.
+        self.copied = None;
         self.input = Some(input);
         self.perform(input.action);
     }
