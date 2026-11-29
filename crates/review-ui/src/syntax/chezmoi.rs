@@ -11,6 +11,20 @@
 /// The suffix of chezmoi's templates, whose names alone among templates carry its attributes.
 pub(super) const TEMPLATE_SUFFIX: &str = ".tmpl";
 
+/// The directory of chezmoi's shared templates, every file in which is a Go template whatever
+/// its name, such as `.chezmoitemplates/local-models`.
+const TEMPLATES_DIRECTORY: &str = ".chezmoitemplates";
+
+/// Whether the file at `path` is one of chezmoi's shared templates: a directory on its path is
+/// [`TEMPLATES_DIRECTORY`].
+pub(super) fn is_shared_template(path: &str) -> bool {
+    path.rsplit_once('/').is_some_and(|(directories, _)| {
+        directories
+            .split('/')
+            .any(|directory| directory == TEMPLATES_DIRECTORY)
+    })
+}
+
 /// What chezmoi makes of a source file, which decides what its content is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {

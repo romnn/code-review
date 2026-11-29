@@ -131,12 +131,13 @@ impl Resolved {
 
 /// Resolves the syntax of the file at `path` holding `text`, by precedence:
 ///
-/// 1. a template row's extension as the file's last, such as `.j2`;
+/// 1. chezmoi's shared templates, Go templates under `.chezmoitemplates` whatever their names,
+///    then a template row's extension as the file's last, such as `.j2`;
 /// 2. the registry's exact file names, globs, then extensions (`.h` is C);
 /// 3. bat's syntaxes by file name and extension;
 /// 4. chezmoi's target name, for a chezmoi source such as `dot_zshrc`;
 /// 5. the registry's interpreters, from a `#!` first line, `/usr/bin/env -S` and versions such as
-///    `python3.12` read as Helix reads them;
+///    `python3.12` read as Helix reads them, and `env`'s arguments as `env` reads them;
 /// 6. bat's syntaxes by first line, `#!` lines included;
 /// 7. plain.
 ///
@@ -192,15 +193,28 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
         syntax: Syntax::Bat(found.name.clone()),
         scopes: None,
     };
+    // chezmoi's shared templates, their text the language of their names without a template's
+    // extension, and else plain
+    if chezmoi::is_shared_template(path)
+        && let Some(index) = languages.by_name("gotmpl")
+    {
+        let inner = languages
+            .by_template_suffix(path)
+            .map_or(path, |(_, inner)| inner);
+        let data = template_data(languages, index, inner, text, false).or(Some(Data::Plain));
+        return template(languages, index, data);
+    }
     // A template suffix
     if let Some((index, inner)) = languages.by_template_suffix(path) {
         let chezmoi = path.ends_with(chezmoi::TEMPLATE_SUFFIX);
-        return template(languages, index, inner, text, chezmoi);
+        let data = template_data(languages, index, inner, text, chezmoi);
+        return template(languages, index, data);
     }
     // By path
     if let Some(index) = languages.by_path(path) {
         if languages.row(index).is_some_and(Row::is_template) {
-            return template(languages, index, path, text, false);
+            let data = template_data(languages, index, path, text, false);
+            return template(languages, index, data);
         }
         if let Some(resolved) = of_row(index) {
             return resolved;
@@ -211,7 +225,7 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
     }
     // By chezmoi's target name
     if let Some(data) =
-        chezmoi::source(path).and_then(|source| chezmoi_data(languages, &source, text))
+        chezmoi::source(path).and_then(|source| chezmoi_data(languages, &source, text, Some(text)))
     {
         return match data {
             Data::TreeHouse(name) => languages.by_name(name).and_then(of_row),
@@ -231,41 +245,12 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
     bat::by_first_line(text).map_or(Resolved::PLAIN, of_bat)
 }
 
-/// The resolution of a file of the template row at `index` whose path without the template's
-/// extension is `inner`, its data's language found, in order, by:
-///
-/// 1. chezmoi's source kind, for a symbolic link, a modify script or a script it runs (see
-///    [`chezmoi_data`]);
-/// 2. `inner`, by the registry's path detection and then bat's, apart from template rows, where
-///    bat's plain text is plain data;
-/// 3. chezmoi's target name;
-/// 4. the first line, by the registry's interpreters and then bat's.
-///
-/// chezmoi's names count only for `chezmoi`, a template with chezmoi's suffix, so a view such as
-/// `modify_user.html.erb` is HTML, not a modify script.
-/// A template whose data has no language is the template row itself.
-fn template(
-    languages: &Languages,
-    index: usize,
-    inner: &str,
-    text: &str,
-    chezmoi: bool,
-) -> Resolved {
+/// The resolution of a file of the template row at `index` whose literal text is `data`, or,
+/// without data, the row itself, whose own injections give its text a language.
+fn template(languages: &Languages, index: usize, data: Option<Data>) -> Resolved {
     let Some(row) = languages.row(index) else {
         return Resolved::PLAIN;
     };
-    let source = chezmoi.then(|| chezmoi::source(inner)).flatten();
-    let by_kind = source
-        .as_ref()
-        .filter(|source| source.kind != chezmoi::Kind::Target)
-        .and_then(|source| chezmoi_data(languages, source, text));
-    let data = by_kind
-        .or_else(|| path_data(languages, inner))
-        .or_else(|| {
-            let source = source.as_ref()?;
-            path_data(languages, &source.target)
-        })
-        .or_else(|| first_line_data(languages, text));
     let syntax = match data {
         Some(data) => Syntax::Template {
             name: row.name,
@@ -279,6 +264,44 @@ fn template(
     }
 }
 
+/// The language of the literal text of a file of the template row at `index` whose path
+/// without the template's extension is `inner`, found, in order, by:
+///
+/// 1. chezmoi's source kind, for a symbolic link, a modify script or a script it runs (see
+///    [`chezmoi_data`]);
+/// 2. `inner`, by the registry's path detection and then bat's, apart from template rows, where
+///    bat's plain text is plain data;
+/// 3. chezmoi's target name;
+/// 4. the first line, by the registry's interpreters and then bat's.
+///
+/// A Go template's first line, for its kind and for 4., is its first line of literal text (see
+/// [`past_actions`]); other template languages' is their first line.
+///
+/// chezmoi's names count only for `chezmoi`, a template with chezmoi's suffix, so a view such as
+/// `modify_user.html.erb` is HTML, not a modify script.
+fn template_data(
+    languages: &Languages,
+    index: usize,
+    inner: &str,
+    text: &str,
+    chezmoi: bool,
+) -> Option<Data> {
+    let go = languages.row(index).is_some_and(|row| row.name == "gotmpl");
+    let head = if go { past_actions(text) } else { Some(text) };
+    let source = chezmoi.then(|| chezmoi::source(inner)).flatten();
+    let by_kind = source
+        .as_ref()
+        .filter(|source| source.kind != chezmoi::Kind::Target)
+        .and_then(|source| chezmoi_data(languages, source, text, head));
+    by_kind
+        .or_else(|| path_data(languages, inner))
+        .or_else(|| {
+            let source = source.as_ref()?;
+            path_data(languages, &source.target)
+        })
+        .or_else(|| first_line_data(languages, head?))
+}
+
 /// The language a chezmoi source holds by its kind, or by its target's name:
 ///
 /// - a symbolic link is plain, its content a path;
@@ -286,18 +309,27 @@ fn template(
 ///   a template of its target, and else plain;
 /// - a script chezmoi runs is what its `#!` line runs, else what its name says;
 /// - any other file is its target's language.
-fn chezmoi_data(languages: &Languages, source: &chezmoi::Source, text: &str) -> Option<Data> {
+///
+/// Its `#!` line starts `head`, its text from its first line of literal text on, and is none
+/// when that line cannot be told.
+fn chezmoi_data(
+    languages: &Languages,
+    source: &chezmoi::Source,
+    text: &str,
+    head: Option<&str>,
+) -> Option<Data> {
     let target = || path_data(languages, &source.target);
+    let interpreter = || interpreter_data(languages, head?);
     match source.kind {
         chezmoi::Kind::Symlink => Some(Data::Plain),
-        chezmoi::Kind::Modify => interpreter_data(languages, text)
+        chezmoi::Kind::Modify => interpreter()
             .or_else(|| {
                 text.contains("chezmoi:modify-template")
                     .then(target)
                     .flatten()
             })
             .or(Some(Data::Plain)),
-        chezmoi::Kind::Run => interpreter_data(languages, text).or_else(target),
+        chezmoi::Kind::Run => interpreter().or_else(target),
         chezmoi::Kind::Target => target(),
     }
 }
@@ -333,6 +365,59 @@ fn interpreter_data(languages: &Languages, text: &str) -> Option<Data> {
 fn first_line_data(languages: &Languages, text: &str) -> Option<Data> {
     interpreter_data(languages, text)
         .or_else(|| bat::by_first_line(text).map(|found| Data::Bat(found.name.clone())))
+}
+
+/// A Go template's `text` from its first literal text on, past the actions and comments it
+/// starts with, such as the `{{ if }}` before a chezmoi script's `#!` line; `text` itself when
+/// it starts with none, and none when one of them does not end as Go reads it.
+fn past_actions(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(action) = rest.trim_start().strip_prefix("{{") {
+        rest = action.get(action_end(action)?..)?;
+    }
+    Some(if rest.len() == text.len() {
+        text
+    } else {
+        rest.trim_start()
+    })
+}
+
+/// The length of a Go template action through its closing `}}`, given what follows its `{{`,
+/// as Go's lexer ends it: a comment, `/*` after an optional `-` trim marker, at its `*/` and
+/// the `}}` or ` -}}` right after it, and any other action at its first `}}` outside a string
+/// or a character; none for an action that does not end so.
+fn action_end(action: &str) -> Option<usize> {
+    let body = action.strip_prefix('-').unwrap_or(action).trim_start();
+    if let Some(comment) = body.strip_prefix("/*") {
+        let after = comment.get(comment.find("*/")? + 2..)?;
+        let close = after
+            .strip_prefix(" -")
+            .unwrap_or(after)
+            .strip_prefix("}}")?;
+        return Some(action.len() - close.len());
+    }
+    let bytes = action.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'}' if bytes.get(at + 1) == Some(&b'}') => return Some(at + 2),
+            // A string or a character ends on its line, past its escapes.
+            b'"' | b'\'' => loop {
+                at += 1;
+                match *bytes.get(at)? {
+                    b'\\' => at += 1,
+                    b'\n' => return None,
+                    end if end == byte => break,
+                    _ => {}
+                }
+            },
+            // A raw string ends at the next backquote, on any line.
+            b'`' => at += 1 + action.get(at + 1..)?.find('`')?,
+            _ => {}
+        }
+        at += 1;
+    }
+    None
 }
 
 /// The data language of the row at `index`: its own in the tree-house tier, its bat syntax in

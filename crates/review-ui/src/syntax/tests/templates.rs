@@ -238,6 +238,88 @@ fn a_jsonc_template_highlights_jsonc() {
     );
 }
 
+/// Every file under chezmoi's `.chezmoitemplates` is a Go template whatever its suffix, its
+/// text the language its own name gives, JSON for a `.json` name, and else plain, never Go's
+/// default HTML.
+#[test]
+fn chezmoi_shared_templates_are_go_templates() {
+    let text = indoc! {"
+        {{- /* The local models as JSON. */ -}}
+        {{- range $name, $model := .local_model }}
+        {{-   $_ := set $models $name $model }}
+        {{- end }}
+    "};
+    expect_tones(
+        "home/.chezmoitemplates/local-models",
+        text,
+        &template_plain("gotmpl"),
+        &[
+            ("⟨/* The local models as JSON. */⟩", Tone::Comment),
+            ("{{- ⟨range⟩", Tone::Keyword),
+            ("{{- ⟨end⟩", Tone::Keyword),
+        ],
+    );
+    let json = indoc! {r#"
+        {
+          "model": {{ .model | toJson }},
+          "debug": false
+        }
+    "#};
+    expect_tones(
+        "home/.chezmoitemplates/models.json",
+        json,
+        &template("gotmpl", "json"),
+        &[
+            ("⟨\"debug\"⟩", Tone::Property),
+            ("⟨false⟩", Tone::Constant),
+            ("{{ .⟨model⟩", Tone::Property),
+        ],
+    );
+    expect_tones(
+        "home/.chezmoitemplates/header",
+        "<strong>{{ .Title }}</strong>\n",
+        &template_plain("gotmpl"),
+        &[
+            ("<⟨strong⟩>", Tone::Plain),
+            ("⟨{{⟩ .Title", Tone::Punctuation),
+        ],
+    );
+    // The directory decides ahead of every suffix, and chezmoi's attributes never apply in it.
+    assert_eq!(
+        resolve("home/.chezmoitemplates/snippet.j2", "").syntax,
+        template_plain("gotmpl")
+    );
+    assert_eq!(
+        resolve("home/.chezmoitemplates/modify_config.json.tmpl", "{}").syntax,
+        template("gotmpl", "json")
+    );
+}
+
+/// A chezmoi script's `#!` line is its first line of literal text, past the actions that
+/// choose it, so a modify script whose `#!` sits inside an `{{ if }}` highlights as Python.
+#[test]
+fn a_shebang_past_template_actions_picks_the_language() {
+    let text = indoc! {r#"
+        {{- if eq .chezmoi.os "darwin" -}}
+        #!/usr/bin/env -S PYTHONSAFEPATH=1 /opt/homebrew/bin/uv run --script
+        {{- else -}}
+        #!/usr/bin/env -S PYTHONSAFEPATH=1 /home/linuxbrew/.linuxbrew/bin/uv run --script
+        {{- end }}
+        import json
+        print("done")
+    "#};
+    expect_tones(
+        "home/dot_config/opencode/modify_opencode.json.tmpl",
+        text,
+        &template("gotmpl", "python"),
+        &[
+            ("⟨import⟩ json", Tone::Keyword),
+            ("⟨\"done\"⟩", Tone::String),
+            ("{{- ⟨if⟩", Tone::Keyword),
+        ],
+    );
+}
+
 /// A template whose data is a bat syntax goes through the bridge to bat: nginx's directives in
 /// a Jinja template take bat's tones, comments included, which contain anonymous tokens.
 #[test]
@@ -290,6 +372,62 @@ fn a_jinja_template_highlights_yaml_and_its_branches() {
             ("level: ⟨info⟩", Tone::String),
         ],
     );
+}
+
+/// The `#!` line is read past leading actions only in Go templates and only where Go's lexer
+/// ends them: a `}}` inside a raw string or a comment is no end, an action that does not end
+/// finds no `#!` line, and other templates and plain files keep their first line.
+#[test]
+fn a_shebang_is_read_past_go_actions_only() {
+    let python = template("gotmpl", "python");
+    let cases: [(&str, &str, Syntax); 5] = [
+        (
+            "dotfiles/run_setup.tmpl",
+            indoc! {"
+                {{- $x := `
+                }}
+                #!/bin/sh
+                ` }}
+                #!/usr/bin/env python3
+            "},
+            python.clone(),
+        ),
+        (
+            "dotfiles/run_setup.tmpl",
+            indoc! {"
+                {{/* see {{ .x }} */}}
+                #!/usr/bin/env python3
+            "},
+            python,
+        ),
+        (
+            "dotfiles/modify_dot_config.tmpl",
+            indoc! {"
+                {{/* never closed }}
+                #!/usr/bin/env python3
+            "},
+            template_plain("gotmpl"),
+        ),
+        (
+            "web/views/mail.erb",
+            indoc! {"
+                {{ client_side_value }}
+                #!/usr/bin/env python3
+            "},
+            tree("erb"),
+        ),
+        (
+            "dotfiles/modify_notes",
+            indoc! {"
+                {{ value }}
+                #!/usr/bin/env python3
+            "},
+            Syntax::Plain,
+        ),
+    ];
+    for (path, text, syntax) in cases {
+        assert_eq!(resolve(path, text).syntax, syntax, "{path}: {text:?}");
+    }
 }
 
 /// A template whose name merely looks like a chezmoi source is no chezmoi source: an ERB view
