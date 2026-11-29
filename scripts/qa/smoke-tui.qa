@@ -452,8 +452,8 @@ expect "approved":"folded"
 expect "row_count":4,
 
 # The mouse in the files: a click on a tree row shows that file, a double click opens its
-# diff, and the wheel scrolls the list under it, a row an event, on a screen too short for
-# all of it.
+# diff and copies its name, and the wheel scrolls the list under it, a row an event, on a
+# screen too short for all of it.
 click 10 15
 state
 expect "selected":"src/format.rs"
@@ -462,6 +462,8 @@ click 10 15 2
 state
 expect "selected":"src/format.rs"
 expect "mode":"Diff"
+clipboard
+expect ^"format\.rs"$
 file src/compat.rs
 resize 160x12
 wheel 2

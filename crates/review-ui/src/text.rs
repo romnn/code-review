@@ -169,12 +169,11 @@ fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-/// The word (or run of other non-space characters) around byte `col` of `text`, for
-/// double-click selection.
+/// The word (or run of other non-space characters) around byte `col` of `text`, for a double
+/// click in the code.
 #[must_use]
 pub fn word_at(text: &str, col: usize) -> Range<usize> {
-    let col = floor_char_boundary(text, col.min(text.len()));
-    let class = |ch: char| {
+    run_at(text, col, |ch| {
         if is_word(ch) {
             0
         } else if ch.is_whitespace() {
@@ -182,7 +181,19 @@ pub fn word_at(text: &str, col: usize) -> Range<usize> {
         } else {
             2
         }
-    };
+    })
+}
+
+/// The run of non-space text (or of spaces) around byte `col` of `text`, such as a path, a
+/// branch or `#128`, for a double click outside the code.
+#[must_use]
+pub fn value_at(text: &str, col: usize) -> Range<usize> {
+    run_at(text, col, |ch| u8::from(ch.is_whitespace()))
+}
+
+/// The run of characters of one `class` around byte `col` of `text`, or before it at the end.
+fn run_at(text: &str, col: usize, class: impl Fn(char) -> u8) -> Range<usize> {
+    let col = floor_char_boundary(text, col.min(text.len()));
     let Some(here) = text[col..]
         .chars()
         .next()
@@ -288,6 +299,16 @@ mod tests {
         assert_eq!(&text[word_at(text, text.len())], ");");
         assert_eq!(word_at("", 3), 0..0);
         assert_eq!(&"aé b"[word_at("aé b", 2)], "aé");
+    }
+
+    #[test]
+    fn values_run_to_the_spaces_around_them() {
+        let text = "M  feat/select-copy  #128 ci.yaml";
+        assert_eq!(&text[value_at(text, 8)], "feat/select-copy");
+        assert_eq!(&text[value_at(text, 21)], "#128");
+        assert_eq!(&text[value_at(text, text.len())], "ci.yaml");
+        assert_eq!(&text[value_at(text, 1)], "  ");
+        assert_eq!(value_at("", 3), 0..0);
     }
 
     #[test]

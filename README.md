@@ -90,7 +90,7 @@ shows within a second, keeping your place, and only what you mark is recorded.
 | `u` | Back to unreviewed |
 | `gA` | In the checkout's review, approve every hunk its commits hold; `O` then hides the files left fully approved |
 | `=` | The whole file, with vim motions and `gd` to go to definition |
-| `y`, right click | Copy the text selected with the mouse anywhere, as shown; a double click folds a folder; `Y` copies the hunk's unit ID |
+| `y`, right click | Copy the text selected with the mouse anywhere, as shown; a double click copies a word of the code, or elsewhere a whole value such as a path, a branch or a name, and folds a folder; `Y` copies the hunk's unit ID |
 | `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |
 | `O` | Show only the files that still need review |
 | `f`, `v` | The whole file around its changes, or each hunk apart |
