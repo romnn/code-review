@@ -810,7 +810,8 @@ pub struct BufferLines {
     matches: Arc<Vec<Match>>,
     current: Option<Match>,
     selection: Option<Selection>,
-    selection_tint: Hsla,
+    /// Whether the selection is what a copy just copied, which flashes.
+    flashes: bool,
     cursor: TextPos,
 }
 
@@ -853,7 +854,7 @@ impl BufferLines {
             selection: model
                 .selection
                 .filter(|selection| selection.pane == Pane::Source),
-            selection_tint: palette.selection_tint(model),
+            flashes: model.flashes(),
             cursor: buffer.cursor,
         })
     }
@@ -881,13 +882,18 @@ impl BufferLines {
             &(0..line.len()),
             palette,
         ));
-        if let Some(range) = self
+        let selected = self
             .selection
-            .and_then(|selection| selection.range_in_row(index, line.len()))
-        {
+            .and_then(|selection| selection.range_in_row(index, line.len()));
+        if let Some(range) = selected.clone() {
+            let tint = if self.flashes {
+                palette.copied
+            } else {
+                palette.selection
+            };
             layers.push(vec![Run {
                 range,
-                style: Style::behind(self.selection_tint),
+                style: Style::behind(tint),
             }]);
         }
         let on_cursor = index == self.cursor.row;
@@ -897,7 +903,11 @@ impl BufferLines {
                 .get(col..)
                 .and_then(|rest| rest.chars().next())
                 .map_or(col, |next| col + next.len_utf8());
-            if end > col {
+            // A flash shows all it copied, the cursor's character too, as a one-character copy
+            // would otherwise show nothing.
+            let flashed = self.flashes
+                && selected.is_some_and(|range| range.start <= col && end <= range.end);
+            if end > col && !flashed {
                 layers.push(vec![Run {
                     range: col..end,
                     style: Style::block(palette.text, palette.background),

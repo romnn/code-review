@@ -300,11 +300,11 @@ impl Model {
         self.copied.is_some()
     }
 
-    /// A press on text: where the mouse may navigate, selects the clicked hunk, moves the
-    /// cursor and expands a clicked gap, or acts on the clicked tree row, a double click
-    /// folding a folder; where it may select, starts a text selection, a double click
-    /// selecting and copying a word in the code or the run of non-space text around it, a
-    /// triple click selecting a line.
+    /// A press on text: ends a copy's flash; where the mouse may navigate, selects the clicked
+    /// hunk, moves the cursor and expands a clicked gap, or acts on the clicked tree row, a
+    /// double click folding a folder; where it may select, starts a text selection, a double
+    /// click selecting and copying a word in the code or the run of non-space text around it,
+    /// a triple click selecting a line.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -314,6 +314,8 @@ impl Model {
             clicks,
             extend,
         } = press;
+        // As a key does; a double click's copy flashes anew.
+        self.copied = None;
         let rows = match list_of(pane) {
             Some(list) => self.list_rows(list),
             None => self

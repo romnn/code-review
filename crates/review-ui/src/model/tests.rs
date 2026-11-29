@@ -1817,6 +1817,64 @@ fn a_copy_flashes_what_it_copied() {
     assert!(!host.model().busy());
 }
 
+/// The next input ends a copy's flash: a fold right after a copy moves other code into the
+/// copied range, which must not show as copied.
+#[test]
+fn a_fold_ends_the_flash_of_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    lay_out(&mut host);
+    let palette = crate::paint::Palette::of(host.model());
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    assert!(host.model().flash_ends().is_some());
+
+    host.dispatch(Action::ToggleFold);
+    assert_eq!(host.model().flash_ends(), None);
+    let model = host.model();
+    assert_eq!(palette.selection_tint(model), palette.selection);
+}
+
+/// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
+/// flash under the cursor's block; the block is back once the flash ends.
+#[test]
+fn a_copy_under_the_buffers_cursor_flashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+    let press = TextPress {
+        pane: Pane::Source,
+        column: Column::Whole,
+        pos: TextPos { row: 0, col: 0 },
+        screen: 0,
+        clicks: 1,
+        extend: false,
+    };
+    host.update(|model| model.press_text(press));
+    host.update(|model| model.drag_text(Pane::Source, TextPos { row: 0, col: 1 }));
+    host.update(Model::release_text);
+    host.dispatch(Action::Copy);
+    let palette = crate::paint::Palette::of(host.model());
+    let first = |model: &Model| {
+        let lines = crate::paint::code::BufferLines::of(model, palette).unwrap();
+        let runs = crate::paint::merge(1, &lines.line(0).unwrap().layers);
+        runs.first().unwrap().style.background
+    };
+
+    // The copied character shows the flash, not the cursor's block.
+    assert_eq!(first(host.model()), Some(palette.copied));
+    let ends = host.model().flash_ends().unwrap();
+    host.update(|model| model.layout(fixed_window(), ends));
+    // Then the cursor's block again.
+    assert_eq!(first(host.model()), Some(palette.text));
+}
+
 /// With `[tui.mouse] copy_on_select`, ending a drag copies what it selected, as `y` does.
 #[test]
 fn copy_on_select_copies_when_a_drag_ends() {

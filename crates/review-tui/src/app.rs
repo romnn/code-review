@@ -932,7 +932,8 @@ impl App {
 
     /// When the main loop must wake by itself: at once for the opened review or a capture that
     /// waits to show with the next frame while it `draws`, else a timer, the key matcher's
-    /// deadline, or the next step of something animating on screen; `None` waits for input.
+    /// deadline, the end of a copy's flash while it `draws`, or the next step of something
+    /// animating on screen; `None` waits for input.
     #[must_use]
     pub fn wake_at(&self, now: Instant, draws: bool) -> Option<Instant> {
         if draws && self.model().publishes() {
@@ -949,7 +950,7 @@ impl App {
             .iter()
             .map(|timer| timer.at)
             .chain(self.matcher.deadline())
-            .chain(self.model().flash_ends())
+            .chain(self.model().flash_ends().filter(|_| draws))
             .chain(animation)
             .min()
     }
