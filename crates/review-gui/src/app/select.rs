@@ -92,18 +92,44 @@ impl ReviewApp {
             _ => Column::Whole,
         };
         // The byte of the painted text under the pointer; the layout is of the shown text,
-        // whose placeholders and tabs are longer than what they stand for.
-        let byte = self
-            .painted
-            .borrow()
-            .get(&(pane, painted_in, row))
-            .map(|painted| {
-                let bounds = painted.layout.bounds();
-                let inside = point(position.x, bounds.center().y);
-                match painted.layout.index_for_position(inside) {
-                    Ok(index) | Err(index) => painted.line.byte_at_shown(index),
-                }
-            });
+        // whose placeholders and tabs are longer than what they stand for. One of the diff's
+        // own rows is laid out as the text around the lists is.
+        let note = match self.rows.screen.get(row) {
+            Some(piece)
+                if pane == Pane::Diff
+                    && self
+                        .rows
+                        .rows
+                        .get(piece.row)
+                        .is_some_and(|row| !row.is_code()) =>
+            {
+                Some(piece.row)
+            }
+            _ => None,
+        };
+        let byte = match note {
+            // Nothing before its text, as on a hunk header's glyph.
+            Some(note) => self.around.borrow().get(&(pane, note)).and_then(|shown| {
+                let bounds = shown
+                    .pieces
+                    .iter()
+                    .map(TextLayout::bounds)
+                    .reduce(|one, other| one.union(&other))?;
+                (position.x >= bounds.left())
+                    .then(|| shown.col_at(point(position.x, bounds.center().y)))
+            }),
+            None => self
+                .painted
+                .borrow()
+                .get(&(pane, painted_in, row))
+                .map(|painted| {
+                    let bounds = painted.layout.bounds();
+                    let inside = point(position.x, bounds.center().y);
+                    match painted.layout.index_for_position(inside) {
+                        Ok(index) | Err(index) => painted.line.byte_at_shown(index),
+                    }
+                }),
+        };
         let above = position.y < viewport.top();
         let pos = match pane {
             Pane::Diff => {
@@ -146,11 +172,22 @@ impl ReviewApp {
             .when(italic, gpui::Styled::italic)
     }
 
+    /// `piece`, text of the diff's own row `row` from the review, such as a path, as the
+    /// review shows it, laid out as [`Self::around_piece`] lays out a piece.
+    pub(super) fn note_piece(&self, row: usize, piece: Piece) -> Div {
+        self.around_piece(Pane::Diff, row, super::ink::shown_text(piece))
+    }
+
     /// `styled` as text of row `row` of `pane`, as [`Self::around_piece`] lays out a piece.
     pub(super) fn around_text(&self, pane: Pane, row: usize, styled: StyledText) -> Div {
         let layout = styled.layout().clone();
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));
-        let selection = self.selection.filter(|selection| selection.pane == pane);
+        // In the diff, only a selection of the row alone shows on one of its own rows: one
+        // across rows copies the code alone.
+        let selection = self.selection.filter(|selection| {
+            let (start, end) = selection.ordered();
+            selection.pane == pane && (pane != Pane::Diff || start.row == end.row)
+        });
         let color = to_gpui(self.palette().selection_tint(self));
         // Kept once gpui places the text, so a row of a list measured without being drawn is
         // never kept; the selected part paints over the piece's background, under its text.
@@ -252,9 +289,9 @@ impl ReviewApp {
     }
 
     /// An empty element after everything else that, once gpui laid the frame out, puts
-    /// together each row of the panes around the lists from its pieces and hands the model
-    /// their text; when that drops a selection whose text changed, the next frame shows it
-    /// gone.
+    /// together each row of the panes around the lists and each of the diff's own rows from
+    /// its pieces and hands the model their text; when that drops a selection whose text
+    /// changed, the next frame shows it gone.
     pub(super) fn around_check(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         canvas(
@@ -266,25 +303,29 @@ impl ReviewApp {
                             (row.text, row.starts) = row_text(&row.pieces);
                         }
                         // Each pane's rows from the first placed, as the frame drew them.
-                        let shown = Pane::AROUND.map(|pane| {
-                            let placed = around.keys().filter(|(at, _)| *at == pane);
-                            let (first, last) = (
-                                placed.clone().map(|&(_, row)| row).min(),
-                                placed.map(|&(_, row)| row).max(),
-                            );
-                            let rows = first.zip(last).map_or_else(Vec::new, |(first, last)| {
-                                (first..=last)
-                                    .map(|row| {
-                                        around
-                                            .get(&(pane, row))
-                                            .map(|shown| shown.text.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .collect()
-                            });
-                            let first = first.unwrap_or(0);
-                            (pane, DrawnText { first, rows })
-                        });
+                        let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
+                        let shown: Vec<_> = panes
+                            .map(|pane| {
+                                let placed = around.keys().filter(|(at, _)| *at == pane);
+                                let (first, last) = (
+                                    placed.clone().map(|&(_, row)| row).min(),
+                                    placed.map(|&(_, row)| row).max(),
+                                );
+                                let rows =
+                                    first.zip(last).map_or_else(Vec::new, |(first, last)| {
+                                        (first..=last)
+                                            .map(|row| {
+                                                around
+                                                    .get(&(pane, row))
+                                                    .map(|shown| shown.text.clone())
+                                                    .unwrap_or_default()
+                                            })
+                                            .collect()
+                                    });
+                                let first = first.unwrap_or(0);
+                                (pane, DrawnText { first, rows })
+                            })
+                            .collect();
                         drop(around);
                         let Updated { value, effects } = this.driver.update(|model| {
                             shown.into_iter().fold(false, |dropped, (pane, rows)| {

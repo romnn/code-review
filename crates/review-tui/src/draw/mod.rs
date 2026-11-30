@@ -29,7 +29,7 @@ use crate::measure::Panes;
 mod bars;
 mod buffer;
 mod compare;
-mod diff;
+pub mod diff;
 mod files;
 mod overview;
 pub mod painter;
@@ -113,7 +113,8 @@ pub struct Scene<'a> {
 }
 
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
-/// text drawn in each pane around the lists, row by row, for the model's selection.
+/// text drawn in each pane around the lists, row by row, and on the diff's own rows, for the
+/// model's selection.
 #[tracing::instrument(skip_all)]
 pub fn frame(
     buffer: &mut Buffer,
@@ -140,14 +141,16 @@ pub fn frame(
         divider_line(&mut painter, &palette, divider);
     }
     let compared = comparison.zip(panes.comparison);
-    if model.mode == Mode::Buffer && model.buffer.is_some() {
+    let notes = if model.mode == Mode::Buffer && model.buffer.is_some() {
         buffer::draw(&mut painter, model, &palette, panes);
+        DrawnText::default()
     } else {
-        diff::draw(&mut painter, model, &palette, panes);
+        let notes = diff::draw(&mut painter, model, &palette, panes);
         if let Some((shown, placed)) = compared {
             compare::draw(&mut painter, &palette, shown, &placed);
         }
-    }
+        notes
+    };
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
     }
@@ -156,6 +159,7 @@ pub fn frame(
     let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
         .into_iter()
         .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
+        .chain([(Pane::Diff, notes)])
         .collect();
     match model.overlay {
         Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),

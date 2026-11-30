@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use super::{Model, ZOOM_RANGE};
-use crate::config::{Approved, Density, DiffLayout, DiffView};
+use crate::config::{Approved, DiffLayout, DiffView};
 use crate::frame::{self, Geometry, Grid, Metrics, Scale, Viewports};
 use crate::look;
 use crate::rows::{Layout, Presentation, Row, RowKind};
@@ -312,7 +312,6 @@ pub(crate) fn opening(
     Presentation {
         layout: effective_layout(look.layout, grid.half_cells),
         density: look.density,
-        roomy: look.density == Density::Comfortable && !grid.tall_rows,
         view: look.view,
     }
 }
@@ -397,7 +396,6 @@ impl Model {
         Presentation {
             layout: effective_layout(look.layout, grid.half_cells),
             density: look.density,
-            roomy: look.density == Density::Comfortable && !grid.tall_rows,
             view: look.view,
         }
     }

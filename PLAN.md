@@ -1462,14 +1462,19 @@ it, muted, so it never reads as code.
   the words it changed, unless `[diff] token_emphasis` is off, while a line deleted or added
   whole marks nothing, since its color says so. A mark is a subtle step from the line's
   background toward red or green, its code lifted to stay readable on it.
-- **Density.** The rows' spacing is its own setting, `[diff] density`: `compact`, a terminal's
-  line height with each hunk and note right after the code before it; `normal` (the default),
-  a little more line height, a blank row before each hunk and one above and below each note;
-  `comfortable`, Zed's taller lines with the same blank rows. A terminal's lines cannot grow,
-  so there `comfortable` also puts a blank row between each gap of unchanged lines and the hunk
-  after it. Every row keeps one height, and the air is whole blank rows, so places and
-  scrolling stay row arithmetic; a half-line gap around notes would need rows of their own
-  heights.
+- **Density.** The rows' spacing is its own setting, `[diff] density`, and one rule in
+  `rows::present`: the diff is blocks (each hunk from its header on, each gap of unchanged
+  lines, each note, each run of folded hunks' headers, each file of a folder's diff), and the
+  density sets how many blank rows stand between two blocks: none at `compact`, one at
+  `normal` (the default) and two at `comfortable`, never at the top or right under a file's
+  header. So at `normal` and `comfortable` every gap stands apart, a blank row above and below,
+  whatever is next to it. A window also grows the line height from `compact` to
+  `comfortable`, toward Zed's; a terminal's lines cannot grow, so there the second blank row is
+  what makes `comfortable` roomier than `normal`. Two rows of air rather than a blank row
+  inside a hunk, because a hunk's header and its code read as one only while nothing
+  separates them. Every row keeps one height, and the air is whole blank rows, so
+  places and scrolling stay row arithmetic; a half-line gap around notes would need rows of
+  their own heights.
 - **Side by side.** `|` toggles `[diff] layout` between `unified` and `side-by-side`. Pairing is a
   projection after the rows are laid out (`rows::present`): a run of removed lines beside the
   added lines right after it in the same unit and hunk, line by line, with the shorter side

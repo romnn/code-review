@@ -12,6 +12,7 @@
 use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
+use review_ui::model::DrawnText;
 use review_ui::model::Model;
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope, TAG_GAP_CELLS};
 use review_ui::paint::code::{self, At, CodeCell, Frame};
@@ -19,7 +20,7 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
-use review_ui::text::Column;
+use review_ui::text::{Column, Pane};
 
 use super::files::meter_bar;
 use super::painter::{Brush, Painter, ellipsize_end, ellipsize_start, width, wrap};
@@ -34,13 +35,21 @@ const HEADER_GAP: u16 = 2;
 const GAP_LEAD: u16 = 3;
 
 /// The diff pane: the file header over the rows, or the card of a state without rows.
-pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: &Panes) {
+///
+/// Returns the text drawn on each of the tool's own rows, by row, for the model's selection.
+pub fn draw(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    panes: &Panes,
+) -> DrawnText {
     file_header(painter, model, palette, panes.header);
     let list = panes.list;
     let background = opaque(palette.background);
     painter.fill(list, background);
     let first = first_row(model, List::Diff);
     let text_offset = text_offset(model);
+    let mut drawn = DrawnText::default();
     for (offset, y) in (list.top()..list.bottom()).enumerate() {
         let index = first + offset;
         let Some(row) = model.rows.row_on_screen(index) else {
@@ -52,11 +61,26 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
             area: list,
             text_offset,
         };
-        draw_row(painter, model, palette, row, at, background);
+        let text = draw_row(painter, model, palette, row, at, background);
+        // By row, from the first on screen: a wrapped line's screen rows are one row.
+        let Some(piece) = model.rows.screen.get(index) else {
+            continue;
+        };
+        if drawn.rows.is_empty() {
+            drawn.first = piece.row;
+        }
+        let slot = piece.row.saturating_sub(drawn.first);
+        if drawn.rows.len() <= slot {
+            drawn.rows.resize(slot + 1, String::new());
+        }
+        if let (Some(text), Some(shown)) = (text, drawn.rows.get_mut(slot)) {
+            *shown = text;
+        }
     }
     if let Some(card) = header::diff_state(model, palette) {
         state_card(painter, palette, list, &card);
     }
+    drawn
 }
 
 /// How far the diff's code has moved left, in whole cells.
@@ -77,7 +101,8 @@ struct RowAt {
     text_offset: usize,
 }
 
-/// Diff row `row` at `at`, on the list's `background`.
+/// Diff row `row` at `at`, on the list's `background`; returns the text it draws when it is
+/// one of the tool's own rows, with its selected part on the selection's color.
 fn draw_row(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -85,7 +110,7 @@ fn draw_row(
     row: &Row,
     at: RowAt,
     background: Rgba,
-) {
+) -> Option<String> {
     let frame = code::frame(model, at.index);
     match &row.body {
         Body::Code(cell) => code_row(painter, model, palette, row, cell, frame, at, background),
@@ -94,8 +119,62 @@ fn draw_row(
             let shown = annotation::annotation(model, palette, row, note);
             let pan = annotation::note_pan(model, f32::from(reach(&shown)));
             annotation_row(painter, palette, &shown, frame, at, pan, background);
+            let (x, cells) = text_span(&shown, at.area, pan)?;
+            let text = painter.text_at(x, at.y, cells);
+            // Only a selection of this row alone shows on it: one across rows copies the code
+            // alone, leaving the tool's own rows out.
+            let selected = model.selection.filter(|selection| {
+                let (start, end) = selection.ordered();
+                selection.pane == Pane::Diff && start.row == end.row
+            });
+            let shown_row = model.rows.screen.get(at.index).map(|piece| piece.row);
+            if let Some(selection) = selected
+                && let Some(row) = shown_row
+                && let Some(bytes) = selection.range_in_row(row, text.len())
+            {
+                let cells = DisplayLine::new(&text).cells(bytes);
+                let from = x.saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
+                let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
+                painter.behind(
+                    Rect::new(from, at.y, width, 1),
+                    palette.selection_tint(model),
+                );
+            }
+            return Some(text);
         }
     }
+    None
+}
+
+/// Where one of the tool's own rows draws its text on a screen row of the list `area`: its
+/// first cell and how many cells it may take, without the rules, glyphs and clip marker around
+/// it; none for air.
+fn text_span(shown: &Annotation, area: Rect, pan: NotePan) -> Option<(u16, u16)> {
+    let right = area.right();
+    let code_at = area.x + FRAME + GUTTER + SIGN;
+    let (x, end) = match shown {
+        Annotation::Spacer => return None,
+        Annotation::File { .. } => (area.x + 1, right),
+        Annotation::Gap { label, .. } => {
+            let x = code_at + GAP_LEAD + 1;
+            (x, x.saturating_add(width(&label.text)).min(right))
+        }
+        // A header keeps its last cell free.
+        Annotation::Header(_) => (code_at, right.saturating_sub(1)),
+        Annotation::Note { .. } | Annotation::Line { .. } => (code_at, right),
+    };
+    let end = if pan.cut { end.saturating_sub(1) } else { end };
+    Some((x, end.saturating_sub(x)))
+}
+
+/// The first cell of the text that one of the tool's own rows, screen row `screen` of the
+/// diff, draws in the list `area`, where a press on it is resolved.
+pub fn note_text_at(model: &Model, screen: usize, area: Rect) -> Option<u16> {
+    let row = model.rows.row_on_screen(screen)?;
+    let note = row.note()?;
+    let shown = annotation::annotation(model, &Palette::of(model), row, note);
+    let pan = annotation::note_pan(model, f32::from(reach(&shown)));
+    text_span(&shown, area, pan).map(|(x, _)| x)
 }
 
 /// The bar along a hunk's rows at the row's left edge, in its state's color: the whole cell in

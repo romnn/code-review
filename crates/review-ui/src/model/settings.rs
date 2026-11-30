@@ -265,9 +265,9 @@ fn options(app: &Model) -> Vec<Entry> {
     };
     let densities = Density::ALL.into_iter().map(|density| {
         let detail = match density {
-            Density::Compact => "terminal rows",
-            Density::Normal => "a little more air",
-            Density::Comfortable => "Zed's spacing",
+            Density::Compact => "tight, no blank rows",
+            Density::Normal => "a blank row around hunks, gaps and notes",
+            Density::Comfortable => "two blank rows, taller lines in a window",
         };
         entry("Density", density.name(), detail, Choice::Density(density))
     });
