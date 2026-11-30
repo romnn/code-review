@@ -241,12 +241,7 @@ impl Model {
     pub(super) fn set_overlay(&mut self, overlay: Option<Overlay>) {
         if self.overlay != overlay {
             self.selecting.drawn.remove(&Pane::Overlay);
-            if self
-                .selection
-                .is_some_and(|selection| selection.pane == Pane::Overlay)
-            {
-                self.selection = None;
-            }
+            self.drop_selection(|selection| selection.pane == Pane::Overlay);
             self.selecting.gesture = Gesture::Idle;
         }
         self.overlay = overlay;
@@ -255,9 +250,23 @@ impl Model {
     /// Drops a selection in the diff or the buffer, whose text the change at hand replaces; one
     /// around the lists lasts until the text drawn there changes.
     pub(super) fn drop_list_selection(&mut self) {
-        self.selection = self
-            .selection
-            .filter(|selection| list_of(selection.pane).is_none());
+        self.drop_selection(|selection| list_of(selection.pane).is_some());
+    }
+
+    /// Drops the selection when `drops` says so, and with it the press still down that put it
+    /// there, which then neither selects nor clicks: its place now names other text. Every
+    /// change that drops a selection drops it here.
+    ///
+    /// Returns whether it dropped one.
+    pub(super) fn drop_selection(&mut self, drops: impl FnOnce(&Selection) -> bool) -> bool {
+        let Some(selection) = self.selection.filter(|selection| drops(selection)) else {
+            return false;
+        };
+        self.selection = None;
+        if self.pressed_pane() == Some(selection.pane) {
+            self.selecting.gesture = Gesture::Idle;
+        }
+        true
     }
 
     /// The text the last frame drew in `pane`, one of the panes around the lists or the diff,
@@ -299,12 +308,7 @@ impl Model {
         if was == now {
             return false;
         }
-        self.selection = None;
-        // The press on it, if one is down, ends with it, clicking nothing.
-        if self.pressed_pane() == Some(pane) {
-            self.selecting.gesture = Gesture::Idle;
-        }
-        true
+        self.drop_selection(|_| true)
     }
 
     /// The text of `column` that screen row `screen` of the diff draws: a line's piece, its

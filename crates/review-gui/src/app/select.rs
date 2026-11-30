@@ -718,10 +718,14 @@ impl AroundRow {
     }
 }
 
-/// The characters of a text laid out in `lines` from `origin`, each line `line` high, where
-/// gpui paints them, in one pass over the shaped glyphs: each glyph with its bytes up to the
-/// next one's and its room up to where the next one starts, the line breaks between `lines`
-/// left out. A line that wraps goes on below from its left edge at the glyph it wraps at.
+/// The characters of a text laid out in `lines` from `origin`, each line `line` high, in the
+/// text's order, each where gpui paints it, the line breaks between `lines` left out.
+///
+/// gpui keeps the glyphs in the order they show, which for text right to left is not the
+/// text's: one pass over them finds where each shows, up to where the next one starts, and a
+/// line that wraps going on below from its left edge at the glyph it wraps at. Put back in the
+/// text's order, a character's bytes then run up to the next character's, and the glyphs that
+/// show it together are where it shows.
 fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>]) -> Vec<Laid> {
     let mut laid = Vec::new();
     // Where the line in hand starts, in the text and on screen.
@@ -742,30 +746,37 @@ fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>
             .peekable();
         // Where the screen line in hand starts in the unwrapped line, and its top.
         let (mut left, mut y) = (px(0.0), top);
-        // Where a character made of several glyphs starts.
-        let mut cluster = None;
+        // Each glyph's first byte and where it shows, in the order they show.
+        let mut shown = Vec::new();
         while let Some((at, glyph)) = glyphs.next() {
             if wraps.next_if(|wrap| **wrap == at).is_some() {
                 left = glyph.position.x;
                 y += line;
             }
-            let from = *cluster.get_or_insert(glyph.position.x);
-            let (end, to) = glyphs
+            let to = glyphs
                 .peek()
-                .map_or((layout.len, layout.width), |(_, next)| {
-                    (next.index, next.position.x)
-                });
-            // The next glyph shows the same character.
-            if end <= glyph.index {
-                continue;
-            }
-            cluster = None;
-            laid.push(Laid {
-                bytes: start + glyph.index..start + end,
-                bounds: Bounds::from_corners(
-                    point(origin.x + from - left, y),
+                .map_or(layout.width, |(_, next)| next.position.x);
+            shown.push((
+                glyph.index,
+                Bounds::from_corners(
+                    point(origin.x + glyph.position.x - left, y),
                     point(origin.x + to - left, y + line),
                 ),
+            ));
+        }
+        shown.sort_by_key(|&(index, _)| index);
+        let mut chars: Vec<(usize, Bounds<Pixels>)> = Vec::with_capacity(shown.len());
+        for (index, bounds) in shown {
+            match chars.last_mut() {
+                Some((last, union)) if *last == index => *union = union.union(&bounds),
+                _ => chars.push((index, bounds)),
+            }
+        }
+        for (n, &(index, bounds)) in chars.iter().enumerate() {
+            let end = chars.get(n + 1).map_or(layout.len, |&(next, _)| next);
+            laid.push(Laid {
+                bytes: start + index..start + end,
+                bounds,
             });
         }
         // The next line starts below this one's last screen line.
@@ -875,10 +886,17 @@ mod tests {
     /// `text` as gpui shapes it in a font ten pixels a character, a glyph a character, wrapped
     /// before the characters `wraps` counts.
     fn shaped(text: &str, wraps: &[usize]) -> Arc<WrappedLineLayout> {
+        let starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        shaped_as(text, &starts, wraps)
+    }
+
+    /// `text` shaped as glyphs ten pixels wide that show the characters starting at the bytes
+    /// `starts`, in that order across, wrapped before the glyphs `wraps` counts.
+    fn shaped_as(text: &str, starts: &[usize], wraps: &[usize]) -> Arc<WrappedLineLayout> {
         let mut x = 0.0;
-        let glyphs = text
-            .char_indices()
-            .map(|(index, _)| {
+        let glyphs = starts
+            .iter()
+            .map(|&index| {
                 let position = point(px(x), px(0.0));
                 x += 10.0;
                 ShapedGlyph {
@@ -1024,6 +1042,39 @@ mod tests {
         assert_eq!(shown.col_at(point(px(103.0), px(70.0))), 3, "on c");
         assert_eq!(shown.col_at(point(px(103.0), px(45.0))), 0, "on a");
         assert_eq!(shown.col_at(point(px(103.0), px(98.0))), 5, "on e");
+    }
+
+    /// Text right to left within text left to right shows its glyphs in another order than
+    /// the text's, and each character still has its own bytes, once, where it shows: a line
+    /// selected whole gives exactly its text.
+    #[test]
+    fn text_right_to_left_keeps_its_bytes_in_order() {
+        let text = "a אב b";
+        // `a`, the space, then `ב` left of `א`, the space and `b`.
+        let laid = laid_out(
+            point(px(0.0), px(0.0)),
+            px(20.0),
+            &[shaped_as(text, &[0, 1, 4, 2, 6, 7], &[])],
+        );
+        let at: Vec<(Range<usize>, Pixels)> = laid
+            .iter()
+            .map(|laid| (laid.bytes.clone(), laid.bounds.left()))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (0..1, px(0.0)),
+                (1..2, px(10.0)),
+                (2..4, px(30.0)),
+                (4..6, px(20.0)),
+                (6..7, px(40.0)),
+                (7..8, px(50.0)),
+            ]
+        );
+        let area = clip(0.0, 0.0, 100.0, 20.0);
+        let shown = row(&[(text.to_owned(), laid, area)], Some(area));
+        assert_eq!(shown.text, text);
+        assert_eq!(shown.col_at(point(px(33.0), px(10.0))), 2, "on א");
     }
 
     /// A character shaped as several glyphs, as a combining mark can be, is one character.

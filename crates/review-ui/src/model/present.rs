@@ -459,9 +459,7 @@ impl Model {
         {
             self.presented = presentation;
             // The diff's rows are new, so row and column of a selection in it mean other text.
-            self.selection = self
-                .selection
-                .filter(|selection| selection.pane != Pane::Diff);
+            self.drop_selection(|selection| selection.pane == Pane::Diff);
             self.rebuild();
         }
 

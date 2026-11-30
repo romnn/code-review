@@ -2949,7 +2949,7 @@ fn a_double_click_takes_two_quick_clicks_on_one_spot() {
     assert!(host.copied.is_empty(), "a click beside: {:?}", host.copied);
 
     // A double click selects and copies once its second click is one, as the button comes
-    // up; a second press dragged away is no double click.
+    // up.
     host.update(|model| model.press_text(beside.clone()));
     assert!(
         host.copied.is_empty(),
@@ -2958,12 +2958,42 @@ fn a_double_click_takes_two_quick_clicks_on_one_spot() {
     );
     host.update(|model| release_on(model, &beside));
     assert_eq!(host.copied, ["src/engine.rs".to_owned()]);
-    host.update(|model| model.press_text(beside.clone()));
-    host.update(|model| release_on(model, &beside));
-    host.update(|model| model.press_text(beside.clone()));
+
+    // A new series, long after: its second press dragged away is no double click.
+    let later = |millis| TextPress {
+        pointer: Pointer {
+            time: beside.pointer.time + Duration::from_millis(millis),
+            ..beside.pointer
+        },
+        ..beside.clone()
+    };
+    let (first, second) = (later(2_000), later(2_100));
+    host.update(|model| model.press_text(first.clone()));
+    host.update(|model| release_on(model, &first));
+    host.update(|model| model.press_text(second));
     host.update(|model| drag_to(model, TextPos { row: 0, col: 9 }));
     host.update(release);
     assert_eq!(host.copied.len(), 1, "{:?}", host.copied);
+}
+
+/// A change that drops the selection, as `n` showing the next file does, ends the press that
+/// put its caret: the second click of a double click held across it copies nothing of the
+/// file shown then when the button comes up.
+#[test]
+fn a_double_click_held_across_the_next_file_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, line) = engine_line(&mut host);
+    assert_eq!(line, "        self.balances.iter()");
+    let press = text_press(row, 15);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, &press));
+    host.update(|model| model.press_text(press.clone()));
+    host.dispatch(Action::NextFile);
+    assert_ne!(host.model().shown_file(), Some("src/engine.rs"));
+    host.update(|model| release_on(model, &press));
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+    assert_eq!(host.model().selection, None);
 }
 
 /// The picker's entry slot `slot` among the results it shows now.
