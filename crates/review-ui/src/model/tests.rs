@@ -915,6 +915,45 @@ fn each_open_of_an_unchanged_file_waits_its_own_delay() {
     drop(slow);
 }
 
+/// Each piece of work waits from its own start, whichever the status line says: a fetch
+/// started while a slow open shows takes the status line once it lasted, and once it ends, the
+/// open, still running, shows again at once rather than waiting a new delay.
+#[test]
+fn an_open_keeps_its_age_while_a_fetch_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.settle();
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    let read = open_from_the_tree(&mut host, "docs/v1.md");
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+
+    host.dispatch(Action::Refresh);
+    assert_eq!(
+        status_line(&host),
+        "Opening docs/v1.md…",
+        "the fetch has not lasted yet"
+    );
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Fetching the latest changes…");
+
+    while let Some(job) = host.jobs.pop_front() {
+        let completion = job.run();
+        host.complete(completion);
+    }
+    assert!(host.model().sync.step().is_none(), "the fetch ended");
+    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+
+    host.complete(read);
+    assert!(host.model().opening_unchanged.is_none());
+    assert!(!status_line(&host).starts_with("Opening"));
+}
+
 /// An earlier open of a file that lands while a newer open of the same file reads it leaves
 /// the newer one's wait in place, which says so once it lasts and ends with its own read.
 #[test]
@@ -1154,8 +1193,8 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     // and is reaped, though the lookup still holds the server.
     host.dispatch(Action::ToggleTrust);
     assert_eq!(
-        host.model().progress(),
-        Some(Progress::Deciding { granting: false })
+        host.model().running_work().first(),
+        Some(&Progress::Deciding { granting: false })
     );
     let revoked = host.run_newest_job();
     host.complete(revoked);
@@ -5698,8 +5737,8 @@ fn a_revocation_stops_lookups_at_the_key_press() {
     host.complete(answered);
     assert!(host.model().looking_up.is_none());
     assert_eq!(
-        host.model().progress(),
-        Some(Progress::Deciding { granting: false }),
+        host.model().running_work(),
+        [Progress::Deciding { granting: false }],
         "the answer says nothing"
     );
 
@@ -7526,7 +7565,7 @@ fn approving_what_is_committed_keeps_every_mark() {
         host.model().marking,
         Some(super::marks::Marking::Committed)
     ));
-    assert_eq!(host.model().progress(), Some(Progress::ApprovingCommitted));
+    assert_eq!(host.model().running_work(), [Progress::ApprovingCommitted]);
     host.settle();
     let model = host.model();
     assert_eq!(model.status, "Approved 1 unit the commits hold.");
@@ -8073,8 +8112,8 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
 
     host.dispatch(Action::ToggleTrust);
     assert_eq!(
-        host.model().progress(),
-        Some(Progress::Deciding { granting: false })
+        host.model().running_work(),
+        [Progress::Deciding { granting: false }]
     );
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
@@ -11110,8 +11149,8 @@ fn changes_pressed_while_another_saves_are_all_approved() {
         host.model().status
     );
     assert_eq!(
-        host.model().progress(),
-        None,
+        host.model().running_work(),
+        [],
         "a press that waits says so at once, with no progress to show once it saved"
     );
     host.dispatch(Action::NextHunk);

@@ -134,9 +134,9 @@ pub(crate) struct Loadings {
     pub(crate) decoding: Loading<Pair>,
     /// The first lookup of the branch's pull request, for the overview.
     pub(crate) lookup: Loading<()>,
-    /// What the status line says the work the reviewer started does: one wait while it moves
-    /// from one piece of work to the next, except that each open of a file waits on its own.
-    pub(crate) progress: Loading<Option<u64>>,
+    /// The work the reviewer started that runs, each piece waiting from its own start,
+    /// whichever of them the status line says.
+    pub(crate) progress: Vec<Loading<Progress>>,
     /// Whether a failure came since that work started, which the status line then shows
     /// instead.
     pub(crate) failed: bool,
@@ -189,30 +189,36 @@ impl Model {
         self.activity().filter(|_| self.loading.activity.shows())
     }
 
-    /// What the work the reviewer started does, if anything still runs.
-    pub(crate) fn progress(&self) -> Option<Progress> {
-        Some(if matches!(self.phase, Phase::Loading) {
-            Progress::Opening
-        } else if self.verification_step().is_some() {
-            Progress::Checking
-        } else if self.sync.step().is_some() {
-            Progress::Fetching
-        } else if self.approving_committed() {
-            Progress::ApprovingCommitted
-        } else if let Trust::Checking { granting } = self.trust {
-            Progress::Deciding { granting }
-        } else if let Some(looking) = self.looking_up {
-            match looking {
-                Looking::OnDisk => Progress::CheckingDisk,
-                Looking::Definition => Progress::LookingUpDefinition,
-            }
-        } else if let Some(opening) = &self.opening_unchanged {
-            Progress::OpeningFile(opening.buffer)
-        } else if self.live.as_ref().is_some_and(super::live::Live::asked) {
-            Progress::Capturing
-        } else {
-            return None;
-        })
+    /// Every piece of the work the reviewer started that still runs, the one the status line
+    /// says first ahead of the others.
+    pub(super) fn running_work(&self) -> Vec<Progress> {
+        let looking = self.looking_up.map(|looking| match looking {
+            Looking::OnDisk => Progress::CheckingDisk,
+            Looking::Definition => Progress::LookingUpDefinition,
+        });
+        let deciding = match self.trust {
+            Trust::Checking { granting } => Some(Progress::Deciding { granting }),
+            Trust::Granted | Trust::Denied => None,
+        };
+        [
+            matches!(self.phase, Phase::Loading).then_some(Progress::Opening),
+            self.verification_step().map(|_| Progress::Checking),
+            self.sync.step().map(|_| Progress::Fetching),
+            self.approving_committed()
+                .then_some(Progress::ApprovingCommitted),
+            deciding,
+            looking,
+            self.opening_unchanged
+                .as_ref()
+                .map(|opening| Progress::OpeningFile(opening.buffer)),
+            self.live
+                .as_ref()
+                .is_some_and(super::live::Live::asked)
+                .then_some(Progress::Capturing),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// The file the status line says is opened, while it is.
@@ -222,12 +228,19 @@ impl Model {
             .map(|opening| opening.path.as_str())
     }
 
-    /// The progress the status line shows once its work lasted, unless the app waits to quit
-    /// or a failure came since the work started, which the status line says instead.
+    /// The progress the status line shows: the first piece of running work that lasted,
+    /// unless the app waits to quit or a failure came since the work started, which the status
+    /// line says instead.
     pub(crate) fn shown_progress(&self) -> Option<Progress> {
-        let yields = self.loading.failed || self.quitting != Quitting::No;
-        self.progress()
-            .filter(|_| self.loading.progress.shows() && !yields)
+        if self.loading.failed || self.quitting != Quitting::No {
+            return None;
+        }
+        self.running_work().into_iter().find(|progress| {
+            self.loading
+                .progress
+                .iter()
+                .any(|work| work.shown() == Some(progress))
+        })
     }
 
     /// Takes in the timer for the loading states' deadline `at`: the pass that ends the update
@@ -252,19 +265,27 @@ impl Model {
         let awaited = self.awaited_pair().cloned();
         // A pull request found once keeps showing while it is looked up again.
         let lookup = (self.pulls.running() && self.pulls.current().is_none()).then_some(());
-        let progress = self.progress().map(|progress| match progress {
-            Progress::OpeningFile(buffer) => Some(buffer),
-            _ => None,
-        });
+        let running = self.running_work();
         let loading = &mut self.loading;
         pass.follow(&mut loading.activity, activity);
         pass.follow(&mut loading.trust, deciding);
         pass.follow(&mut loading.decoding, awaited);
         pass.follow(&mut loading.lookup, lookup);
-        if progress.is_none() {
+        if running.is_empty() {
             loading.failed = false;
         }
-        pass.follow(&mut loading.progress, progress);
+        // Each piece of work waits from its own start, whichever the status line says; work
+        // that ended drops out.
+        let mut waits = std::mem::take(&mut loading.progress);
+        for progress in running {
+            let mut work = waits
+                .iter()
+                .position(|work| work.subject == Some(progress))
+                .map(|found| waits.swap_remove(found))
+                .unwrap_or_default();
+            pass.follow(&mut work, Some(progress));
+            loading.progress.push(work);
+        }
         // A timer queued for that deadline or before it wakes the next pass in time.
         let Some(next) = pass.next else {
             return;
