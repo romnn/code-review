@@ -863,6 +863,7 @@ impl Model {
             || List::ALL
                 .into_iter()
                 .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
+            || self.pages_glide()
             || matches!(self.phase, Phase::Loading)
             || self
                 .checking

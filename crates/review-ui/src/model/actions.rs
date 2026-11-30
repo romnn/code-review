@@ -272,6 +272,7 @@ impl Model {
         if !self.settings.front_end.capabilities().allows(action) {
             return;
         }
+        self.end_pages_glide();
         match action {
             Action::TreeDown => self.tree_move(1),
             Action::TreeUp => self.tree_move(-1),

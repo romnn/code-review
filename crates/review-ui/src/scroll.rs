@@ -110,6 +110,39 @@ impl Animation {
     }
 }
 
+/// Where a wheel's notch of `delta` glides a scroll that shows `offset`, within `0..=max`, when
+/// `glide` already runs. Same-direction notches add to the pending target; a reversal starts
+/// from the shown offset.
+///
+/// `None` when the notch goes nowhere, as past either end, which ends the glide.
+#[must_use]
+pub(crate) fn notch(
+    glide: Option<Animation>,
+    offset: f64,
+    delta: f64,
+    max: f64,
+    now: Instant,
+) -> Option<Animation> {
+    let onward = glide.filter(|glide| (glide.target() - offset) * delta >= 0.0);
+    let to = within(onward.map_or(offset, |glide| glide.target()) + delta, max);
+    match onward {
+        // Past an end, the glide already heads there.
+        Some(glide) if (to - glide.target()).abs() <= f64::EPSILON => Some(glide),
+        Some(mut glide) => {
+            glide.retarget(to, now);
+            Some(glide)
+        }
+        None => ((to - offset).abs() > f64::EPSILON).then(|| Animation::new(offset, to, now)),
+    }
+}
+
+/// `offset` kept within `0..=max`.
+#[must_use]
+pub(crate) fn within(offset: f64, max: f64) -> f64 {
+    // Never a negative zero, which front ends that report pixels would print as `-0.0`.
+    if offset > 0.0 { offset.min(max) } else { 0.0 }
+}
+
 /// Whether any of `rows` lies in a viewport `viewport` rows tall scrolled `offset` rows down.
 ///
 /// A viewport not laid out yet, `None` or without height, shows everything.

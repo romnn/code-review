@@ -4,14 +4,17 @@
 //! The viewport is measured as gpui lays it out and handed to the model in the next frame's
 //! layout phase, which lays the rows out again when it changed; a frame that finds it changed
 //! lays out again, as one whose lists moved does.
-//! The wheel over it scrolls every row and pans both columns at once.
+//! The wheel over it scrolls every row and pans both columns together, a mouse wheel's notches
+//! gliding as over the lists.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, IsZero as _, Pixels, ScrollEvent, Size, Stateful, Window, canvas, div, img, px,
+    Context, Div, IsZero as _, Pixels, ScrollEvent, ScrollSource, Size, Stateful, Window, canvas,
+    div, img, px,
 };
 use gpui_component::{h_flex, v_flex};
 use review_ui::model::{Action, Viewport};
@@ -181,7 +184,8 @@ impl ReviewApp {
     }
 
     /// The wheel over the page viewer, `line_height` pixels to a line: a sideways turn, or one
-    /// with Shift, pans, and the larger of a diagonal turn's moves goes.
+    /// with Shift, pans, and the larger of a diagonal turn's moves goes. A mouse wheel's notches
+    /// glide, as over the lists.
     fn wheel_pages(
         &mut self,
         event: &ScrollEvent,
@@ -197,8 +201,11 @@ impl ReviewApp {
         } else {
             (Pixels::ZERO, delta.y)
         };
+        // A touchpad's or a touchscreen's scroll moves by its pixels, with momentum of its own.
+        let glide =
+            (!event.delta.precise() && event.source != ScrollSource::Touch).then(Instant::now);
         self.update_model(window, cx, |model| {
-            model.scroll_pages(-f32::from(down), -f32::from(across));
+            model.wheel_pages(-f32::from(down), -f32::from(across), glide);
         });
     }
 }

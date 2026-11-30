@@ -64,7 +64,8 @@ impl Model {
     /// The layout phase of a frame the front end laid out in `geometry`, at `now`; see the
     /// module documentation.
     ///
-    /// Returns whether an eased scroll or a copy's flash still runs, so the next frame follows.
+    /// Returns whether an eased scroll, the page viewer's glide or a copy's flash still runs, so
+    /// the next frame follows.
     #[tracing::instrument(skip_all)]
     pub fn layout(&mut self, geometry: Geometry, now: Instant) -> bool {
         let buffer_room = self.buffer_room();
@@ -124,6 +125,7 @@ impl Model {
         if self.list_shown(List::Diff) {
             self.follow_view();
         }
+        running |= self.step_pages_glide(now);
         running |= self.step_flash(now);
         running
     }
