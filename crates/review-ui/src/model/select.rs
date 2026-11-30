@@ -100,8 +100,8 @@ pub struct TextPress {
     /// The screen row pressed, which is `pos.row` but in the diff, whose rows can take
     /// several screen rows each, and past the last row in the blank space below it.
     pub screen: usize,
-    /// Which click of a quick series it is: 2 selects and copies a word in the code or a value
-    /// around it, 3 or more selects a line.
+    /// Which click of a quick series it is: 2 selects and copies a word of code or a value
+    /// anywhere else, 3 or more selects a line.
     pub clicks: usize,
     /// Whether it extends the selection, as Shift does.
     pub extend: bool,
@@ -110,23 +110,32 @@ pub struct TextPress {
 impl Model {
     /// The text of `row` in `pane` that copying takes: code without markers or gutters, from
     /// the side `column` names in a pair, or nothing for the padding of a side without a line;
-    /// around the lists, the row as drawn.
+    /// on the diff's own rows and around the lists, the row as drawn.
     #[must_use]
     pub fn copyable(&self, pane: Pane, column: Column, row: usize) -> Option<&str> {
+        let drawn = |pane: Pane| {
+            let drawn = self.drawn.get(&pane)?;
+            drawn
+                .rows
+                .get(row.checked_sub(drawn.first)?)
+                .map(String::as_str)
+        };
         match pane {
-            Pane::Diff => row_text(self.rows.rows.get(row)?, column),
+            Pane::Diff => match self.rows.rows.get(row)? {
+                // As the last frame drew it, which can differ from the note, as a hunk
+                // header's scopes do; before any frame, the note itself.
+                Row {
+                    body: Body::Note(note),
+                    ..
+                } => Some(drawn(pane).unwrap_or(&note.text)),
+                code => row_text(code, column),
+            },
             Pane::Source => self
                 .buffer
                 .as_ref()
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {
-                let drawn = self.drawn.get(&pane)?;
-                drawn
-                    .rows
-                    .get(row.checked_sub(drawn.first)?)
-                    .map(String::as_str)
-            }
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => drawn(pane),
         }
     }
 
@@ -138,16 +147,18 @@ impl Model {
             .filter(|selection| list_of(selection.pane).is_none());
     }
 
-    /// The text the last frame drew in `pane`, one of the panes around the lists, which a
-    /// press or a drag there resolves against.
+    /// The text the last frame drew in `pane`, one of the panes around the lists or the diff,
+    /// whose own rows it holds, which a press or a drag there resolves against.
     #[must_use]
     pub fn drawn(&self, pane: Pane) -> Option<&DrawnText> {
         self.drawn.get(&pane)
     }
 
-    /// Takes in the text a frame drew in `pane`, one of the panes around the lists; a
-    /// selection there is dropped once the rows it covers changed. Returns whether it dropped
-    /// one, which the frame drawn showed.
+    /// Takes in the text a frame drew in `pane`, one of the panes around the lists, or the
+    /// text of the diff's own rows; a selection of that text is dropped once the rows it
+    /// covers changed, or are no longer drawn, as when the diff pans or scrolls. A selection of
+    /// code is of the diff's rows instead, and is dropped when they change. Returns whether it
+    /// dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
         let before = self.drawn.insert(pane, drawn);
         let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
@@ -157,6 +168,16 @@ impl Model {
         let was = before
             .as_ref()
             .and_then(|drawn| drawn.rows(start.row, end.row));
+        // The diff hands over only what its rows that are not code drew, so a selection of a
+        // row that drew such text before is checked against it even when the row is code now,
+        // as when unfolding a hunk puts its first line where its header was.
+        let of_note = start.row == end.row
+            && was.is_some_and(|rows| rows.iter().any(|text| !text.is_empty()));
+        let of_code =
+            start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
+        if pane == Pane::Diff && of_code && !of_note {
+            return false;
+        }
         let now = self
             .drawn
             .get(&pane)
@@ -175,9 +196,10 @@ impl Model {
     #[must_use]
     pub fn diff_shown(&self, screen: usize, column: Column) -> Option<&str> {
         let range = self.diff_shown_range(screen, column)?;
-        let row = self.rows.row_on_screen(screen)?;
+        let piece = self.rows.screen.get(screen)?;
+        let row = self.rows.rows.get(piece.row)?;
         let text = match &row.body {
-            Body::Note(note) => &note.text,
+            Body::Note(_) => self.copyable(Pane::Diff, column, piece.row)?,
             Body::Code(_) | Body::Pair(_) => {
                 let side = usize::from(column == Column::Right);
                 &row.sides().get(side).copied().flatten()?.text
@@ -190,7 +212,7 @@ impl Model {
     fn diff_shown_range(&self, screen: usize, column: Column) -> Option<std::ops::Range<usize>> {
         let piece = self.rows.screen.get(screen)?;
         match &self.rows.rows.get(piece.row)?.body {
-            Body::Note(note) => Some(0..note.text.len()),
+            Body::Note(_) => Some(0..self.copyable(Pane::Diff, column, piece.row)?.len()),
             Body::Code(_) | Body::Pair(_) => {
                 let side = usize::from(column == Column::Right);
                 piece.shown.get(side)?.clone()
@@ -303,8 +325,8 @@ impl Model {
     /// A press on text: ends a copy's flash; where the mouse may navigate, selects the clicked
     /// hunk, moves the cursor and expands a clicked gap, or acts on the clicked tree row, a
     /// double click folding a folder; where it may select, starts a text selection, a double
-    /// click selecting and copying a word in the code or the run of non-space text around it,
-    /// a triple click selecting a line.
+    /// click selecting and copying a word of code or, on any other row, the run of non-space
+    /// text under it, a triple click selecting a line.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -367,12 +389,17 @@ impl Model {
             return;
         }
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
-        // A double click takes the word of the code it is on, or around the code the value
+        // A double click takes the word of the code it is on, and anywhere else the value
         // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
         // triple click takes the line.
+        let code = match pane {
+            Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
+            Pane::Source => true,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => false,
+        };
         let range = match clicks {
             0 | 1 => None,
-            2 if list_of(pane).is_some() => Some(text::word_at(line, pos.col)),
+            2 if code => Some(text::word_at(line, pos.col)),
             2 => Some(text::value_at(line, pos.col)),
             _ => Some(0..line.len()),
         };

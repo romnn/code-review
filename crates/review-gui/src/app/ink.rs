@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, SharedString, StrikethroughStyle, StyledText,
-    UnderlineStyle, div, px,
+    Div, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, StyledText, UnderlineStyle,
+    div, px,
 };
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{self, Piece, Run, Style, Weight};
@@ -85,11 +85,6 @@ pub fn shown_styled(styled: paint::Styled) -> StyledText {
     let paint::Styled { text, runs } = styled;
     let (styled, _) = code(&text, runs);
     styled
-}
-
-/// `text`, one line from the review such as a note or a path, as the review shows it.
-pub fn shown(text: &str) -> SharedString {
-    DisplayLine::new(text).text().to_owned().into()
 }
 
 /// A div holding `piece`, text from the review such as a path, as the review shows it, in its

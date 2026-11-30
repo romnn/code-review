@@ -523,18 +523,25 @@ impl Background {
 }
 
 /// How much air the diff's rows have; only the density moves rows, never a diff style.
+///
+/// The air is whole blank rows, the same in every front end, between the blocks of the diff:
+/// in the hunks view each hunk with the unchanged lines around it, header or not; each gap
+/// of unchanged lines, each note, each run of folded hunks' headers and each file of a
+/// folder's diff. A window also makes the lines taller as
+/// the density grows; a terminal's lines cannot grow, so there the blank rows alone tell the
+/// densities apart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Density {
-    /// A terminal's line height, with each hunk and note right after the code before it.
+    /// Tight: no blank rows, each hunk, gap and note right after the code before it, and a
+    /// terminal's line height.
     Compact,
-    /// A little more line height, a blank row before each hunk, and one above and below each
-    /// note.
+    /// A blank row above and below each block, so every gap of unchanged lines stands apart,
+    /// and a little more line height.
     #[default]
     Normal,
-    /// An editor's spacing, as Zed has it: tall lines and the normal density's blank rows; in
-    /// a terminal, whose lines cannot grow, also a blank row between each gap of unchanged
-    /// lines and the hunk after it.
+    /// Two blank rows above and below each block, roomier than normal in a terminal too, and
+    /// an editor's tall lines, as Zed has them.
     Comfortable,
 }
 

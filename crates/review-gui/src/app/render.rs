@@ -78,6 +78,8 @@ const NOTE_ACCENT: f32 = 3.0;
 
 /// A note's parts, as [`Annotation::Note`] has them, and how it moves with the code.
 struct NoteRow {
+    /// The row, by index into the rows.
+    row: usize,
     text: Piece,
     tag: Option<Piece>,
     accent: review_ui::color::Hsla,
@@ -88,6 +90,8 @@ struct NoteRow {
 /// A move's, a collapsed unit's or a description's parts, as [`Annotation::Line`] has them,
 /// and how it moves with the code.
 struct LineRow {
+    /// The row, by index into the rows.
+    row: usize,
     text: Piece,
     hint: Option<Piece>,
     background: review_ui::color::Hsla,
@@ -318,16 +322,14 @@ impl ReviewApp {
             .items_center();
         let shown = paint::annotation::annotation(self, colors, row, note);
         let pan = paint::annotation::note_pan(self, self.reach(&shown));
+        // The row its text is selected and copied by.
+        let at = self.rows.screen.get(index).map_or(index, |piece| piece.row);
         match shown {
             Annotation::Spacer => base,
             // A file's path, flush with the file header's path above the diff.
-            Annotation::File { path, background } => base.bg(to_gpui(background)).child(
-                div()
-                    .px(px(GRID * 3.0))
-                    .text_color(to_gpui(path.color))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(ink::shown(&path.text)),
-            ),
+            Annotation::File { path, background } => base
+                .bg(to_gpui(background))
+                .child(self.note_piece(at, path).px(px(GRID * 3.0))),
             Annotation::Gap { label, rule } => base
                 .cursor_pointer()
                 .child(frame_bar(frame, colors))
@@ -337,12 +339,7 @@ impl ReviewApp {
                         h_flex()
                             .flex_1()
                             .child(div().w(px(GRID * 6.0)).h(px(1.0)).bg(to_gpui(rule)))
-                            .child(
-                                div()
-                                    .px(px(GRID * 2.0))
-                                    .text_color(to_gpui(label.color))
-                                    .child(ink::shown(&label.text)),
-                            )
+                            .child(self.note_piece(at, label).px(px(GRID * 2.0)))
                             .child(div().flex_1().h(px(1.0)).bg(to_gpui(rule))),
                     ),
                 )
@@ -354,7 +351,7 @@ impl ReviewApp {
                         }
                     });
                 })),
-            Annotation::Header(header) => self.hunk_header(header, frame, pan, base, colors),
+            Annotation::Header(header) => self.hunk_header(at, header, frame, pan, base, colors),
             Annotation::Note {
                 text,
                 tag,
@@ -364,6 +361,7 @@ impl ReviewApp {
                 base,
                 frame,
                 NoteRow {
+                    row: at,
                     text,
                     tag,
                     accent,
@@ -380,6 +378,7 @@ impl ReviewApp {
                 base,
                 frame,
                 LineRow {
+                    row: at,
                     text,
                     hint,
                     background,
@@ -436,6 +435,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> Stateful<Div> {
         let NoteRow {
+            row,
             text,
             tag,
             accent,
@@ -456,8 +456,8 @@ impl ReviewApp {
             .child(
                 self.noted(
                     h_flex()
-                        .child(ink::shown_piece(text).pl(px(GRID * 3.0)))
-                        .children(tag.map(|tag| ink::shown_piece(tag).pl(px(GRID * 3.0)))),
+                        .child(self.note_piece(row, text).pl(px(GRID * 3.0)))
+                        .children(tag.map(|tag| self.note_piece(row, tag).pl(px(GRID * 3.0)))),
                     pan,
                     behind,
                     colors,
@@ -475,6 +475,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> Stateful<Div> {
         let LineRow {
+            row,
             text,
             hint,
             background,
@@ -487,17 +488,8 @@ impl ReviewApp {
             .child(
                 self.noted(
                     h_flex()
-                        .child(
-                            div()
-                                .text_color(to_gpui(text.color))
-                                .child(ink::shown(&text.text)),
-                        )
-                        .children(hint.map(|hint| {
-                            div()
-                                .pl(px(GRID * 3.0))
-                                .text_color(to_gpui(hint.color))
-                                .child(ink::shown(&hint.text))
-                        })),
+                        .child(self.note_piece(row, text))
+                        .children(hint.map(|hint| self.note_piece(row, hint).pl(px(GRID * 3.0)))),
                     pan,
                     behind,
                     colors,
@@ -517,6 +509,7 @@ impl ReviewApp {
     /// and the tag are asides on the band itself, so the band stays whole.
     fn hunk_header(
         &self,
+        row: usize,
         header: HunkHeader,
         frame: Frame,
         pan: NotePan,
@@ -537,7 +530,7 @@ impl ReviewApp {
         let mut asides = Vec::new();
         for aside in [location, tag].into_iter().flatten() {
             asides.push(
-                ink::shown_piece(aside)
+                self.note_piece(row, aside)
                     .when(!first, |aside| aside.ml(px(tag_gap)))
                     .flex_none(),
             );
@@ -545,7 +538,7 @@ impl ReviewApp {
         }
         let content = h_flex()
             .min_w_0()
-            .children(scope.map(scope_title))
+            .children(scope.map(|scope| self.scope_title(row, scope)))
             .children(asides);
         base.bg(to_gpui(background))
             .child(frame_bar(frame, colors))
@@ -1296,27 +1289,17 @@ impl ReviewApp {
     }
 }
 
-/// A hunk header's scopes, such as `impl Ledger › fn apply`: the outer ones cut first when space
-/// runs out.
-fn scope_title(scope: Scope) -> Div {
-    let Scope { outer, inner } = scope;
-    h_flex()
-        .min_w_0()
-        .whitespace_nowrap()
-        .when_some(ink::weight(inner.weight), gpui::Styled::font_weight)
-        .children(outer.map(|outer| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(to_gpui(outer.color))
-                .child(ink::shown(&outer.text))
-        }))
-        .child(
-            div()
-                .flex_none()
-                .text_color(to_gpui(inner.color))
-                .child(ink::shown(&inner.text)),
-        )
+impl ReviewApp {
+    /// The scopes of the hunk header on row `row`, such as `impl Ledger › fn apply`: the outer
+    /// ones cut first when space runs out.
+    fn scope_title(&self, row: usize, scope: Scope) -> Div {
+        let Scope { outer, inner } = scope;
+        h_flex()
+            .min_w_0()
+            .whitespace_nowrap()
+            .children(outer.map(|outer| self.note_piece(row, outer).min_w_0().truncate()))
+            .child(self.note_piece(row, inner).flex_none())
+    }
 }
 
 /// The bar along the left edge of a hunk's rows: across the frame in the selected hunk, a

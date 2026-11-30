@@ -227,7 +227,7 @@ fn live(model: &Model) -> Value {
 }
 
 /// The diff's screen rows in `range`: the row each shows a piece of, where it comes from, what
-/// it is, where it is and the text it draws.
+/// it is, where it is and its text: a line's piece, or a note's own text.
 fn diff_rows(model: &Model, screen: &dyn Screen, range: Range<usize>) -> Vec<Value> {
     range
         .filter_map(|index| {
@@ -246,9 +246,12 @@ fn diff_rows(model: &Model, screen: &dyn Screen, range: Range<usize>) -> Vec<Val
                 }),
                 Body::Note(_) => Value::Null,
             };
+            // A note's own text, the same in every front end, rather than what each draws of
+            // it.
             let text = match &row.body {
                 Body::Pair(_) => "",
-                Body::Code(_) | Body::Note(_) => shown(Column::Whole).unwrap_or_default(),
+                Body::Code(_) => shown(Column::Whole).unwrap_or_default(),
+                Body::Note(note) => &note.text,
             };
             Some(json!({
                 "row": index,

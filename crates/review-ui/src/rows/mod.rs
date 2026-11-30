@@ -2909,8 +2909,9 @@ mod tests {
         }
     }
 
-    /// An unfolded hunk between folded ones keeps the gaps that lead to and from it, with air
-    /// before them, while the file's leading and trailing lines beside folded hunks stay out.
+    /// An unfolded hunk between folded ones keeps the gaps that lead to and from it, each with
+    /// air above and below, while the file's leading and trailing lines beside folded hunks
+    /// stay out.
     #[test]
     fn context_beside_an_unfolded_hunk_stays() {
         let (_dir, folded) = approved_engine(Folds {
@@ -2931,13 +2932,23 @@ mod tests {
             2,
             "{kinds:?}"
         );
-        assert_eq!(kinds[1..3], [RowKind::Spacer, RowKind::Gap]);
+        assert_eq!(
+            kinds[1..4],
+            [RowKind::Spacer, RowKind::Gap, RowKind::Spacer]
+        );
         let header = layout.unit_rows[&middle[0]];
         assert!(!layout.rows[header].note().unwrap().folded);
         assert_eq!(layout.rows[header + 1].kind(), RowKind::Context);
         let last = layout.rows.last().unwrap();
         assert!(last.note().unwrap().folded);
-        assert_eq!(layout.rows[layout.rows.len() - 2].kind(), RowKind::Gap);
+        let before_last: Vec<RowKind> = layout.rows[layout.rows.len() - 4..layout.rows.len() - 1]
+            .iter()
+            .map(Row::kind)
+            .collect();
+        assert_eq!(
+            before_last,
+            [RowKind::Spacer, RowKind::Gap, RowKind::Spacer]
+        );
         // Lines keep their base numbers whatever folds around them.
         let unfolded = layout
             .rows

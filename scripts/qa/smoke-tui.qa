@@ -63,22 +63,22 @@ expect "overlay":null
 # za folds the selected hunk to its header and unfolds it again, keeping the place; a hunk
 # unfolded by hand stays open once approved.
 state
-expect "row_count":45,
+expect "row_count":47,
 key z a
 state
-expect "row_count":27,
+expect "row_count":29,
 expect "hunk":1,"hunks"
 key z a
 state
-expect "row_count":45,
+expect "row_count":47,
 
 # The mouse in the diff: a drag selects text across rows and copies nothing by itself, since
 # copy-on-select is off by default, and `y`, as Ctrl+C, copies it to the clipboard and the
 # primary selection; a press on a hunk's header selects that hunk, and one on a rule of
 # unchanged lines shows more of them.
-drag 44 7 59 9
+drag 44 8 59 10
 state
-expect "selection":\{"pane":"Diff","column":"Whole","anchor":\[6,4\],"head":\[8,19\]\}
+expect "selection":\{"pane":"Diff","column":"Whole","anchor":\[7,4\],"head":\[9,19\]\}
 primary
 expect ^null
 key y
@@ -92,15 +92,15 @@ key ctrl-c
 clipboard
 expect ^"pub fn apply_batch
 shot 16-selection
-click 49 26
+click 49 28
 state
 expect "hunk":2,"hunks"
 click 49 4
 state
-expect "row_count":59,
+expect "row_count":60,
 click 49 4
 state
-expect "row_count":59,
+expect "row_count":60,
 
 # Shift with a press extends the selection from where it started.
 click 44 20
@@ -215,18 +215,18 @@ file src/engine.rs
 key 0
 state
 expect "density":"normal"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
 key shift-s
 state
 expect "diff_style":"soft"
 expect "background":"muted","change_bar":false
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
 shot 06-soft
 key shift-s
 state
 expect "diff_style":"plain"
 expect "syntax":false,"background":"none"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":1,
 shot 06-plain
 key shift-s
 state
@@ -239,7 +239,7 @@ expect "diff_style":"bold"
 key |
 state
 expect "layout":"side-by-side","effective_layout":"side-by-side"
-expect "row_count":22,
+expect "row_count":24,
 expect "kind":"Pair"
 shot 11-side-by-side
 drag 109 12 139 14
@@ -444,7 +444,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":58,
+expect "row_count":60,
 shot 07b-approved-shown
 key z shift-a
 state
@@ -562,6 +562,22 @@ expect "hunk":2,"hunks"
 state
 expect "selected":"src/engine.rs"
 expect "hunk":2,"hunks"
+
+# In a folder's diff, a double click on the header naming the folder copies the folder, and
+# one on the row naming a file copies its path whole, as in the tree.
+launch --demo
+file native/bridge.cpp
+key h
+state
+expect "folder":"native"
+click 36 0 2
+clipboard
+expect ^"native/"$
+click 40 1 2
+clipboard
+expect ^"native/bridge\.cpp"$
+state
+expect "status":"Copied 1 line\."
 
 # The density comes from the configuration.
 launch --demo --config scripts/qa/compact.toml

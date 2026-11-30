@@ -2088,6 +2088,174 @@ fn a_double_click_copies_the_value_under_it() {
     assert_eq!(host.copied.last().unwrap(), "#128");
 }
 
+/// In a folder's diff, a double click on the row naming a file copies its path whole, and one
+/// on the header naming the folder copies the folder, as in the tree and the file header; a
+/// code row still gives a word.
+#[test]
+fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let native = folder_at(host.model(), "native");
+    host.update(|model| model.tree_move_to(native));
+    lay_out(&mut host);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("native"));
+    let row = model
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            row.kind() == rows::RowKind::FileHeader
+                && row
+                    .note()
+                    .is_some_and(|note| note.text == "native/bridge.cpp")
+        })
+        .expect("the folder's diff names bridge.cpp");
+    let screen = model.rows.screen_rows(row).start;
+    // On `bridge`, where a word would stop at the `/` and the `.`.
+    let pos = model
+        .diff_pos(screen, Column::Whole, Hit::Byte("native/br".len()))
+        .unwrap();
+    host.update(|model| {
+        model.press_text(TextPress {
+            pos,
+            screen,
+            clicks: 2,
+            ..text_press(row, pos.col)
+        });
+    });
+    assert_eq!(host.copied, ["native/bridge.cpp".to_owned()]);
+    assert_eq!(host.primary, ["native/bridge.cpp".to_owned()]);
+    assert_eq!(host.model().status, "Copied 1 line.");
+
+    let header = vec!["native/  3 files   +21  −16".to_owned()];
+    host.update(|model| model.show_text(Pane::Header, from_top(header)));
+    host.update(|model| model.press_text(around_press(Pane::Header, 0, 2, 2)));
+    assert_eq!(host.copied.last().unwrap(), "native/");
+
+    let model = host.model();
+    let code = (0..model.rows.rows.len())
+        .find(|&row| {
+            model
+                .copyable(Pane::Diff, Column::Whole, row)
+                .is_some_and(|code| code == "#include <cstddef>")
+        })
+        .expect("bridge.cpp includes cstddef");
+    let screen = model.rows.screen_rows(code).start;
+    host.update(|model| {
+        model.press_text(TextPress {
+            screen,
+            clicks: 2,
+            ..text_press(code, "#include <cs".len())
+        });
+    });
+    assert_eq!(host.copied.last().unwrap(), "cstddef");
+}
+
+/// A double click on one of the diff's own rows takes the value under it in the text the
+/// frame drew there, which for a hunk header is its scopes and lines rather than the note
+/// behind it; that selection lasts only while the frames draw the same text there, while the
+/// drawn text never drops a selection of code.
+#[test]
+fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    let row = model
+        .rows
+        .rows
+        .iter()
+        .position(|row| row.kind() == rows::RowKind::Header)
+        .expect("engine.rs has a hunk header");
+    let shown = "impl Ledger › fn apply_batch    L27–29    (reformatted only)";
+    let mut drawn = vec![String::new(); row + 1];
+    drawn[row] = shown.to_owned();
+    host.update(|model| model.show_text(Pane::Diff, from_top(drawn)));
+    assert_eq!(
+        host.model().copyable(Pane::Diff, Column::Whole, row),
+        Some(shown)
+    );
+    let screen = host.model().rows.screen_rows(row).start;
+    let at = |text: &str| shown.find(text).unwrap();
+    for (col, value) in [
+        (at("apply"), "apply_batch"),
+        (at("L27") + 2, "L27–29"),
+        (at("only"), "only)"),
+    ] {
+        host.update(|model| {
+            model.press_text(TextPress {
+                screen,
+                clicks: 2,
+                ..text_press(row, col)
+            });
+        });
+        assert_eq!(host.copied.last().unwrap(), value);
+    }
+
+    // The next frame draws the same text, and the selection stays; once the row's text moves,
+    // as when the diff pans, or is no longer drawn, its bytes would name other text, and it
+    // goes.
+    let redraw = |host: &mut Host, text: Option<&str>| {
+        let mut drawn = vec![String::new(); row + 1];
+        if let Some(text) = text {
+            drawn[row] = text.to_owned();
+        }
+        host.update(|model| model.show_text(Pane::Diff, from_top(drawn)))
+    };
+    assert!(!redraw(&mut host, Some(shown)));
+    assert_eq!(host.model().selected_text().as_deref(), Some("only)"));
+    assert!(redraw(&mut host, Some(&shown[4..])));
+    assert_eq!(host.model().selected_text(), None, "a panned row drops it");
+    redraw(&mut host, Some(shown));
+    host.update(|model| {
+        model.press_text(TextPress {
+            screen,
+            clicks: 2,
+            ..text_press(row, at("only"))
+        });
+    });
+    assert!(!redraw(&mut host, Some(shown)));
+    host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
+    assert_eq!(
+        host.model().selected_text(),
+        None,
+        "a row scrolled away drops it"
+    );
+    redraw(&mut host, Some(shown));
+    host.update(|model| {
+        model.press_text(TextPress {
+            screen,
+            clicks: 2,
+            ..text_press(row, at("only"))
+        });
+    });
+    assert!(redraw(&mut host, Some("")));
+    assert_eq!(
+        host.model().selected_text(),
+        None,
+        "a row that turned into code, as an unfolded hunk's first line, drops it"
+    );
+
+    let (code, _) = engine_line(&mut host);
+    host.update(|model| {
+        model.press_text(TextPress {
+            clicks: 3,
+            ..text_press(code, 0)
+        });
+    });
+    let selected = host.model().selected_text();
+    assert!(selected.is_some());
+    host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
+    assert_eq!(
+        host.model().selected_text(),
+        selected,
+        "code stays selected"
+    );
+}
+
 /// A double click selects and copies only text it is on: past the end of a tree name, on the
 /// spaces of a bar, and on an annotation of the diff, which has no byte under the pointer, it
 /// selects nothing, so even with `copy_on_select` its release copies nothing.
@@ -3826,27 +3994,6 @@ fn the_cheat_sheet_says_how_to_scroll_to_the_rest() {
         ("SheetUp".to_owned(), vec!["e".to_owned()]),
     ]);
     assert_eq!(more(rebound), "↓ more · n/e scroll");
-}
-
-/// Comfortable rows count as tall only where the front end draws them taller than normal ones,
-/// as a window does; a terminal's rows never grow, so its comfortable density is roomy instead.
-#[test]
-fn only_growing_rows_are_tall() {
-    let metrics = crate::frame::Metrics {
-        code_size: 14.0,
-        density: crate::config::Density::Comfortable,
-        panel: None,
-    };
-    let terminal = Scale::fixed(cells());
-    assert!(!Geometry::default().grid(&terminal, &metrics).tall_rows);
-    let window = Scale::new(|metrics| Sizes {
-        row_height: match metrics.density {
-            crate::config::Density::Comfortable => 1.5,
-            _ => 1.0,
-        },
-        ..cells()
-    });
-    assert!(Geometry::default().grid(&window, &metrics).tall_rows);
 }
 
 /// Enter on a folded approved hunk shows its code and folds it again, and `p` does the same,
@@ -8731,13 +8878,14 @@ fn a_hidden_files_line_is_not_found_in_the_file_left() {
     let rows = &model.rows.rows;
     let (top, number) = rows
         .iter()
-        .filter(|row| row.file == 1)
-        .find_map(|row| {
+        .enumerate()
+        .filter(|(_, row)| row.file == 1)
+        .find_map(|(index, row)| {
             let number = head(row)?;
             let in_rules = rows
                 .iter()
                 .any(|other| other.file == 0 && head(other) == Some(number));
-            in_rules.then_some((row.source, number))
+            in_rules.then_some((index, number))
         })
         .expect("both files show a line of the same number");
     let screen = model.rows.screen_rows(top).start;

@@ -884,7 +884,14 @@ impl App {
                         Column::Right => area.x + FRAME + left + crate::measure::DIVIDER,
                         Column::Whole => return None,
                     },
-                    Body::Note(_) => return None,
+                    // The text the tool's own row drew, from where it drew it.
+                    Body::Note(_) => {
+                        let text_at = crate::draw::diff::note_text_at(model, row, area)?;
+                        return Some(
+                            DisplayLine::new(model.diff_shown(row, column)?)
+                                .byte_at(usize::from(x.checked_sub(text_at)?)),
+                        );
+                    }
                 };
                 (
                     model.diff_shown(row, column)?,

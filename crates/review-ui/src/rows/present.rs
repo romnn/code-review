@@ -1,7 +1,7 @@
-//! Projects the unified rows for a presentation: removed and added lines paired side by side, a
-//! blank row before each hunk and around each note for the normal and comfortable densities,
-//! and the indices that point into the rows (unit headers, file headers, the widest rows) found
-//! again afterwards.
+//! Projects the unified rows for a presentation: removed and added lines paired side by side,
+//! the blank rows that set hunks, gaps, notes and files apart at the normal and comfortable
+//! densities, and the indices that point into the rows (unit headers, file headers, the widest
+//! rows) found again afterwards.
 //!
 //! The projection only moves what [`super::build`] decided.
 //! Every line of code survives exactly once, in order on its side; a missing side is explicit
@@ -9,6 +9,8 @@
 //! owners.
 //! A nested diff (a move's edits, or what changed since a review) pairs the same way within its
 //! own block: its old side on the left, its new side on the right.
+
+use review_core::UnitId;
 
 use crate::config::{Density, DiffLayout, DiffView};
 
@@ -21,9 +23,6 @@ pub struct Presentation {
     pub layout: DiffLayout,
     /// How much air the rows have.
     pub density: Density,
-    /// Whether a blank row also comes between each gap of unchanged lines and the hunk after
-    /// it: the comfortable density's air where rows cannot be taller.
-    pub roomy: bool,
     /// How much of a file the rows show, which [`super::build`] decided from
     /// [`super::Folds::view`].
     pub view: DiffView,
@@ -35,7 +34,6 @@ impl Default for Presentation {
         Self {
             layout: DiffLayout::Unified,
             density: Density::Compact,
-            roomy: false,
             view: DiffView::Hunks,
         }
     }
@@ -55,10 +53,12 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
         DiffLayout::Unified => rows,
         DiffLayout::SideBySide => pair(rows, &mut projected),
     };
-    layout.rows = match presentation.density {
-        Density::Compact => rows,
-        Density::Normal | Density::Comfortable => space(rows, &mut projected, presentation.roomy),
-    };
+    layout.rows = space(
+        rows,
+        &mut projected,
+        air(presentation.density),
+        presentation.view,
+    );
     let at = |row: usize| projected.get(row).copied().unwrap_or(row);
     for row in layout.unit_rows.values_mut() {
         *row = at(*row);
@@ -221,50 +221,130 @@ fn set(projected: &mut [usize], source: usize, at: usize) {
     }
 }
 
-/// Adds a blank row before each hunk, before its header or before the gap of unchanged lines
-/// that leads to it, and around each note; when `roomy`, also between such a gap and the
-/// hunk's header.
+/// What a row belongs to, for the air that sets blocks of rows apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    /// A blank row: air already.
+    Air,
+    /// A file's header in a folder's diff.
+    File,
+    /// A hunk: its header, its lines, the unchanged lines around them and the rows within it,
+    /// such as a move's.
+    Code,
+    /// A gap of unchanged lines.
+    Gap,
+    /// A note, however many rows long; its first row carries its tag.
+    Note,
+    /// A folded hunk's header; a run of them reads as one list.
+    Folded,
+}
+
+/// The block `row` belongs to.
+fn block(row: &Row) -> Block {
+    match row.note() {
+        Some(note) if note.folded => Block::Folded,
+        _ => match row.kind() {
+            RowKind::Spacer => Block::Air,
+            RowKind::FileHeader => Block::File,
+            RowKind::Gap => Block::Gap,
+            RowKind::Note => Block::Note,
+            _ => Block::Code,
+        },
+    }
+}
+
+/// How many blank rows set blocks apart at `density`: none at compact, one at normal, and two
+/// at comfortable, which a terminal, whose rows cannot be taller, shows as roomier too.
+fn air(density: Density) -> usize {
+    match density {
+        Density::Compact => 0,
+        Density::Normal => 1,
+        Density::Comfortable => 2,
+    }
+}
+
+/// The hunk a code block shows, as far as its rows have said: the unit its rows are of, and
+/// the display hunk of its changed lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owner {
+    unit: UnitId,
+    hunk: Option<usize>,
+}
+
+/// Whether `row` starts a block after a row of block `before`, a code block's rows so far
+/// being of `owner`, in `view`.
+fn starts_block(before: Block, owner: Option<Owner>, row: &Row, view: DiffView) -> bool {
+    match (before, block(row)) {
+        // A file's first block sits right under its header, as the list's first sits at the
+        // top; a gap and the next file still stand apart.
+        (Block::File, here) => matches!(here, Block::Gap | Block::File),
+        // In the hunks view a code block is one hunk, with the unchanged lines around it: a
+        // row of another unit's lines, or of another of the unit's changes, starts the next,
+        // with or without a header. The file view reads as the file, its hunks marked by
+        // their bars.
+        (Block::Code, Block::Code) => {
+            view == DiffView::Hunks
+                && owner.is_some_and(|owner| {
+                    owner.unit != row.unit
+                        || (owner.hunk.is_some() && row.hunk.is_some() && owner.hunk != row.hunk)
+                })
+        }
+        // Each note starts with the row that says where it comes from.
+        (Block::Note, Block::Note) => row.note().is_some_and(|note| note.tag.is_some()),
+        (Block::Folded, Block::Folded) => false,
+        (before, here) => before != here || here == Block::Gap,
+    }
+}
+
+/// Sets every block of rows apart from the next with `air` blank rows: each hunk, each gap of
+/// unchanged lines, each note, each run of folded hunks' headers and each file.
 ///
-/// Never at the top, never twice in a row, and never between two folded hunks' headers, so a
-/// run of them reads as one list.
-fn space(rows: Vec<Row>, projected: &mut [usize], roomy: bool) -> Vec<Row> {
-    let folded = |row: &Row| row.note().is_some_and(|note| note.folded);
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len() + rows.len() / 8);
+/// Never at the top, never between a file's header and its first block unless that is a gap,
+/// and never more than `air` rows where blocks meet, the blank row between files counted.
+fn space(rows: Vec<Row>, projected: &mut [usize], air: usize, view: DiffView) -> Vec<Row> {
+    if air == 0 {
+        return rows;
+    }
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len() + rows.len() * air / 4);
     // Where each row moved, so the earlier pass's targets can follow.
     let mut moved: Vec<usize> = Vec::with_capacity(rows.len());
-    let mut rows = rows.into_iter().peekable();
-    while let Some(row) = rows.next() {
-        let kind = row.kind();
-        let starts_hunk = match kind {
-            RowKind::Header => out
-                .last()
-                .is_none_or(|last| last.kind() != RowKind::Gap && !(folded(last) && folded(&row))),
-            RowKind::Gap => rows
-                .peek()
-                .is_some_and(|next| next.kind() == RowKind::Header),
-            _ => false,
-        };
-        let after_air = out
-            .last()
-            .is_none_or(|last| matches!(last.kind(), RowKind::Spacer | RowKind::FileHeader));
-        // A note stands apart from the code around it, a blank row above and below.
-        let after_note = out.last().is_some_and(|last| last.kind() == RowKind::Note);
-        let around_note = match kind {
-            RowKind::Note => !after_note,
-            RowKind::Spacer | RowKind::FileHeader => false,
-            _ => after_note,
-        };
-        let after_gap = roomy
-            && kind == RowKind::Header
-            && out.last().is_some_and(|last| last.kind() == RowKind::Gap);
-        if (starts_hunk || around_note || after_gap) && !after_air {
-            out.push(Row {
-                file: row.file,
+    // The block of the last row that is not air, and the hunk of the code block's rows.
+    let mut last: Option<Block> = None;
+    let mut owner: Option<Owner> = None;
+    // The blank rows since then.
+    let mut blank = 0;
+    for row in rows {
+        let here = block(&row);
+        if here == Block::Air {
+            // A single file's diff starts with an empty row where a folder's diff names the
+            // file, and its first block follows it as it would that name.
+            if out.is_empty() {
+                last = Some(Block::File);
+            } else {
+                blank += 1;
+            }
+        } else {
+            let starts = last.is_some_and(|before| starts_block(before, owner, &row, view));
+            if starts {
+                for _ in blank..air {
+                    out.push(Row {
+                        file: row.file,
+                        unit: row.unit,
+                        hunk: None,
+                        source: row.source,
+                        body: Body::Note(Note::plain(RowKind::Spacer, String::new())),
+                    });
+                }
+            }
+            let hunk = owner
+                .filter(|_| !starts && last == Some(here))
+                .and_then(|owner| owner.hunk);
+            owner = Some(Owner {
                 unit: row.unit,
-                hunk: None,
-                source: row.source,
-                body: Body::Note(Note::plain(RowKind::Spacer, String::new())),
+                hunk: row.hunk.or(hunk),
             });
+            last = Some(here);
+            blank = 0;
         }
         moved.push(out.len());
         out.push(row);
@@ -361,7 +441,6 @@ mod tests {
     const SIDE_BY_SIDE: Presentation = Presentation {
         layout: DiffLayout::SideBySide,
         density: Density::Compact,
-        roomy: false,
         view: DiffView::Hunks,
     };
 
@@ -501,69 +580,11 @@ mod tests {
         );
     }
 
-    /// The normal and comfortable densities put a blank row before each hunk, or before the
-    /// gap that leads to it, never at the top; unit and file header indices follow the rows.
-    #[test]
-    fn roomier_densities_add_air_before_hunks() {
-        for density in [Density::Normal, Density::Comfortable] {
-            air_before_hunks(density);
-        }
-    }
-
-    fn air_before_hunks(density: Density) {
-        let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
-        let rows = vec![
-            note(RowKind::Gap, "3 unchanged lines", unit, None),
-            note(RowKind::Header, "line 4", unit, Some(0)),
-            code(RowKind::Added, "x", unit, Some(0)),
-            note(RowKind::Gap, "9 unchanged lines", other, None),
-            note(RowKind::Header, "line 14", other, Some(1)),
-            code(RowKind::Removed, "y", other, Some(1)),
-            note(RowKind::Header, "line 20", other, Some(2)),
-        ];
-        let mut unified = layout(rows);
-        unified.unit_rows = HashMap::from([(unit, 1), (other, 4)]);
-        let shown = present(
-            unified,
-            Presentation {
-                layout: DiffLayout::Unified,
-                density,
-                roomy: false,
-                view: DiffView::Hunks,
-            },
-        );
-        let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                RowKind::Gap,
-                RowKind::Header,
-                RowKind::Added,
-                RowKind::Spacer,
-                RowKind::Gap,
-                RowKind::Header,
-                RowKind::Removed,
-                RowKind::Spacer,
-                RowKind::Header,
-            ]
-        );
-        assert_eq!(shown.unit_rows[&unit], 1);
-        assert_eq!(shown.unit_rows[&other], 5);
-        assert_eq!(shown.projected, [0, 1, 2, 4, 5, 6, 8]);
-        assert!(
-            shown
-                .rows
-                .iter()
-                .all(|row| row.kind() != RowKind::Spacer || row.hunk.is_none())
-        );
-    }
-
-    /// The kinds of `rows` presented unified at `density`, roomy or not.
-    fn spaced(rows: Vec<Row>, density: Density, roomy: bool) -> Vec<RowKind> {
+    /// The kinds of `rows` presented unified at `density`.
+    fn spaced(rows: Vec<Row>, density: Density) -> Vec<RowKind> {
         let presentation = Presentation {
             layout: DiffLayout::Unified,
             density,
-            roomy,
             view: DiffView::Hunks,
         };
         present(layout(rows), presentation)
@@ -573,108 +594,404 @@ mod tests {
             .collect()
     }
 
-    /// A note, however many lines long, stands apart with a blank row above and below in the
-    /// normal and comfortable densities, and sits right under its code in the compact one.
+    /// The kinds of `blocks` with `air` blank rows between each two.
+    fn apart(blocks: &[&[RowKind]], air: usize) -> Vec<RowKind> {
+        blocks.join(&vec![RowKind::Spacer; air][..])
+    }
+
+    /// A folded hunk's header.
+    fn folded(unit: UnitId, hunk: usize) -> Row {
+        let mut row = note(RowKind::Header, "line 1", unit, Some(hunk));
+        if let Body::Note(note) = &mut row.body {
+            note.folded = true;
+        }
+        row
+    }
+
+    /// Each density sets blocks apart by its own air: compact by none, normal by a blank row
+    /// and comfortable by two, so it is roomier than normal in a terminal too.
     #[test]
-    fn notes_have_air_unless_compact() {
+    fn each_density_has_its_own_air() {
         let unit = unit_id("u1-0");
-        let rows = || {
-            vec![
-                note(RowKind::Header, "line 4", unit, Some(0)),
-                code(RowKind::Added, "x", unit, Some(0)),
-                note(RowKind::Note, "first", unit, None),
-                note(RowKind::Note, "second", unit, None),
-                code(RowKind::Context, "y", unit, None),
-            ]
-        };
-        let lines = [RowKind::Note, RowKind::Note];
-        for density in [Density::Normal, Density::Comfortable] {
+        let rows = vec![
+            code(RowKind::Context, "a", unit, None),
+            note(RowKind::Gap, "15 unchanged lines", unit, None),
+            code(RowKind::Context, "b", unit, None),
+            code(RowKind::Added, "c", unit, Some(0)),
+        ];
+        let blocks: [&[RowKind]; 3] = [
+            &[RowKind::Context],
+            &[RowKind::Gap],
+            &[RowKind::Context, RowKind::Added],
+        ];
+        for (density, air) in [
+            (Density::Compact, 0),
+            (Density::Normal, 1),
+            (Density::Comfortable, 2),
+        ] {
             assert_eq!(
-                spaced(rows(), density, false),
-                [
-                    &[RowKind::Header, RowKind::Added, RowKind::Spacer][..],
-                    &lines,
-                    &[RowKind::Spacer, RowKind::Context],
-                ]
-                .concat(),
+                spaced(rows.clone(), density),
+                apart(&blocks, air),
                 "{density:?}"
             );
         }
-        assert_eq!(
-            spaced(rows(), Density::Compact, false),
-            [
-                &[RowKind::Header, RowKind::Added][..],
-                &lines,
-                &[RowKind::Context],
-            ]
-            .concat()
-        );
     }
 
-    /// Where rows cannot be taller, the comfortable density also sets a gap of unchanged lines
-    /// apart from the hunk after it.
+    /// At normal and comfortable, every gap of unchanged lines stands apart, a blank row above
+    /// and below, whatever is next to it: code, a hunk's header, a folded hunk or a note.
     #[test]
-    fn roomy_rows_set_gaps_apart_from_their_hunks() {
+    fn every_gap_stands_apart() {
+        let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
+        let gap = || note(RowKind::Gap, "9 unchanged lines", unit, None);
+        let cases: [(Vec<Row>, &[&[RowKind]]); 3] = [
+            (
+                vec![
+                    folded(unit, 0),
+                    gap(),
+                    note(RowKind::Header, "line 14", other, Some(1)),
+                    code(RowKind::Removed, "y", other, Some(1)),
+                ],
+                &[
+                    &[RowKind::Header],
+                    &[RowKind::Gap],
+                    &[RowKind::Header, RowKind::Removed],
+                ],
+            ),
+            (
+                vec![
+                    code(RowKind::Added, "x", unit, Some(0)),
+                    gap(),
+                    folded(other, 1),
+                ],
+                &[&[RowKind::Added], &[RowKind::Gap], &[RowKind::Header]],
+            ),
+            (
+                vec![
+                    note(RowKind::Note, "why", unit, None),
+                    gap(),
+                    code(RowKind::Context, "z", unit, None),
+                ],
+                &[&[RowKind::Note], &[RowKind::Gap], &[RowKind::Context]],
+            ),
+        ];
+        for (rows, blocks) in cases {
+            for (density, air) in [(Density::Normal, 1), (Density::Comfortable, 2)] {
+                assert_eq!(
+                    spaced(rows.clone(), density),
+                    apart(blocks, air),
+                    "{density:?}"
+                );
+            }
+        }
+    }
+
+    /// Each hunk is set apart from the hunk before, and the unit indices and the projection
+    /// follow the rows that move; nothing comes before the first row.
+    #[test]
+    fn hunks_stand_apart_and_indices_follow() {
         let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
         let rows = vec![
+            note(RowKind::Gap, "3 unchanged lines", unit, None),
             note(RowKind::Header, "line 4", unit, Some(0)),
             code(RowKind::Added, "x", unit, Some(0)),
-            note(RowKind::Gap, "9 unchanged lines", other, None),
             note(RowKind::Header, "line 14", other, Some(1)),
+            code(RowKind::Removed, "y", other, Some(1)),
         ];
-        assert_eq!(
-            spaced(rows, Density::Comfortable, true),
-            [
-                RowKind::Header,
-                RowKind::Added,
-                RowKind::Spacer,
-                RowKind::Gap,
-                RowKind::Spacer,
-                RowKind::Header,
-            ]
-        );
-    }
-
-    /// Folded hunks' headers in a row read as one list, without air between them; an unfolded
-    /// hunk after them still gets its blank row.
-    #[test]
-    fn folded_headers_read_as_a_list() {
-        let (first, second, third) = (unit_id("u1-0"), unit_id("u1-1"), unit_id("u1-2"));
-        let folded = |unit, hunk| {
-            let mut row = note(RowKind::Header, "line 1", unit, Some(hunk));
-            if let Body::Note(note) = &mut row.body {
-                note.folded = true;
-            }
-            row
-        };
-        let rows = vec![
-            folded(first, 0),
-            folded(second, 1),
-            note(RowKind::Header, "line 9", third, Some(2)),
-            code(RowKind::Added, "x", third, Some(2)),
-            folded(third, 3),
-        ];
+        let mut unified = layout(rows);
+        unified.unit_rows = HashMap::from([(unit, 1), (other, 3)]);
         let shown = present(
-            layout(rows),
+            unified,
             Presentation {
                 layout: DiffLayout::Unified,
-                density: Density::Normal,
-                roomy: false,
+                density: Density::Comfortable,
                 view: DiffView::Hunks,
             },
         );
         let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
         assert_eq!(
             kinds,
+            apart(
+                &[
+                    &[RowKind::Gap],
+                    &[RowKind::Header, RowKind::Added],
+                    &[RowKind::Header, RowKind::Removed],
+                ],
+                2
+            )
+        );
+        assert_eq!(shown.unit_rows[&unit], 3);
+        assert_eq!(shown.unit_rows[&other], 7);
+        assert_eq!(shown.projected, [0, 3, 4, 7, 8]);
+        assert!(
+            shown
+                .rows
+                .iter()
+                .all(|row| row.kind() != RowKind::Spacer || row.hunk.is_none())
+        );
+    }
+
+    /// A note, however many lines long, stands apart in the normal and comfortable densities,
+    /// and sits right under its code in the compact one.
+    #[test]
+    fn notes_stand_apart_unless_compact() {
+        let unit = unit_id("u1-0");
+        let rows = vec![
+            note(RowKind::Header, "line 4", unit, Some(0)),
+            code(RowKind::Added, "x", unit, Some(0)),
+            note(RowKind::Note, "first", unit, None),
+            note(RowKind::Note, "second", unit, None),
+            code(RowKind::Context, "y", unit, None),
+        ];
+        let blocks: [&[RowKind]; 3] = [
+            &[RowKind::Header, RowKind::Added],
+            &[RowKind::Note, RowKind::Note],
+            &[RowKind::Context],
+        ];
+        for (density, air) in [
+            (Density::Compact, 0),
+            (Density::Normal, 1),
+            (Density::Comfortable, 2),
+        ] {
+            assert_eq!(
+                spaced(rows.clone(), density),
+                apart(&blocks, air),
+                "{density:?}"
+            );
+        }
+    }
+
+    /// Folded hunks' headers in a row read as one list; the list stands apart from an unfolded
+    /// hunk after it and from the code after it in the file view.
+    #[test]
+    fn folded_headers_read_as_a_list() {
+        let (first, second, third) = (unit_id("u1-0"), unit_id("u1-1"), unit_id("u1-2"));
+        let rows = vec![
+            folded(first, 0),
+            folded(second, 1),
+            note(RowKind::Header, "line 9", third, Some(2)),
+            code(RowKind::Added, "x", third, Some(2)),
+            folded(third, 3),
+            code(RowKind::Context, "y", third, None),
+        ];
+        assert_eq!(
+            spaced(rows, Density::Normal),
+            apart(
+                &[
+                    &[RowKind::Header, RowKind::Header],
+                    &[RowKind::Header, RowKind::Added],
+                    &[RowKind::Header],
+                    &[RowKind::Context],
+                ],
+                1
+            )
+        );
+    }
+
+    /// A file section of `path` whose header is row `header_row`.
+    fn section(path: &str, header_row: usize) -> super::super::FileSection {
+        super::super::FileSection {
+            path: path.to_owned(),
+            old_path: None,
+            added: 0,
+            removed: 0,
+            reviewed: 0,
+            total: 0,
+            flagged: 0,
+            changed: 0,
+            formatting_only: false,
+            moved: false,
+            noise: None,
+            header_row,
+            collapsed: false,
+            has_head: true,
+            lines: None,
+            units: Vec::new(),
+            change: None,
+        }
+    }
+
+    /// In a folder's diff, files stand apart by the density's air, the blank row between them
+    /// counted, a folded file's header alone included; a file's first hunk sits right under its
+    /// header, as at the top of a single file's diff, but a gap stands apart there too; and the
+    /// files' header rows follow the rows.
+    #[test]
+    fn files_stand_apart_and_their_gaps_too() {
+        let (unit, folded, other) = (unit_id("u1-0"), unit_id("u2-0"), unit_id("u3-0"));
+        let rows = vec![
+            note(RowKind::FileHeader, "native/bridge.cpp", unit, None),
+            note(RowKind::Gap, "3 unchanged lines", unit, None),
+            code(RowKind::Context, "a", unit, None),
+            note(RowKind::Spacer, "", folded, None),
+            note(RowKind::FileHeader, "native/ffi.c", folded, None),
+            note(RowKind::Spacer, "", other, None),
+            note(RowKind::FileHeader, "native/ffi.h", other, None),
+            code(RowKind::Added, "b", other, Some(0)),
+        ];
+        let between = |air: usize| vec![RowKind::Spacer; air.max(1)];
+        let file = |air: usize| {
             [
-                RowKind::Header,
-                RowKind::Header,
-                RowKind::Spacer,
-                RowKind::Header,
-                RowKind::Added,
-                RowKind::Spacer,
-                RowKind::Header,
+                &[RowKind::FileHeader][..],
+                &vec![RowKind::Spacer; air],
+                &[RowKind::Gap],
+                &vec![RowKind::Spacer; air],
+                &[RowKind::Context],
+                &between(air),
+                &[RowKind::FileHeader],
+                &between(air),
+                &[RowKind::FileHeader, RowKind::Added],
             ]
+            .concat()
+        };
+        for (density, air) in [
+            (Density::Compact, 0),
+            (Density::Normal, 1),
+            (Density::Comfortable, 2),
+        ] {
+            let mut unified = layout(rows.clone());
+            unified.files = vec![
+                section("native/bridge.cpp", 0),
+                section("native/ffi.c", 4),
+                section("native/ffi.h", 6),
+            ];
+            let shown = present(
+                unified,
+                Presentation {
+                    layout: DiffLayout::Unified,
+                    density,
+                    view: DiffView::Hunks,
+                },
+            );
+            let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
+            assert_eq!(kinds, file(air), "{density:?}");
+            let headers: Vec<usize> = shown.files.iter().map(|file| file.header_row).collect();
+            let at = |path: &str| {
+                shown
+                    .rows
+                    .iter()
+                    .position(|row| row.note().is_some_and(|note| note.text == path))
+                    .unwrap()
+            };
+            assert_eq!(
+                headers,
+                [
+                    at("native/bridge.cpp"),
+                    at("native/ffi.c"),
+                    at("native/ffi.h")
+                ],
+                "{density:?}"
+            );
+        }
+        let single = vec![
+            note(RowKind::Spacer, "", unit, None),
+            note(RowKind::Gap, "3 unchanged lines", unit, None),
+            code(RowKind::Context, "a", unit, None),
+        ];
+        assert_eq!(
+            spaced(single, Density::Comfortable),
+            apart(
+                &[&[RowKind::Spacer], &[RowKind::Gap], &[RowKind::Context]],
+                2
+            )
+        );
+    }
+
+    /// In the hunks view a hunk is a block of its own even without a header row: where the
+    /// unchanged lines after one hunk lead into the next, the next starts after a blank row, at
+    /// the first of its own unchanged lines or else at its first changed one. The file view
+    /// reads on as the file.
+    #[test]
+    fn hunks_stand_apart_without_headers() {
+        let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
+        let one_unit = vec![
+            code(RowKind::Context, "steps:", unit, None),
+            code(RowKind::Added, "components: clippy", unit, Some(0)),
+            code(
+                RowKind::Context,
+                "- uses: Swatinem/rust-cache@v2",
+                unit,
+                None,
+            ),
+            code(RowKind::Added, "- name: Clippy", unit, Some(1)),
+            code(RowKind::Context, "- name: Test", unit, None),
+        ];
+        let two_units = vec![
+            code(RowKind::Added, "x", unit, Some(0)),
+            code(RowKind::Context, "after x", unit, None),
+            code(RowKind::Context, "before y", other, None),
+            code(RowKind::Added, "y", other, Some(1)),
+        ];
+        for (density, air) in [
+            (Density::Compact, 0),
+            (Density::Normal, 1),
+            (Density::Comfortable, 2),
+        ] {
+            assert_eq!(
+                spaced(one_unit.clone(), density),
+                apart(
+                    &[
+                        &[RowKind::Context, RowKind::Added, RowKind::Context],
+                        &[RowKind::Added, RowKind::Context],
+                    ],
+                    air
+                ),
+                "{density:?}"
+            );
+            assert_eq!(
+                spaced(two_units.clone(), density),
+                apart(
+                    &[
+                        &[RowKind::Added, RowKind::Context],
+                        &[RowKind::Context, RowKind::Added],
+                    ],
+                    air
+                ),
+                "{density:?}"
+            );
+        }
+        let file_view = present(
+            layout(two_units),
+            Presentation {
+                layout: DiffLayout::Unified,
+                density: Density::Comfortable,
+                view: DiffView::File,
+            },
+        );
+        assert!(
+            file_view
+                .rows
+                .iter()
+                .all(|row| row.kind() != RowKind::Spacer)
+        );
+    }
+
+    /// Two notes in a row are two blocks, each starting with the row that says where it comes
+    /// from; a note's further lines stay with it.
+    #[test]
+    fn each_note_stands_apart() {
+        let unit = unit_id("u1-0");
+        let tagged = |text: &str| {
+            let mut row = note(RowKind::Note, text, unit, None);
+            if let Body::Note(note) = &mut row.body {
+                note.tag = Some("note · revision 1".to_owned());
+            }
+            row
+        };
+        let rows = vec![
+            code(RowKind::Added, "x", unit, Some(0)),
+            tagged("first"),
+            note(RowKind::Note, "its second line", unit, None),
+            tagged("another"),
+        ];
+        assert_eq!(
+            spaced(rows, Density::Normal),
+            apart(
+                &[
+                    &[RowKind::Added],
+                    &[RowKind::Note, RowKind::Note],
+                    &[RowKind::Note]
+                ],
+                1
+            )
         );
     }
 

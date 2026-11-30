@@ -53,26 +53,26 @@ expect "hunk_badges":\["Accepted"\]
 # their height and their places stay as they were.
 state
 expect "density":"normal"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
 expect "row_height":28.0
 key shift-s
 state
 expect "diff_style":"soft"
 expect "background":"muted","change_bar":false
 expect "density":"normal"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
 expect "row_height":28.0
 shot 06-soft
 key shift-s
 state
 expect "diff_style":"plain"
 expect "syntax":false,"background":"none"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
 shot 06-plain
 key shift-s
 state
 expect "diff_style":"bold"
-expect "row_count":27,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
+expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
 
 # Side by side: removed lines beside added ones, each side with its own line numbers; a
 # selection in a half copies that side only, and when the diff gets too narrow it shows
@@ -113,7 +113,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":58,
+expect "row_count":60,
 shot 07b-approved-shown
 key z shift-a
 state
@@ -258,24 +258,24 @@ key u
 key 0
 scroll 5000
 state
-expect "scroll_offset":1448.0,
+expect "scroll_offset":1504.0,
 key ,
 key tab
 key f o n t
 state
 expect "cursor":"Font size: 10 pt"
-expect "scroll_offset":1038.0,
+expect "scroll_offset":1080.0,
 key escape
 key escape
 state
-expect "scroll_offset":(1448\.0|1447\.99[0-9]*),
+expect "scroll_offset":(1504\.0|1503\.99[0-9]*),
 # A mouse wheel's notch glides three lines up, and six lines down stop at the end, never past it.
 wheel -3 lines
 state
-expect "scroll_offset":(1364\.0|1363\.99[0-9]*),
+expect "scroll_offset":(1420\.0|1419\.99[0-9]*),
 wheel 6 lines
 state
-expect "scroll_offset":1448.0,
+expect "scroll_offset":1504.0,
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.
@@ -303,7 +303,7 @@ key escape
 file src/engine.rs
 scroll -700
 state
-expect "rows":\[\{"row":26,"source":23,
+expect "rows":\[\{"row":28,"source":24,
 file src/compat.rs
 
 # Zed's look, a setting at a time, each found by search and applied with Enter: One Dark, the
@@ -339,7 +339,7 @@ expect "applied_theme":"one-dark"
 shot 10-zed
 file src/engine.rs
 state
-expect "rows":\[\{"row":[0-9]+,"source":23,
+expect "rows":\[\{"row":[0-9]+,"source":24,
 expect "row_height":30.0
 file src/engine.rs
 
@@ -628,6 +628,22 @@ find pub const LIMIT
 state
 expect "hunk_badges":\["Changed"\]
 shot 09-revision-2
+
+# In a folder's diff, a double click on the header naming the folder selects and copies the
+# folder, and one on the row naming a file its path whole, as in the tree.
+launch --demo
+file native/bridge.cpp
+key h
+state
+expect "folder":"native"
+click 320 50 2
+state
+expect "selected_text":"native/"
+click 400 81 2
+state
+expect "selected_text":"native/bridge\.cpp"
+expect "status":"Copied 1 line\."
+shot 19-folder-path-copied
 
 # Moving on while a mark is saved opens the next file at once, at its first hunk that needs the
 # reviewer, and the mark landing keeps it there.
