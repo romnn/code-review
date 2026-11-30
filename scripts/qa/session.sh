@@ -79,7 +79,7 @@ start() {
     printf 'output HEADLESS-1 resolution %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "${QA_SIZE:-1600x1000}" >"$dir/sway.conf"
     local runtime path
-    runtime=$(mktemp -d -t code-review-qa.XXXXXX)
+    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
     echo "$runtime" >"$dir/runtime"
     XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
         setsid timeout "$ttl" sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &

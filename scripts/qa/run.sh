@@ -100,7 +100,7 @@ start_sway() {
     # The resolution is in physical pixels.
     printf 'output HEADLESS-1 resolution %.0fx%.0f scale %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "$(bc <<<"${size%x*} * $scale")" "$(bc <<<"${size#*x} * $scale")" "$scale" >"$config"
-    runtime=$(mktemp -d -t code-review-qa.XXXXXX)
+    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
     XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
         timeout 900 sway -c "$config" >"$out/sway.log" 2>&1 &
     sway_pid=$!

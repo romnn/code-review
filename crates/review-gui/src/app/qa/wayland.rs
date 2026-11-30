@@ -116,12 +116,17 @@ pub(super) async fn read(cx: &mut AsyncWindowContext) -> Result<Option<String>, 
         })
         .await
         .map_err(|err| format!("cannot run wl-paste: {err}"))?;
-    // `timeout` exits with 124 when it stopped the command.
-    if output.status.code() == Some(124) {
-        return Err(format!(
-            "wl-paste did not paste within {} s",
-            PASTE_TIMEOUT.as_secs()
-        ));
+    // `timeout` exits with 124 when it stopped the command, and with 126 or 127 when it could
+    // not run it.
+    match output.status.code() {
+        Some(124) => {
+            return Err(format!(
+                "wl-paste did not paste within {} s",
+                PASTE_TIMEOUT.as_secs()
+            ));
+        }
+        Some(126 | 127) => return Err("cannot run wl-paste: is wl-clipboard installed?".to_owned()),
+        _ => {}
     }
     if !output.status.success() {
         let why = String::from_utf8_lossy(&output.stderr);
