@@ -6,8 +6,10 @@
 # clock's time and would change every image on every run.
 # Each scene that README.md shows runs review-tui in a smaller terminal than the run's, only as
 # large as the scene needs, so that its text still reads where README.md shows it at the column's
-# width; a scene that shows one feature of the diff also widens the diff over the files with `+`,
-# as the hero already shows them.
+# width. It still shows its diff whole, with at least one row that is not part of the diff, such as
+# unchanged code or a blank row, between the diff and the header above it and the status bar below
+# it. A scene that shows one feature of the diff also widens the diff over the files with `+`, as
+# the hero already shows them.
 
 # The hero: the files with their progress, a diff with an approved hunk and its note, a
 # reformatted-only hunk approved automatically and folded, and a hunk flagged for follow-up.
@@ -79,7 +81,7 @@ shot note
 # A file whose every hunk is proven reformatted only, approved automatically; review-tui shows the
 # first of them whole, its removed line included, and the header's count of them all.
 launch --demo --config target/screenshots/config/shown.toml
-tui resize 106x17
+tui resize 106x18
 file src/parser.rs
 key 0
 key +
@@ -90,7 +92,7 @@ shot reformatted
 
 # Code moved with edits from another file, which Enter follows.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 106x18
+tui resize 106x19
 file src/format.rs
 key 0
 key +
@@ -183,7 +185,7 @@ shot image-compare
 # pages rendered side by side, which it draws off screen without their graphics, so its scene
 # hides them with P, as a terminal without the kitty graphics protocol shows it.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 100x10
+tui resize 100x11
 file web/manual.pdf
 key 0
 tui key +
