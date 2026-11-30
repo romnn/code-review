@@ -679,8 +679,7 @@ fn a_double_click_opens_the_row_it_hit() {
         .clone();
     host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
     assert!(host.model().picker.as_ref().unwrap().searching);
-    host.update(|model| model.click_picker_entry(1, 1));
-    host.update(|model| model.click_picker_entry(1, 2));
+    click_picker_entry(&mut host, 1, 2);
     assert!(
         host.model().picker.is_none(),
         "the double click opened its row"
@@ -810,7 +809,7 @@ fn the_preview_says_it_reads_only_for_its_own_file() {
         .position(|entry| entry.change.is_some())
         .expect("a hit in a changed file");
     let step = |host: &mut Host, to: usize| {
-        host.update(|model| model.click_picker_entry(to, 1));
+        click_picker_entry(host, to, 1);
     };
 
     // The unchanged file is read; once that lasts, its preview says so.
@@ -2116,8 +2115,8 @@ fn selections_reach_the_clipboards() {
     let mut host = Host::open(demo(dir.path()));
     let (row, line) = engine_line(&mut host);
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
     assert!(host.copied.is_empty() && host.primary.is_empty());
 
     // Copying takes the text to both.
@@ -2128,7 +2127,7 @@ fn selections_reach_the_clipboards() {
 
     // A click without a drag leaves an empty selection, which reaches neither clipboard.
     host.update(|model| model.press_text(text_press(row, 2)));
-    host.update(Model::release_text);
+    host.update(release);
     host.dispatch(Action::Copy);
     assert_eq!(host.copied.len(), 1);
 }
@@ -2145,8 +2144,8 @@ fn a_copy_flashes_what_it_copied() {
     let tint = |model: &Model| crate::paint::Palette::of(model).selection_tint(model);
     let palette = crate::paint::Palette::of(host.model());
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
     assert!(!host.model().busy(), "nothing runs before the copy");
     assert_eq!(tint(host.model()), palette.selection);
 
@@ -2167,7 +2166,7 @@ fn a_copy_flashes_what_it_copied() {
 
     // An empty selection and struck-out text alone copy nothing, so nothing flashes.
     host.update(|model| model.press_text(text_press(row, 2)));
-    host.update(Model::release_text);
+    host.update(release);
     host.dispatch(Action::Copy);
     assert_eq!(host.model().flash_ends(), None);
     let (row, struck) = (0..host.model().rows.rows.len())
@@ -2181,8 +2180,8 @@ fn a_copy_flashes_what_it_copied() {
         col: struck.end,
     };
     host.update(|model| model.press_text(text_press(row, struck.start)));
-    host.update(|model| model.drag_text(Pane::Diff, end));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, end));
+    host.update(release);
     host.dispatch(Action::Copy);
     assert!(host.model().status.starts_with("Nothing to copy"));
     assert_eq!(host.model().flash_ends(), None);
@@ -2199,8 +2198,8 @@ fn a_fold_ends_the_flash_of_a_copy() {
     lay_out(&mut host);
     let palette = crate::paint::Palette::of(host.model());
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
     host.dispatch(Action::Copy);
     assert!(host.model().flash_ends().is_some());
 
@@ -2225,12 +2224,13 @@ fn a_copy_under_the_buffers_cursor_flashes() {
         column: Column::Whole,
         pos: TextPos { row: 0, col: 0 },
         screen: 0,
-        clicks: 1,
         extend: false,
+        target: None,
+        pointer: pointer_at(0, 0),
     };
     host.update(|model| model.press_text(press));
-    host.update(|model| model.drag_text(Pane::Source, TextPos { row: 0, col: 1 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 1 }));
+    host.update(release);
     host.dispatch(Action::Copy);
     let palette = crate::paint::Palette::of(host.model());
     let first = |model: &Model| {
@@ -2256,8 +2256,8 @@ fn copy_on_select_copies_when_a_drag_ends() {
     let mut host = Host::open_with(demo(dir.path()), settings);
     let (row, line) = engine_line(&mut host);
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
     assert_eq!(host.copied, [line[..4].to_owned()]);
     assert_eq!(host.primary, [line[..4].to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
@@ -2285,8 +2285,8 @@ fn without_navigate_a_press_only_selects() {
     host.update(|model| model.press_text(text_press(other, 0)));
     assert_eq!(host.model().hunk, hunk, "the press selected no hunk");
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
     host.dispatch(Action::Copy);
     assert_eq!(host.copied, [line[..4].to_owned()]);
 
@@ -2316,24 +2316,63 @@ fn from_top(rows: Vec<String>) -> DrawnText {
     DrawnText { first: 0, rows }
 }
 
-/// A press at byte `col` of row `row` of `pane`, around the lists, the `clicks`th of a series.
-fn around_press(pane: Pane, row: usize, col: usize, clicks: usize) -> TextPress {
+/// A press at byte `col` of row `row` of `pane`, around the lists.
+fn around_press(pane: Pane, row: usize, col: usize) -> TextPress {
     TextPress {
         pane,
         column: Column::Whole,
         pos: TextPos { row, col },
         screen: row,
-        clicks,
         extend: false,
+        target: None,
+        pointer: pointer_at(row, col),
+    }
+}
+
+/// The pointer over byte `col` of row `row`, now, a cell a byte as on a terminal.
+fn pointer_at(row: usize, col: usize) -> Pointer {
+    let cell = |at: usize| f32::from(u16::try_from(at).unwrap());
+    Pointer {
+        x: cell(col),
+        y: cell(row),
+        time: Instant::now(),
+    }
+}
+
+/// The pointer moves to `pos` with the button down.
+fn drag_to(model: &mut Model, pos: TextPos) {
+    model.drag_text(pointer_at(pos.row, pos.col), Some(pos));
+}
+
+/// The button comes up where the pointer is, at the head of the selection the press made, over
+/// nothing a click acts on.
+fn release(model: &mut Model) {
+    let head = model
+        .selection()
+        .map_or(TextPos { row: 0, col: 0 }, |selection| selection.head);
+    model.release_text(pointer_at(head.row, head.col), None);
+}
+
+/// The button comes up where `press` went down, over what it went down on.
+fn release_on(model: &mut Model, press: &TextPress) {
+    model.release_text(press.pointer, press.target.as_ref());
+}
+
+/// Clicks `press` `times` times in a row on one spot, each press coming up where it went
+/// down, the last a double click when `times` is 2.
+fn click_times(host: &mut Host, press: &TextPress, times: usize) {
+    for _ in 0..times {
+        host.update(|model| model.press_text(press.clone()));
+        host.update(|model| release_on(model, press));
     }
 }
 
 /// Selects from byte `from` to byte `to` of row `row` of `pane` with a press and a drag, and
 /// copies the selection.
 fn select_around(host: &mut Host, pane: Pane, row: usize, from: usize, to: usize) {
-    host.update(|model| model.press_text(around_press(pane, row, from, 1)));
-    host.update(|model| model.drag_text(pane, TextPos { row, col: to }));
-    host.update(Model::release_text);
+    host.update(|model| model.press_text(around_press(pane, row, from)));
+    host.update(|model| drag_to(model, TextPos { row, col: to }));
+    host.update(release);
     host.dispatch(Action::Copy);
 }
 
@@ -2367,12 +2406,12 @@ fn text_around_the_lists_copies_as_handed_over() {
     assert_eq!(host.copied.last().unwrap(), "2");
 
     // A drag across two rows takes them whole, as drawn.
-    host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0, 1)));
+    host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0)));
     let end = TextPos {
         row: 1,
         col: tree[1].len(),
     };
-    host.update(|model| model.drag_text(Pane::Tree, end));
+    host.update(|model| drag_to(model, end));
     host.dispatch(Action::Copy);
     assert_eq!(host.copied.last().unwrap(), &tree[..2].join("\n"));
 }
@@ -2385,13 +2424,13 @@ fn a_double_click_folds_a_folder_and_copies_a_file_name() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_text(Pane::Tree, from_top(drawn_tree(model))));
     let folder = folder_at(host.model(), "src");
-    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 1)));
+    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2)));
     assert!(
         host.model().tree_collapsed.is_empty(),
         "a press does not fold"
     );
     assert_eq!(host.model().tree_node().unwrap().path, "src");
-    host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2, 2)));
+    click_times(&mut host, &around_press(Pane::Tree, folder, 2), 2);
     assert!(
         host.model().tree_collapsed.contains("src"),
         "a double click folds"
@@ -2406,7 +2445,7 @@ fn a_double_click_folds_a_folder_and_copies_a_file_name() {
         .position(|row| row.ends_with(" ci.yaml"))
         .unwrap();
     let name = tree[file].len() - "ci.yaml".len();
-    host.update(|model| model.press_text(around_press(Pane::Tree, file, name + 1, 2)));
+    click_times(&mut host, &around_press(Pane::Tree, file, name + 1), 2);
     assert_eq!(host.copied, ["ci.yaml".to_owned()]);
     assert_eq!(host.primary, ["ci.yaml".to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
@@ -2420,7 +2459,7 @@ fn a_double_click_copies_the_value_under_it() {
     let mut host = Host::open(demo(dir.path()));
     let header = "M  crates/review-ui/src/model/select.rs › fn copy   +12  −3";
     host.update(|model| model.show_text(Pane::Header, from_top(vec![header.to_owned()])));
-    host.update(|model| model.press_text(around_press(Pane::Header, 0, 20, 2)));
+    click_times(&mut host, &around_press(Pane::Header, 0, 20), 2);
     assert_eq!(
         host.copied.last().unwrap(),
         "crates/review-ui/src/model/select.rs"
@@ -2428,24 +2467,19 @@ fn a_double_click_copies_the_value_under_it() {
 
     let bars = vec!["feat/select-copy · Revision 2 of 3".to_owned()];
     host.update(|model| model.show_text(Pane::Bars, from_top(bars)));
-    host.update(|model| model.press_text(around_press(Pane::Bars, 0, 8, 2)));
+    click_times(&mut host, &around_press(Pane::Bars, 0, 8), 2);
     assert_eq!(host.copied.last().unwrap(), "feat/select-copy");
 
     let (row, line) = engine_line(&mut host);
     assert_eq!(line, "        self.balances.iter()");
-    host.update(|model| {
-        model.press_text(TextPress {
-            clicks: 2,
-            ..text_press(row, 15)
-        });
-    });
+    click_times(&mut host, &text_press(row, 15), 2);
     assert_eq!(host.copied.last().unwrap(), "balances");
     assert_eq!(host.primary.last().unwrap(), "balances");
 
     host.dispatch(Action::ToggleOverview);
     let overview = vec!["#128 Split ledger helpers".to_owned()];
-    host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
-    host.update(|model| model.press_text(around_press(Pane::Overview, 0, 1, 2)));
+    host.update(|model| model.show_text(Pane::Overlay, from_top(overview)));
+    click_times(&mut host, &around_press(Pane::Overlay, 0, 1), 2);
     assert_eq!(host.copied.last().unwrap(), "#128");
 }
 
@@ -2477,21 +2511,22 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
     let pos = model
         .diff_pos(screen, Column::Whole, Hit::Byte("native/br".len()))
         .unwrap();
-    host.update(|model| {
-        model.press_text(TextPress {
+    click_times(
+        &mut host,
+        &TextPress {
             pos,
             screen,
-            clicks: 2,
             ..text_press(row, pos.col)
-        });
-    });
+        },
+        2,
+    );
     assert_eq!(host.copied, ["native/bridge.cpp".to_owned()]);
     assert_eq!(host.primary, ["native/bridge.cpp".to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
 
     let header = vec!["native/  3 files   +21  −16".to_owned()];
     host.update(|model| model.show_text(Pane::Header, from_top(header)));
-    host.update(|model| model.press_text(around_press(Pane::Header, 0, 2, 2)));
+    click_times(&mut host, &around_press(Pane::Header, 0, 2), 2);
     assert_eq!(host.copied.last().unwrap(), "native/");
 
     let model = host.model();
@@ -2503,13 +2538,14 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
         })
         .expect("bridge.cpp includes cstddef");
     let screen = model.rows.screen_rows(code).start;
-    host.update(|model| {
-        model.press_text(TextPress {
+    click_times(
+        &mut host,
+        &TextPress {
             screen,
-            clicks: 2,
             ..text_press(code, "#include <cs".len())
-        });
-    });
+        },
+        2,
+    );
     assert_eq!(host.copied.last().unwrap(), "cstddef");
 }
 
@@ -2541,18 +2577,16 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     );
     let screen = host.model().rows.screen_rows(row).start;
     let at = |text: &str| shown.find(text).unwrap();
+    let on_header = |col| TextPress {
+        screen,
+        ..text_press(row, col)
+    };
     for (col, value) in [
         (at("apply"), "apply_batch"),
         (at("L27") + 2, "L27–29"),
         (at("only"), "only)"),
     ] {
-        host.update(|model| {
-            model.press_text(TextPress {
-                screen,
-                clicks: 2,
-                ..text_press(row, col)
-            });
-        });
+        click_times(&mut host, &on_header(col), 2);
         assert_eq!(host.copied.last().unwrap(), value);
     }
 
@@ -2571,13 +2605,7 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     assert!(redraw(&mut host, Some(&shown[4..])));
     assert_eq!(host.model().selected_text(), None, "a panned row drops it");
     redraw(&mut host, Some(shown));
-    host.update(|model| {
-        model.press_text(TextPress {
-            screen,
-            clicks: 2,
-            ..text_press(row, at("only"))
-        });
-    });
+    click_times(&mut host, &on_header(at("only")), 2);
     assert!(!redraw(&mut host, Some(shown)));
     host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
     assert_eq!(
@@ -2585,15 +2613,18 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         None,
         "a row scrolled away drops it"
     );
+    // `z a` unfolds the hunk, whose first line takes its header's row, and the frame then
+    // draws no text of its own there.
     redraw(&mut host, Some(shown));
-    host.update(|model| {
-        model.press_text(TextPress {
-            screen,
-            clicks: 2,
-            ..text_press(row, at("only"))
-        });
-    });
-    assert!(redraw(&mut host, Some("")));
+    click_times(&mut host, &on_header(at("only")), 2);
+    host.dispatch(Action::ToggleFold);
+    lay_out(&mut host);
+    assert!(host.model().rows.rows[row].is_code(), "the hunk unfolded");
+    assert!(
+        host.model().selection().is_some(),
+        "until the next frame, whose text drops it"
+    );
+    assert!(redraw(&mut host, None));
     assert_eq!(
         host.model().selected_text(),
         None,
@@ -2601,12 +2632,7 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     );
 
     let (code, _) = engine_line(&mut host);
-    host.update(|model| {
-        model.press_text(TextPress {
-            clicks: 3,
-            ..text_press(code, 0)
-        });
-    });
+    click_times(&mut host, &text_press(code, 0), 3);
     let selected = host.model().selected_text();
     assert!(selected.is_some());
     host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
@@ -2627,8 +2653,7 @@ fn a_double_click_off_text_copies_nothing() {
     settings.mouse.copy_on_select = true;
     let mut host = Host::open_with(demo(dir.path()), settings);
     let double_click = |host: &mut Host, press: TextPress| {
-        host.update(|model| model.press_text(TextPress { clicks: 2, ..press }));
-        host.update(Model::release_text);
+        click_times(host, &press, 2);
         assert_eq!(host.model().selected_text(), None, "{press:?}");
     };
 
@@ -2638,14 +2663,11 @@ fn a_double_click_off_text_copies_nothing() {
         .iter()
         .position(|row| row.ends_with(" ci.yaml"))
         .unwrap();
-    double_click(
-        &mut host,
-        around_press(Pane::Tree, file, tree[file].len(), 2),
-    );
+    double_click(&mut host, around_press(Pane::Tree, file, tree[file].len()));
 
     let bars = vec!["feat/select-copy  Revision 2 of 3".to_owned()];
     host.update(|model| model.show_text(Pane::Bars, from_top(bars)));
-    double_click(&mut host, around_press(Pane::Bars, 0, 17, 2));
+    double_click(&mut host, around_press(Pane::Bars, 0, 17));
 
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
@@ -2690,38 +2712,452 @@ fn a_press_below_the_last_tree_row_does_nothing() {
         host.model().tree_cursor,
         host.model().shown_file().map(str::to_owned),
     );
-    for clicks in [1, 2] {
-        host.update(|model| model.press_text(around_press(Pane::Tree, 6, 0, clicks)));
-    }
+    click_times(&mut host, &around_press(Pane::Tree, 6, 0), 2);
     assert_eq!(host.model().tree_cursor, cursor);
     assert_eq!(host.model().shown_file().map(str::to_owned), shown);
     assert!(host.model().tree_collapsed.is_empty());
-    assert_eq!(host.model().selection, None);
+    assert_eq!(host.model().selection(), None);
 }
 
-/// Over the panes, copying takes only a selection in the overview open over them: a tree
-/// selection hidden under the overview or the cheat sheet copies nothing, and the overview's
-/// own copies.
+/// While an overlay is open, copying takes only a selection in it, whichever overlay it is: a
+/// tree selection hidden under it copies nothing, and the overlay's own copies; once it
+/// closes, its selection copies nothing either.
 #[test]
 fn an_overlay_copies_only_its_own_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let tree = drawn_tree(host.model());
-    host.update(|model| model.show_text(Pane::Tree, from_top(tree)));
-    host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0, 1)));
-    host.update(|model| model.drag_text(Pane::Tree, TextPos { row: 0, col: 3 }));
-    host.dispatch(Action::ToggleHelp);
-    host.dispatch(Action::Copy);
-    host.dispatch(Action::ToggleHelp);
-    host.dispatch(Action::ToggleOverview);
-    host.dispatch(Action::Copy);
-    assert!(host.copied.is_empty(), "{:?}", host.copied);
-    assert!(host.model().status.starts_with("Nothing is selected"));
+    for (open, close) in [
+        (Action::ToggleHelp, Action::CloseOverlay),
+        (Action::ToggleOverview, Action::CloseOverlay),
+        (Action::FindFiles, Action::PickerClose),
+        (Action::OpenSettings, Action::SettingsClose),
+    ] {
+        host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+        host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0)));
+        host.update(|model| drag_to(model, TextPos { row: 0, col: 3 }));
+        host.dispatch(open);
+        assert!(host.model().overlay.is_some(), "{open:?}");
+        host.dispatch(Action::Copy);
+        assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
+        assert!(host.model().status.starts_with("Nothing is selected"));
 
-    let overview = vec!["#128 Split ledger helpers".to_owned()];
-    host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
-    select_around(&mut host, Pane::Overview, 0, 5, 10);
-    assert_eq!(host.copied, ["Split".to_owned()]);
+        let overlay = vec!["#128 Split ledger helpers".to_owned()];
+        host.update(|model| model.show_text(Pane::Overlay, from_top(overlay)));
+        select_around(&mut host, Pane::Overlay, 0, 5, 10);
+        assert_eq!(host.copied, ["Split".to_owned()], "{open:?}");
+        host.copied.clear();
+        host.dispatch(close);
+        assert_eq!(host.model().overlay, None, "{close:?}");
+        host.dispatch(Action::Copy);
+        assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
+    }
+}
+
+/// Closing an overlay or opening another ends its selection along with its text, so the
+/// settings opened right after the cheat sheet closes, before any frame, as when a terminal
+/// hands over `Esc , y` at once, copy nothing of the sheet.
+#[test]
+fn a_new_overlay_never_copies_the_last_ones_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleHelp);
+    let sheet = vec!["Ctrl+P  find a file by name".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(sheet)));
+    click_times(&mut host, &around_press(Pane::Overlay, 0, 1), 2);
+    assert_eq!(host.copied, ["Ctrl+P".to_owned()]);
+
+    host.dispatch(Action::CloseOverlay);
+    host.dispatch(Action::OpenSettings);
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied, ["Ctrl+P".to_owned()], "nothing more is copied");
+    assert_eq!(host.model().selection(), None);
+    assert_eq!(host.model().drawn(Pane::Overlay), None);
+}
+
+/// A press on `clickable` at byte `col` of row `row` of the overlay.
+fn click_press(clickable: Clickable, row: usize, col: usize) -> TextPress {
+    TextPress {
+        target: Some(clickable),
+        ..around_press(Pane::Overlay, row, col)
+    }
+}
+
+/// A click on a setting applies it once the button comes up where it went down. A drag over it
+/// selects its text and applies nothing, even one that comes back to where it began, and is no
+/// first click of a double click; neither is a press that a redraw or an unseen release ends.
+/// A double click copies the value under it, and its status says so after the button comes up.
+#[test]
+fn a_click_applies_a_setting_and_a_drag_only_selects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(Model::open_settings);
+    let rows = vec!["  off   approve nothing automatically".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows.clone())));
+    let off = || Clickable::Setting(settings::Choice::AutoApprove(false));
+    assert_eq!(host.model().auto_approved(), 6);
+
+    host.update(|model| model.press_text(click_press(off(), 0, 2)));
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 5 }));
+    host.update(release);
+    assert_eq!(host.model().auto_approved(), 6, "a drag applies nothing");
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied, ["off".to_owned()]);
+
+    // Back where it began, a drag is still a drag, and the press after it a first click.
+    host.update(|model| model.press_text(click_press(off(), 0, 3)));
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 5 }));
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 3 }));
+    host.update(release);
+    assert_eq!(
+        host.model().auto_approved(),
+        6,
+        "a drag back applies nothing"
+    );
+    host.update(|model| model.press_text(click_press(off(), 0, 3)));
+    assert_eq!(host.copied, ["off".to_owned()], "no double click");
+
+    // A press that the redraw or a release the front end never saw ends clicks nothing.
+    host.update(|model| model.show_text(Pane::Overlay, from_top(vec!["  on".to_owned()])));
+    host.update(release);
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows.clone())));
+    host.update(|model| model.press_text(click_press(off(), 0, 3)));
+    host.update(Model::cancel_press);
+    host.update(release);
+    assert_eq!(
+        host.model().auto_approved(),
+        6,
+        "an ended press applies nothing"
+    );
+
+    let click = click_press(off(), 0, 3);
+    host.update(|model| model.press_text(click.clone()));
+    host.update(|model| release_on(model, &click));
+    assert_eq!(host.model().auto_approved(), 0, "a click applies it");
+
+    // The second press copies nothing until it is a click.
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    host.update(|model| model.press_text(click.clone()));
+    assert_eq!(host.copied, ["off".to_owned()], "not at the press");
+    host.update(|model| release_on(model, &click));
+    assert_eq!(host.copied, ["off".to_owned(), "off".to_owned()]);
+    assert_eq!(host.model().status, "Copied 1 line.");
+}
+
+/// A click acts on the setting it went down on only when the button comes up over that same
+/// setting, as the frame shows it then: a setting scrolled away from under the held button,
+/// or one the pointer slid onto, is no click.
+#[test]
+fn a_click_acts_only_on_the_target_under_its_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.select = false;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    host.update(Model::open_settings);
+    let rows = vec!["  off   approve nothing automatically".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    let off = click_press(
+        Clickable::Setting(settings::Choice::AutoApprove(false)),
+        0,
+        3,
+    );
+    let on = Clickable::Setting(settings::Choice::AutoApprove(true));
+
+    host.update(|model| model.press_text(off.clone()));
+    host.update(|model| model.release_text(off.pointer, Some(&on)));
+    host.update(|model| model.press_text(off.clone()));
+    host.update(|model| model.release_text(off.pointer, None));
+    assert_eq!(host.model().auto_approved(), 6, "no click on another");
+
+    host.update(|model| model.press_text(off.clone()));
+    host.update(|model| release_on(model, &off));
+    assert_eq!(host.model().auto_approved(), 0);
+}
+
+/// A press that extends a selection, as Shift does, selects and never clicks: it applies no
+/// setting, and with copy-on-select copies what it selected.
+#[test]
+fn a_shift_click_only_extends_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.copy_on_select = true;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    host.update(Model::open_settings);
+    let rows = vec![
+        "  on    approve what is safe".to_owned(),
+        "  off   approve nothing automatically".to_owned(),
+    ];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    host.update(|model| model.press_text(around_press(Pane::Overlay, 0, 2)));
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 4 }));
+    host.update(release);
+    assert_eq!(host.copied, ["on".to_owned()]);
+
+    let extend = TextPress {
+        extend: true,
+        ..click_press(
+            Clickable::Setting(settings::Choice::AutoApprove(false)),
+            1,
+            5,
+        )
+    };
+    host.update(|model| model.press_text(extend.clone()));
+    host.update(|model| release_on(model, &extend));
+    assert_eq!(
+        host.model().auto_approved(),
+        6,
+        "the setting is not applied"
+    );
+    let extended = indoc! {"
+        on    approve what is safe
+          off"};
+    assert_eq!(host.copied.last().unwrap(), extended);
+}
+
+/// Two clicks make a double click only when the second comes soon after the first, on the
+/// same spot: a slow second click or one beside the first is a first click again.
+#[test]
+fn a_double_click_takes_two_quick_clicks_on_one_spot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let header = "M  src/engine.rs › fn apply   +12  −3";
+    host.update(|model| model.show_text(Pane::Header, from_top(vec![header.to_owned()])));
+    let press = around_press(Pane::Header, 0, 5);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, &press));
+    let late = Pointer {
+        time: press.pointer.time + Duration::from_millis(500),
+        ..press.pointer
+    };
+    host.update(|model| {
+        model.press_text(TextPress {
+            pointer: late,
+            ..press.clone()
+        });
+    });
+    host.update(|model| model.release_text(late, None));
+    assert!(
+        host.copied.is_empty(),
+        "a slow second click: {:?}",
+        host.copied
+    );
+
+    let beside = around_press(Pane::Header, 0, 6);
+    host.update(|model| model.press_text(beside.clone()));
+    host.update(|model| release_on(model, &beside));
+    assert!(host.copied.is_empty(), "a click beside: {:?}", host.copied);
+
+    // A double click selects and copies once its second click is one, as the button comes
+    // up.
+    host.update(|model| model.press_text(beside.clone()));
+    assert!(
+        host.copied.is_empty(),
+        "not at the press: {:?}",
+        host.copied
+    );
+    host.update(|model| release_on(model, &beside));
+    assert_eq!(host.copied, ["src/engine.rs".to_owned()]);
+
+    // A new series, long after: its second press dragged away is no double click.
+    let (first, second) = (later(&beside, 2_000), later(&beside, 2_100));
+    host.update(|model| model.press_text(first.clone()));
+    host.update(|model| release_on(model, &first));
+    host.update(|model| model.press_text(second));
+    host.update(|model| drag_to(model, TextPos { row: 0, col: 9 }));
+    host.update(release);
+    assert_eq!(host.copied.len(), 1, "{:?}", host.copied);
+}
+
+/// A change that drops the selection, as `n` showing the next file does, ends the press that
+/// put its caret: the second click of a double click held across it copies nothing of the
+/// file shown then when the button comes up.
+#[test]
+fn a_double_click_held_across_the_next_file_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, line) = engine_line(&mut host);
+    assert_eq!(line, "        self.balances.iter()");
+    let press = text_press(row, 15);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, &press));
+    host.update(|model| model.press_text(press.clone()));
+    host.dispatch(Action::NextFile);
+    assert_ne!(host.model().shown_file(), Some("src/engine.rs"));
+    host.update(|model| release_on(model, &press));
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+    assert_eq!(host.model().selection(), None);
+}
+
+/// `press` `millis` after it was made, which starts a new series of clicks when far enough.
+fn later(press: &TextPress, millis: u64) -> TextPress {
+    TextPress {
+        pointer: Pointer {
+            time: press.pointer.time + Duration::from_millis(millis),
+            ..press.pointer
+        },
+        ..press.clone()
+    }
+}
+
+/// Clicks `press`, then presses it again, as the second click of a double click, and holds
+/// the button while `action` runs, and only then lets it come up; returns what was copied.
+fn hold_second_click_across(host: &mut Host, press: &TextPress, action: Action) -> Vec<String> {
+    host.copied.clear();
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, press));
+    host.update(|model| model.press_text(press.clone()));
+    host.dispatch(action);
+    host.update(|model| release_on(model, press));
+    std::mem::take(&mut host.copied)
+}
+
+/// Esc in the diff drops the selection first, and with it the second click of a double click
+/// held across it: the click copies nothing when the button comes up.
+#[test]
+fn esc_in_the_diff_ends_a_held_double_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    let press = text_press(row, 15);
+    click_times(&mut host, &press, 2);
+    assert_eq!(
+        host.copied,
+        ["balances".to_owned()],
+        "a double click copies"
+    );
+
+    let copied = hold_second_click_across(&mut host, &later(&press, 2_000), Action::FocusTree);
+    assert!(copied.is_empty(), "{copied:?}");
+    assert_eq!(host.model().selection(), None);
+}
+
+/// Esc in the buffer drops the selection first, and with it the second click of a double
+/// click held across it, as in the diff.
+#[test]
+fn esc_in_the_buffer_ends_a_held_double_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+    let (row, col) = {
+        let lines = &host.model().buffer.as_ref().unwrap().lines.lines;
+        let row = lines.iter().position(|line| line.contains("fn ")).unwrap();
+        (row, lines[row].find("fn ").unwrap())
+    };
+    let press = TextPress {
+        pane: Pane::Source,
+        screen: row,
+        ..text_press(row, col)
+    };
+    click_times(&mut host, &press, 2);
+    assert_eq!(host.copied, ["fn".to_owned()], "a double click copies");
+
+    host.dispatch(Action::ToggleBuffer);
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+    let copied = hold_second_click_across(&mut host, &later(&press, 2_000), Action::Dismiss);
+    assert!(copied.is_empty(), "{copied:?}");
+    assert_eq!(host.model().selection(), None);
+}
+
+/// The picker's entry slot `slot` among the results it shows now.
+fn picker_entry(host: &Host, slot: usize) -> Clickable {
+    let picker = host.model().picker.as_ref().unwrap();
+    assert!(
+        slot < picker.entries().len(),
+        "{} entries",
+        picker.entries().len()
+    );
+    Clickable::picker_entry(picker, slot).unwrap()
+}
+
+/// Clicks the picker's entry slot `slot` `times` times in a row, on the row a frame drew it
+/// on below the query, as a front end hands the clicks over.
+fn click_picker_entry(host: &mut Host, slot: usize, times: usize) {
+    let rows = vec![String::new(); slot + 2];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    let press = click_press(picker_entry(host, slot), slot + 1, 0);
+    click_times(host, &press, times);
+}
+
+/// A click on a picker's entry shows it, and a double click opens that entry, at once, even
+/// while a newer search runs, and selects and copies nothing; only clicks count towards it, so
+/// a press right after a drag over the entry is a first click.
+#[test]
+fn a_double_click_on_a_picker_entry_opens_it_and_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::FindFiles);
+    host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
+    host.settle();
+    let rows = vec!["files › engine".to_owned(), "M src/engine.rs".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+
+    // A drag, then a click: the first click.
+    let entry = click_press(picker_entry(&host, 0), 1, 2);
+    host.update(|model| model.press_text(entry.clone()));
+    host.update(|model| drag_to(model, TextPos { row: 1, col: 15 }));
+    host.update(release);
+    host.update(|model| model.press_text(entry.clone()));
+    host.update(|model| release_on(model, &entry));
+    assert_eq!(host.model().overlay, Some(Overlay::Picker));
+
+    // The second click, while a newer search runs, opens the entry clicked at once.
+    host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
+    assert!(host.model().picker.as_ref().unwrap().searching);
+    host.update(|model| model.press_text(entry.clone()));
+    host.update(|model| release_on(model, &entry));
+    assert_eq!(host.model().overlay, None);
+    assert_eq!(host.model().shown_file(), Some("src/engine.rs"));
+    assert!(host.model().selected_text().is_none());
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+    // The click that closed the picker keeps none of its results.
+    assert!(matches!(
+        &entry.target,
+        Some(Clickable::PickerEntry { results, .. }) if Arc::strong_count(results) == 1
+    ));
+}
+
+/// A click acts on the entry it pressed only while the picker still shows the results it
+/// pressed it in: results that land between the press and the release, or between two clicks,
+/// make it no click on what took that entry's place.
+#[test]
+fn a_click_on_replaced_picker_results_acts_on_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::FindFiles);
+    host.settle();
+    let rows = vec!["files".to_owned(), "one".to_owned(), "two".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    let selected = |host: &Host| host.model().picker.as_ref().unwrap().selected;
+    assert_eq!(selected(&host), 0);
+
+    // Results land while the button is down.
+    let press = click_press(picker_entry(&host, 1), 2, 1);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| model.edit_field(Field::PickerQuery, "s"));
+    host.settle();
+    host.update(|model| release_on(model, &press));
+    assert_eq!(selected(&host), 0, "the stale entry is not selected");
+
+    // Results land between two clicks on the same slot.
+    let press = click_press(picker_entry(&host, 1), 2, 1);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, &press));
+    assert_eq!(selected(&host), 1);
+    host.update(|model| model.edit_field(Field::PickerQuery, "sr"));
+    host.settle();
+    let press = click_press(picker_entry(&host, 1), 2, 1);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| release_on(model, &press));
+    assert_eq!(
+        host.model().overlay,
+        Some(Overlay::Picker),
+        "no double click"
+    );
+    assert_eq!(selected(&host), 1);
 }
 
 /// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
@@ -2746,7 +3182,7 @@ fn without_navigate_the_tree_only_selects() {
     // A double click on a folder copies its name as shown and folds nothing.
     let folder = folder_at(host.model(), "src");
     let name = tree[folder].len() - "src".len();
-    host.update(|model| model.press_text(around_press(Pane::Tree, folder, name, 2)));
+    click_times(&mut host, &around_press(Pane::Tree, folder, name), 2);
     assert!(host.model().tree_collapsed.is_empty());
     assert_eq!(host.copied.last().unwrap(), "src");
 }
@@ -2762,21 +3198,21 @@ fn a_selection_is_dropped_when_its_text_changes() {
     host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
     select_around(&mut host, Pane::Tree, 0, 0, 3);
     assert!(!host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone()))));
-    assert!(host.model().selection.is_some());
+    assert!(host.model().selection().is_some());
     // Another pane's text changing leaves it.
     host.update(|model| model.show_text(Pane::Header, from_top(vec!["other".to_owned()])));
-    assert!(host.model().selection.is_some());
+    assert!(host.model().selection().is_some());
     // So does another row of its pane, as a spinner on the bar under the status.
     let mut later = tree.clone();
     later.last_mut().unwrap().push_str(" ⠋");
     assert!(!host.update(|model| model.show_text(Pane::Tree, from_top(later))));
-    assert!(host.model().selection.is_some());
+    assert!(host.model().selection().is_some());
 
     host.dispatch(Action::CloseAllFolds);
     let folded = drawn_tree(host.model());
     assert_ne!(folded, tree);
     assert!(host.update(|model| model.show_text(Pane::Tree, from_top(folded))));
-    assert!(host.model().selection.is_none());
+    assert!(host.model().selection().is_none());
 }
 
 /// With `[tui.mouse] select` off, a press starts no selection, so a drag selects nothing and a
@@ -2798,9 +3234,9 @@ fn without_select_a_press_only_navigates() {
         })
         .unwrap();
     host.update(|model| model.press_text(text_press(row, 0)));
-    host.update(|model| model.drag_text(Pane::Diff, TextPos { row, col: 4 }));
-    host.update(Model::release_text);
-    assert_eq!(host.model().selection, None);
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
+    assert_eq!(host.model().selection(), None);
     assert_eq!(host.model().hunk, hunk);
 }
 
@@ -2852,8 +3288,9 @@ fn text_press(row: usize, col: usize) -> TextPress {
         column: Column::Whole,
         pos: TextPos { row, col },
         screen: row,
-        clicks: 1,
         extend: false,
+        target: None,
+        pointer: pointer_at(row, col),
     }
 }
 
@@ -3049,7 +3486,7 @@ fn long_lines_wrap_and_still_copy_as_lines() {
             screen: screen.start,
             ..text_press(row, 0)
         });
-        model.drag_text(Pane::Diff, end.unwrap());
+        drag_to(model, end.unwrap());
     });
     assert_eq!(
         host.model().selected_text().as_deref(),
@@ -3449,14 +3886,15 @@ fn a_resize_rewraps_and_keeps_the_selection_and_the_place() {
         .unwrap();
     let word = code.len() - code.trim_start().len();
     // The second piece of the line at the top, and a word of the line selected.
-    host.update(|model| {
-        model.drag_list_to(List::Diff, scroll::rows(screen.start + 1));
-        model.press_text(TextPress {
-            clicks: 2,
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
+    click_times(
+        &mut host,
+        &TextPress {
             screen: screen.start,
             ..text_press(row, word)
-        });
-    });
+        },
+        2,
+    );
     let top = |model: &Model| {
         let screen = scroll::whole_rows(model.diff_scroll.offset());
         let piece = &model.rows.screen[screen];
@@ -10535,7 +10973,7 @@ fn a_press_below_the_last_row_presses_nothing() {
     let press = below(host.model());
     host.update(|model| model.press_text(press));
     assert_eq!(host.model().hunk, 0, "the last hunk is not selected");
-    assert_eq!(host.model().selection, None);
+    assert_eq!(host.model().selection(), None);
 }
 
 /// The defaults with each hunk apart.

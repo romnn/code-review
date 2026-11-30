@@ -141,8 +141,9 @@ pub struct Picker {
     pub query: String,
     /// Whether the query takes typing; otherwise the list takes the keys, as vim's normal mode.
     pub editing: bool,
-    /// What the last search that showed found, none before the first one lands.
-    pub results: Option<Results>,
+    /// What the last search that showed found, none before the first one lands; a click on
+    /// an entry names them, so a newer search's results are others.
+    pub results: Option<Arc<Results>>,
     /// The selected entry's index in the entries.
     pub selected: usize,
     /// Where the entries are scrolled.
@@ -187,6 +188,7 @@ pub(super) struct Query {
 }
 
 /// What a search found, as the picker shows it.
+#[derive(Debug)]
 pub struct Results {
     /// The entries, in the order the list shows them.
     pub entries: Vec<Entry>,
@@ -287,7 +289,7 @@ impl Model {
             reading: None,
             open_when_found: false,
         });
-        self.overlay = Some(Overlay::Picker);
+        self.set_overlay(Some(Overlay::Picker));
         self.drop_list_selection();
         self.run_picker(Duration::ZERO);
     }
@@ -396,7 +398,7 @@ impl Model {
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
-            picker.results = Some(found.results);
+            picker.results = Some(Arc::new(found.results));
             picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
@@ -411,7 +413,7 @@ impl Model {
 
     /// Reads, in the background, the text of the selected entry's file when the preview needs
     /// it and it is not in memory.
-    fn read_preview(&mut self) {
+    pub(super) fn read_preview(&mut self) {
         if self.engine.is_none() {
             return;
         }
@@ -478,22 +480,6 @@ impl Model {
         self.read_preview();
     }
 
-    /// A click on the picker's entry `index`: selects it, and a double click opens it, the
-    /// entry clicked even while a newer search runs.
-    pub fn click_picker_entry(&mut self, index: usize, clicks: usize) {
-        if !self.settings.mouse.navigate {
-            return;
-        }
-        if let Some(picker) = &mut self.picker {
-            picker.selected = index;
-        }
-        if clicks > 1 {
-            self.open_picker_entry();
-        } else {
-            self.read_preview();
-        }
-    }
-
     /// Tab: between the changed files and the whole tree.
     pub(super) fn picker_scope(&mut self) {
         let Some(picker) = &mut self.picker else {
@@ -518,7 +504,7 @@ impl Model {
         if let Some(picker) = self.picker.take() {
             picker.cancel.store(true, Ordering::Relaxed);
         }
-        self.overlay = None;
+        self.set_overlay(None);
     }
 
     /// Enter: opens the selected entry, or while a search runs, the first entry of its result
@@ -540,7 +526,14 @@ impl Model {
         let Some(picker) = &self.picker else {
             return;
         };
-        let Some(entry) = picker.entry().cloned() else {
+        if let Some(entry) = picker.entry().cloned() {
+            self.open_entry(entry);
+        }
+    }
+
+    /// Opens `entry` of the picker's results, as [`Self::open_picker_entry`] says.
+    pub(super) fn open_entry(&mut self, entry: Entry) {
+        let Some(picker) = &self.picker else {
             return;
         };
         let current = self.snapshot.as_ref().map(|snapshot| snapshot.revision);

@@ -27,18 +27,22 @@ pub enum Pane {
     Header,
     /// The status line and the bar under it, as drawn.
     Bars,
-    /// The overview, as drawn.
-    Overview,
+    /// review-gui's title bar, as drawn.
+    Title,
+    /// The overlay open over the panes, as drawn: the keys sheet, the overview, a picker, the
+    /// settings list or the trust question.
+    Overlay,
 }
 
 impl Pane {
     /// The panes around the lists and over them, whose text is as the front end drew it.
-    pub const AROUND: [Self; 5] = [
+    pub const AROUND: [Self; 6] = [
         Self::Tree,
         Self::Files,
         Self::Header,
         Self::Bars,
-        Self::Overview,
+        Self::Title,
+        Self::Overlay,
     ];
 }
 

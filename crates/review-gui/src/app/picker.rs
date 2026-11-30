@@ -2,19 +2,21 @@
 //! its path, and `Ctrl+G` searches file contents as you type, with a preview of the lines
 //! around each hit; what they find is [`review_ui::model::picker`].
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px, relative, uniform_list,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
+    relative, uniform_list,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::frame::List;
-use review_ui::model::Field;
 use review_ui::model::picker::{Kind, Picker};
+use review_ui::model::{Clickable, Field};
 use review_ui::paint::picker::{self, Content, Preview};
+use review_ui::text::Pane;
 
 use super::render::GRID;
 use super::{ReviewApp, ink};
@@ -39,6 +41,9 @@ impl ReviewApp {
         )
         .track_scroll(&self.lists.handles.picker)
         .size_full();
+        // The overlay's rows in reading order: the query, the entries, the preview, the footer.
+        let next = Cell::new(1 + count);
+        let row = || next.replace(next.get() + 1);
         let preview = (kind == Kind::Content).then(|| {
             div()
                 .flex_1()
@@ -47,10 +52,11 @@ impl ReviewApp {
                 .border_l_1()
                 .border_color(to_gpui(colors.hairline))
                 .bg(to_gpui(colors.background))
-                .child(self.render_picker_preview(row_height))
+                .child(self.render_picker_preview(row_height, &row))
         });
         let query = self.render_picker_query(picker);
         let footer = picker::footer(picker, &colors);
+        let footer_row = row();
         Some(
             div()
                 .absolute()
@@ -101,16 +107,15 @@ impl ReviewApp {
                                 .px(px(GRID * 3.0))
                                 .border_t_1()
                                 .border_color(to_gpui(colors.hairline))
-                                .text_color(to_gpui(footer.color))
-                                .truncate()
-                                .child(footer.text),
+                                .child(self.overlay_piece(footer_row, footer).truncate()),
                         ),
                 )
                 .into_any_element(),
         )
     }
 
-    /// The picker's query line: what it finds, the query, the count and the scope.
+    /// The picker's query line, the overlay's first row: what it finds, the query, the count
+    /// and the scope.
     fn render_picker_query(&self, picker: &Picker) -> gpui::Div {
         let colors = self.palette();
         let query = picker::query(picker, &colors);
@@ -122,23 +127,23 @@ impl ReviewApp {
             .whitespace_nowrap()
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
-            .child(ink::piece(query.title).flex_none())
+            .child(self.overlay_piece(0, query.title).flex_none())
             .children(self.input(Field::PickerQuery).map(|input| {
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(super::render::text_field(input, self.sizes().ui_size()))
             }))
-            .child(ink::piece(query.count).flex_none())
+            .child(self.overlay_piece(0, query.count).flex_none())
             .child(
-                ink::piece(query.scope)
+                self.overlay_piece(0, query.scope)
                     .flex_none()
                     .px(px(GRID * 2.0))
                     .bg(to_gpui(query.scope_background)),
             )
     }
 
-    /// The picker's entries in `range`.
+    /// The picker's entries in `range`, each the overlay's row after the query.
     fn render_picker_rows(
         &mut self,
         range: Range<usize>,
@@ -154,6 +159,8 @@ impl ReviewApp {
         range
             .filter_map(|index| {
                 let entry = picker::row(picker, &colors, index)?;
+                let line = 1 + index;
+                let piece = |piece| self.overlay_piece(line, piece);
                 let row = h_flex()
                     .id(("picker-entry", index))
                     .h(px(row_height))
@@ -163,21 +170,12 @@ impl ReviewApp {
                     .cursor_pointer()
                     .when_some(entry.background.map(to_gpui), gpui::Styled::bg)
                     .hover(|row| row.bg(to_gpui(colors.hairline)))
-                    .child(
-                        div()
-                            .w(px(letter_width))
-                            .flex_none()
-                            .text_color(to_gpui(entry.letter.color))
-                            .child(SharedString::from(entry.letter.text)),
-                    )
-                    .on_click(
-                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                            let clicks = event.click_count();
-                            this.update_model(window, cx, |model| {
-                                model.click_picker_entry(index, clicks);
-                            });
-                        }),
-                    );
+                    .child(self.around_row(Pane::Overlay, line))
+                    .child(piece(entry.letter).w(px(letter_width)).flex_none());
+                let row = match Clickable::picker_entry(picker, index) {
+                    Some(target) => Self::clickable(row, target, cx),
+                    None => row,
+                };
                 let row = match entry.content {
                     Content::File {
                         path,
@@ -185,22 +183,26 @@ impl ReviewApp {
                         progress,
                     } => row
                         .child(
-                            div()
+                            self.around_text(Pane::Overlay, line, ink::shown_styled(path))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(to_gpui(color))
-                                .child(ink::shown_styled(path)),
+                                .text_color(to_gpui(color)),
                         )
                         .children(progress.map(|[counts, glyph]| {
                             h_flex()
                                 .flex_none()
                                 .gap(px(GRID * 2.0))
-                                .text_color(to_gpui(counts.color))
-                                .child(counts.text)
+                                .child(piece(counts))
                                 // A column as wide as the tree's, so the glyph stays clear of
                                 // the scrollbar over the row's end.
-                                .child(div().w(px(glyph_width)).text_center().child(glyph.text))
+                                .child(
+                                    div()
+                                        .w(px(glyph_width))
+                                        .flex()
+                                        .justify_center()
+                                        .child(piece(glyph)),
+                                )
                         })),
                     Content::Hit {
                         location,
@@ -208,18 +210,17 @@ impl ReviewApp {
                         color,
                     } => row
                         .child(
-                            ink::shown_piece(location)
+                            piece(ink::shown_text(location))
                                 .flex_none()
                                 .max_w(relative(0.45))
                                 .truncate(),
                         )
                         .child(
-                            div()
+                            self.around_text(Pane::Overlay, line, ink::shown_styled(text))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(to_gpui(color))
-                                .child(ink::shown_styled(text)),
+                                .text_color(to_gpui(color)),
                         ),
                 };
                 Some(row.into_any_element())
@@ -227,8 +228,8 @@ impl ReviewApp {
             .collect()
     }
 
-    /// The lines around the selected content hit.
-    fn render_picker_preview(&self, row_height: f32) -> gpui::AnyElement {
+    /// The lines around the selected content hit, each the overlay's row `row()`.
+    fn render_picker_preview(&self, row_height: f32, row: &dyn Fn() -> usize) -> gpui::AnyElement {
         let colors = self.palette();
         let Some(preview) = self
             .picker
@@ -239,7 +240,10 @@ impl ReviewApp {
         };
         let (path, lines) = match preview {
             Preview::Note(note) => {
-                return ink::piece(note).p(px(GRID * 3.0)).into_any_element();
+                return self
+                    .overlay_piece(row(), note)
+                    .p(px(GRID * 3.0))
+                    .into_any_element();
             }
             Preview::Lines { path, lines } => (path, lines),
         };
@@ -249,7 +253,7 @@ impl ReviewApp {
             .font(self.fonts.code.clone())
             .text_size(px(self.code_size))
             .child(
-                ink::shown_piece(path)
+                self.overlay_piece(row(), ink::shown_text(path))
                     .h(px(row_height))
                     .flex_none()
                     .px(px(GRID * 3.0))
@@ -257,24 +261,24 @@ impl ReviewApp {
                     .truncate(),
             )
             .children(lines.into_iter().map(|line| {
+                let row = row();
                 h_flex()
                     .h(px(row_height))
                     .flex_none()
                     .when_some(line.background.map(to_gpui), gpui::Styled::bg)
                     .child(
-                        ink::piece(line.number)
+                        self.overlay_piece(row, line.number)
                             .flex_none()
                             .whitespace_nowrap()
                             .px(px(GRID * 2.0)),
                     )
                     .child(
-                        div()
+                        self.around_text(Pane::Overlay, row, ink::shown_styled(line.text))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_color(to_gpui(line.color))
-                            .child(ink::shown_styled(line.text)),
+                            .text_color(to_gpui(line.color)),
                     )
             }))
             .into_any_element()

@@ -4,7 +4,7 @@
 //! A sheet taller than the screen scrolls, saying under its text while more follows; see
 //! [`SheetScroll`].
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use review_ui::model::Model;
 use review_ui::paint::bars::{self, HELP_COLUMN_CELLS, HELP_KEYS_CELLS, HelpSection};
 use review_ui::paint::{Palette, Piece};
@@ -40,13 +40,15 @@ enum Line<'a> {
 }
 
 /// The cheat sheet over `screen`, scrolled as `scroll` says, which learns how far it can go.
+///
+/// Returns where its text is: inside its border.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     screen: Rect,
     scroll: &mut SheetScroll,
-) {
+) -> Rect {
     let width = SHEET_CELLS.min(super::share(screen.width, 94));
     let inner = width.saturating_sub(2 + 2 * PAD);
     let count = bars::help_column_count(f32::from(inner), HELP_COLUMN_CELLS, f32::from(GAP));
@@ -107,6 +109,7 @@ pub fn draw(
             }
         }
     }
+    area.inner(Margin::new(1, 1))
 }
 
 /// The cells `piece` takes.

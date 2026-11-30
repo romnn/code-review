@@ -17,13 +17,16 @@
 //!   action, a first keystroke that completes none passes on unclaimed, and the rest are
 //!   resolved again with the key.
 //! - Waiting keystrokes replay after [`PENDING_TIMEOUT`] when they complete a binding of their
-//!   own, when the last one types a character into a focused text field, or when the sequence
-//!   had a timeout before; otherwise they wait for the next key however long that takes.
-//!   Each keystroke that leaves the sequence waiting restarts the timeout.
+//!   own, or when the sequence had a timeout before; otherwise they wait for the next key
+//!   however long that takes. Each keystroke that leaves the sequence waiting restarts the
+//!   timeout.
 //! - Waiting keystrokes belong to the focus they were typed with: a key or a timeout with
 //!   another focus drops them without replaying them.
-//! - When the platform prefers to type a key's character into a focused text field, a binding
-//!   the key completes does not run, and the key types instead.
+//!
+//! Unlike gpui, a focused text field owns the keys it types, before any binding: such a key
+//! types whatever it is bound to, after the keystrokes waiting there replay, and never waits
+//! for a sequence. A sequence works in a text field only with keys that type nothing, such as
+//! `ctrl-x ctrl-s`; `y` or `; t` type there, and keep their bindings everywhere else.
 //!
 //! gpui tries a key's bindings in precedence order until an element handles the action; the
 //! model handles every action, so the first binding runs.
@@ -172,6 +175,13 @@ impl<F: Clone + PartialEq> Matcher<F> {
         // Waiting keystrokes whose timeout passed replay first, as gpui's timer would have
         // fired before the key arrived.
         let mut replays = self.timeout(target, now);
+        if target.takes_text && key.types() {
+            replays.extend(self.flush(target));
+            return Resolution {
+                replays,
+                outcome: Outcome::Unclaimed,
+            };
+        }
         // Keystrokes typed with another focus never complete a binding.
         let waiting = self
             .pending
@@ -189,8 +199,7 @@ impl<F: Clone + PartialEq> Matcher<F> {
 
         // Waiting
         if !dispatched.pending.is_empty() {
-            let types_text = key.keystroke.key_char.is_some() && target.takes_text;
-            let timeout = timed || dispatched.pending_has_binding || types_text;
+            let timeout = timed || dispatched.pending_has_binding;
             self.pending = Some(Pending {
                 keystrokes: dispatched.pending,
                 focus: target.focus.clone(),
@@ -202,11 +211,9 @@ impl<F: Clone + PartialEq> Matcher<F> {
             };
         }
 
-        // Complete, or unclaimed
-        let character_input = key.prefer_character_input && target.takes_text;
         let outcome = match dispatched.actions.first() {
-            Some(&action) if !character_input => Outcome::Dispatch(action),
-            _ => Outcome::Unclaimed,
+            Some(&action) => Outcome::Dispatch(action),
+            None => Outcome::Unclaimed,
         };
         Resolution { replays, outcome }
     }
@@ -236,23 +243,24 @@ impl<F: Clone + PartialEq> Matcher<F> {
         self.pending.as_ref().and_then(|pending| pending.deadline)
     }
 
-    /// Whether `keystroke`, landing on `target`, goes on with the waiting keystrokes: completes
-    /// a binding with them or waits for a longer one; `false` when nothing waits.
+    /// Whether `key`, landing on `target`, goes on with the waiting keystrokes: completes a
+    /// binding with them or waits for a longer one; `false` when nothing waits, and for a key a
+    /// focused text field types.
     ///
     /// A front end whose text fields act on some keys before the matcher sees them asks this
     /// first, and replays the waiting keystrokes with [`Self::flush`] before a key that does
     /// not go on with them, so the field gets them in the order they were typed.
     #[must_use]
-    pub fn continues(&self, keystroke: &Keystroke, target: &Target<'_, F>) -> bool {
+    pub fn continues(&self, key: &KeyDown, target: &Target<'_, F>) -> bool {
         let Some(pending) = self
             .pending
             .as_ref()
-            .filter(|pending| pending.focus == target.focus)
+            .filter(|pending| pending.focus == target.focus && !(target.takes_text && key.types()))
         else {
             return false;
         };
         let mut input = pending.keystrokes.clone();
-        input.push(keystroke.clone());
+        input.push(key.keystroke.clone());
         let Matches { actions, pending } = self.bindings_for_input(&input, target.contexts);
         pending || !actions.is_empty()
     }

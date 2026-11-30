@@ -4,15 +4,17 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    StyledText, TextLayout, Window, canvas, div, fill, point, px,
+    Bounds, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, StyledText, TextLayout, Window, WrapBoundary, WrappedLineLayout, canvas, div, fill,
+    point, px,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
-use review_ui::model::{DrawnText, Hit, Model, TextPress, Updated, list_of};
+use review_ui::model::{Clickable, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of};
 use review_ui::paint::Piece;
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
@@ -110,11 +112,7 @@ impl ReviewApp {
         let byte = match note {
             // Nothing before its text, as on a hunk header's glyph.
             Some(note) => self.around.borrow().get(&(pane, note)).and_then(|shown| {
-                let bounds = shown
-                    .pieces
-                    .iter()
-                    .map(TextLayout::bounds)
-                    .reduce(|one, other| one.union(&other))?;
+                let bounds = shown.hit()?;
                 (position.x >= bounds.left())
                     .then(|| shown.col_at(point(position.x, bounds.center().y)))
             }),
@@ -152,7 +150,9 @@ impl ReviewApp {
                     col: col.min(len),
                 }
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                return None;
+            }
         };
         Some((pos, pointed))
     }
@@ -172,6 +172,12 @@ impl ReviewApp {
             .when(italic, gpui::Styled::italic)
     }
 
+    /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a
+    /// piece.
+    pub(super) fn overlay_piece(&self, row: usize, piece: Piece) -> Div {
+        self.around_piece(Pane::Overlay, row, piece)
+    }
+
     /// `piece`, text of the diff's own row `row` from the review, such as a path, as the
     /// review shows it, laid out as [`Self::around_piece`] lays out a piece.
     pub(super) fn note_piece(&self, row: usize, piece: Piece) -> Div {
@@ -184,18 +190,19 @@ impl ReviewApp {
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));
         // In the diff, only a selection of the row alone shows on one of its own rows: one
         // across rows copies the code alone.
-        let selection = self.selection.filter(|selection| {
+        let selection = self.selection().filter(|selection| {
             let (start, end) = selection.ordered();
             selection.pane == pane && (pane != Pane::Diff || start.row == end.row)
         });
         let color = to_gpui(self.palette().selection_tint(self));
-        // Kept once gpui places the text, so a row of a list measured without being drawn is
-        // never kept; the selected part paints over the piece's background, under its text.
+        // Kept once gpui places the text, with the part of the window it shows in, so a row
+        // of a list measured without being drawn is never kept; the selected part paints over
+        // the piece's background, under its text.
         let keep = canvas(
-            move |_, _, _| {
+            move |_, window, _| {
                 let mut kept = kept.borrow_mut();
                 let pieces = &mut kept.entry((pane, row)).or_default().pieces;
-                pieces.push(layout);
+                pieces.push((layout, window.content_mask().bounds));
                 pieces.len() - 1
             },
             move |_, index, window, _| {
@@ -203,22 +210,18 @@ impl ReviewApp {
                 let (Some(selection), Some(shown)) = (selection, around.get(&(pane, row))) else {
                     return;
                 };
-                let (Some(layout), Some(&start)) =
-                    (shown.pieces.get(index), shown.starts.get(index))
-                else {
+                let (Some(bytes), Some((layout, _))) = (
+                    selection.range_in_row(shown.row, shown.text.len()),
+                    shown.pieces.get(index),
+                ) else {
                     return;
                 };
-                let Some(bytes) = selection.range_in_row(row, shown.text.len()) else {
-                    return;
-                };
-                let from = bytes.start.max(start) - start;
-                let to = bytes.end.min(start + layout.len()).saturating_sub(start);
-                if from < to {
-                    paint_selected(window, layout, from..to, color);
+                if let Some(selected) = shown.layout_range(index, bytes) {
+                    paint_selected(window, layout, selected, color);
                 }
             },
         );
-        div().child(keep.absolute()).child(styled)
+        div().child(keep.absolute().inset_0()).child(styled)
     }
 
     /// What keeps the bounds gpui placed row `row` of `pane` in, where a press lands on it:
@@ -226,8 +229,9 @@ impl ReviewApp {
     pub(super) fn around_row(&self, pane: Pane, row: usize) -> impl IntoElement + use<> {
         let kept = Rc::clone(&self.around);
         canvas(
-            move |bounds, _, _| {
-                kept.borrow_mut().entry((pane, row)).or_default().bounds = Some(bounds);
+            move |bounds, window, _| {
+                let area = bounds.intersect(&window.content_mask().bounds);
+                kept.borrow_mut().entry((pane, row)).or_default().area = Some(area);
             },
             |_, (), _, _| {},
         )
@@ -235,63 +239,69 @@ impl ReviewApp {
         .inset_0()
     }
 
-    /// The place in the text the last frame drew in `pane`, one of the panes around the lists,
-    /// at window position `position`, in the row placed there; with `clamp`, as a drag goes
-    /// on, also off every row: in the nearest one, above them all at the start of the first
-    /// and below them at the end of the last.
+    /// The place in the text the last frame showed in `pane`, one of the panes around the
+    /// lists, at window position `position`, in the row that shows there; with `clamp`, as a
+    /// drag goes on, also off every row: in the nearest one, above them all at the start of
+    /// the first and below them at the end of the last.
     fn around_pos(&self, pane: Pane, position: Point<Pixels>, clamp: bool) -> Option<TextPos> {
         let around = self.around.borrow();
-        let mut rows: Vec<(usize, &AroundRow, Bounds<Pixels>)> = around
+        let mut rows: Vec<(&AroundRow, Bounds<Pixels>)> = around
             .iter()
             .filter(|((shown, _), _)| *shown == pane)
-            .filter_map(|(&(_, row), shown)| {
-                let text = shown.pieces.iter().map(TextLayout::bounds);
-                let bounds = shown
-                    .bounds
-                    .or_else(|| text.reduce(|one, other| one.union(&other)))?;
-                Some((row, shown, bounds))
-            })
+            .filter_map(|(_, shown)| Some((shown, shown.hit()?)))
             .collect();
-        rows.sort_by_key(|&(row, _, _)| row);
-        if let Some(&(row, shown, _)) = rows
-            .iter()
-            .find(|(_, _, bounds)| bounds.contains(&position))
-        {
+        rows.sort_by_key(|&(shown, _)| shown.row);
+        if let Some(&(shown, _)) = rows.iter().find(|(_, hit)| hit.contains(&position)) {
             let col = shown.col_at(position);
-            return Some(TextPos { row, col });
+            return Some(TextPos {
+                row: shown.row,
+                col,
+            });
         }
         if !clamp {
             return None;
         }
-        let (&(first, _, top), &(last, shown, bottom)) = (rows.first()?, rows.last()?);
+        let (&(first, top), &(last, bottom)) = (rows.first()?, rows.last()?);
         if position.y < top.top() {
-            return Some(TextPos { row: first, col: 0 });
+            return Some(TextPos {
+                row: first.row,
+                col: 0,
+            });
         }
         if position.y >= bottom.bottom() {
-            let col = shown.text.len();
-            return Some(TextPos { row: last, col });
+            return Some(TextPos {
+                row: last.row,
+                col: last.text.len(),
+            });
         }
-        let off = |bounds: &Bounds<Pixels>| {
-            let y = position.y.clamp(bounds.top(), bounds.bottom());
-            f32::from((y - position.y).abs())
+        // The row nearest by height, and of rows side by side, as a list's and a preview's, the
+        // one nearest across.
+        let off = |hit: &Bounds<Pixels>| {
+            let y = position.y.max(hit.top()).min(hit.bottom());
+            let x = position.x.max(hit.left()).min(hit.right());
+            (
+                f32::from((y - position.y).abs()),
+                f32::from((x - position.x).abs()),
+            )
         };
-        let &(row, shown, bounds) = rows
-            .iter()
-            .min_by(|(_, _, one), (_, _, other)| off(one).total_cmp(&off(other)))?;
-        let inside = point(
-            position.x.clamp(bounds.left(), bounds.right() - px(1.0)),
-            position.y.clamp(bounds.top(), bounds.bottom() - px(1.0)),
-        );
+        let &(shown, _) = rows.iter().min_by(|(_, one), (_, other)| {
+            let ((one_y, one_x), (other_y, other_x)) = (off(one), off(other));
+            one_y.total_cmp(&other_y).then(one_x.total_cmp(&other_x))
+        })?;
         Some(TextPos {
-            row,
-            col: shown.col_at(inside),
+            row: shown.row,
+            col: shown.col_at(position),
         })
     }
 
     /// An empty element after everything else that, once gpui laid the frame out, puts
     /// together each row of the panes around the lists and each of the diff's own rows from
-    /// its pieces and hands the model their text; when that drops a selection whose text
-    /// changed, the next frame shows it gone.
+    /// what shows of its pieces and hands the model their text; when that drops a selection
+    /// whose text changed, the next frame shows it gone.
+    ///
+    /// A row that shows nothing is left out. The rows of a pane around the lists are the ones
+    /// that show, one after the other from the first, whatever is scrolled away between them;
+    /// the diff's own rows keep their places among its rows of code, which hand over no text.
     pub(super) fn around_check(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         canvas(
@@ -299,30 +309,27 @@ impl ReviewApp {
                 let dropped = this
                     .update(cx, |this, cx| {
                         let mut around = this.around.borrow_mut();
-                        for row in around.values_mut() {
-                            (row.text, row.starts) = row_text(&row.pieces);
-                        }
-                        // Each pane's rows from the first placed, as the frame drew them.
+                        around.retain(|_, row| row.finish());
                         let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
                         let shown: Vec<_> = panes
                             .map(|pane| {
-                                let placed = around.keys().filter(|(at, _)| *at == pane);
-                                let (first, last) = (
-                                    placed.clone().map(|&(_, row)| row).min(),
-                                    placed.map(|&(_, row)| row).max(),
-                                );
-                                let rows =
-                                    first.zip(last).map_or_else(Vec::new, |(first, last)| {
-                                        (first..=last)
-                                            .map(|row| {
-                                                around
-                                                    .get(&(pane, row))
-                                                    .map(|shown| shown.text.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .collect()
-                                    });
-                                let first = first.unwrap_or(0);
+                                let mut placed: Vec<(&usize, &mut AroundRow)> = around
+                                    .iter_mut()
+                                    .filter(|((at, _), _)| *at == pane)
+                                    .map(|((_, key), row)| (key, row))
+                                    .collect();
+                                placed.sort_unstable_by_key(|&(key, _)| *key);
+                                let first = placed.first().map_or(0, |&(key, _)| *key);
+                                let mut rows = Vec::new();
+                                for (index, (key, shown)) in placed.into_iter().enumerate() {
+                                    shown.row = if pane == Pane::Diff {
+                                        *key
+                                    } else {
+                                        first + index
+                                    };
+                                    rows.resize(shown.row - first, String::new());
+                                    rows.push(shown.text.clone());
+                                }
                                 (pane, DrawnText { first, rows })
                             })
                             .collect();
@@ -345,18 +352,21 @@ impl ReviewApp {
         .absolute()
     }
 
-    /// A press in the diff or the buffer, handed to the model at the text under the pointer.
+    /// A press on `pane`, handed to the model at the text under the pointer, with what it
+    /// landed on that a click acts on.
     pub(super) fn mouse_down(
         &mut self,
         pane: Pane,
+        target: Option<Clickable>,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.latency.pending = Some(Instant::now());
+        self.released_on = None;
         // A shift-click extends a selection in its own column; anything else starts in the
         // column under the pointer.
-        let column = match self.selection {
+        let column = match self.selection() {
             Some(selection) if event.modifiers.shift && selection.pane == pane => selection.column,
             _ => self.column_at(pane, event.position.x),
         };
@@ -375,8 +385,9 @@ impl ReviewApp {
             column,
             pos,
             screen,
-            clicks: event.click_count,
             extend: event.modifiers.shift,
+            target,
+            pointer: pointer(event.position),
         };
         self.update_model(window, cx, |model| model.press_text(press));
     }
@@ -386,7 +397,38 @@ impl ReviewApp {
         pane: Pane,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
-        cx.listener(move |this, event, window, cx| this.mouse_down(pane, event, window, cx))
+        cx.listener(move |this, event, window, cx| this.mouse_down(pane, None, event, window, cx))
+    }
+
+    /// `element`, an overlay's row a click acts on as `target`: a press on it starts the press
+    /// there, which the overlay's text under it does not then start again, and the button
+    /// coming up over it says so to [`Self::mouse_up`], which its handler runs before.
+    pub(super) fn clickable<E: InteractiveElement>(
+        element: E,
+        target: Clickable,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let released = target.clone();
+        element
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    cx.stop_propagation();
+                    this.mouse_down(Pane::Overlay, Some(target.clone()), event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.released_on = Some(released.clone())),
+            )
+    }
+
+    /// `owner`, an element over the whole window that keeps the pointer from the window's own
+    /// handlers under it, made to follow a press over it to the release itself.
+    pub(super) fn follows_drags(owner: Div, cx: &mut Context<Self>) -> Div {
+        owner
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
     }
 
     /// Drags an edge, or extends a drag selection, scrolling when the mouse leaves the pane.
@@ -425,11 +467,11 @@ impl ReviewApp {
             }
             return;
         }
-        let Some(pane) = self.dragging else {
+        let Some(pane) = self.pressed_pane() else {
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
-            self.update_model(window, cx, Model::drop_drag);
+            self.update_model(window, cx, Model::cancel_press);
             return;
         }
         if let Some(list) = list_of(pane) {
@@ -447,7 +489,7 @@ impl ReviewApp {
             }
         }
         let column = self
-            .selection
+            .selection()
             .map_or(Column::Whole, |selection| selection.column);
         let found = match list_of(pane) {
             Some(_) => self
@@ -455,26 +497,27 @@ impl ReviewApp {
                 .map(|(pos, _)| pos),
             None => self.around_pos(pane, event.position, true),
         };
-        if let Some(pos) = found
-            && self
-                .selection
-                .is_some_and(|selection| selection.pane == pane && selection.head != pos)
-        {
-            self.update_model(window, cx, |model| model.drag_text(pane, pos));
-        }
+        let at = pointer(event.position);
+        self.update_model(window, cx, |model| model.drag_text(at, found));
     }
 
-    /// The button came up: an edge's drag is remembered, and a dragged selection ends.
-    pub(super) fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The button came up: an edge's drag is remembered, and the press on text ends, as a
+    /// click where it ends where it began.
+    pub(super) fn mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let resized = self.resizing.take();
-        if resized.is_some() || self.dragging.is_some() {
-            self.update_model(window, cx, |model| {
-                if let Some(edge) = resized {
-                    remember(model, edge);
-                }
-                model.release_text();
-            });
-        }
+        let released_on = self.released_on.take();
+        let at = pointer(event.position);
+        self.update_model(window, cx, |model| {
+            if let Some(edge) = resized {
+                remember(model, edge);
+            }
+            model.release_text(at, released_on.as_ref());
+        });
     }
 
     /// Starts dragging the divider, or resets the files' width on a double click.
@@ -535,45 +578,262 @@ impl ReviewApp {
 /// A row of text in a pane around the lists, as the last frame laid it out.
 #[derive(Default)]
 pub(super) struct AroundRow {
-    /// Where it was placed, where it is a row of its own; else it is where its pieces are.
-    bounds: Option<Bounds<Pixels>>,
-    /// Its pieces, in order.
-    pieces: Vec<TextLayout>,
-    /// Its text as drawn, once the frame is laid out; see [`row_text`].
+    /// The row of its pane's text it is, as the model knows it; see
+    /// [`ReviewApp::around_check`].
+    row: usize,
+    /// Where it shows, where it was placed as a row of its own.
+    area: Option<Bounds<Pixels>>,
+    /// Its pieces, in order, each with the part of the window it shows in.
+    pieces: Vec<(TextLayout, Bounds<Pixels>)>,
+    /// What shows of its text, once the frame is laid out; see [`Self::finish`].
     text: String,
-    /// Where each piece's text starts in `text`.
-    starts: Vec<usize>,
+    /// The characters of `text`, in order.
+    chars: Vec<Char>,
 }
 
+/// A character of a row's text that shows whole: a shaped cluster, usually one character.
+#[derive(Debug, Clone, PartialEq)]
+struct Char {
+    /// The piece it is in.
+    piece: usize,
+    /// Its bytes in the piece's text.
+    in_piece: Range<usize>,
+    /// Its bytes in the row's text.
+    bytes: Range<usize>,
+    /// Where it shows.
+    bounds: Bounds<Pixels>,
+}
+
+/// A character of a piece's text where it was laid out, before what shows of it is known.
+#[derive(Debug, PartialEq)]
+struct Laid {
+    /// Its bytes in the piece's text.
+    bytes: Range<usize>,
+    /// Where it was laid out.
+    bounds: Bounds<Pixels>,
+}
+
+/// A piece of a row as [`shown_text`] reads it: its text, its characters where they were laid
+/// out, and the part of the window it shows in.
+type LaidPiece = (String, Vec<Laid>, Bounds<Pixels>);
+
 impl AroundRow {
-    /// The byte of the row's text at `position`: in the piece placed there, or after the last
-    /// piece placed before it in reading order, by both coordinates, as where labels wrap.
+    /// Puts together what shows of the row's text from its pieces, as [`shown_text`] does.
     ///
-    /// A row of its own is one line, read by `position`'s x alone, so the padding above and
-    /// below its text counts as the text beside it.
+    /// Returns whether anything of the row shows.
+    fn finish(&mut self) -> bool {
+        let pieces: Vec<LaidPiece> = self
+            .pieces
+            .iter()
+            .map(|(layout, clip)| {
+                // A piece that shows nothing at all is not laid out again.
+                if !layout.bounds().intersects(clip) {
+                    return (String::new(), Vec::new(), *clip);
+                }
+                let laid = laid_out(
+                    layout.bounds().origin,
+                    layout.line_height(),
+                    &layout.line_layouts(),
+                );
+                (layout.text(), laid, *clip)
+            })
+            .collect();
+        (self.text, self.chars) = shown_text(&pieces);
+        // An empty row shows where it was placed whole, as a blank line of a paragraph does.
+        !self.chars.is_empty()
+            || self
+                .pieces
+                .iter()
+                .any(|(layout, clip)| layout.len() == 0 && within(layout.bounds(), *clip))
+    }
+
+    /// Where a press lands on the row: where it was placed as a row of its own, or else where
+    /// its characters show.
+    fn hit(&self) -> Option<Bounds<Pixels>> {
+        self.area.filter(|area| !area.is_empty()).or_else(|| {
+            self.chars
+                .iter()
+                .map(|char| char.bounds)
+                .reduce(|one, other| one.union(&other))
+        })
+    }
+
+    /// The byte of the row's text at `position`: the character under it, or else the nearer
+    /// edge of the character nearest to it on its line, or the end of the text before it in
+    /// reading order.
+    ///
+    /// In a row of its own, the padding above and below its text counts as the line of text
+    /// nearest to it.
     fn col_at(&self, position: Point<Pixels>) -> usize {
-        let mut col = 0;
-        for (layout, &start) in self.pieces.iter().zip(&self.starts) {
-            let bounds = layout.bounds();
-            let position = if self.bounds.is_some() {
-                let y = position.y.max(bounds.top()).min(bounds.bottom() - px(1.0));
-                point(position.x, y)
+        let off_line = |char: &Char| {
+            let y = position.y.max(char.bounds.top()).min(char.bounds.bottom());
+            f32::from((y - position.y).abs())
+        };
+        let line = self
+            .chars
+            .iter()
+            .find(|char| char.bounds.top() <= position.y && position.y < char.bounds.bottom())
+            .or_else(|| {
+                self.area?;
+                self.chars
+                    .iter()
+                    .min_by(|one, other| off_line(one).total_cmp(&off_line(other)))
+            })
+            .map(|char| char.bounds);
+        let on_line = |char: &&Char| {
+            line.is_some_and(|line| {
+                char.bounds.top() < line.bottom() && line.top() < char.bounds.bottom()
+            })
+        };
+        let off = |char: &&Char| {
+            let x = position.x.max(char.bounds.left()).min(char.bounds.right());
+            f32::from((x - position.x).abs())
+        };
+        if let Some(char) = self
+            .chars
+            .iter()
+            .filter(on_line)
+            .min_by(|one, other| off(one).total_cmp(&off(other)))
+        {
+            return if position.x < char.bounds.right() {
+                char.bytes.start
             } else {
-                position
+                char.bytes.end
             };
-            if bounds.contains(&position) {
-                let index = match layout.index_for_position(position) {
-                    Ok(index) | Err(index) => index,
-                };
-                return start + index;
+        }
+        self.chars
+            .iter()
+            .rfind(|char| char.bounds.bottom() <= position.y)
+            .map_or(0, |char| char.bytes.end)
+    }
+
+    /// The bytes of piece `piece`'s text that show the row's bytes `bytes`.
+    fn layout_range(&self, piece: usize, bytes: Range<usize>) -> Option<Range<usize>> {
+        let mut shown = self.chars.iter().filter(|char| {
+            char.piece == piece && bytes.start < char.bytes.end && char.bytes.start < bytes.end
+        });
+        let first = shown.next()?;
+        let last = shown.next_back().unwrap_or(first);
+        Some(first.in_piece.start..last.in_piece.end)
+    }
+}
+
+/// The characters of a text laid out in `lines` from `origin`, each line `line` high, in the
+/// text's order, each where gpui paints it, the line breaks between `lines` left out.
+///
+/// gpui keeps the glyphs in the order they show, which for text right to left is not the
+/// text's: one pass over them finds where each shows, up to where the next one starts, and a
+/// line that wraps going on below from its left edge at the glyph it wraps at. Put back in the
+/// text's order, a character's bytes then run up to the next character's, and the glyphs that
+/// show it together are where it shows.
+fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>]) -> Vec<Laid> {
+    let mut laid = Vec::new();
+    // Where the line in hand starts, in the text and on screen.
+    let (mut start, mut top) = (0, origin.y);
+    for wrapped in lines {
+        let layout = &wrapped.unwrapped_layout;
+        let mut wraps = wrapped.wrap_boundaries.iter().peekable();
+        let mut glyphs = layout
+            .runs
+            .iter()
+            .enumerate()
+            .flat_map(|(run_ix, run)| {
+                run.glyphs
+                    .iter()
+                    .enumerate()
+                    .map(move |(glyph_ix, glyph)| (WrapBoundary { run_ix, glyph_ix }, glyph))
+            })
+            .peekable();
+        // Where the screen line in hand starts in the unwrapped line, and its top.
+        let (mut left, mut y) = (px(0.0), top);
+        // Each glyph's first byte and where it shows, in the order they show.
+        let mut shown = Vec::new();
+        while let Some((at, glyph)) = glyphs.next() {
+            if wraps.next_if(|wrap| **wrap == at).is_some() {
+                left = glyph.position.x;
+                y += line;
             }
-            let before = bounds.bottom() <= position.y
-                || (bounds.top() <= position.y && bounds.right() <= position.x);
-            if before {
-                col = col.max(start + layout.len());
+            let to = glyphs
+                .peek()
+                .map_or(layout.width, |(_, next)| next.position.x);
+            shown.push((
+                glyph.index,
+                Bounds::from_corners(
+                    point(origin.x + glyph.position.x - left, y),
+                    point(origin.x + to - left, y + line),
+                ),
+            ));
+        }
+        shown.sort_by_key(|&(index, _)| index);
+        let mut chars: Vec<(usize, Bounds<Pixels>)> = Vec::with_capacity(shown.len());
+        for (index, bounds) in shown {
+            match chars.last_mut() {
+                Some((last, union)) if *last == index => *union = union.union(&bounds),
+                _ => chars.push((index, bounds)),
             }
         }
-        col
+        for (n, &(index, bounds)) in chars.iter().enumerate() {
+            let end = chars.get(n + 1).map_or(layout.len, |&(next, _)| next);
+            laid.push(Laid {
+                bytes: start + index..start + end,
+                bounds,
+            });
+        }
+        // The next line starts below this one's last screen line.
+        start += wrapped.len() + 1;
+        top = y + line;
+    }
+    laid
+}
+
+/// The text a row shows of its `pieces` and its characters: those that show whole, in order,
+/// a space between two pieces with room between them. A piece clipped short gives only what
+/// shows of it, and one in a strip too thin for a whole character gives nothing.
+fn shown_text(pieces: &[LaidPiece]) -> (String, Vec<Char>) {
+    let mut text = String::new();
+    let mut chars: Vec<Char> = Vec::new();
+    for (piece, (piece_text, laid, clip)) in pieces.iter().enumerate() {
+        for Laid { bytes, bounds } in laid {
+            let Some(char) = piece_text.get(bytes.clone()) else {
+                continue;
+            };
+            if !within(*bounds, *clip) {
+                continue;
+            }
+            // A piece apart from the text before, or on a line of its own, follows a space.
+            if let Some(before) = chars.last()
+                && before.piece != piece
+                && (bounds.left() - before.bounds.right()).abs() > px(1.0)
+            {
+                text.push(' ');
+            }
+            let at = text.len();
+            text.push_str(char);
+            chars.push(Char {
+                piece,
+                in_piece: bytes.clone(),
+                bytes: at..text.len(),
+                bounds: *bounds,
+            });
+        }
+    }
+    (text, chars)
+}
+
+/// Whether `bounds` lie whole within `clip`.
+fn within(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
+    clip.left() <= bounds.left()
+        && bounds.right() <= clip.right()
+        && clip.top() <= bounds.top()
+        && bounds.bottom() <= clip.bottom()
+}
+
+/// The pointer at window position `position`, now.
+fn pointer(position: Point<Pixels>) -> Pointer {
+    Pointer {
+        x: f32::from(position.x),
+        y: f32::from(position.y),
+        time: Instant::now(),
     }
 }
 
@@ -604,30 +864,6 @@ fn paint_selected(window: &mut Window, layout: &TextLayout, bytes: Range<usize>,
     quad(point(bounds.left(), end.y), point(end.x, end.y + line));
 }
 
-/// A row's text as drawn from its laid-out `pieces`, a space between two with room between
-/// them, and where each piece's text starts in it.
-fn row_text(pieces: &[TextLayout]) -> (String, Vec<usize>) {
-    let mut text = String::new();
-    let mut starts = Vec::with_capacity(pieces.len());
-    let mut end: Option<Pixels> = None;
-    for layout in pieces {
-        let left = layout.position_for_index(0).map(|at| at.x);
-        // A piece apart from the one before, or on a line of its own, follows a space.
-        if let (Some(end), Some(left)) = (end, left)
-            && layout.len() > 0
-            && (left - end).abs() > px(1.0)
-        {
-            text.push(' ');
-        }
-        starts.push(text.len());
-        text.push_str(&layout.text());
-        if layout.len() > 0 {
-            end = layout.position_for_index(layout.len()).map(|at| at.x);
-        }
-    }
-    (text, starts)
-}
-
 /// Remembers the size `edge` set, once its drag ends.
 fn remember(model: &mut Model, edge: Edge) {
     match edge {
@@ -642,7 +878,224 @@ fn remember(model: &mut Model, edge: Edge) {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+    use indoc::indoc;
+
     use super::*;
+
+    /// `text` as gpui shapes it in a font ten pixels a character, a glyph a character, wrapped
+    /// before the characters `wraps` counts.
+    fn shaped(text: &str, wraps: &[usize]) -> Arc<WrappedLineLayout> {
+        let starts: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
+        shaped_as(text, &starts, wraps)
+    }
+
+    /// `text` shaped as glyphs ten pixels wide that show the characters starting at the bytes
+    /// `starts`, in that order across, wrapped before the glyphs `wraps` counts.
+    fn shaped_as(text: &str, starts: &[usize], wraps: &[usize]) -> Arc<WrappedLineLayout> {
+        let mut x = 0.0;
+        let glyphs = starts
+            .iter()
+            .map(|&index| {
+                let position = point(px(x), px(0.0));
+                x += 10.0;
+                ShapedGlyph {
+                    id: GlyphId(0),
+                    position,
+                    index,
+                    is_emoji: false,
+                }
+            })
+            .collect();
+        let unwrapped_layout = LineLayout {
+            width: px(x),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: text.len(),
+            ..LineLayout::default()
+        };
+        Arc::new(WrappedLineLayout {
+            unwrapped_layout: Arc::new(unwrapped_layout),
+            wrap_boundaries: wraps
+                .iter()
+                .map(|&glyph_ix| WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix,
+                })
+                .collect(),
+            wrap_width: None,
+        })
+    }
+
+    /// A piece of `text` laid out on one line from `x` across, at `y`, in lines twenty high,
+    /// showing in `clip`.
+    fn piece(text: &str, x: f32, y: f32, clip: Bounds<Pixels>) -> LaidPiece {
+        let laid = laid_out(point(px(x), px(y)), px(20.0), &[shaped(text, &[])]);
+        (text.to_owned(), laid, clip)
+    }
+
+    /// The part of the window from `left` to `right` and from `top` to `bottom`.
+    fn clip(left: f32, top: f32, right: f32, bottom: f32) -> Bounds<Pixels> {
+        Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+    }
+
+    /// A row of `pieces`, placed in `area` when it is a row of its own.
+    fn row(pieces: &[LaidPiece], area: Option<Bounds<Pixels>>) -> AroundRow {
+        let (text, chars) = shown_text(pieces);
+        AroundRow {
+            area,
+            text,
+            chars,
+            ..AroundRow::default()
+        }
+    }
+
+    /// A piece its pane clips short, as the picker's preview cuts a long line, gives only the
+    /// characters that show whole, so a selection can never take the hidden rest; pieces apart
+    /// join with a space.
+    #[test]
+    fn a_clipped_piece_gives_only_what_shows() {
+        let window = clip(0.0, 0.0, 1000.0, 100.0);
+        let pieces = [
+            piece("M", 0.0, 0.0, window),
+            piece("src/engine.rs", 20.0, 0.0, clip(0.0, 0.0, 75.0, 100.0)),
+        ];
+        let (text, chars) = shown_text(&pieces);
+        assert_eq!(text, "M src/e");
+        assert_eq!(chars.len(), 6);
+
+        // A selection of the row's bytes paints the piece's own.
+        let shown = row(&pieces, None);
+        assert_eq!(shown.layout_range(1, 2..5), Some(0..3));
+        assert_eq!(shown.layout_range(0, 2..5), None);
+    }
+
+    /// A strip of a row thinner than a character, as a smooth scroll leaves at a pane's edge,
+    /// gives no text, and a press beside it finds no byte rather than failing.
+    #[test]
+    fn a_sub_pixel_strip_gives_nothing() {
+        let strip = clip(0.0, 19.5, 1000.0, 20.0);
+        let pieces = [piece("Ctrl+P", 0.0, 0.0, strip)];
+        let shown = row(&pieces, Some(strip));
+        assert_eq!(shown.text, "");
+        assert_eq!(shown.col_at(point(px(500.0), px(400.0))), 0);
+    }
+
+    /// A row of its own takes presses over all of it, wherever its pieces' panes clip them: a
+    /// setting's description cut short at the panel's edge leaves its label clickable, and a
+    /// press on the label lands on its bytes.
+    #[test]
+    fn a_truncated_description_keeps_its_label_clickable() {
+        let area = clip(0.0, 0.0, 300.0, 20.0);
+        let pieces = [
+            piece("compact", 0.0, 0.0, area),
+            piece(
+                "rows as tight as they go",
+                100.0,
+                0.0,
+                clip(100.0, 0.0, 160.0, 20.0),
+            ),
+        ];
+        let shown = row(&pieces, Some(area));
+        assert_eq!(shown.text, "compact rows a");
+        let label = point(px(22.0), px(10.0));
+        assert!(shown.hit().is_some_and(|hit| hit.contains(&label)));
+        assert_eq!(shown.col_at(label), 2);
+        assert_eq!(shown.col_at(point(px(290.0), px(10.0))), shown.text.len());
+    }
+
+    /// Where a line wraps, the character it wraps at starts the next screen line at its left
+    /// edge, as gpui paints it, and a press there lands on it; a line after a line break goes
+    /// on below the wrapped one.
+    #[test]
+    fn a_wrapped_line_goes_on_below_at_its_left_edge() {
+        let origin = point(px(100.0), px(40.0));
+        let lines = [shaped("ab cd", &[3]), shaped("ef", &[])];
+        let laid = laid_out(origin, px(20.0), &lines);
+        let at = |bytes: Range<usize>| {
+            let laid = laid.iter().find(|laid| laid.bytes == bytes).unwrap();
+            let Bounds { origin, size } = laid.bounds;
+            (origin.x, origin.y, size.width)
+        };
+        assert_eq!(at(2..3), (px(120.0), px(40.0), px(10.0)), "the space");
+        assert_eq!(
+            at(3..4),
+            (px(100.0), px(60.0), px(10.0)),
+            "c begins the next"
+        );
+        assert_eq!(at(4..5), (px(110.0), px(60.0), px(10.0)));
+        assert_eq!(
+            at(6..7),
+            (px(100.0), px(80.0), px(10.0)),
+            "e below the break"
+        );
+        assert_eq!(laid.len(), 7);
+
+        let area = clip(100.0, 40.0, 300.0, 100.0);
+        let text = indoc! {"
+            ab cd
+            ef"};
+        let shown = row(&[(text.to_owned(), laid, area)], Some(area));
+        assert_eq!(shown.text, "ab cdef");
+        assert_eq!(shown.col_at(point(px(103.0), px(70.0))), 3, "on c");
+        assert_eq!(shown.col_at(point(px(103.0), px(45.0))), 0, "on a");
+        assert_eq!(shown.col_at(point(px(103.0), px(98.0))), 5, "on e");
+    }
+
+    /// Text right to left within text left to right shows its glyphs in another order than
+    /// the text's, and each character still has its own bytes, once, where it shows: a line
+    /// selected whole gives exactly its text.
+    #[test]
+    fn text_right_to_left_keeps_its_bytes_in_order() {
+        let text = "a אב b";
+        // `a`, the space, then `ב` left of `א`, the space and `b`.
+        let laid = laid_out(
+            point(px(0.0), px(0.0)),
+            px(20.0),
+            &[shaped_as(text, &[0, 1, 4, 2, 6, 7], &[])],
+        );
+        let at: Vec<(Range<usize>, Pixels)> = laid
+            .iter()
+            .map(|laid| (laid.bytes.clone(), laid.bounds.left()))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (0..1, px(0.0)),
+                (1..2, px(10.0)),
+                (2..4, px(30.0)),
+                (4..6, px(20.0)),
+                (6..7, px(40.0)),
+                (7..8, px(50.0)),
+            ]
+        );
+        let area = clip(0.0, 0.0, 100.0, 20.0);
+        let shown = row(&[(text.to_owned(), laid, area)], Some(area));
+        assert_eq!(shown.text, text);
+        assert_eq!(shown.col_at(point(px(33.0), px(10.0))), 2, "on א");
+    }
+
+    /// A character shaped as several glyphs, as a combining mark can be, is one character.
+    #[test]
+    fn glyphs_of_one_character_make_one() {
+        let mut shaped = Arc::into_inner(shaped("ab", &[])).unwrap();
+        let mut layout = Arc::into_inner(shaped.unwrapped_layout).unwrap();
+        let first = layout.runs[0].glyphs[0].clone();
+        layout.runs[0].glyphs.insert(
+            1,
+            ShapedGlyph {
+                position: point(px(4.0), px(0.0)),
+                ..first
+            },
+        );
+        shaped.unwrapped_layout = Arc::new(layout);
+        let laid = laid_out(point(px(0.0), px(0.0)), px(20.0), &[Arc::new(shaped)]);
+        let bytes: Vec<Range<usize>> = laid.iter().map(|laid| laid.bytes.clone()).collect();
+        assert_eq!(bytes, [0..1, 1..2]);
+        assert_eq!(laid[0].bounds.size.width, px(10.0));
+    }
 
     /// A drag of the comparison's edge is remembered only when it changed the height, so one
     /// that a short window held at its largest keeps the taller height remembered before.

@@ -1,10 +1,14 @@
 //! Selecting and copying text in the diff, the buffer and the panes around them, and clicking
 //! hunks, gaps and tree rows, once the front end has found which text the pointer is over.
 
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use review_core::tree::NodeKind;
 
+use super::picker::{Picker, Results};
+use super::settings::Choice;
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
@@ -12,6 +16,69 @@ use crate::text::{self, Column, Pane, Selection, TextPos};
 
 /// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
 const FLASH: Duration = Duration::from_millis(180);
+
+/// How soon a click must follow the one before to count with it, as a double click does.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+
+/// The selection and what selecting keeps besides it, private to this module, so that a
+/// change drops a selection only through [`Model::drop_selection`], which ends the press
+/// that put it there too.
+#[derive(Debug, Default)]
+pub(super) struct Selecting {
+    /// The text selected, or the caret a press put.
+    selection: Option<Selection>,
+    /// The text the last frame drew in each pane around the lists, row by row, which a
+    /// selection there selects from.
+    drawn: HashMap<Pane, DrawnText>,
+    /// What the main button is doing.
+    gesture: Gesture,
+    /// What the last copy copied, while it flashes.
+    pub(super) copied: Option<Copied>,
+}
+
+/// What the main button is doing on text, from its press to the click it makes.
+#[derive(Debug, Default)]
+enum Gesture {
+    /// Nothing that a next press counts with.
+    #[default]
+    Idle,
+    /// The button is down, and the pointer has stayed where it went down.
+    Pressed {
+        /// The pane it went down in.
+        pane: Pane,
+        /// What it went down on that a click acts on.
+        target: Option<Clickable>,
+        /// Where and when it went down.
+        at: Pointer,
+        /// Which click of a quick series it makes once it comes up.
+        clicks: usize,
+        /// The column and place where it put a caret, where a double or triple click selects
+        /// once it is a click.
+        caret: Option<(Column, TextPos)>,
+    },
+    /// The pointer went away from where the button went down in `pane`: until the button
+    /// comes up, the press selects and clicks nothing.
+    Dragging { pane: Pane },
+    /// The button came up where it went down: a click on `target` that went down `at`, the
+    /// `clicks`th of a quick series.
+    Clicked {
+        target: Option<Clickable>,
+        at: Pointer,
+        clicks: usize,
+    },
+}
+
+/// Where and when the pointer is, in the front end's units: cells on a terminal, logical
+/// pixels in a window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointer {
+    /// Across.
+    pub x: f32,
+    /// Down.
+    pub y: f32,
+    /// When.
+    pub time: Instant,
+}
 
 /// What a copy copied and when, which flashes for [`FLASH`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +112,7 @@ pub fn list_of(pane: Pane) -> Option<List> {
     match pane {
         Pane::Diff => Some(List::Diff),
         Pane::Source => Some(List::Buffer),
-        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => None,
+        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => None,
     }
 }
 
@@ -88,8 +155,48 @@ pub enum Hit {
     End,
 }
 
-/// A press of the main button on text of the diff or the buffer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a click on an overlay's text acts on besides selecting it, as the frame drew it.
+#[derive(Debug, Clone)]
+pub enum Clickable {
+    /// Entry `slot` of a picker's `results`, as long as they are the ones it shows: a click
+    /// shows it, a double click opens it.
+    PickerEntry {
+        /// The results, which a newer search replaces with others.
+        results: Arc<Results>,
+        /// Which of their entries.
+        slot: usize,
+    },
+    /// A setting of the open list: a click applies it.
+    Setting(Choice),
+}
+
+impl Clickable {
+    /// Entry `slot` of the results `picker` shows, if it shows any.
+    #[must_use]
+    pub fn picker_entry(picker: &Picker, slot: usize) -> Option<Self> {
+        let results = Arc::clone(picker.results.as_ref()?);
+        Some(Self::PickerEntry { results, slot })
+    }
+}
+
+impl PartialEq for Clickable {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::PickerEntry { results, slot },
+                Self::PickerEntry {
+                    results: others,
+                    slot: other,
+                },
+            ) => Arc::ptr_eq(results, others) && slot == other,
+            (Self::Setting(choice), Self::Setting(other)) => choice == other,
+            (Self::PickerEntry { .. } | Self::Setting(_), _) => false,
+        }
+    }
+}
+
+/// A press of the main button on text.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextPress {
     /// The pane pressed in.
     pub pane: Pane,
@@ -100,11 +207,12 @@ pub struct TextPress {
     /// The screen row pressed, which is `pos.row` but in the diff, whose rows can take
     /// several screen rows each, and past the last row in the blank space below it.
     pub screen: usize,
-    /// Which click of a quick series it is: 2 selects and copies a word of code or a value
-    /// anywhere else, 3 or more selects a line.
-    pub clicks: usize,
     /// Whether it extends the selection, as Shift does.
     pub extend: bool,
+    /// What it landed on that a click acts on, such as a picker's entry.
+    pub target: Option<Clickable>,
+    /// Where and when it is.
+    pub pointer: Pointer,
 }
 
 impl Model {
@@ -114,7 +222,7 @@ impl Model {
     #[must_use]
     pub fn copyable(&self, pane: Pane, column: Column, row: usize) -> Option<&str> {
         let drawn = |pane: Pane| {
-            let drawn = self.drawn.get(&pane)?;
+            let drawn = self.selecting.drawn.get(&pane)?;
             drawn
                 .rows
                 .get(row.checked_sub(drawn.first)?)
@@ -135,23 +243,72 @@ impl Model {
                 .as_ref()
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => drawn(pane),
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                drawn(pane)
+            }
         }
+    }
+
+    /// Opens `overlay` over the panes, or closes the open one with `None`. The overlay it
+    /// replaces takes its text along: its selection, the press on it and what it showed.
+    pub(super) fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        if self.overlay != overlay {
+            self.selecting.drawn.remove(&Pane::Overlay);
+            self.drop_selection(|selection| selection.pane == Pane::Overlay);
+            self.selecting.gesture = Gesture::Idle;
+        }
+        self.overlay = overlay;
     }
 
     /// Drops a selection in the diff or the buffer, whose text the change at hand replaces; one
     /// around the lists lasts until the text drawn there changes.
     pub(super) fn drop_list_selection(&mut self) {
-        self.selection = self
+        self.drop_selection(|selection| list_of(selection.pane).is_some());
+    }
+
+    /// The text selected, or the caret a press put, as the front ends paint it.
+    #[must_use]
+    pub fn selection(&self) -> Option<Selection> {
+        self.selecting.selection
+    }
+
+    /// Esc's first step where text selects: drops the selection, and the press that put it.
+    ///
+    /// Returns whether it held text, which is all the Esc then does.
+    pub(super) fn dismiss_selection(&mut self) -> bool {
+        let selected = self
+            .selecting
             .selection
-            .filter(|selection| list_of(selection.pane).is_none());
+            .is_some_and(|selection| !selection.is_empty());
+        self.drop_selection(|_| true);
+        selected
+    }
+
+    /// Drops the selection when `drops` says so, and with it the press still down that put it
+    /// there, which then neither selects nor clicks: its place now names other text. Every
+    /// change that drops a selection drops it here.
+    ///
+    /// Returns whether it dropped one.
+    pub(super) fn drop_selection(&mut self, drops: impl FnOnce(&Selection) -> bool) -> bool {
+        let Some(selection) = self
+            .selecting
+            .selection
+            .filter(|selection| drops(selection))
+        else {
+            return false;
+        };
+        self.selecting.selection = None;
+        if self.pressed_pane() == Some(selection.pane) {
+            self.selecting.gesture = Gesture::Idle;
+        }
+        true
     }
 
     /// The text the last frame drew in `pane`, one of the panes around the lists or the diff,
     /// whose own rows it holds, which a press or a drag there resolves against.
     #[must_use]
     pub fn drawn(&self, pane: Pane) -> Option<&DrawnText> {
-        self.drawn.get(&pane)
+        self.selecting.drawn.get(&pane)
     }
 
     /// Takes in the text a frame drew in `pane`, one of the panes around the lists, or the
@@ -160,8 +317,12 @@ impl Model {
     /// code is of the diff's rows instead, and is dropped when they change. Returns whether it
     /// dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
-        let before = self.drawn.insert(pane, drawn);
-        let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
+        let before = self.selecting.drawn.insert(pane, drawn);
+        let Some(selection) = self
+            .selecting
+            .selection
+            .filter(|selection| selection.pane == pane)
+        else {
             return false;
         };
         let (start, end) = selection.ordered();
@@ -179,15 +340,14 @@ impl Model {
             return false;
         }
         let now = self
+            .selecting
             .drawn
             .get(&pane)
             .and_then(|drawn| drawn.rows(start.row, end.row));
         if was == now {
             return false;
         }
-        self.selection = None;
-        self.dragging = None;
-        true
+        self.drop_selection(|_| true)
     }
 
     /// The text of `column` that screen row `screen` of the diff draws: a line's piece, its
@@ -245,7 +405,10 @@ impl Model {
     /// but keeping blank lines.
     #[must_use]
     pub fn selected_text(&self) -> Option<String> {
-        let selection = self.selection.filter(|selection| !selection.is_empty())?;
+        let selection = self
+            .selecting
+            .selection
+            .filter(|selection| !selection.is_empty())?;
         let (start, end) = selection.ordered();
         let multi = start.row != end.row;
         Some(selection.text(|row| {
@@ -267,31 +430,28 @@ impl Model {
                 | Pane::Files
                 | Pane::Header
                 | Pane::Bars
-                | Pane::Overview => &[],
+                | Pane::Title
+                | Pane::Overlay => &[],
             };
             Some((text, skipped))
         }))
     }
 
     /// Copies the selected text to the clipboard and the primary selection, while it shows:
-    /// over the panes, only a selection in the overview open over them.
+    /// while an overlay is open, only a selection in it, and otherwise only one in the panes.
     pub(super) fn copy(&mut self) {
-        let visible = self.selection.is_some_and(|selection| match self.overlay {
-            None => selection.pane != Pane::Overview,
-            Some(overlay) => overlay == Overlay::Overview && selection.pane == Pane::Overview,
-        });
+        let visible = self
+            .selecting
+            .selection
+            .is_some_and(|selection| (selection.pane == Pane::Overlay) == self.overlay.is_some());
         match self.selected_text().filter(|_| visible) {
             // So the clipboard keeps what it held.
             Some(text) if text.is_empty() => {
                 self.set_status("Nothing to copy: struck-out text is never copied.");
             }
             Some(text) => {
-                let lines = text.lines().count().max(1);
-                // Linux's primary selection too, pasted with the middle button.
-                self.effect(Effect::CopyPrimary(text.clone()));
-                self.effect(Effect::Copy(text));
-                self.set_status(format!("Copied {}.", plural(lines, "line")));
-                self.copied = self.selection.map(|selection| Copied {
+                self.copy_text(text);
+                self.selecting.copied = self.selecting.selection.map(|selection| Copied {
                     selection,
                     at: Instant::now(),
                 });
@@ -300,44 +460,73 @@ impl Model {
         }
     }
 
+    /// Copies `text`, as a copy of a selection does, such as what is selected in a front end's
+    /// text field.
+    pub fn copy_text(&mut self, text: String) {
+        let lines = text.lines().count().max(1);
+        // Linux's primary selection too, pasted with the middle button.
+        self.effect(Effect::CopyPrimary(text.clone()));
+        self.effect(Effect::Copy(text));
+        self.set_status(format!("Copied {}.", plural(lines, "line")));
+    }
+
     /// Whether the selection is what a copy just copied, which flashes in a stronger tint.
     #[must_use]
     pub(crate) fn flashes(&self) -> bool {
-        self.copied
-            .is_some_and(|copied| Some(copied.selection) == self.selection)
+        self.selecting
+            .copied
+            .is_some_and(|copied| Some(copied.selection) == self.selecting.selection)
     }
 
     /// When the flash of what a copy copied ends, for a front end that wakes to draw the frame
     /// that ends it.
     #[must_use]
     pub fn flash_ends(&self) -> Option<Instant> {
-        self.copied.map(|copied| copied.at + FLASH)
+        self.selecting.copied.map(|copied| copied.at + FLASH)
     }
 
     /// Ends a copy's flash in the frame at `now` once it has shown long enough.
     ///
     /// Returns whether it still shows, so the next frame follows.
     pub(super) fn step_flash(&mut self, now: Instant) -> bool {
-        self.copied = self.copied.filter(|copied| now < copied.at + FLASH);
-        self.copied.is_some()
+        self.selecting.copied = self
+            .selecting
+            .copied
+            .filter(|copied| now < copied.at + FLASH);
+        self.selecting.copied.is_some()
     }
 
-    /// A press on text: ends a copy's flash; where the mouse may navigate, selects the clicked
-    /// hunk, moves the cursor and expands a clicked gap, or acts on the clicked tree row, a
-    /// double click folding a folder; where it may select, starts a text selection, a double
-    /// click selecting and copying a word of code or, on any other row, the run of non-space
-    /// text under it, a triple click selecting a line.
+    /// A press on text: ends a copy's flash; where the mouse may navigate, acts on what it
+    /// lands on, as [`Self::navigate_press`] says; where it may select, puts a caret there,
+    /// which a drag extends and which a double or triple click selects from once it is a click,
+    /// as [`Self::release_text`] says. Only clicks count towards a double click: presses that
+    /// end where they began, on the same target, soon after one another. A press that extends
+    /// a selection, as Shift does, only selects, as a drag does, and never clicks.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
             column,
             pos,
             screen,
-            clicks,
             extend,
+            target,
+            pointer,
         } = press;
         // As a key does; a double click's copy flashes anew.
-        self.copied = None;
+        self.selecting.copied = None;
+        let clicks = match std::mem::take(&mut self.selecting.gesture) {
+            Gesture::Clicked {
+                target: clicked,
+                at,
+                clicks,
+            } if clicked == target
+                && self.stays(at, pointer)
+                && pointer.time.saturating_duration_since(at.time) <= MULTI_CLICK =>
+            {
+                clicks + 1
+            }
+            _ => 1,
+        };
         let rows = match list_of(pane) {
             Some(list) => self.list_rows(list),
             None => self
@@ -348,46 +537,46 @@ impl Model {
         if screen >= rows {
             return;
         }
-        if self.settings.mouse.navigate {
-            match pane {
-                Pane::Diff => {
-                    if self.mode != Mode::Diff {
-                        self.enter_mode(Mode::Diff);
-                    }
-                    if self.is_gap(pos.row) {
-                        self.expand_gap(pos.row);
-                        return;
-                    }
-                    if let Some(hunk) = self.rows.rows.get(pos.row).and_then(|row| row.hunk) {
-                        self.hunk = hunk;
-                    }
-                }
-                Pane::Source => {
-                    if let Some(buffer) = &mut self.buffer {
-                        buffer.cursor = pos;
-                    }
-                }
-                Pane::Tree => {
-                    let Some(&index) = self.visible_tree().get(screen) else {
-                        return;
-                    };
-                    self.click_tree_row(screen, index, clicks);
-                    // A double click on a folder folds it, changing the rows under it, and
-                    // selects nothing.
-                    let folder = self
-                        .tree
-                        .get(index)
-                        .is_some_and(|node| node.kind == NodeKind::Directory);
-                    if folder && clicks == 2 {
-                        return;
-                    }
-                }
-                Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {}
+        let extends = extend
+            && self.settings.mouse.select
+            && self
+                .selecting
+                .selection
+                .is_some_and(|selection| selection.pane == pane);
+        let clicks = if extends { 1 } else { clicks };
+        let opens = matches!(target, Some(Clickable::PickerEntry { .. }));
+        self.selecting.gesture = if extends {
+            Gesture::Dragging { pane }
+        } else {
+            Gesture::Pressed {
+                pane,
+                target,
+                at: pointer,
+                clicks,
+                caret: None,
             }
+        };
+        if self.settings.mouse.navigate && self.navigate_press(pane, pos, screen, clicks, opens) {
+            return;
         }
         if !self.settings.mouse.select {
             return;
         }
+        self.selecting.selection = Some(match self.selecting.selection {
+            Some(selection) if extends => Selection {
+                head: pos,
+                ..selection
+            },
+            _ => Selection::caret(pane, column, pos),
+        });
+        if let Gesture::Pressed { caret, .. } = &mut self.selecting.gesture {
+            *caret = Some((column, pos));
+        }
+    }
+
+    /// Selects what the `clicks`th click of a series, a double or triple click, takes at `pos`,
+    /// and copies what a double click takes.
+    fn select_clicked(&mut self, pane: Pane, column: Column, pos: TextPos, clicks: usize) {
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
         // A double click takes the word of the code it is on, and anywhere else the value
         // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
@@ -395,36 +584,30 @@ impl Model {
         let code = match pane {
             Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
             Pane::Source => true,
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => false,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                false
+            }
         };
         let range = match clicks {
-            0 | 1 => None,
-            2 if code => Some(text::word_at(line, pos.col)),
-            2 => Some(text::value_at(line, pos.col)),
-            _ => Some(0..line.len()),
+            2 if code => text::word_at(line, pos.col),
+            2 => text::value_at(line, pos.col),
+            _ => 0..line.len(),
         };
-        self.selection = Some(match (range, self.selection) {
-            (Some(range), _) => Selection {
-                pane,
-                column,
-                anchor: TextPos {
-                    row: pos.row,
-                    col: range.start,
-                },
-                head: TextPos {
-                    row: pos.row,
-                    col: range.end,
-                },
+        self.selecting.selection = Some(Selection {
+            pane,
+            column,
+            anchor: TextPos {
+                row: pos.row,
+                col: range.start,
             },
-            (None, Some(selection)) if extend && selection.pane == pane => Selection {
-                head: pos,
-                ..selection
+            head: TextPos {
+                row: pos.row,
+                col: range.end,
             },
-            (None, _) => Selection::caret(pane, column, pos),
         });
-        self.dragging = Some(pane);
         if clicks == 2
             && self
+                .selecting
                 .selection
                 .is_some_and(|selection| !selection.is_empty())
         {
@@ -432,28 +615,181 @@ impl Model {
         }
     }
 
-    /// The pointer moved to `pos` of `pane` while a selection is dragged there.
-    pub fn drag_text(&mut self, pane: Pane, pos: TextPos) {
-        if let Some(selection) = &mut self.selection
+    /// What a press where the mouse may navigate does besides selecting: on the diff it selects
+    /// the hunk or expands the gap it is on, on the buffer it moves the cursor there, and on
+    /// the tree it acts on the row, a double click folding a folder. A double click on what a
+    /// double click `opens`, a picker's entry, opens it once the button comes up, and selects
+    /// nothing. Returns whether that is all the press does, selecting nothing.
+    fn navigate_press(
+        &mut self,
+        pane: Pane,
+        pos: TextPos,
+        screen: usize,
+        clicks: usize,
+        opens: bool,
+    ) -> bool {
+        if clicks >= 2 && opens {
+            return true;
+        }
+        match pane {
+            Pane::Diff => {
+                if self.mode != Mode::Diff {
+                    self.enter_mode(Mode::Diff);
+                }
+                if self.is_gap(pos.row) {
+                    self.expand_gap(pos.row);
+                    return true;
+                }
+                if let Some(hunk) = self.rows.rows.get(pos.row).and_then(|row| row.hunk) {
+                    self.hunk = hunk;
+                }
+            }
+            Pane::Source => {
+                if let Some(buffer) = &mut self.buffer {
+                    buffer.cursor = pos;
+                }
+            }
+            Pane::Tree => {
+                let Some(&index) = self.visible_tree().get(screen) else {
+                    return true;
+                };
+                self.click_tree_row(screen, index, clicks);
+                // A double click on a folder folds it, changing the rows under it, and
+                // selects nothing.
+                let folder = self
+                    .tree
+                    .get(index)
+                    .is_some_and(|node| node.kind == NodeKind::Directory);
+                if folder && clicks == 2 {
+                    return true;
+                }
+            }
+            Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {}
+        }
+        false
+    }
+
+    /// The pane a press the button is still down for is in, where the pointer's motion
+    /// selects.
+    #[must_use]
+    pub fn pressed_pane(&self) -> Option<Pane> {
+        match self.selecting.gesture {
+            Gesture::Pressed { pane, .. } | Gesture::Dragging { pane } => Some(pane),
+            Gesture::Idle | Gesture::Clicked { .. } => None,
+        }
+    }
+
+    /// The pointer moved to `pointer` with the button down, over `pos` of the pane pressed, if
+    /// over its text at all. Once it goes away from where the button went down, the press is a
+    /// drag to its end, which extends the selection and never clicks, even back where it began.
+    pub fn drag_text(&mut self, pointer: Pointer, pos: Option<TextPos>) {
+        if let Gesture::Pressed { pane, at, .. } = self.selecting.gesture
+            && !self.stays(at, pointer)
+        {
+            self.selecting.gesture = Gesture::Dragging { pane };
+        }
+        let Gesture::Dragging { pane } = self.selecting.gesture else {
+            return;
+        };
+        if let (Some(selection), Some(pos)) = (&mut self.selecting.selection, pos)
             && selection.pane == pane
-            && selection.head != pos
         {
             selection.head = pos;
         }
     }
 
-    /// The pointer moved with the button up while a selection was dragged: the drag ends,
+    /// The button came up where the front end did not see it: the press ends, clicking and
     /// copying nothing.
-    pub fn drop_drag(&mut self) {
-        self.dragging = None;
+    pub fn cancel_press(&mut self) {
+        if self.pressed_pane().is_some() {
+            self.selecting.gesture = Gesture::Idle;
+        }
     }
 
-    /// The button came up: a dragged selection ends, and with copy-on-select its text is
-    /// copied as an explicit copy does; without it, selecting copies nothing.
-    pub fn release_text(&mut self) {
-        if self.dragging.take().is_some() && self.settings.mouse.copy_on_select {
-            self.copy();
+    /// The button came up at `pointer`, over `target`, what the frame drew there that a click
+    /// acts on. A drag ends, and with copy-on-select its text is copied as an explicit copy
+    /// does; without it, selecting copies nothing. A press that ends where it began, over the
+    /// target it went down on while that target still shows, is a click: where the mouse may
+    /// navigate, it acts on its target as [`Self::click`] says, and otherwise a double click
+    /// selects and copies a word of code or, on any other row, the run of non-space text at
+    /// its caret, and a triple click selects the line.
+    pub fn release_text(&mut self, pointer: Pointer, target: Option<&Clickable>) {
+        match std::mem::take(&mut self.selecting.gesture) {
+            Gesture::Dragging { pane }
+                if self.settings.mouse.copy_on_select
+                    && self.selecting.selection.is_some_and(|selection| {
+                        selection.pane == pane && !selection.is_empty()
+                    }) =>
+            {
+                self.copy();
+            }
+            Gesture::Pressed {
+                pane,
+                target: pressed,
+                at,
+                clicks,
+                caret,
+            } if self.stays(at, pointer)
+                && pressed.as_ref() == target
+                && pressed.as_ref().is_none_or(|pressed| self.shows(pressed)) =>
+            {
+                // Recorded first, so a click that closes the overlay, as opening an entry does,
+                // ends it with the overlay.
+                self.selecting.gesture = Gesture::Clicked {
+                    target: pressed.clone(),
+                    at,
+                    clicks,
+                };
+                let acted = pressed.as_ref().is_some_and(|pressed| {
+                    self.settings.mouse.navigate && self.click(pressed, clicks)
+                });
+                if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
+                    self.select_clicked(pane, column, pos, clicks);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// Whether the pointer at `now` is still where it was `at`: within half a cell of text.
+    fn stays(&self, at: Pointer, now: Pointer) -> bool {
+        let reach = self.sizes().text_cell / 2.0;
+        (now.x - at.x).abs() <= reach && (now.y - at.y).abs() <= reach
+    }
+
+    /// Whether `target` still shows: a picker's entry among the results the picker shows, or a
+    /// setting of the open list.
+    fn shows(&self, target: &Clickable) -> bool {
+        match target {
+            Clickable::PickerEntry { results, slot } => self
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.results.as_ref())
+                .is_some_and(|shown| Arc::ptr_eq(results, shown) && *slot < results.entries.len()),
+            Clickable::Setting(_) => self.settings_panel.is_some(),
+        }
+    }
+
+    /// Acts on `target` as the `clicks`th click of a series does, and returns whether it did:
+    /// the first click on a picker's entry shows it and the second opens it, and the first on
+    /// a setting applies it.
+    fn click(&mut self, target: &Clickable, clicks: usize) -> bool {
+        match (target, clicks) {
+            (Clickable::PickerEntry { slot, .. }, 1) => {
+                if let Some(picker) = &mut self.picker {
+                    picker.selected = *slot;
+                }
+                self.read_preview();
+            }
+            (Clickable::PickerEntry { results, slot }, 2) => {
+                if let Some(entry) = results.entries.get(*slot) {
+                    self.open_entry(entry.clone());
+                }
+            }
+            (Clickable::Setting(choice), 1) => self.click_setting(choice.clone()),
+            (Clickable::PickerEntry { .. } | Clickable::Setting(_), _) => return false,
+        }
+        true
     }
 
     /// A double click on the divider between the files and the diff: the files fit their tree

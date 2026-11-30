@@ -41,7 +41,6 @@ use crate::keymap::Area;
 use crate::rows::{self, Folds, Layout};
 use crate::state::{self, Snapshot};
 use crate::syntax::SideSyntax;
-use crate::text::{Pane, Selection};
 use crate::{find, keymap};
 
 mod actions;
@@ -87,7 +86,7 @@ pub use pending::{Checking, Step};
 use pool::Lane;
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
-pub use select::{DrawnText, Hit, TextPress, list_of};
+pub use select::{Clickable, DrawnText, Hit, Pointer, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
 pub use viewer::Viewport;
@@ -622,15 +621,9 @@ pub struct Model {
     /// question opens once the disk is found to hold what shows, and the lookup goes on once
     /// trust is granted, while its buffer and snapshot still show and no other key came.
     trust_resumes: Option<buffer::Lookup>,
-    /// The text selection.
-    pub selection: Option<Selection>,
-    /// The pane a selection is being dragged in.
-    pub dragging: Option<Pane>,
-    /// What the last copy copied, while it flashes.
-    copied: Option<select::Copied>,
-    /// The text the last frame drew in each pane around the lists, row by row, which a
-    /// selection there selects from.
-    drawn: HashMap<Pane, select::DrawnText>,
+    /// The text selection, what each pane showed, the click being counted and what a copy
+    /// copied; see [`Self::selection`].
+    selecting: select::Selecting,
     /// The configuration and the look.
     pub settings: Settings,
     /// How the front end's sizes follow the code size.
@@ -645,10 +638,6 @@ impl Model {
     /// A window for `settings` before its review opens, drawn in the sizes `scale` gives and
     /// opening in `geometry`; see [`Self::open`].
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one struct literal with an initializer for each of the model's fields"
-    )]
     pub fn new(settings: Settings, scale: Scale, geometry: Geometry) -> Self {
         let presented = present::opening(&settings, &scale, &geometry);
         Self {
@@ -743,10 +732,7 @@ impl Model {
             trust_rereading: false,
             text_waits: false,
             trust_resumes: None,
-            selection: None,
-            dragging: None,
-            copied: None,
-            drawn: HashMap::new(),
+            selecting: select::Selecting::default(),
             settings,
             scale,
             geometry,
@@ -869,7 +855,7 @@ impl Model {
             || self.sync.step().is_some()
             || self.live.as_ref().is_some_and(live::Live::capturing)
             || self.folders.busy()
-            || self.copied.is_some()
+            || self.selecting.copied.is_some()
             || List::ALL
                 .into_iter()
                 .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
@@ -1293,7 +1279,7 @@ impl Model {
 
     /// Opens the cheat sheet or the overview over the window.
     fn open_overlay(&mut self, overlay: Overlay) {
-        self.overlay = Some(overlay);
+        self.set_overlay(Some(overlay));
     }
 
     /// `i`: opens the overview, which reads the verified review.
@@ -1310,7 +1296,7 @@ impl Model {
             self.close_settings();
             return;
         }
-        self.overlay = None;
+        self.set_overlay(None);
     }
 
     /// `_`: back to files and diff side by side.

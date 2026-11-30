@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{DrawnText, Mode, Model, Overlay, SheetStep};
+use review_ui::model::{Clickable, DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
 use review_ui::text::Pane;
@@ -100,12 +100,14 @@ impl SheetScroll {
 /// What a frame draws besides the model: the panes it is laid out in, the text field's editor
 /// and where a sheet is scrolled.
 pub struct Scene<'a> {
-    /// The panes.
-    pub panes: &'a Panes,
+    /// The panes, which learn where the overlay's text is drawn.
+    pub panes: &'a mut Panes,
     /// The editor of the field taking typing.
     pub editor: &'a LineEdit,
     /// Where the cheat sheet or the overview is scrolled.
     pub sheet: &'a mut SheetScroll,
+    /// What the frame draws that a click acts on, and where, which it fills.
+    pub clickables: &'a mut Vec<(Rect, Clickable)>,
     /// A changed image's comparison, which [`Panes::comparison`] places.
     pub comparison: Option<&'a ComparisonPaint>,
     /// Its images, once they are prepared.
@@ -127,6 +129,7 @@ pub fn frame(
         panes,
         editor,
         sheet,
+        clickables,
         comparison,
         images,
     } = scene;
@@ -161,23 +164,35 @@ pub fn frame(
         .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
         .chain([(Pane::Diff, notes)])
         .collect();
-    match model.overlay {
-        Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),
+    clickables.clear();
+    panes.overlay = match model.overlay {
+        Some(Overlay::Help) => Some(sheet::draw(
+            &mut painter,
+            model,
+            &palette,
+            panes.area,
+            sheet,
+        )),
         Some(Overlay::Overview) => {
             overview::draw(&mut painter, model, &palette, panes.area, sheet);
+            Some(panes.area)
         }
-        Some(Overlay::Picker) => picker::draw(&mut painter, model, &palette, panes, editor),
-        Some(Overlay::Settings) => settings::draw(&mut painter, model, &palette, panes, editor),
+        Some(Overlay::Picker) => {
+            picker::draw(&mut painter, model, &palette, panes, editor, clickables)
+        }
+        Some(Overlay::Settings) => {
+            settings::draw(&mut painter, model, &palette, panes, editor, clickables)
+        }
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
-        None => {}
-    }
-    let overview = (model.overlay == Some(Overlay::Overview)).then_some(panes.area);
+        None => None,
+    };
+    let overlay = panes.around(Pane::Overlay);
     shown.push(around(
         &mut painter,
         model,
         &palette,
-        Pane::Overview,
-        overview,
+        Pane::Overlay,
+        overlay,
     ));
     painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
@@ -188,7 +203,7 @@ pub fn frame(
     shown
 }
 
-/// The text drawn in `pane` in `area`, one of the panes around the lists or the overview, row
+/// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row
 /// by row as read back from the cells and without the blank rows after it, with its selected
 /// text on the selection's color.
 fn around(
@@ -213,7 +228,7 @@ fn around(
     while rows.last().is_some_and(String::is_empty) {
         rows.pop();
     }
-    if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
+    if let Some(selection) = model.selection().filter(|selection| selection.pane == pane) {
         for ((row, text), y) in (first..).zip(&rows).zip(area.top()..) {
             let Some(bytes) = selection.range_in_row(row, text.len()) else {
                 continue;

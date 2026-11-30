@@ -87,12 +87,6 @@ pub fn shown_styled(styled: paint::Styled) -> StyledText {
     styled
 }
 
-/// A div holding `piece`, text from the review such as a path, as the review shows it, in its
-/// color and weight.
-pub fn shown_piece(piece: Piece) -> Div {
-    self::piece(shown_text(piece))
-}
-
 /// `piece`, text from the review such as a path, as the review shows it.
 pub fn shown_text(piece: Piece) -> Piece {
     let Piece {

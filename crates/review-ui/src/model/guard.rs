@@ -69,7 +69,7 @@ impl Model {
             self.trust_resumes = None;
         }
         // A copy's flash ends with the next input, which may move other text into its range.
-        self.copied = None;
+        self.selecting.copied = None;
         self.input = Some(input);
         self.perform(input.action);
     }

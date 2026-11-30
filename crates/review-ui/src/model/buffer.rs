@@ -307,11 +307,7 @@ impl Model {
         if self.find.take().is_some() {
             return;
         }
-        if self
-            .selection
-            .take()
-            .is_some_and(|selection| !selection.is_empty())
-        {
+        if self.dismiss_selection() {
             return;
         }
         if self
@@ -542,7 +538,7 @@ impl Model {
             Ok(()) if self.trust_resumes.is_none() => {}
             Ok(()) if self.trust == Trust::Denied => {
                 self.set_status("");
-                self.overlay = Some(super::Overlay::Trust);
+                self.set_overlay(Some(super::Overlay::Trust));
             }
             Ok(()) => self.go_to_definition(),
             Err(why) => self.definition_found(Err(why)),

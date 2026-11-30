@@ -193,6 +193,24 @@ impl Keystroke {
         }
         bound.modifiers == self.modifiers && bound.key == self.key
     }
+
+    /// The text a text field types for the keystroke: its character, typed with Shift at
+    /// most, as gpui's Linux platform hands it to a focused input; none for a shortcut, which
+    /// a modifier other than Shift makes, or a control character.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        let Modifiers {
+            control,
+            alt,
+            platform,
+            function,
+            ..
+        } = self.modifiers;
+        let shortcut = control || alt || platform || function;
+        self.key_char
+            .as_deref()
+            .filter(|text| !shortcut && !text.contains(char::is_control))
+    }
 }
 
 /// A key press, as each front end normalizes its platform's key events for the [`Matcher`].
@@ -221,4 +239,13 @@ pub struct KeyDown {
     /// trigger a binding, as macOS has it for characters typed with option; gpui's Linux
     /// platform never does.
     pub prefer_character_input: bool,
+}
+
+impl KeyDown {
+    /// Whether a focused text field types the key: it has [`Keystroke::text`], or the
+    /// platform would rather type its character.
+    #[must_use]
+    pub fn types(&self) -> bool {
+        self.prefer_character_input || self.keystroke.text().is_some()
+    }
 }

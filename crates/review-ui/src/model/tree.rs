@@ -554,12 +554,7 @@ impl Model {
     /// back to the hunk it began at.
     pub(super) fn focus_tree(&mut self) {
         // A selection goes first, as Esc drops it in the buffer.
-        if self.mode == Mode::Diff
-            && self
-                .selection
-                .take()
-                .is_some_and(|selection| !selection.is_empty())
-        {
+        if self.mode == Mode::Diff && self.dismiss_selection() {
             return;
         }
         if self.mode == Mode::Diff && self.scroll_mode {

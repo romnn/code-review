@@ -8,13 +8,15 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, Div, Hsla, MouseButton, Pixels, Point, SharedString, Stateful, Window,
-    WindowControlArea, canvas, div, px,
+    App, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, Pixels, Point, Stateful, StyledText,
+    Window, WindowControlArea, canvas, div, px,
 };
 use gpui_component::h_flex;
 
 use review_ui::paint::Palette;
+use review_ui::text::Pane;
 
+use super::ReviewApp;
 use super::render::GRID;
 use crate::color::to_gpui;
 
@@ -96,6 +98,24 @@ impl Regions {
     }
 }
 
+impl ReviewApp {
+    /// The window's title, text of the title bar where it selects as the panes' text does: a
+    /// press on it starts a selection rather than moving the window, and a double click
+    /// copies a value rather than maximizing it.
+    pub(super) fn render_title(&self, cx: &mut Context<Self>) -> Div {
+        self.around_text(Pane::Title, 0, StyledText::new(self.title()))
+            .min_w_0()
+            .truncate()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    cx.stop_propagation();
+                    this.mouse_down(Pane::Title, None, event, window, cx);
+                }),
+            )
+    }
+}
+
 /// One window button: a square, quiet control that lights up on hover. It swallows presses
 /// and moves, so they never start a window move.
 fn button(
@@ -126,12 +146,12 @@ fn button(
         .child(glyph)
 }
 
-/// The title bar: the title centered, a drag area across the bar, and minimize, maximize and
+/// The title bar: `title` centered, a drag area across the bar, and minimize, maximize and
 /// close on the right, as GNOME places them. As in Zed's `platform_title_bar` on Linux, a press
 /// arms a move and the first motion starts it through the compositor, so a plain click still
 /// counts towards a double click, which toggles maximize; a right click opens the window menu.
 pub fn title_bar(
-    title: SharedString,
+    title: impl IntoElement,
     text_size: f32,
     window: &Window,
     regions: &Rc<Regions>,
@@ -184,11 +204,10 @@ pub fn title_bar(
         // Balances the buttons so the title stays centered.
         .child(div().w(px(GRID * 24.0)).flex_none())
         .child(
-            div()
+            h_flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_center()
+                .justify_center()
                 .text_size(px(text_size.min(TITLE_TEXT_MAX)))
                 .text_color(to_gpui(if window.is_window_active() {
                     colors.text

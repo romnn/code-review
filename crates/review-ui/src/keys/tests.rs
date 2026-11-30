@@ -518,47 +518,49 @@ fn preferred_character_input_types_into_text_fields() {
     );
 }
 
-/// In a text field, a character beginning a sequence waits a second and then types, as gpui
-/// gives printable keys a timeout there.
+/// In a text field, a key that types types at once, even one beginning a sequence, which
+/// works there only with keys that type nothing; a key that types replays the keys waiting
+/// for such a sequence before it. Away from text fields, the same character waits for the next
+/// key.
 #[test]
-fn a_typed_character_waits_a_second_in_a_text_field() {
-    let matcher = defaults(&[("ToggleTrust", &["ctrl-t", "; t"])]);
+fn a_text_field_types_before_a_sequence_waits() {
+    let matcher = defaults(&[("ToggleTrust", &["; t", "ctrl-x ctrl-s"])]);
     let mut keyboard = Keyboard::new(matcher, Area::Picker);
     keyboard.typing = true;
-    assert_eq!(keyboard.outcome(";"), Outcome::Pending);
-    assert_eq!(
-        keyboard.matcher.deadline(),
-        Some(keyboard.now + PENDING_TIMEOUT)
-    );
-    assert_eq!(keyboard.wait(PENDING_TIMEOUT), vec![replay(";", None)]);
+    assert_eq!(keyboard.outcome(";"), Outcome::Unclaimed);
+    assert_eq!(keyboard.matcher.deadline(), None);
+    assert_eq!(keyboard.outcome("t"), Outcome::Unclaimed);
 
-    // Completed in time, it runs; continued otherwise, it types and so does the key.
     assert_eq!(
-        keyboard.outcome("; t"),
+        keyboard.outcome("ctrl-x ctrl-s"),
         Outcome::Dispatch(Action::ToggleTrust)
     );
-    assert_eq!(keyboard.outcome(";"), Outcome::Pending);
+    assert_eq!(keyboard.outcome("ctrl-x"), Outcome::Pending);
     assert_eq!(
         keyboard.keys("a"),
         Resolution {
-            replays: vec![replay(";", None)],
+            replays: vec![replay("ctrl-x", None)],
             outcome: Outcome::Unclaimed,
         }
     );
 
-    // Away from text fields, the same character waits for the next key.
     keyboard.area = Area::Tree;
     keyboard.typing = false;
     assert_eq!(keyboard.outcome(";"), Outcome::Pending);
     assert_eq!(keyboard.matcher.deadline(), None);
+    assert_eq!(
+        keyboard.outcome("t"),
+        Outcome::Dispatch(Action::ToggleTrust)
+    );
 }
 
 /// A text field's front end can tell whether a key goes on with the waiting ones before the
 /// field's own bindings act on it, and replay the waiting ones first when it does not, so
-/// Backspace after a waiting `;` deletes the `;`.
+/// Backspace after a waiting `ctrl-x` reaches the field after it; a key that types never goes
+/// on with them.
 #[test]
 fn waiting_keys_flush_before_a_key_that_does_not_continue_them() {
-    let matcher = defaults(&[("ToggleTrust", &["ctrl-t", "; t"])]);
+    let matcher = defaults(&[("ToggleTrust", &["ctrl-x ctrl-s", "ctrl-x t"])]);
     let mut keyboard = Keyboard::new(matcher, Area::Picker);
     keyboard.typing = true;
     let contexts = [Area::Window, Area::Picker];
@@ -568,21 +570,25 @@ fn waiting_keys_flush_before_a_key_that_does_not_continue_them() {
         takes_text: true,
     };
     assert!(
-        !keyboard.matcher.continues(&typed("t"), &target),
+        !keyboard.matcher.continues(&press("ctrl-s"), &target),
         "nothing waits"
     );
 
-    assert_eq!(keyboard.outcome(";"), Outcome::Pending);
-    assert!(keyboard.matcher.continues(&typed("t"), &target));
-    assert!(!keyboard.matcher.continues(&typed("backspace"), &target));
+    assert_eq!(keyboard.outcome("ctrl-x"), Outcome::Pending);
+    assert!(keyboard.matcher.continues(&press("ctrl-s"), &target));
+    assert!(!keyboard.matcher.continues(&press("t"), &target), "t types");
+    assert!(!keyboard.matcher.continues(&press("backspace"), &target));
     // Another focus never continues them.
     let elsewhere = Target {
         focus: Area::Find,
         ..target
     };
-    assert!(!keyboard.matcher.continues(&typed("t"), &elsewhere));
+    assert!(!keyboard.matcher.continues(&press("ctrl-s"), &elsewhere));
 
-    assert_eq!(keyboard.matcher.flush(&target), vec![replay(";", None)]);
+    assert_eq!(
+        keyboard.matcher.flush(&target),
+        vec![replay("ctrl-x", None)]
+    );
     assert_eq!(
         keyboard.matcher.deadline(),
         None,
@@ -734,4 +740,95 @@ fn keystrokes_parse_like_gpui() {
     // Sequences split on whitespace.
     assert_eq!(Keystroke::parse_sequence("g  g").unwrap().len(), 2);
     assert!(Keystroke::parse_sequence("g bogus-x").is_err());
+}
+
+/// While a field takes text, a key that types a character types it, whatever it is bound to,
+/// even after its timeout: with `[keys] Copy = ["y", "y y"]`, `y` and `y y` type into the
+/// picker's query, and copy from its list, `y` alone once it waited a second. Enter, which a
+/// platform may hand over with a control character, still opens the entry.
+#[test]
+fn a_bound_character_types_into_a_field() {
+    let matcher = defaults(&[("Copy", &["y", "y y"])]);
+    let mut keyboard = Keyboard::new(matcher, Area::Picker);
+    keyboard.typing = true;
+    assert_eq!(keyboard.outcome("y"), Outcome::Unclaimed);
+    assert_eq!(keyboard.outcome("y"), Outcome::Unclaimed);
+    assert_eq!(keyboard.wait(PENDING_TIMEOUT), Vec::new());
+    let mut enter = press("enter");
+    enter.keystroke.key_char = Some("\r".to_owned());
+    let contexts = [Area::Window, Area::Picker];
+    let target = Target {
+        contexts: &contexts,
+        focus: Area::Picker,
+        takes_text: true,
+    };
+    assert_eq!(
+        keyboard
+            .matcher
+            .key_down(&enter, &target, keyboard.now)
+            .outcome,
+        Outcome::Dispatch(Action::PickerOpen)
+    );
+    keyboard.area = Area::PickerList;
+    keyboard.typing = false;
+    assert_eq!(keyboard.outcome("y"), Outcome::Pending);
+    assert_eq!(
+        keyboard.wait(PENDING_TIMEOUT),
+        vec![replay("y", Some(Action::Copy))]
+    );
+    assert_eq!(keyboard.outcome("y y"), Outcome::Dispatch(Action::Copy));
+}
+
+/// A key with a modifier other than Shift is a shortcut, which types nothing, even where a
+/// terminal hands its character over with Alt: with `[keys] Copy = ["alt-y"]`, `alt-y` copies
+/// from the picker's query.
+#[test]
+fn a_modified_key_is_a_shortcut_in_a_field() {
+    let with = |source: &str, text: &str| Keystroke {
+        key_char: Some(text.to_owned()),
+        ..Keystroke::parse(source).expect("a valid keystroke")
+    };
+    assert_eq!(with("alt-y", "y").text(), None);
+    assert_eq!(with("ctrl-c", "c").text(), None);
+    assert_eq!(with("enter", "\r").text(), None);
+    assert_eq!(with("shift-g", "G").text(), Some("G"));
+    assert_eq!(with("y", "y").text(), Some("y"));
+
+    let mut matcher = defaults(&[("Copy", &["alt-y"])]);
+    let contexts = [Area::Window, Area::Picker];
+    let target = Target {
+        contexts: &contexts,
+        focus: Area::Picker,
+        takes_text: true,
+    };
+    let key = KeyDown {
+        keystroke: with("alt-y", "y"),
+        prefer_character_input: false,
+    };
+    assert_eq!(
+        matcher.key_down(&key, &target, Instant::now()).outcome,
+        Outcome::Dispatch(Action::Copy)
+    );
+}
+
+/// The copy keys that type nothing copy everywhere, as in the page viewer and while a field
+/// takes text, where a selection made with the mouse, such as one in the title bar, still is.
+#[test]
+fn the_copy_shortcuts_copy_everywhere() {
+    for (area, typing) in [
+        (Area::Pages, false),
+        (Area::Picker, true),
+        (Area::SettingsSearch, true),
+        (Area::Find, true),
+    ] {
+        let mut keyboard = Keyboard::new(defaults(&[]), area);
+        keyboard.typing = typing;
+        assert_eq!(
+            keyboard.outcome("ctrl-c"),
+            Outcome::Dispatch(Action::Copy),
+            "{area:?}"
+        );
+    }
+    let mut keyboard = Keyboard::new(defaults(&[]), Area::Pages);
+    assert_eq!(keyboard.outcome("y"), Outcome::Dispatch(Action::Copy));
 }

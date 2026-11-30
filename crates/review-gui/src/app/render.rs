@@ -852,7 +852,7 @@ impl ReviewApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.mouse_down(Pane::Diff, event, window, cx);
+                    this.mouse_down(Pane::Diff, None, event, window, cx);
                 }),
             )
             .child(scroll::wheel_layer(cx.entity().downgrade(), List::Diff))
@@ -902,7 +902,7 @@ impl ReviewApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event, window, cx| {
-                            this.mouse_down(Pane::Source, event, window, cx);
+                            this.mouse_down(Pane::Source, None, event, window, cx);
                         }),
                     )
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Buffer))
@@ -1166,12 +1166,15 @@ impl ReviewApp {
             )
     }
 
-    /// The `?` cheat sheet: every bound action by section, from the keymap in effect.
     /// The question whether to trust the checkout's code, in a card over a dimmed window.
     fn render_trust(&self) -> Option<impl IntoElement + use<>> {
         let colors = self.palette();
         let prompt = review_ui::paint::trust::trust_prompt(self, &colors)?;
         let keys_width = (self.sizes().ui_cell() * 5.0).round();
+        // Each piece is a row of the overlay's text, counted down the card.
+        let next = std::cell::Cell::new(0);
+        let row = || next.replace(next.get() + 1);
+        let piece = |row, piece| self.overlay_piece(row, piece);
         Some(
             div()
                 .absolute()
@@ -1190,25 +1193,31 @@ impl ReviewApp {
                         .border_1()
                         .border_color(to_gpui(colors.hairline))
                         .text_size(px(self.sizes().ui_size()))
-                        .child(ink::piece(prompt.title))
-                        .children(prompt.body.into_iter().map(ink::piece))
+                        .child(piece(row(), prompt.title))
+                        .children(prompt.body.into_iter().map(|body| piece(row(), body)))
                         .child(v_flex().pt(px(GRID * 2.0)).gap(px(GRID)).children(
                             prompt.choices.into_iter().map(|choice| {
+                                let line = row();
                                 h_flex()
                                     .items_start()
                                     .gap(px(GRID * 2.0))
-                                    .child(ink::piece(choice.key).w(px(keys_width)).flex_none())
-                                    .child(ink::piece(choice.label).flex_1().min_w_0())
+                                    .child(piece(line, choice.key).w(px(keys_width)).flex_none())
+                                    .child(piece(line, choice.label).flex_1().min_w_0())
                             }),
                         )),
                 ),
         )
     }
 
+    /// The `?` cheat sheet: every bound action by section, from the keymap in effect.
     fn render_help(&self, window: &Window) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let cell = self.sizes().ui_cell();
+        // Each line is a row of the overlay's text, counted down one column after the other.
+        let next = std::cell::Cell::new(1);
+        let row = || next.replace(next.get() + 1);
+        let piece = |row, piece| self.overlay_piece(row, piece);
         // As many columns, up to four, as leave each one its keys and room for their help.
         let (width, padding, gap) = (GRID * 360.0, GRID * 6.0, GRID * 8.0);
         let inner = width.min(f32::from(window.viewport_size().width) * 0.94) - padding * 2.0;
@@ -1229,8 +1238,8 @@ impl ReviewApp {
                     .flex_wrap()
                     .justify_between()
                     .gap_x(px(GRID * 4.0))
-                    .child(ink::piece(help.title))
-                    .child(ink::piece(help.note)),
+                    .child(piece(0, help.title))
+                    .child(piece(0, help.note)),
             )
             .child(
                 h_flex()
@@ -1241,7 +1250,7 @@ impl ReviewApp {
                             column.into_iter().map(|section| {
                                 v_flex()
                                     .child(
-                                        ink::piece(section.title)
+                                        piece(row(), section.title)
                                             .pb(px(GRID * 0.5))
                                             .mb(px(GRID))
                                             .truncate()
@@ -1250,16 +1259,17 @@ impl ReviewApp {
                                     )
                                     .children(section.entries.into_iter().map(|entry| {
                                         // Help wraps rather than hiding its end.
+                                        let line = row();
                                         h_flex()
                                             .items_start()
                                             .gap(px(GRID * 2.0))
                                             .child(
-                                                ink::piece(entry.keys)
+                                                piece(line, entry.keys)
                                                     .w(px(keys_width))
                                                     .flex_none()
                                                     .truncate(),
                                             )
-                                            .child(ink::piece(entry.help).flex_1().min_w_0())
+                                            .child(piece(line, entry.help).flex_1().min_w_0())
                                     }))
                             }),
                         )
@@ -1589,17 +1599,14 @@ impl Render for ReviewApp {
             // bindings, if any.
             .capture_key_down(cx.listener(Self::key_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.mouse_up(window, cx)),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .size_full()
             .bg(to_gpui(colors.background))
             .text_color(to_gpui(colors.text))
             .text_size(px(self.sizes().ui_size()))
             .when(client_decorated, |content| {
                 content.child(super::chrome::title_bar(
-                    self.title().into(),
+                    self.render_title(cx),
                     self.sizes().ui_size(),
                     window,
                     &self.regions,
@@ -1624,25 +1631,30 @@ impl Render for ReviewApp {
             .children(find_bar)
             .child(bars)
             .children(overlay.map(|overlay| {
-                // The overlay owns the pointer as well as the keyboard: nothing under it reacts.
-                div()
+                // The overlay owns the pointer as well as the keyboard: nothing under it reacts,
+                // and its own text selects.
+                let owner = div()
                     .absolute()
                     .inset_0()
                     .occlude()
                     .key_context(Area::Overlay.context())
-                    .track_focus(&self.overlay_focus)
+                    .track_focus(&self.overlay_focus);
+                Self::follows_drags(owner, cx)
+                    .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
                     .child(overlay)
             }))
             .children(self.render_picker(cx).map(|picker| {
                 // The picker owns the pointer and the keyboard too; its query or its list
                 // takes the keys, each in its own context.
                 let area = self.area();
-                div()
+                let owner = div()
                     .absolute()
                     .inset_0()
                     .occlude()
                     .key_context(area.context())
-                    .track_focus(&self.overlay_focus)
+                    .track_focus(&self.overlay_focus);
+                Self::follows_drags(owner, cx)
+                    .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))

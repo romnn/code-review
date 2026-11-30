@@ -2,13 +2,13 @@
 //! entries, for the content search a preview of the lines around the selected hit, and a
 //! footer saying what the keys do.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::Field;
 use review_ui::model::Model;
 use review_ui::model::picker::Picker;
+use review_ui::model::{Clickable, Field};
 use review_ui::paint::Palette;
 use review_ui::paint::picker::{self, Content, Preview};
 
@@ -25,15 +25,18 @@ const LETTER: u16 = 2;
 const GLYPH: u16 = 2;
 
 /// The open picker over the screen.
+///
+/// Returns where its text is: inside its border.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     panes: &Panes,
     editor: &LineEdit,
-) {
+    clickables: &mut Vec<(Rect, Clickable)>,
+) -> Option<Rect> {
     let (Some(picker), Some(at)) = (model.picker.as_ref(), panes.picker) else {
-        return;
+        return None;
     };
     painter.veil(panes.area, picker::backdrop(palette));
     let surface = opaque(palette.surface);
@@ -41,7 +44,7 @@ pub fn draw(
     let border = picker::border(palette, picker.editing);
     frame(painter, &at, [border, palette.hairline], surface);
     query(painter, model, palette, picker, &at, editor);
-    entries(painter, model, palette, picker, at.list);
+    entries(painter, model, palette, picker, at.list, clickables);
     if let Some(area) = at.preview {
         preview(painter, palette, picker, area);
     }
@@ -54,6 +57,7 @@ pub fn draw(
         &shown,
         Brush::piece(&footer, surface),
     );
+    Some(at.area.inner(Margin::new(1, 1)))
 }
 
 /// The box's border in the first of `colors`, and in the second, hairline, the rules under
@@ -152,6 +156,7 @@ fn entries(
     palette: &Palette,
     picker: &Picker,
     area: Rect,
+    clickables: &mut Vec<(Rect, Clickable)>,
 ) {
     let surface = opaque(palette.surface);
     let first = first_row(model, List::Picker);
@@ -159,6 +164,9 @@ fn entries(
         let Some(row) = picker::row(picker, palette, first + offset) else {
             break;
         };
+        if let Some(target) = Clickable::picker_entry(picker, first + offset) {
+            clickables.push((Rect::new(area.x, y, area.width, 1), target));
+        }
         let bg = row
             .background
             .map_or(surface, |background| over(surface, background));

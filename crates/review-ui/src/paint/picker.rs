@@ -45,7 +45,7 @@ pub fn query(picker: &Picker, palette: &Palette) -> Query {
     };
     // A quick search keeps the count of the one before with its entries, as the `loading`
     // module has it.
-    let count = match &picker.results {
+    let count = match picker.results.as_deref() {
         _ if picker.search.shows() => "searching…".to_owned(),
         None => String::new(),
         Some(Results {

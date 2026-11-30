@@ -375,7 +375,7 @@ fn picker(model: &Model) -> Value {
 
 /// The text selection in the diff or the buffer.
 fn selection(model: &Model) -> Value {
-    json!(model.selection.map(|selection| {
+    json!(model.selection().map(|selection| {
         json!({
             "pane": format!("{:?}", selection.pane),
             "column": format!("{:?}", selection.column),

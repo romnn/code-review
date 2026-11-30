@@ -187,6 +187,9 @@ pub struct ReviewApp {
     focused: Focus,
     /// The edge being dragged, if any.
     resizing: Option<select::Edge>,
+    /// What the button came up over that a click acts on, set by that element's own handler
+    /// for the window's to hand over; see [`ReviewApp::clickable`].
+    released_on: Option<review_ui::model::Clickable>,
     /// Named hit regions and window operations, for the title bar and QA mode.
     regions: Rc<chrome::Regions>,
     client_decorated: bool,
@@ -269,6 +272,7 @@ impl ReviewApp {
             help_scroll: ScrollHandle::new(),
             inputs: Vec::new(),
             resizing: None,
+            released_on: None,
             regions: Rc::new(chrome::Regions::default()),
             client_decorated: false,
             painted: PaintedRows::default(),
@@ -365,6 +369,13 @@ impl ReviewApp {
     /// Runs `action` on the model as a key press resolved to it, `held` saying whether the key
     /// repeats one held down.
     fn key(&mut self, action: Action, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A copy takes what is selected in the text field that has the keyboard first.
+        if action == Action::Copy
+            && let Some(text) = self.field_selection(window, cx)
+        {
+            self.update_model(window, cx, |model| model.copy_text(text));
+            return;
+        }
         self.update_model(window, cx, |model| model.key(action, held));
     }
 

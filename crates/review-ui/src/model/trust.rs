@@ -187,7 +187,7 @@ impl Model {
                 self.set_status("Trust is being checked; press Ctrl+T again in a moment.");
             }
             Trust::Granted => self.decide(false),
-            Trust::Denied => self.overlay = Some(Overlay::Trust),
+            Trust::Denied => self.set_overlay(Some(Overlay::Trust)),
         }
     }
 
@@ -196,7 +196,7 @@ impl Model {
         if self.overlay != Some(Overlay::Trust) {
             return;
         }
-        self.overlay = None;
+        self.set_overlay(None);
         self.decide(true);
     }
 

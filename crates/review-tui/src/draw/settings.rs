@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use review_ui::color::Rgba;
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{Field, Model};
+use review_ui::model::{Clickable, Field, Model};
 use review_ui::paint::Palette;
 use review_ui::paint::settings::{
     self, DETAILS_MIN_CELLS, LABEL_CELLS, SettingsEntry, SettingsLine, Swatch,
@@ -22,16 +22,17 @@ use crate::measure::{Panes, SettingsPanes};
 const MARKER: u16 = 2;
 
 /// The settings panel.
+///
+/// Returns where its text is: the panel.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     panes: &Panes,
     editor: &LineEdit,
-) {
-    let Some(at) = panes.settings else {
-        return;
-    };
+    clickables: &mut Vec<(Rect, Clickable)>,
+) -> Option<Rect> {
+    let at = panes.settings?;
     let surface = opaque(palette.surface);
     painter.fill(at.area, surface);
     if let Some(edge) = at.edge {
@@ -54,8 +55,9 @@ pub fn draw(
         at.footer_rule,
         Brush::new(palette.hairline, surface),
     );
-    entries(painter, model, palette, at.list);
+    entries(painter, model, palette, at.list, clickables);
     footer(painter, model, palette, at.footer);
+    Some(at.area)
 }
 
 /// A rule across `area`.
@@ -103,8 +105,14 @@ fn search(
 }
 
 /// The list's lines that show in `area`: section titles, and entries with their marker,
-/// label, swatch and, when the panel is wide enough, their detail.
-fn entries(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Rect) {
+/// label, swatch and, when the panel is wide enough, their detail, each a click applies.
+fn entries(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    area: Rect,
+    clickables: &mut Vec<(Rect, Clickable)>,
+) {
     let surface = opaque(palette.surface);
     let lines = settings::settings_lines(model, palette);
     if lines.is_empty() {
@@ -147,6 +155,8 @@ fn entries(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Re
             }
             SettingsLine::Entry(entry) => {
                 entry_row(painter, entry, area, y, details, swatches, surface);
+                let row = Rect::new(area.x, y, area.width, 1);
+                clickables.push((row, Clickable::Setting(entry.choice.clone())));
             }
         }
     }

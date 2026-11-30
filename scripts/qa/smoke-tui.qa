@@ -28,6 +28,13 @@ click 10 36
 state
 expect "selected":"src/engine.rs"
 expect "overlay":"Help"
+# The sheet's text selects as the panes' does: a double click copies a key whole.
+click 82 20 2
+clipboard
+expect ^"Ctrl\+P"$
+state
+expect "selection":\{"pane":"Overlay","column":"Whole","anchor":\[19,77\],"head":\[19,83\]\}
+expect "status":"Copied 1 line\."
 # The sheet scrolls with the keys where it is taller than the screen, and closes with Escape.
 resize 100x24
 key j j
@@ -79,8 +86,9 @@ expect "row_count":47,
 drag 44 8 59 10
 state
 expect "selection":\{"pane":"Diff","column":"Whole","anchor":\[7,4\],"head":\[9,19\]\}
+# Still the sheet's key copied above.
 primary
-expect ^null
+expect ^"Ctrl\+P"$
 key y
 clipboard
 expect ^"pub fn apply_batch\(&mut self, entries: &\[Entry\]\) -> usize \{\\n
@@ -334,7 +342,8 @@ shot 13b-unchanged-file
 key escape
 
 # Enter typed before the search answers opens the newest query's first hit, not an older one;
-# a double click on an entry opens it as well.
+# an entry's text selects with a drag and Ctrl+C, while the query takes typing, copies it; a
+# double click on an entry opens it.
 key ctrl-g
 key f n space r e c o n c i l e enter
 state
@@ -342,6 +351,13 @@ expect "overlay":null
 expect "status":"src/engine.rs:44"
 key ctrl-p
 key l i b
+drag 24 5 34 5
+key ctrl-c
+clipboard
+expect ^"src/lib.rs"$
+state
+expect "overlay":"Picker"
+expect "query":"lib"
 click 30 5 2
 state
 expect "overlay":null
@@ -356,6 +372,13 @@ expect "overlay":"Settings"
 expect "cursor":"Theme: Carbonfox"
 expect "entries":37\}
 expect "geometry":\{"width":31,"list_top":3,"cursor_top":4\}
+# A double click on the theme in use copies its name, applying what is applied.
+click 4 4 2
+clipboard
+expect ^"Carbonfox"$
+state
+expect "selection":\{"pane":"Overlay"
+expect "applied_theme":"carbonfox","previewing":false
 key j
 state
 expect "theme":"tokyonight-night"

@@ -445,7 +445,7 @@ impl Model {
         // Motion aimed at offsets in the old rows stops.
         self.diff_scroll.stop();
         self.buffer_scroll.stop();
-        self.dragging = None;
+        self.cancel_press();
 
         change(self);
         // The bars around the lists follow the code size, so the next frame lays them out in
@@ -459,9 +459,7 @@ impl Model {
         {
             self.presented = presentation;
             // The diff's rows are new, so row and column of a selection in it mean other text.
-            self.selection = self
-                .selection
-                .filter(|selection| selection.pane != Pane::Diff);
+            self.drop_selection(|selection| selection.pane == Pane::Diff);
             self.rebuild();
         }
 

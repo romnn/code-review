@@ -1069,12 +1069,31 @@ const DEFAULTS: &[Default] = &[
         // reach a terminal app only where the terminal does not keep them for itself.
         &["y", "ctrl-c", "ctrl-insert", "ctrl-shift-c", "super-c"],
         // The files too: a selection stays while they have the keys, and a press in the diff
-        // leaves them there when the mouse may not navigate; and the overview, whose text
-        // selects too.
-        &[Area::Tree, Area::Diff, Area::Buffer, Area::Overlay],
+        // leaves them there when the mouse may not navigate; the page viewer, under the title
+        // bar's text; and the overlays, whose text selects too.
+        &[
+            Area::Tree,
+            Area::Diff,
+            Area::Buffer,
+            Area::Pages,
+            Area::Overlay,
+            Area::PickerList,
+            Area::SettingsList,
+        ],
         "View",
         "copy the selection · a right click too",
         Some((9, "copy")),
+        None,
+    ),
+    (
+        "Copy",
+        // Everywhere else, such as in a field taking typing or the page viewer, only keys that
+        // type nothing.
+        &["ctrl-c", "ctrl-insert", "ctrl-shift-c", "super-c"],
+        WINDOW,
+        "View",
+        "",
+        None,
         None,
     ),
     (
