@@ -174,7 +174,13 @@ impl ReviewApp {
                     .child(piece(entry.letter).w(px(letter_width)).flex_none())
                     .on_mouse_down(
                         MouseButton::Left,
-                        Self::press_target(Clickable::PickerEntry(index), cx),
+                        Self::press_target(
+                            Clickable::PickerEntry {
+                                entries: Arc::clone(&picker.entries),
+                                slot: index,
+                            },
+                            cx,
+                        ),
                     );
                 let row = match entry.content {
                     Content::File {

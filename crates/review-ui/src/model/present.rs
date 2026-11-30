@@ -445,7 +445,7 @@ impl Model {
         // Motion aimed at offsets in the old rows stops.
         self.diff_scroll.stop();
         self.buffer_scroll.stop();
-        self.dragging = None;
+        self.cancel_press();
 
         change(self);
         // The bars around the lists follow the code size, so the next frame lays them out in

@@ -12,17 +12,19 @@
 //! A tap of a lone modifier, which gpui turns into a keystroke of its own, reaches the matcher
 //! through a keystroke interceptor instead, since it is no key-down event.
 //! The interceptor also keeps a text field's keys in order while keys wait for a sequence there,
-//! such as `;` of a `[keys]` sequence `; t`: a key that goes on with them goes to the matcher
-//! before the input's own bindings, and before any other key the waiting ones replay, so
-//! Backspace after the `;` deletes it.
+//! such as `ctrl-x` of a `[keys]` sequence `ctrl-x ctrl-s`: a key that goes on with them goes to
+//! the matcher before the input's own bindings, and before any other key the waiting ones
+//! replay.
 //!
-//! Keys the matcher replays into a text field are typed into its input and handed to the model
-//! at once, in order with the actions around them.
-//! A replayed key that types no text, such as `ctrl-x` of a `ctrl-x ctrl-s` sequence the next
-//! key does not complete, goes through gpui again once gpui finished the key in hand, and then
-//! so does that key, after it: to the input alone when the matcher already left it unclaimed,
-//! and through every binding, the matcher's too, when the matcher has not seen it yet, as gpui
-//! replays a sequence's keys before it dispatches the key that broke it.
+//! A key the matcher replays into a text field types no text there, since the field types a
+//! key that does before it can wait for a sequence. It goes through gpui again once gpui
+//! finished the key in hand, and then so does that key, after it: to the input alone when the
+//! matcher already left it unclaimed, and through every binding, the matcher's too, when the
+//! matcher has not seen it yet, as gpui replays a sequence's keys before it dispatches the key
+//! that broke it.
+//!
+//! The keymap alone binds Copy: `main` unbinds the input's own copy key, so a copy in a text
+//! field copies what is selected in the field, or else the selection made with the mouse.
 //!
 //! The matcher sees the key contexts gpui's element tree has around the focus, mapped to
 //! review-ui's areas: the window's root element is [`Area::Window`], and the focused pane,
@@ -97,8 +99,6 @@ impl Keys {
 enum Step {
     /// Runs an action on the model.
     Dispatch(Action),
-    /// Types the text of a keystroke the matcher left unclaimed into the focused text field.
-    Type(String),
     /// Sends a keystroke the matcher left unclaimed, which types no text, through gpui again,
     /// for the focused text field's own bindings.
     Resend(gpui::Keystroke),
@@ -181,20 +181,7 @@ impl ReviewApp {
             keystroke: keystroke(pressed),
             prefer_character_input: event.input_preference == InputPreference::CharacterInput,
         };
-        if self.keys.matcher.continues(&key.keystroke, &target) {
-            self.keys.intercepted = true;
-            return self.resolve_key(&key, Some(pressed), window, cx);
-        }
-        // The field copies what is selected in it; with nothing selected there, a copy key
-        // copies the selection made with the mouse, which the field's own copy would ignore.
-        let copies = self
-            .keys
-            .matcher
-            .bindings_for_input(std::slice::from_ref(&key.keystroke), &contexts)
-            .actions
-            .first()
-            == Some(&Action::Copy);
-        if copies && !self.field_selects(window, cx) {
+        if self.keys.matcher.continues(&key, &target) {
             self.keys.intercepted = true;
             return self.resolve_key(&key, Some(pressed), window, cx);
         }
@@ -279,16 +266,15 @@ impl ReviewApp {
         });
     }
 
-    /// Runs `steps` in order: at once when they only dispatch actions and type text, and once
-    /// gpui finished the event in hand when they resend keystrokes, because gpui dispatches one
-    /// key at a time.
+    /// Runs `steps` in order: at once when they only dispatch actions, and once gpui finished
+    /// the event in hand when they resend keystrokes, because gpui dispatches one key at a
+    /// time.
     fn run_steps(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.keys.held;
         if !steps.iter().any(Step::sends) {
             for step in steps {
                 match step {
                     Step::Dispatch(action) => self.key(action, held, window, cx),
-                    Step::Type(text) => self.type_text(&text, window, cx),
                     Step::Resend(_) | Step::Send(_) => {}
                 }
             }
@@ -300,9 +286,6 @@ impl ReviewApp {
                 match step {
                     Step::Dispatch(action) => {
                         this.update(cx, |this, cx| this.key(action, held, window, cx));
-                    }
-                    Step::Type(text) => {
-                        this.update(cx, |this, cx| this.type_text(&text, window, cx));
                     }
                     Step::Resend(keystroke) => {
                         this.update(cx, |this, _| this.keys.resending = true);
@@ -322,20 +305,6 @@ impl ReviewApp {
                 }
             }
         });
-    }
-
-    /// Types `text` into the focused text field as a key would, replacing its selection, and
-    /// hands the field's new text to the model at once.
-    fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self
-            .typing_field()
-            .and_then(|field| self.input(field))
-            .cloned()
-        else {
-            return;
-        };
-        input.update(cx, |input, cx| input.replace(text, window, cx));
-        self.take_input_text(window, cx);
     }
 
     /// Hands the focused text field's text to the model, as its input reports an edit.
@@ -360,12 +329,18 @@ impl ReviewApp {
             .any(|input| input.state.focus_handle(cx).is_focused(window))
     }
 
-    /// Whether the text field that has the keyboard has text selected in it.
-    fn field_selects(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.inputs.iter().any(|input| {
-            input.state.focus_handle(cx).is_focused(window)
-                && !input.state.read(cx).selected_range().is_empty()
-        })
+    /// The text selected in the text field that has the keyboard, if any is.
+    pub(super) fn field_selection(&self, window: &Window, cx: &Context<Self>) -> Option<String> {
+        let input = self
+            .inputs
+            .iter()
+            .find(|input| input.state.focus_handle(cx).is_focused(window))?
+            .state
+            .read(cx);
+        let range = input.selected_range();
+        (!range.is_empty())
+            .then(|| input.value().get(range.start..range.end).map(str::to_owned))
+            .flatten()
     }
 }
 
@@ -390,32 +365,15 @@ fn flushed(mut steps: Vec<Step>, pressed: &gpui::Keystroke) -> Flushed {
 }
 
 /// What the replays do: an action, or, when a text field could take it, as gpui replays an
-/// unbound keystroke into the focused input, its text typed or a keystroke without text resent;
-/// elsewhere nothing takes it.
+/// unbound keystroke into the focused input, the keystroke resent; elsewhere nothing takes it.
 fn replay_steps(replays: Vec<Replay>, takes_text: bool) -> Vec<Step> {
     replays
         .into_iter()
         .filter_map(|Replay { keystroke, action }| match action {
             Some(action) => Some(Step::Dispatch(action)),
-            None if !takes_text => None,
-            None => Some(match typed(&keystroke) {
-                Some(text) => Step::Type(text.to_owned()),
-                None => Step::Resend(gpui_keystroke(&keystroke)),
-            }),
+            None => takes_text.then(|| Step::Resend(gpui_keystroke(&keystroke))),
         })
         .collect()
-}
-
-/// The text `keystroke` types into a text field, when it types any without a shortcut's
-/// modifier.
-fn typed(keystroke: &Keystroke) -> Option<&str> {
-    let Modifiers {
-        control, platform, ..
-    } = keystroke.modifiers;
-    keystroke
-        .key_char
-        .as_deref()
-        .filter(|text| !control && !platform && !text.chars().any(char::is_control))
 }
 
 /// The areas of the key contexts around the focus, from the window's root element down.
@@ -823,7 +781,7 @@ mod tests {
         // Escape does not continue the sequence, so the interceptor flushes `ctrl-x`, which
         // types no text and goes back to the query's input alone, and sends Escape after it
         // through every binding.
-        assert!(!matcher.continues(&keystroke(&gpui("escape")), &target));
+        assert!(!matcher.continues(&key("escape"), &target));
         let Flushed { steps, claimed } =
             flushed(replay_steps(matcher.flush(&target), true), &gpui("escape"));
         assert!(claimed);
@@ -844,13 +802,10 @@ mod tests {
             "{outcome:?}"
         );
 
-        // A flush that only types text or runs actions sends nothing, so the key in hand goes
-        // on by itself.
-        let Flushed { steps, claimed } = flushed(
-            vec![Step::Type("x".to_owned()), Step::Dispatch(Action::Quit)],
-            &gpui("escape"),
-        );
+        // A flush that only runs actions sends nothing, so the key in hand goes on by itself.
+        let Flushed { steps, claimed } =
+            flushed(vec![Step::Dispatch(Action::Quit)], &gpui("escape"));
         assert!(!claimed);
-        assert_eq!(steps.len(), 2);
+        assert_eq!(steps.len(), 1);
     }
 }

@@ -1876,6 +1876,9 @@ belongs in `review-core`, so that the engine stays usable on its own.
   matching (`Keystroke::should_match`) and key dispatch over a context stack, so multi-key
   sequences, pending timeouts and precedence behave the same in a terminal as they did when
   review-gui bound its keys in gpui; review-gui's tests run gpui and the port over the same keys.
+  Unlike gpui, a focused text field owns the keys that type, before any binding, so a sequence
+  works there only with keys that type nothing, such as `ctrl-x ctrl-s`; the keymap alone binds
+  Copy, and in a text field it takes the field's selection first.
   `line_edit` gives a terminal's text fields the editing keys of gpui-component's input.
 - **Drawing decisions.** `paint` decides what every piece shows and in which colors (palettes,
   hunk headers, gutters, bars, the tree, pickers, settings, the overview), with colors that keep

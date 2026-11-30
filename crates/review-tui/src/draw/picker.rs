@@ -2,13 +2,15 @@
 //! entries, for the content search a preview of the lines around the selected hit, and a
 //! footer saying what the keys do.
 
+use std::sync::Arc;
+
 use ratatui::layout::{Margin, Rect};
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::Field;
 use review_ui::model::Model;
 use review_ui::model::picker::Picker;
+use review_ui::model::{Clickable, Field};
 use review_ui::paint::Palette;
 use review_ui::paint::picker::{self, Content, Preview};
 
@@ -33,6 +35,7 @@ pub fn draw(
     palette: &Palette,
     panes: &Panes,
     editor: &LineEdit,
+    clickables: &mut Vec<(Rect, Clickable)>,
 ) -> Option<Rect> {
     let (Some(picker), Some(at)) = (model.picker.as_ref(), panes.picker) else {
         return None;
@@ -43,7 +46,7 @@ pub fn draw(
     let border = picker::border(palette, picker.editing);
     frame(painter, &at, [border, palette.hairline], surface);
     query(painter, model, palette, picker, &at, editor);
-    entries(painter, model, palette, picker, at.list);
+    entries(painter, model, palette, picker, at.list, clickables);
     if let Some(area) = at.preview {
         preview(painter, palette, picker, area);
     }
@@ -155,6 +158,7 @@ fn entries(
     palette: &Palette,
     picker: &Picker,
     area: Rect,
+    clickables: &mut Vec<(Rect, Clickable)>,
 ) {
     let surface = opaque(palette.surface);
     let first = first_row(model, List::Picker);
@@ -162,6 +166,13 @@ fn entries(
         let Some(row) = picker::row(picker, palette, first + offset) else {
             break;
         };
+        clickables.push((
+            Rect::new(area.x, y, area.width, 1),
+            Clickable::PickerEntry {
+                entries: Arc::clone(&picker.entries),
+                slot: first + offset,
+            },
+        ));
         let bg = row
             .background
             .map_or(surface, |background| over(surface, background));

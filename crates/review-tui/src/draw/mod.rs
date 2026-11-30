@@ -15,7 +15,7 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{DrawnText, Mode, Model, Overlay, SheetStep};
+use review_ui::model::{Clickable, DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
 use review_ui::text::Pane;
@@ -106,6 +106,8 @@ pub struct Scene<'a> {
     pub editor: &'a LineEdit,
     /// Where the cheat sheet or the overview is scrolled.
     pub sheet: &'a mut SheetScroll,
+    /// What the frame draws that a click acts on, and where, which it fills.
+    pub clickables: &'a mut Vec<(Rect, Clickable)>,
     /// A changed image's comparison, which [`Panes::comparison`] places.
     pub comparison: Option<&'a ComparisonPaint>,
     /// Its images, once they are prepared.
@@ -127,6 +129,7 @@ pub fn frame(
         panes,
         editor,
         sheet,
+        clickables,
         comparison,
         images,
     } = scene;
@@ -161,6 +164,7 @@ pub fn frame(
         .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
         .chain([(Pane::Diff, notes)])
         .collect();
+    clickables.clear();
     panes.overlay = match model.overlay {
         Some(Overlay::Help) => Some(sheet::draw(
             &mut painter,
@@ -173,8 +177,12 @@ pub fn frame(
             overview::draw(&mut painter, model, &palette, panes.area, sheet);
             Some(panes.area)
         }
-        Some(Overlay::Picker) => picker::draw(&mut painter, model, &palette, panes, editor),
-        Some(Overlay::Settings) => settings::draw(&mut painter, model, &palette, panes, editor),
+        Some(Overlay::Picker) => {
+            picker::draw(&mut painter, model, &palette, panes, editor, clickables)
+        }
+        Some(Overlay::Settings) => {
+            settings::draw(&mut painter, model, &palette, panes, editor, clickables)
+        }
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
         None => None,
     };

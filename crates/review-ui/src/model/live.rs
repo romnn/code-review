@@ -844,7 +844,7 @@ impl Model {
             || self.overlay.is_some()
             || self.picker.is_some()
             || self.settings_panel.is_some()
-            || self.dragging.is_some()
+            || self.pressed_pane().is_some()
             || self.find.as_ref().is_some_and(|find| find.editing)
             || self.filter.as_ref().is_some_and(|filter| filter.editing)
             || !matches!(self.phase, Phase::Ready)

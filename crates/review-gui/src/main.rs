@@ -14,7 +14,8 @@ use clap::{Parser, ValueEnum};
 use color_eyre::eyre;
 use gpui::{
     App, AppContext as _, Bounds, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
-    TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    KeyBinding, NoAction, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px,
+    size,
 };
 use gpui_component::{ActiveTheme as _, TitleBar};
 use review_ui::front_end::FrontEnd;
@@ -140,6 +141,13 @@ fn main() -> eyre::Result<()> {
         .with_assets(gpui_kit_assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            // The keymap alone binds Copy, in text fields too; see `app::keys`.
+            let copy = if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            };
+            cx.bind_keys([KeyBinding::new(copy, NoAction, Some("Input"))]);
             // Dark only, whatever the system appearance.
             gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
             // Square corners throughout: a precise, tool-like look.

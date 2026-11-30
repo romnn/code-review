@@ -411,7 +411,7 @@ impl Model {
 
     /// Reads, in the background, the text of the selected entry's file when the preview needs
     /// it and it is not in memory.
-    fn read_preview(&mut self) {
+    pub(super) fn read_preview(&mut self) {
         if self.engine.is_none() {
             return;
         }
@@ -478,18 +478,6 @@ impl Model {
         self.read_preview();
     }
 
-    /// A click on the picker's entry `index`: selects it, and a double click opens it.
-    pub(super) fn click_picker_entry(&mut self, index: usize, clicks: usize) {
-        if let Some(picker) = &mut self.picker {
-            picker.selected = index;
-        }
-        if clicks > 1 {
-            self.open_picker_entry();
-        } else {
-            self.read_preview();
-        }
-    }
-
     /// Tab: between the changed files and the whole tree.
     pub(super) fn picker_scope(&mut self) {
         let Some(picker) = &mut self.picker else {
@@ -536,7 +524,14 @@ impl Model {
         let Some(picker) = &self.picker else {
             return;
         };
-        let Some(entry) = picker.entry().cloned() else {
+        if let Some(entry) = picker.entry().cloned() {
+            self.open_entry(entry);
+        }
+    }
+
+    /// Opens `entry` of the picker's results, as [`Self::open_picker_entry`] says.
+    pub(super) fn open_entry(&mut self, entry: Entry) {
+        let Some(picker) = &self.picker else {
             return;
         };
         let current = self.snapshot.as_ref().map(|snapshot| snapshot.revision);

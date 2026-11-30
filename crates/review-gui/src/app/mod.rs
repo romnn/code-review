@@ -365,6 +365,13 @@ impl ReviewApp {
     /// Runs `action` on the model as a key press resolved to it, `held` saying whether the key
     /// repeats one held down.
     fn key(&mut self, action: Action, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A copy takes what is selected in the text field that has the keyboard first.
+        if action == Action::Copy
+            && let Some(text) = self.field_selection(window, cx)
+        {
+            self.update_model(window, cx, |model| model.copy_text(text));
+            return;
+        }
         self.update_model(window, cx, |model| model.key(action, held));
     }
 

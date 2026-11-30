@@ -41,7 +41,7 @@ use crate::keymap::Area;
 use crate::rows::{self, Folds, Layout};
 use crate::state::{self, Snapshot};
 use crate::syntax::SideSyntax;
-use crate::text::{Pane, Selection};
+use crate::text::Selection;
 use crate::{find, keymap};
 
 mod actions;
@@ -87,7 +87,7 @@ pub use pending::{Checking, Step};
 use pool::Lane;
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
-pub use select::{Clickable, DrawnText, Hit, TextPress, list_of};
+pub use select::{Clickable, DrawnText, Hit, Pointer, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
 pub use viewer::Viewport;
@@ -624,8 +624,6 @@ pub struct Model {
     trust_resumes: Option<buffer::Lookup>,
     /// The text selection.
     pub selection: Option<Selection>,
-    /// The pane a selection is being dragged in.
-    pub dragging: Option<Pane>,
     /// What selecting keeps besides the selection: the text each pane showed, the click being
     /// counted and what a copy copied.
     selecting: select::Selecting,
@@ -742,7 +740,6 @@ impl Model {
             text_waits: false,
             trust_resumes: None,
             selection: None,
-            dragging: None,
             selecting: select::Selecting::default(),
             settings,
             scale,
