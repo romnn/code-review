@@ -11682,6 +11682,73 @@ fn viewer_top(host: &Host) -> usize {
         .pair
 }
 
+/// A mouse wheel's notch glides the page viewer over the frames of one eased scroll, down the
+/// rows and, with Shift, across a zoomed page, never jumping and stopping at the end; a
+/// touchpad moves it at once, and a key mid-glide ends the glide where the key put it.
+#[cfg(feature = "pdf")]
+#[test]
+fn notches_glide_in_the_page_viewer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(pdf_review(dir.path()));
+    host.update(|model| model.show_file("doc.pdf"));
+    host.settle();
+    host.dispatch(Action::ViewPages);
+    host.settle();
+    host.update(|model| model.measure_pages(PAGES_VIEWPORT));
+    let place = |host: &Host| {
+        let view = host.model().page_view().expect("the viewer shows");
+        (view.layout.offset(view.viewer.top), view.viewer.pan)
+    };
+    let frame =
+        |host: &mut Host, now: Instant| host.update(|model| model.layout(fixed_window(), now));
+    let (top, pan) = place(&host);
+    assert_eq!(pan, 0.0);
+
+    let start = Instant::now();
+    host.update(|model| model.wheel_pages(100.0, 0.0, Some(start)));
+    assert_eq!(place(&host).0, top, "the notch does not jump");
+    assert!(host.model().pages_glide(), "the next frames follow");
+    frame(&mut host, start + scroll::DURATION / 3);
+    let midway = place(&host).0;
+    assert!(midway > top && midway < top + 100.0, "{midway}");
+    frame(&mut host, start + scroll::DURATION);
+    assert_eq!(place(&host).0, top + 100.0);
+    assert!(!host.model().pages_glide());
+
+    host.update(|model| model.wheel_pages(-25.0, 0.0, None));
+    assert_eq!(place(&host).0, top + 75.0, "a touchpad moves at once");
+
+    let at = start + Duration::from_secs(2);
+    host.update(|model| model.wheel_pages(1e6, 0.0, Some(at)));
+    frame(&mut host, at + scroll::DURATION);
+    let end = place(&host).0;
+    assert!(end > top + 100.0, "{end}");
+    let at = start + Duration::from_secs(3);
+    host.update(|model| model.wheel_pages(100.0, 0.0, Some(at)));
+    frame(&mut host, at + scroll::DURATION);
+    assert_eq!(place(&host).0, end, "the end");
+
+    // Zoomed in, the pages pan, and Shift with the wheel glides across them.
+    host.dispatch(Action::ZoomPagesIn);
+    let at = start + Duration::from_secs(4);
+    host.update(|model| model.wheel_pages(0.0, 40.0, Some(at)));
+    frame(&mut host, at + scroll::DURATION / 3);
+    let midway = place(&host).1;
+    assert!(midway > 0.0 && midway < 40.0, "{midway}");
+    frame(&mut host, at + scroll::DURATION);
+    assert_eq!(place(&host).1, 40.0);
+
+    // A key mid-glide ends it: later frames leave the viewer where the key put it.
+    let at = start + Duration::from_secs(6);
+    host.update(|model| model.wheel_pages(-300.0, 0.0, Some(at)));
+    frame(&mut host, at + scroll::DURATION / 3);
+    host.dispatch(Action::HalfPageUp);
+    let after_key = place(&host).0;
+    frame(&mut host, at + scroll::DURATION);
+    assert_eq!(place(&host).0, after_key);
+    assert!(!host.model().pages_glide());
+}
+
 /// `P` opens the page viewer at the page pair the text diff shows, by the navigator's index,
 /// after an inserted page too: each side labelled with its own page number, the page the pair
 /// lacks saying so, and what changed marked at once.

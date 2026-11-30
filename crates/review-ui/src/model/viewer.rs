@@ -30,11 +30,14 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::time::Instant;
 
 use super::compare::{Compared, Page, Pair};
 use super::{Mode, Model};
+use crate::frame::Wheeled;
 use crate::images::{Changes, Comparison, Extent, Raster};
 use crate::pdf::Pages;
+use crate::scroll::{self, Animation};
 
 /// The zooms `+` and `-` step through, as multiples of the size that fits each pair's wider
 /// page to its column.
@@ -233,6 +236,46 @@ pub(crate) struct Viewer {
     pub(crate) pan: f32,
     /// The rows in the viewport last measured, at the zoom.
     pub(crate) layout: Option<Layout>,
+    /// Where a mouse wheel's notches ease the viewer.
+    glide: Glide,
+}
+
+/// Where a mouse wheel's notches ease the viewer, as they ease a list: each axis eases to where
+/// its notches head, in the front end's units, until it arrives or anything else moves the
+/// viewer.
+#[derive(Debug, Clone, Copy, Default)]
+struct Glide {
+    /// Down the rows, from their top.
+    down: Option<Animation>,
+    /// The pan.
+    across: Option<Animation>,
+}
+
+impl Glide {
+    /// Whether either axis still eases.
+    fn running(self) -> bool {
+        self.down.is_some() || self.across.is_some()
+    }
+}
+
+/// Eases `axis` on by `delta` from `now`, within `0..=max`: on from where it heads when it heads
+/// the same way, so notches that come faster than they glide add up, and otherwise from `from`,
+/// where the viewer is.
+fn glide_by(axis: &mut Option<Animation>, from: f32, delta: f32, max: f32, now: Instant) {
+    if delta == 0.0 {
+        return;
+    }
+    let (from, delta) = (f64::from(from), f64::from(delta));
+    let onward = axis.filter(|animation| (animation.target() - from) * delta >= 0.0);
+    let to =
+        (onward.map_or(from, |animation| animation.target()) + delta).clamp(0.0, f64::from(max));
+    *axis = Some(match onward {
+        Some(mut animation) => {
+            animation.retarget(to, now);
+            animation
+        }
+        None => Animation::new(from, to, now),
+    });
 }
 
 impl Viewer {
@@ -454,6 +497,7 @@ impl Model {
             zoom: 1.0,
             pan: 0.0,
             layout: None,
+            glide: Glide::default(),
         });
     }
 
@@ -494,24 +538,103 @@ impl Model {
         };
         viewer.top = layout.anchor_at(layout.offset(viewer.top));
         viewer.pan = viewer.pan.clamp(0.0, layout.max_pan());
+        viewer.glide = Glide::default();
         viewer.layout = Some(layout);
     }
 
     /// The wheel over the viewer: scrolls its rows `down` and pans its pages `across`, in the
     /// front end's units.
-    pub fn scroll_pages(&mut self, down: f32, across: f32) {
+    /// A mouse wheel's notches, arriving at `glide`, ease there over the next frames and go
+    /// further as the wheel keeps turning fast, as a list's do; anything else, such as a
+    /// touchpad, moves at once.
+    pub fn wheel_pages(&mut self, down: f32, across: f32, glide: Option<Instant>) {
+        let Some(now) = glide else {
+            self.wheel_momentum.stop();
+            self.scroll_pages(down, across);
+            return;
+        };
+        let down = self
+            .wheel_momentum
+            .turn(Wheeled::Pages, f64::from(down), now);
         let Some(Viewer {
             top,
             pan,
             layout: Some(layout),
+            glide,
             ..
         }) = &mut self.pdfs.viewer
         else {
             return;
         };
+        let (offset, max_offset) = (layout.offset(*top), layout.max_offset());
+        glide_by(
+            &mut glide.down,
+            offset,
+            scroll::narrow(down),
+            max_offset,
+            now,
+        );
+        glide_by(&mut glide.across, *pan, across, layout.max_pan(), now);
+    }
+
+    /// Scrolls the viewer's rows `down` and pans its pages `across` at once, in the front end's
+    /// units, ending a glide.
+    pub(super) fn scroll_pages(&mut self, down: f32, across: f32) {
+        let Some(Viewer {
+            top,
+            pan,
+            layout: Some(layout),
+            glide,
+            ..
+        }) = &mut self.pdfs.viewer
+        else {
+            return;
+        };
+        *glide = Glide::default();
         *top = layout.anchor_at((layout.offset(*top) + down).clamp(0.0, layout.max_offset()));
         *pan = (*pan + across).clamp(0.0, layout.max_pan());
         self.render_pages();
+    }
+
+    /// The layout phase of the viewer at `now`: moves it to where its glide is, and renders
+    /// what shows then.
+    ///
+    /// Returns whether the glide still runs.
+    pub(super) fn step_pages_glide(&mut self, now: Instant) -> bool {
+        let Some(Viewer {
+            top,
+            pan,
+            layout: Some(layout),
+            glide,
+            ..
+        }) = &mut self.pdfs.viewer
+        else {
+            return false;
+        };
+        if !glide.running() {
+            return false;
+        }
+        if let Some(animation) = glide.down {
+            let offset = scroll::narrow(animation.value_at(now));
+            *top = layout.anchor_at(offset.clamp(0.0, layout.max_offset()));
+        }
+        if let Some(animation) = glide.across {
+            *pan = scroll::narrow(animation.value_at(now)).clamp(0.0, layout.max_pan());
+        }
+        let arrived = |animation: &Animation| animation.done(now);
+        glide.down = glide.down.filter(|animation| !arrived(animation));
+        glide.across = glide.across.filter(|animation| !arrived(animation));
+        let running = glide.running();
+        self.render_pages();
+        running
+    }
+
+    /// Whether a mouse wheel's notches still ease the viewer.
+    pub(super) fn pages_glide(&self) -> bool {
+        self.pdfs
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| viewer.glide.running())
     }
 
     /// `PgDn` and `PgUp` in the viewer: scrolls half its height down or up.
@@ -547,6 +670,7 @@ impl Model {
     pub(super) fn fit_pages(&mut self) {
         if let Some(viewer) = &mut self.pdfs.viewer {
             viewer.pan = 0.0;
+            viewer.glide = Glide::default();
         }
         self.set_zoom(1.0);
     }
@@ -569,6 +693,7 @@ impl Model {
         let Some(Viewer {
             top,
             layout: Some(layout),
+            glide,
             ..
         }) = &mut self.pdfs.viewer
         else {
@@ -592,6 +717,7 @@ impl Model {
             return;
         }
         *top = next;
+        *glide = Glide::default();
         self.render_pages();
     }
 

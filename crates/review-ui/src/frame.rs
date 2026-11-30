@@ -47,6 +47,15 @@ pub enum Wheel {
     Precise(f64),
 }
 
+/// What a wheel turns, whose notches build momentum together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wheeled {
+    /// A list.
+    List(List),
+    /// The page viewer.
+    Pages,
+}
+
 /// A scrolled list the model drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {

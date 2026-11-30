@@ -16,7 +16,8 @@ use std::time::Instant;
 use super::present::{diff_anchor, diff_offset};
 use super::{Mode, Model};
 use crate::frame::{
-    self, Geometry, Grid, List, ListScroll, Metrics, PAN_SLACK, Sizes, TextPan, Wheel, pan_extent,
+    self, Geometry, Grid, List, ListScroll, Metrics, PAN_SLACK, Sizes, TextPan, Wheel, Wheeled,
+    pan_extent,
 };
 use crate::paint::display::display_width;
 use crate::rows::{self, WrapRoom};
@@ -64,7 +65,8 @@ impl Model {
     /// The layout phase of a frame the front end laid out in `geometry`, at `now`; see the
     /// module documentation.
     ///
-    /// Returns whether an eased scroll or a copy's flash still runs, so the next frame follows.
+    /// Returns whether an eased scroll, the page viewer's glide or a copy's flash still runs, so
+    /// the next frame follows.
     #[tracing::instrument(skip_all)]
     pub fn layout(&mut self, geometry: Geometry, now: Instant) -> bool {
         let buffer_room = self.buffer_room();
@@ -124,6 +126,7 @@ impl Model {
         if self.list_shown(List::Diff) {
             self.follow_view();
         }
+        running |= self.step_pages_glide(now);
         running |= self.step_flash(now);
         running
     }
@@ -215,9 +218,10 @@ impl Model {
         if !self.settings.mouse.scroll {
             return;
         }
+        let over = Wheeled::List(list);
         let (delta, glide) = match wheel {
-            Wheel::Notches { rows, at } => (self.wheel_momentum.turn(list, rows, at), None),
-            Wheel::Glide { rows, at } => (self.wheel_momentum.turn(list, rows, at), Some(at)),
+            Wheel::Notches { rows, at } => (self.wheel_momentum.turn(over, rows, at), None),
+            Wheel::Glide { rows, at } => (self.wheel_momentum.turn(over, rows, at), Some(at)),
             Wheel::Precise(rows) => {
                 self.wheel_momentum.stop();
                 (rows, None)

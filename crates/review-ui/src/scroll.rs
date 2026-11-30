@@ -208,7 +208,7 @@ const MOMENTUM_MAX: f64 = 12.0;
 /// turning, so a quick spin travels far, up to [`MOMENTUM_MAX`] times as far.
 /// What momentum adds is whole rows, the fraction carried to the next notch, so a notch of
 /// whole rows keeps the list at a whole row, as a terminal draws it.
-/// Turning the other way, or another list, starts from rest.
+/// Turning the other way, or over another list or the page viewer, starts from rest.
 /// Nothing glides on after the wheel stops: the rows scroll as the notches arrive, at once or
 /// each over its own short glide.
 #[derive(Debug, Clone, Copy, Default)]
@@ -227,22 +227,22 @@ pub struct WheelMomentum {
 struct Notch {
     /// When its first event arrived.
     at: Instant,
-    list: crate::frame::List,
+    over: crate::frame::Wheeled,
     down: bool,
     /// How many times as far its events scroll.
     factor: f64,
 }
 
 impl WheelMomentum {
-    /// Takes in a wheel event of `rows` over `list` at `now`, down when positive, and returns
+    /// Takes in a wheel event of `rows` over `over` at `now`, down when positive, and returns
     /// how many rows it scrolls with the momentum built so far.
-    pub fn turn(&mut self, list: crate::frame::List, rows: f64, now: Instant) -> f64 {
+    pub fn turn(&mut self, over: crate::frame::Wheeled, rows: f64, now: Instant) -> f64 {
         if rows == 0.0 {
             return 0.0;
         }
         let down = rows > 0.0;
         let factor = match self.last {
-            Some(notch) if notch.list == list && notch.down == down => {
+            Some(notch) if notch.over == over && notch.down == down => {
                 let elapsed = now.saturating_duration_since(notch.at);
                 if elapsed < NOTCH_BURST {
                     // Another event of the same notch.
@@ -251,13 +251,13 @@ impl WheelMomentum {
                     self.energy = self.energy
                         * (-elapsed.as_secs_f64() / MOMENTUM_FADE.as_secs_f64()).exp()
                         + 1.0;
-                    self.begin(list, down, now)
+                    self.begin(over, down, now)
                 }
             }
             _ => {
                 *self = Self::default();
                 self.energy = 1.0;
-                self.begin(list, down, now)
+                self.begin(over, down, now)
             }
         };
         let exact = rows * (factor - 1.0) + self.carry;
@@ -268,13 +268,13 @@ impl WheelMomentum {
 
     /// Starts a notch at `now`, scrolling by the momentum the notches before it built, and
     /// returns that factor.
-    fn begin(&mut self, list: crate::frame::List, down: bool, now: Instant) -> f64 {
+    fn begin(&mut self, over: crate::frame::Wheeled, down: bool, now: Instant) -> f64 {
         // The notches before this one, at the rate they came.
         let rate = (self.energy - 1.0).max(0.0) / MOMENTUM_FADE.as_secs_f64();
         let factor = (rate / MOMENTUM_ONSET).powi(2).clamp(1.0, MOMENTUM_MAX);
         self.last = Some(Notch {
             at: now,
-            list,
+            over,
             down,
             factor,
         });
@@ -290,6 +290,7 @@ impl WheelMomentum {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::{List, Wheeled};
 
     #[test]
     fn easing_starts_fast_and_settles_on_the_target() {
@@ -381,7 +382,7 @@ mod tests {
         let mut last = 0.0;
         for notch in 0..notches {
             let at = start + apart * u32::try_from(notch).unwrap();
-            last = momentum.turn(crate::frame::List::Diff, 3.0, at);
+            last = momentum.turn(Wheeled::List(List::Diff), 3.0, at);
         }
         last
     }
@@ -407,16 +408,16 @@ mod tests {
     fn momentum_comes_from_earlier_notches_in_whole_rows() {
         let start = Instant::now();
         let mut momentum = WheelMomentum::default();
-        assert!((momentum.turn(crate::frame::List::Diff, 12.0, start) - 12.0).abs() < 1e-9);
+        assert!((momentum.turn(Wheeled::List(List::Diff), 12.0, start) - 12.0).abs() < 1e-9);
         let mut burst = WheelMomentum::default();
         let rows: f64 = (0..4)
-            .map(|_| burst.turn(crate::frame::List::Diff, 3.0, start))
+            .map(|_| burst.turn(Wheeled::List(List::Diff), 3.0, start))
             .sum();
         assert!((rows - 12.0).abs() < 1e-9, "{rows}");
         let mut terminal = WheelMomentum::default();
         for event in 0..60 {
             let rows = terminal.turn(
-                crate::frame::List::Diff,
+                Wheeled::List(List::Diff),
                 1.0,
                 start + Duration::from_millis(5 * event),
             );
@@ -432,7 +433,7 @@ mod tests {
         let fast = |momentum: &mut WheelMomentum| {
             for notch in 0..20 {
                 momentum.turn(
-                    crate::frame::List::Diff,
+                    Wheeled::List(List::Diff),
                     3.0,
                     start + Duration::from_millis(20 * notch),
                 );
@@ -443,7 +444,7 @@ mod tests {
         let mut momentum = WheelMomentum::default();
         fast(&mut momentum);
         let rows = momentum.turn(
-            crate::frame::List::Diff,
+            Wheeled::List(List::Diff),
             3.0,
             after + Duration::from_secs(1),
         );
@@ -451,12 +452,12 @@ mod tests {
         // Turning the wheel back scrolls a notch's rows the other way.
         let mut momentum = WheelMomentum::default();
         fast(&mut momentum);
-        let rows = momentum.turn(crate::frame::List::Diff, -3.0, after);
+        let rows = momentum.turn(Wheeled::List(List::Diff), -3.0, after);
         assert!((rows + 3.0).abs() < f64::EPSILON, "{rows}");
         // Another list starts from rest.
         let mut momentum = WheelMomentum::default();
         fast(&mut momentum);
-        let rows = momentum.turn(crate::frame::List::Tree, 3.0, after);
+        let rows = momentum.turn(Wheeled::List(List::Tree), 3.0, after);
         assert!((rows - 3.0).abs() < f64::EPSILON, "{rows}");
     }
 
@@ -471,10 +472,10 @@ mod tests {
         let (mut desktop_rows, mut terminal_rows) = (0.0, 0.0);
         for notch in 0..20 {
             let at = start + Duration::from_millis(60 * notch);
-            desktop_rows += desktop.turn(crate::frame::List::Diff, 3.0, at);
+            desktop_rows += desktop.turn(Wheeled::List(List::Diff), 3.0, at);
             for event in 0..3 {
                 terminal_rows += terminal.turn(
-                    crate::frame::List::Diff,
+                    Wheeled::List(List::Diff),
                     1.0,
                     at + Duration::from_micros(200 * event),
                 );
