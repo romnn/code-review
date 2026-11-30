@@ -141,17 +141,30 @@ prepare_fonts() {
 # the screen's first cell, which is the theme's panel color.
 render_tui() {
     local ansi=$1 png=$2
+    local red green blue
+    IFS=';' read -r _ _ red green blue < <(head -n 1 "$ansi" |
+        grep -oE '48;2;[0-9]+;[0-9]+;[0-9]+' | head -n 1)
     local background
-    background=$(head -n 1 "$ansi" | grep -oE '48;2;[0-9]+;[0-9]+;[0-9]+' | head -n 1 | {
-        IFS=';' read -r _ _ red green blue
-        printf '#%02x%02x%02x' "$red" "$green" "$blue"
-    })
+    background=$(printf '#%02x%02x%02x' "$red" "$green" "$blue")
     local svg="${png%.png}.svg"
-    # freeze's window settings match micromux's screenshots. freeze reads its input from
-    # standard input when that is not a terminal, and would wait forever.
+    # freeze's window settings match micromux's screenshots. Its shadow is black and only shows
+    # where the rounded corners cut the window, which reads as a gray halo on a light page, so a
+    # light window gets a margin for the shadow to go all round it, at a quarter of its strength.
+    local light=false
+    local -a margin=()
+    if ((red * 299 + green * 587 + blue * 114 > 128000)); then
+        light=true
+        margin=(--margin 20)
+    fi
+    # freeze reads its input from standard input when that is not a terminal, and would wait
+    # forever.
     freeze --language text --font.family "JetBrains Mono NL" --font.size 14 \
-        --background "$background" --window --shadow.blur 20 --border.radius 8 --padding 20 \
-        --output "$svg" "$ansi" </dev/null >/dev/null
+        --background "$background" --window --shadow.blur 20 "${margin[@]}" --border.radius 8 \
+        --padding 20 --output "$svg" "$ansi" </dev/null >/dev/null
+    if $light; then
+        local quarter='<feComponentTransfer><feFuncA type="linear" slope="0.25"/></feComponentTransfer>'
+        sed -i "s|<feOffset |$quarter<feOffset |" "$svg"
+    fi
     local warnings
     warnings=$(resvg --skip-system-fonts \
         --use-font-file "$work/fonts/JetBrainsMonoNL-Regular.ttf" \
