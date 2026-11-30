@@ -41,7 +41,6 @@ use crate::keymap::Area;
 use crate::rows::{self, Folds, Layout};
 use crate::state::{self, Snapshot};
 use crate::syntax::SideSyntax;
-use crate::text::Selection;
 use crate::{find, keymap};
 
 mod actions;
@@ -622,10 +621,8 @@ pub struct Model {
     /// question opens once the disk is found to hold what shows, and the lookup goes on once
     /// trust is granted, while its buffer and snapshot still show and no other key came.
     trust_resumes: Option<buffer::Lookup>,
-    /// The text selection.
-    pub selection: Option<Selection>,
-    /// What selecting keeps besides the selection: the text each pane showed, the click being
-    /// counted and what a copy copied.
+    /// The text selection, what each pane showed, the click being counted and what a copy
+    /// copied; see [`Self::selection`].
     selecting: select::Selecting,
     /// The configuration and the look.
     pub settings: Settings,
@@ -739,7 +736,6 @@ impl Model {
             trust_rereading: false,
             text_waits: false,
             trust_resumes: None,
-            selection: None,
             selecting: select::Selecting::default(),
             settings,
             scale,

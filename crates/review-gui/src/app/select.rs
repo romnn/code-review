@@ -190,7 +190,7 @@ impl ReviewApp {
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));
         // In the diff, only a selection of the row alone shows on one of its own rows: one
         // across rows copies the code alone.
-        let selection = self.selection.filter(|selection| {
+        let selection = self.selection().filter(|selection| {
             let (start, end) = selection.ordered();
             selection.pane == pane && (pane != Pane::Diff || start.row == end.row)
         });
@@ -366,7 +366,7 @@ impl ReviewApp {
         self.released_on = None;
         // A shift-click extends a selection in its own column; anything else starts in the
         // column under the pointer.
-        let column = match self.selection {
+        let column = match self.selection() {
             Some(selection) if event.modifiers.shift && selection.pane == pane => selection.column,
             _ => self.column_at(pane, event.position.x),
         };
@@ -489,7 +489,7 @@ impl ReviewApp {
             }
         }
         let column = self
-            .selection
+            .selection()
             .map_or(Column::Whole, |selection| selection.column);
         let found = match list_of(pane) {
             Some(_) => self

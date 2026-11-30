@@ -123,7 +123,7 @@ fn draw_row(
             let text = painter.text_at(x, at.y, cells);
             // Only a selection of this row alone shows on it: one across rows copies the code
             // alone, leaving the tool's own rows out.
-            let selected = model.selection.filter(|selection| {
+            let selected = model.selection().filter(|selection| {
                 let (start, end) = selection.ordered();
                 selection.pane == Pane::Diff && start.row == end.row
             });

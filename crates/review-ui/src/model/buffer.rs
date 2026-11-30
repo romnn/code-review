@@ -307,11 +307,7 @@ impl Model {
         if self.find.take().is_some() {
             return;
         }
-        if self
-            .selection
-            .take()
-            .is_some_and(|selection| !selection.is_empty())
-        {
+        if self.dismiss_selection() {
             return;
         }
         if self

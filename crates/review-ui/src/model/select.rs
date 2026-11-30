@@ -20,9 +20,13 @@ const FLASH: Duration = Duration::from_millis(180);
 /// How soon a click must follow the one before to count with it, as a double click does.
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 
-/// What selecting keeps besides the selection.
+/// The selection and what selecting keeps besides it, private to this module, so that a
+/// change drops a selection only through [`Model::drop_selection`], which ends the press
+/// that put it there too.
 #[derive(Debug, Default)]
 pub(super) struct Selecting {
+    /// The text selected, or the caret a press put.
+    selection: Option<Selection>,
     /// The text the last frame drew in each pane around the lists, row by row, which a
     /// selection there selects from.
     drawn: HashMap<Pane, DrawnText>,
@@ -253,16 +257,38 @@ impl Model {
         self.drop_selection(|selection| list_of(selection.pane).is_some());
     }
 
+    /// The text selected, or the caret a press put, as the front ends paint it.
+    #[must_use]
+    pub fn selection(&self) -> Option<Selection> {
+        self.selecting.selection
+    }
+
+    /// Esc's first step where text selects: drops the selection, and the press that put it.
+    ///
+    /// Returns whether it held text, which is all the Esc then does.
+    pub(super) fn dismiss_selection(&mut self) -> bool {
+        let selected = self
+            .selecting
+            .selection
+            .is_some_and(|selection| !selection.is_empty());
+        self.drop_selection(|_| true);
+        selected
+    }
+
     /// Drops the selection when `drops` says so, and with it the press still down that put it
     /// there, which then neither selects nor clicks: its place now names other text. Every
     /// change that drops a selection drops it here.
     ///
     /// Returns whether it dropped one.
     pub(super) fn drop_selection(&mut self, drops: impl FnOnce(&Selection) -> bool) -> bool {
-        let Some(selection) = self.selection.filter(|selection| drops(selection)) else {
+        let Some(selection) = self
+            .selecting
+            .selection
+            .filter(|selection| drops(selection))
+        else {
             return false;
         };
-        self.selection = None;
+        self.selecting.selection = None;
         if self.pressed_pane() == Some(selection.pane) {
             self.selecting.gesture = Gesture::Idle;
         }
@@ -283,7 +309,11 @@ impl Model {
     /// dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
         let before = self.selecting.drawn.insert(pane, drawn);
-        let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
+        let Some(selection) = self
+            .selecting
+            .selection
+            .filter(|selection| selection.pane == pane)
+        else {
             return false;
         };
         let (start, end) = selection.ordered();
@@ -366,7 +396,10 @@ impl Model {
     /// but keeping blank lines.
     #[must_use]
     pub fn selected_text(&self) -> Option<String> {
-        let selection = self.selection.filter(|selection| !selection.is_empty())?;
+        let selection = self
+            .selecting
+            .selection
+            .filter(|selection| !selection.is_empty())?;
         let (start, end) = selection.ordered();
         let multi = start.row != end.row;
         Some(selection.text(|row| {
@@ -399,6 +432,7 @@ impl Model {
     /// while an overlay is open, only a selection in it, and otherwise only one in the panes.
     pub(super) fn copy(&mut self) {
         let visible = self
+            .selecting
             .selection
             .is_some_and(|selection| (selection.pane == Pane::Overlay) == self.overlay.is_some());
         match self.selected_text().filter(|_| visible) {
@@ -408,7 +442,7 @@ impl Model {
             }
             Some(text) => {
                 self.copy_text(text);
-                self.selecting.copied = self.selection.map(|selection| Copied {
+                self.selecting.copied = self.selecting.selection.map(|selection| Copied {
                     selection,
                     at: Instant::now(),
                 });
@@ -432,7 +466,7 @@ impl Model {
     pub(crate) fn flashes(&self) -> bool {
         self.selecting
             .copied
-            .is_some_and(|copied| Some(copied.selection) == self.selection)
+            .is_some_and(|copied| Some(copied.selection) == self.selecting.selection)
     }
 
     /// When the flash of what a copy copied ends, for a front end that wakes to draw the frame
@@ -497,6 +531,7 @@ impl Model {
         let extends = extend
             && self.settings.mouse.select
             && self
+                .selecting
                 .selection
                 .is_some_and(|selection| selection.pane == pane);
         let clicks = if extends { 1 } else { clicks };
@@ -518,7 +553,7 @@ impl Model {
         if !self.settings.mouse.select {
             return;
         }
-        self.selection = Some(match self.selection {
+        self.selecting.selection = Some(match self.selecting.selection {
             Some(selection) if extends => Selection {
                 head: pos,
                 ..selection
@@ -549,7 +584,7 @@ impl Model {
             2 => text::value_at(line, pos.col),
             _ => 0..line.len(),
         };
-        self.selection = Some(Selection {
+        self.selecting.selection = Some(Selection {
             pane,
             column,
             anchor: TextPos {
@@ -563,6 +598,7 @@ impl Model {
         });
         if clicks == 2
             && self
+                .selecting
                 .selection
                 .is_some_and(|selection| !selection.is_empty())
         {
@@ -646,7 +682,7 @@ impl Model {
         let Gesture::Dragging { pane } = self.selecting.gesture else {
             return;
         };
-        if let (Some(selection), Some(pos)) = (&mut self.selection, pos)
+        if let (Some(selection), Some(pos)) = (&mut self.selecting.selection, pos)
             && selection.pane == pane
         {
             selection.head = pos;
@@ -672,7 +708,7 @@ impl Model {
         match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Dragging { pane }
                 if self.settings.mouse.copy_on_select
-                    && self.selection.is_some_and(|selection| {
+                    && self.selecting.selection.is_some_and(|selection| {
                         selection.pane == pane && !selection.is_empty()
                     }) =>
             {

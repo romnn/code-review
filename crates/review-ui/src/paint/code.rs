@@ -267,7 +267,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         ));
     }
     if let Some(range) = model
-        .selection
+        .selection()
         .filter(|selection| selection.pane == Pane::Diff && selection.covers(at.column))
         .and_then(|selection| selection.range_in_row(line, cell.content_len))
     {
@@ -854,7 +854,7 @@ impl BufferLines {
             matches,
             current,
             selection: model
-                .selection
+                .selection()
                 .filter(|selection| selection.pane == Pane::Source),
             flashes: model.flashes(),
             cursor: buffer.cursor,

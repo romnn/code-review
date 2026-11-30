@@ -685,7 +685,7 @@ impl App {
         };
         // A shift-press extends a selection in its own column; anything else starts in the
         // column under the pointer.
-        let column = match self.model().selection {
+        let column = match self.model().selection() {
             Some(selection) if shift && selection.pane == pane => selection.column,
             _ => self.column_at(panes, pane, position.x),
         };
@@ -740,7 +740,7 @@ impl App {
         }
         let column = self
             .model()
-            .selection
+            .selection()
             .map_or(Column::Whole, |selection| selection.column);
         let pos = self
             .text_pos(panes, pane, column, position)
@@ -1646,12 +1646,12 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(
-            app.model().selection.is_some(),
+            app.model().selection().is_some(),
             "the drawn path is unchanged"
         );
         app.update(|model| model.show_file("src/hash.rs"));
         settle(&mut app, &receiver, &mut terminal);
-        assert_eq!(app.model().selection, None);
+        assert_eq!(app.model().selection(), None);
 
         // Every folder folded leaves blank rows under the tree.
         app.dispatch(Action::CloseAllFolds);
@@ -1868,7 +1868,10 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("compact"));
         settle(&mut app, &receiver, &mut terminal);
-        assert!(app.model().selection.is_some(), "the value stays selected");
+        assert!(
+            app.model().selection().is_some(),
+            "the value stays selected"
+        );
     }
 
     /// With selecting off, a setting the wheel scrolls away from under the held button is not

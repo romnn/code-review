@@ -228,7 +228,7 @@ fn around(
     while rows.last().is_some_and(String::is_empty) {
         rows.pop();
     }
-    if let Some(selection) = model.selection.filter(|selection| selection.pane == pane) {
+    if let Some(selection) = model.selection().filter(|selection| selection.pane == pane) {
         for ((row, text), y) in (first..).zip(&rows).zip(area.top()..) {
             let Some(bytes) = selection.range_in_row(row, text.len()) else {
                 continue;
