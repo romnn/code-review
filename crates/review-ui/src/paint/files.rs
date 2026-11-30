@@ -7,6 +7,7 @@ use review_core::{ChangeKind, ReviewInfo, ReviewTarget};
 use super::display::display_width;
 use super::{Bar, Palette, Piece, Room, Weight};
 use crate::color::Hsla;
+use crate::model::loading::Activity;
 use crate::model::{Model, Phase};
 use crate::scroll::float;
 use crate::state::Progress;
@@ -86,11 +87,12 @@ fn checkout_heading(model: &Model) -> Option<(Option<u64>, String, Option<String
     }
     if let Some(checking) = model.checking() {
         return Some(match checking.record {
-            Some(_) => (
+            Some(_) if says_checking(model) => (
                 None,
                 "Last recorded revision · checking review state".to_owned(),
                 Some("checking review state".to_owned()),
             ),
+            Some(_) => (None, "Last recorded revision".to_owned(), None),
             None => (None, String::new(), None),
         });
     }
@@ -323,12 +325,18 @@ pub struct ProgressLine {
     pub percent: Option<Piece>,
 }
 
+/// Whether the bar says the review state is checked, which the files pane says with it.
+fn says_checking(model: &Model) -> bool {
+    matches!(model.shown_activity(), Some(Activity::Checking(_)))
+}
+
 /// The files pane's two progress lines, files then hunks, with the parts that fit `room`; the
 /// hunks approved automatically fill the end of their bar in a quieter color, and while the
 /// tree shows only the files that need review, the files line says so instead.
 ///
-/// Before the review state is checked, nothing counts, so each line says so instead, and
-/// before the review opens, each line is only its label.
+/// Before the review state is checked, nothing counts, so each line says so instead once the
+/// bar says it is checked (see the `loading` module), or that it could not be; before the
+/// review opens, each line is only its label.
 #[must_use]
 pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [ProgressLine; 2] {
     if matches!(model.phase, Phase::Loading) {
@@ -340,11 +348,16 @@ pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [Progress
         };
         return [line("files"), line("hunks")];
     }
-    if model.checking().is_some() {
+    if let Some(checking) = model.checking() {
+        let counts = match checking.step {
+            _ if says_checking(model) => "checking…",
+            Some(_) => "",
+            None => "not checked",
+        };
         let line = |label| ProgressLine {
             label: Some(Piece::new(label, palette.dim)),
             bar: None,
-            counts: Piece::new("checking…", palette.faint),
+            counts: Piece::new(counts, palette.faint),
             percent: None,
         };
         return [line("files"), line("hunks")];

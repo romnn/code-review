@@ -8,6 +8,7 @@ use super::header::{Meter, meter};
 use super::{Palette, Piece, Run, Style, Styled, Weight};
 use crate::color::Hsla;
 use crate::markdown::{self, Block, Inline, Span};
+use crate::model::loading::Activity;
 use crate::model::overview::RevisionSummary;
 use crate::model::{Model, Trust};
 
@@ -280,7 +281,7 @@ fn checkout_details(model: &Model, palette: &Palette, no_commits: bool) -> Vec<P
             format!("Git is busy: {busy}. What shows stays until it finishes."),
             palette.flagged,
         ));
-    } else if live.updating {
+    } else if model.shown_activity() == Some(Activity::Updating) {
         lines.push(Piece::new(
             "Updating: the working tree changed while it was captured.",
             palette.accent,
@@ -296,7 +297,10 @@ fn checkout_details(model: &Model, palette: &Palette, no_commits: bool) -> Vec<P
         (None, None) => "HEAD detached".to_owned(),
     }));
     if subject.branch.is_some() {
-        lines.push(plain(pull_request_line(&live)));
+        lines.push(plain(pull_request_line(
+            &live,
+            model.loading.lookup.shows(),
+        )));
     }
     lines.push(plain(base_line(subject, live.unknown)));
     if no_commits && subject.head.is_some() {
@@ -308,34 +312,39 @@ fn checkout_details(model: &Model, palette: &Palette, no_commits: bool) -> Vec<P
     if let Some(note) = review_core::filtered_note(live.filtered.len()) {
         lines.push(Piece::new(note, palette.flagged));
     }
-    lines.push(plain(
-        match model.trust {
-            Trust::Granted => {
-                "Trusted: language servers may run in this checkout, until Ctrl+T \
-                               revokes it"
-            }
-            Trust::Checking => "Checking whether language servers may run in this checkout…",
-            Trust::Denied => "Untrusted: go to definition asks first",
+    // A decision says so once it lasts; until then the trust it changes still shows.
+    let trust = match model.trust {
+        _ if model.loading.trust.shows() => {
+            "Checking whether language servers may run in this checkout…"
         }
-        .to_owned(),
-    ));
+        Trust::Granted | Trust::Checking { granting: false } => {
+            "Trusted: language servers may run in this checkout, until Ctrl+T revokes it"
+        }
+        Trust::Denied | Trust::Checking { granting: true } => {
+            "Untrusted: go to definition asks first"
+        }
+    };
+    lines.push(plain(trust.to_owned()));
     lines
 }
 
-/// What is known of the branch's pull request, for the overview.
-fn pull_request_line(live: &crate::model::LiveState<'_>) -> String {
+/// What is known of the branch's pull request, for the overview, or that it is looked up while
+/// `looking_up` shows (see the `loading` module).
+fn pull_request_line(live: &crate::model::LiveState<'_>, looking_up: bool) -> String {
+    if looking_up {
+        return "Looking up the pull request…".to_owned();
+    }
     if let Some(why) = live.lookup {
         return format!("Pull request not looked up: {why}");
     }
     let Some(found) = live.pull_request else {
-        return match (live.looking_up, live.lookup_failed) {
-            (true, _) => "Looking up the pull request…".to_owned(),
-            (false, Some(why)) => {
+        return match live.lookup_failed {
+            Some(why) => {
                 format!(
                     "Could not look up the pull request; it is tried again later, or now with r: {why}"
                 )
             }
-            (false, None) => "Pull request not looked up yet".to_owned(),
+            None => "Pull request not looked up yet".to_owned(),
         };
     };
     let text = match &found.pull_request {

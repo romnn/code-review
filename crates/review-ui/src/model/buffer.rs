@@ -471,11 +471,11 @@ impl Model {
             self.set_status(why);
             return;
         }
-        if self.trust == Trust::Checking {
+        if self.trust.deciding() {
             self.set_status("Trust is being checked; press g d again in a moment.");
             return;
         }
-        if self.looking_up {
+        if self.looking_up.is_some() {
             self.set_status("A definition lookup is still running.");
             return;
         }
@@ -514,12 +514,11 @@ impl Model {
             cursor: buffer.cursor,
             epoch,
         };
-        self.looking_up = true;
         if self.trust == Trust::Denied {
             // Asked only once the disk holds what shows, the reviewer never trusts the checkout
             // for a lookup that could not run.
             self.trust_resumes = Some(lookup);
-            self.set_status("Checking the code on disk…");
+            self.looking_up = Some(Looking::OnDisk);
             self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
                 let checked = tree_shown(parts, &asking.head)
                     .and_then(|shown| preflight(parts, &asking, &shown))
@@ -528,7 +527,7 @@ impl Model {
             });
             return;
         }
-        self.set_status("Looking up the definition; the language server may need to index first…");
+        self.looking_up = Some(Looking::Definition);
         self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
             Outcome::Definition(look_up(parts, &asking))
         });
@@ -635,6 +634,15 @@ impl Model {
             self.reveal_buffer_cursor();
         }
     }
+}
+
+/// What the job of a definition lookup does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Looking {
+    /// It checks that the disk holds what shows, before an untrusted lookup asks for trust.
+    OnDisk,
+    /// It looks the definition up.
+    Definition,
 }
 
 /// What a definition lookup was asked for, so its answer lands only there.

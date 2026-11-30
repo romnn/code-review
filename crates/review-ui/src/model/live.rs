@@ -74,10 +74,6 @@ const REWALK: Duration = Duration::from_secs(300);
 /// How many times a capture is taken again at once when git moved while it was taken.
 const MOVED_ATTEMPTS: u32 = 3;
 
-/// What the status line says while a capture the reviewer asked for runs; the capture answers
-/// only while it still says so.
-const CAPTURING_AGAIN: &str = "Capturing the working tree again…";
-
 /// Following the working tree.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -137,6 +133,11 @@ impl Live {
     /// Whether a capture runs, which review-gui's QA mode waits for.
     pub(crate) fn capturing(&self) -> bool {
         self.capturing
+    }
+
+    /// Whether a capture the reviewer asked for with `r` runs.
+    pub(crate) fn asked(&self) -> bool {
+        self.asked && self.capturing
     }
 
     /// Whether the view on screen may miss a change, until it is captured.
@@ -622,6 +623,14 @@ impl Model {
         self.capture(false);
     }
 
+    /// Notes that the status line says something newer than the answer to a capture the
+    /// reviewer asked for, which then says nothing over it.
+    pub(super) fn answered(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.asked = false;
+        }
+    }
+
     /// `r` on a review that follows the working tree: captures it again now, and looks up the
     /// branch's pull request; nothing is recorded.
     pub(super) fn recapture(&mut self) {
@@ -633,7 +642,6 @@ impl Model {
             return;
         };
         live.asked = true;
-        self.set_status(CAPTURING_AGAIN);
         self.capture(false);
         self.look_up_pull_request_now();
     }
@@ -896,7 +904,7 @@ impl Model {
                 // Nothing replaces a failure that stopped the quitting.
                 _ if self.quitting == Quitting::Stopped => {}
                 Some(news) => self.set_status(news),
-                None if asked && self.status == CAPTURING_AGAIN => {
+                None if asked => {
                     self.set_view_status(format!("Up to date. {}", self.summary()));
                 }
                 None => {}
@@ -946,7 +954,7 @@ impl Model {
     /// A capture that only brings edits says nothing, so the status line keeps the outcome of
     /// the reviewer's last action; what it said about the snapshot before, such as that a file
     /// is done, clears, since the header's progress tells how this one stands. A refresh the
-    /// reviewer `asked` for answers while its request still shows.
+    /// reviewer `asked` for answers.
     /// Nothing replaces a failure that stopped the quitting, which the reviewer must see.
     fn announce_capture(&mut self, news: Option<String>, changed: Option<String>, asked: bool) {
         if self.quitting == Quitting::Stopped {
@@ -958,7 +966,7 @@ impl Model {
         };
         match status {
             Some(status) => self.set_status(status),
-            None if asked && self.status == CAPTURING_AGAIN => {
+            None if asked => {
                 self.set_view_status(format!("Updated. {}", self.summary()));
             }
             None if self.about_view => self.set_status(""),

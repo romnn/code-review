@@ -1,8 +1,8 @@
 //! A changed image's comparison: what each version's label says, what it draws or says in its
 //! place, and the line under both, which says what changed between their pixels.
 //!
-//! A comparison still being made paints its labels, and once it is slow a note in each place,
-//! so a front end lays it out as it will be once it lands.
+//! A comparison still being made paints its labels, and once it lasts a note in each place
+//! (see the `loading` module), so a front end lays it out as it will be once it lands.
 //! Where the comparison goes and how large its images draw is each front end's; both fit a
 //! raster into its room with [`crate::images::fitted`].
 
@@ -44,14 +44,14 @@ pub struct VersionPaint {
 #[must_use]
 pub fn comparison(model: &Model, palette: &Palette) -> Option<ComparisonPaint> {
     let Some(compared) = model.comparison() else {
-        let pending = model.pending_comparison()?;
+        let awaited = model.awaited_pair()?;
+        // The selected file's own wait only.
+        let decoding = model.loading.decoding.shown() == Some(awaited);
         let waiting = |name: &str| VersionPaint {
             name: Piece::new(name, palette.text).weighted(Weight::Bold),
             detail: Piece::new("", palette.dim),
             raster: None,
-            note: pending
-                .slow
-                .then(|| Piece::new("decoding…", palette.faint).italicized()),
+            note: decoding.then(|| Piece::new("decoding…", palette.faint).italicized()),
         };
         return Some(ComparisonPaint {
             base: waiting("base"),

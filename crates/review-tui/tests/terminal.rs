@@ -225,7 +225,7 @@ fn git(repo: &Path, args: &[&str]) -> eyre::Result<()> {
 fn q_quits_whatever_the_terminal_answers() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[])?;
-    session.wait_for("Opening the review")?;
+    session.wait_for("quit")?;
     session.send(FLAGS_ANSWER)?;
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
@@ -271,7 +271,7 @@ fn quitting_while_the_review_opens_succeeds() -> eyre::Result<()> {
     git(&repo, &["commit", "--quiet", "-m", "base"])?;
     std::fs::write(repo.join(".git/index.lock"), "")?;
     let mut session = Session::start(dir.path(), &repo, &[], &[])?;
-    session.wait_for("Opening the review")?;
+    session.wait_for("quit")?;
     session.send(b"q")?;
     let Ended { status, .. } = session.end()?;
     assert!(status.success(), "{status}");
@@ -284,7 +284,7 @@ fn quitting_while_the_review_opens_succeeds() -> eyre::Result<()> {
 fn the_linux_console_gets_no_keyboard_protocol() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[("TERM", "linux")])?;
-    session.wait_for("Opening the review")?;
+    session.wait_for("quit")?;
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
     assert!(status.success(), "{status}");

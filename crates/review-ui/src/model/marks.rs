@@ -28,6 +28,15 @@ pub(crate) enum Save {
     Trust(Decision),
 }
 
+/// An approval saving now, as much of it as the window needs, without the batch the save job
+/// holds.
+pub(super) enum Marking {
+    /// The approval of one change, which shows approved until saved.
+    Run(ShownRun),
+    /// The approval of what the checkout's commits hold.
+    Committed,
+}
+
 impl Model {
     /// The units the current mode's review keys act on, and what to call them, resolved from
     /// what the screen shows, or why nothing there can be marked. Every mark goes through
@@ -263,8 +272,9 @@ impl Model {
             ));
             return;
         }
+        // A refusal, as the press it answers: true once the approval saved too.
         if self.approving_change(&change) {
-            self.set_status(format!("Approving {what}…"));
+            self.set_status(format!("Already approved: {what}."));
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -368,16 +378,34 @@ impl Model {
             revision: snapshot.revision,
             history: snapshot.history,
         }));
-        self.set_status("Approving what the commits hold…");
         self.next_save();
     }
 
     /// Whether the approval of `change` is saving or waiting to.
     pub(super) fn approving_change(&self, change: &ShownRun) -> bool {
-        self.approving.as_ref() == Some(change)
+        self.approving_runs().any(|run| run == change)
+    }
+
+    /// The changes whose approvals are saving or waiting to.
+    pub(super) fn approving_runs(&self) -> impl Iterator<Item = &ShownRun> {
+        let saving = match &self.marking {
+            Some(Marking::Run(run)) => Some(run),
+            Some(Marking::Committed) | None => None,
+        };
+        saving
+            .into_iter()
+            .chain(self.queued_marks().filter_map(|job| match &job.mark {
+                Mark::Run(run) => Some(run),
+                Mark::Units { .. } | Mark::Committed { .. } => None,
+            }))
+    }
+
+    /// Whether the approval of what the commits hold is saving or waiting to.
+    pub(super) fn approving_committed(&self) -> bool {
+        matches!(self.marking, Some(Marking::Committed))
             || self
                 .queued_marks()
-                .any(|job| matches!(&job.mark, Mark::Run(run) if run == change))
+                .any(|job| matches!(job.mark, Mark::Committed { .. }))
     }
 
     /// The marks waiting in the save queue.
@@ -519,9 +547,10 @@ impl Model {
         self.saving = true;
         match save {
             Save::Mark(job) => {
-                self.approving = match &job.mark {
-                    Mark::Run(run) => Some(run.clone()),
-                    Mark::Units { .. } | Mark::Committed { .. } => None,
+                self.marking = match &job.mark {
+                    Mark::Units { .. } => None,
+                    Mark::Run(run) => Some(Marking::Run(run.clone())),
+                    Mark::Committed { .. } => Some(Marking::Committed),
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
                     let saved = job.save(&parts.review);
@@ -546,7 +575,7 @@ impl Model {
     /// Takes in a saved (or refused) mark: the new history, the remaining pending verdicts,
     /// and the view derived again from the current selection.
     fn saved(&mut self, marked: Marked) {
-        self.approving = None;
+        self.marking = None;
         if let Some(replaced) = marked.replaced() {
             if let Err(err) = &marked.saved {
                 let what = what(&marked.job.mark);
@@ -699,12 +728,10 @@ impl Model {
             self.switch_revision(newer);
             return;
         }
-        if self.refreshing || self.engine.is_none() {
+        if self.sync.step().is_some() || self.engine.is_none() {
             return;
         }
-        self.refreshing = true;
         self.sync.failed_at = None;
-        self.set_status("Fetching the latest changes…");
         let step = self.sync.step.clone();
         step.set(Some(SyncStep::Refresh(review_core::RefreshStep::Fetching)));
         self.spawn_with(

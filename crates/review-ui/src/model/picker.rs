@@ -21,6 +21,7 @@ use review_core::tree::NodeKind;
 use review_core::{FileTone, ObjectId, Review};
 
 use super::effects::{Outcome, Subject};
+use super::loading::Loading;
 use super::pool::Lane;
 use super::{Mode, Model, Overlay, buffer};
 use crate::frame::{ListScroll, Request};
@@ -140,18 +141,18 @@ pub struct Picker {
     pub query: String,
     /// Whether the query takes typing; otherwise the list takes the keys, as vim's normal mode.
     pub editing: bool,
-    /// The entries the query found, in the order the list shows them.
-    pub entries: Arc<Vec<Entry>>,
-    /// The selected entry's index in `entries`.
+    /// What the last search that showed found, none before the first one lands.
+    pub results: Option<Results>,
+    /// The selected entry's index in the entries.
     pub selected: usize,
     /// Where the entries are scrolled.
     pub(crate) scroll: ListScroll,
-    /// Whether the search stopped at `LIMIT` entries.
-    pub truncated: bool,
     /// Whether a search for the query is still running.
     pub searching: bool,
-    /// Why the last search failed, if it did.
-    pub error: Option<String>,
+    /// The search's loading state, for the count.
+    pub(crate) search: Loading<()>,
+    /// The loading state of the read of the selected entry's file, for the preview.
+    pub(crate) preview: Loading<String>,
     /// The revision the picker searches; a result for another one is dropped.
     revision: review_core::RevisionNumber,
     head: ObjectId,
@@ -185,24 +186,52 @@ pub(super) struct Query {
     cancel: Arc<AtomicBool>,
 }
 
-/// What one search found.
+/// What a search found, as the picker shows it.
+pub struct Results {
+    /// The entries, in the order the list shows them.
+    pub entries: Vec<Entry>,
+    /// Whether the search stopped at `LIMIT` entries.
+    pub truncated: bool,
+    /// Why the search failed, if it did.
+    pub error: Option<String>,
+}
+
+/// What one search found, with the head snapshot's listing when it read it.
 pub(super) struct Found {
-    pub(super) entries: Vec<Entry>,
-    pub(super) truncated: bool,
+    pub(super) results: Results,
     pub(super) listing: Option<Arc<Listing>>,
-    pub(super) error: Option<String>,
 }
 
 impl Picker {
     /// Whether a search or a preview read is running.
     pub(crate) fn busy(&self) -> bool {
-        self.searching || self.reading.is_some()
+        self.searching || self.reads()
+    }
+
+    /// Whether a file is read for the preview.
+    pub(crate) fn reads(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// The selected entry's file while the preview waits for its text to be read.
+    pub(crate) fn reading_selected(&self) -> Option<String> {
+        let path = &self.entry()?.path;
+        let waits = self.reads() && self.text(path).is_none() && !self.unreadable.contains(path);
+        waits.then(|| path.clone())
+    }
+
+    /// The entries of the last search that showed.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        self.results
+            .as_ref()
+            .map_or(&[], |results| results.entries.as_slice())
     }
 
     /// The selected entry.
     #[must_use]
     pub fn entry(&self) -> Option<&Entry> {
-        self.entries.get(self.selected)
+        self.entries().get(self.selected)
     }
 
     /// The head text of `path`, when it is in memory.
@@ -240,12 +269,12 @@ impl Model {
             scope: Scope::Changed,
             query: String::new(),
             editing: true,
-            entries: Arc::new(Vec::new()),
+            results: None,
             selected: 0,
             scroll: ListScroll::default(),
-            truncated: false,
             searching: false,
-            error: None,
+            search: Loading::default(),
+            preview: Loading::default(),
             revision,
             head: record.head,
             id: self.picker_runs,
@@ -359,17 +388,16 @@ impl Model {
         );
     }
 
-    /// Takes in what the open picker's newest search found.
+    /// Shows what the open picker's newest search found in place of the last result, with the
+    /// first entry selected; Enter pressed while it ran opens that entry.
     pub(super) fn picker_found(&mut self, found: Found) {
         let mut open = false;
         if let Some(picker) = &mut self.picker {
-            picker.entries = Arc::new(found.entries);
-            picker.truncated = found.truncated;
-            picker.error = found.error;
-            picker.searching = false;
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
+            picker.results = Some(found.results);
+            picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
             open = std::mem::take(&mut picker.open_when_found);
@@ -437,7 +465,7 @@ impl Model {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let count = picker.entries.len();
+        let count = picker.entries().len();
         if count == 0 {
             return;
         }
@@ -450,7 +478,8 @@ impl Model {
         self.read_preview();
     }
 
-    /// A click on the picker's entry `index`: selects it, and a double click opens it.
+    /// A click on the picker's entry `index`: selects it, and a double click opens it, the
+    /// entry clicked even while a newer search runs.
     pub fn click_picker_entry(&mut self, index: usize, clicks: usize) {
         if !self.settings.mouse.navigate {
             return;
@@ -459,7 +488,7 @@ impl Model {
             picker.selected = index;
         }
         if clicks > 1 {
-            self.picker_open();
+            self.open_picker_entry();
         } else {
             self.read_preview();
         }
@@ -492,21 +521,25 @@ impl Model {
         self.overlay = None;
     }
 
-    /// Enter: opens the selected entry. A changed file opens in the diff, at the hunk that holds
-    /// a content hit, or in the buffer at the hit's line when no hunk shows it; a file outside
-    /// the review opens read-only in the buffer.
+    /// Enter: opens the selected entry, or while a search runs, the first entry of its result
+    /// once it lands, since the entries that show belong to the query before.
     pub(super) fn picker_open(&mut self) {
+        if let Some(picker) = &mut self.picker
+            && picker.searching
+        {
+            picker.open_when_found = true;
+            return;
+        }
+        self.open_picker_entry();
+    }
+
+    /// Opens the selected entry. A changed file opens in the diff, at the hunk that holds a
+    /// content hit, or in the buffer at the hit's line when no hunk shows it; a file outside the
+    /// review opens read-only in the buffer.
+    fn open_picker_entry(&mut self) {
         let Some(picker) = &self.picker else {
             return;
         };
-        // The entries belong to the query before the one being searched; the newest result
-        // opens once it lands.
-        if picker.searching {
-            if let Some(picker) = &mut self.picker {
-                picker.open_when_found = true;
-            }
-            return;
-        }
         let Some(entry) = picker.entry().cloned() else {
             return;
         };
@@ -609,8 +642,12 @@ impl Model {
         if self.engine.is_none() || self.snapshot.is_none() {
             return;
         }
-        self.set_status(format!("Opening {path}…"));
         self.highlighting += 1;
+        let buffer = self.next_buffer_id();
+        self.opening_unchanged = Some(OpeningUnchanged {
+            buffer,
+            path: path.clone(),
+        });
         self.spawn_with(Lane::Selected, Subject::Shown(self.shown), move |parts| {
             let text = read_text(&parts.review, &oid);
             // A text blob under the size limit, which `read_text` checks, is highlighted
@@ -619,6 +656,7 @@ impl Model {
                 .as_ref()
                 .map(|text| Arc::new(crate::syntax::analyze(&path, &text.lines.join("\n"))));
             Outcome::Unchanged(Unchanged {
+                buffer,
                 path,
                 line,
                 column,
@@ -632,6 +670,7 @@ impl Model {
     /// read-only buffer.
     pub(super) fn unchanged_read(&mut self, unchanged: Unchanged) {
         let Unchanged {
+            buffer: id,
             path,
             line,
             column,
@@ -643,7 +682,7 @@ impl Model {
             return;
         };
         let buffer = buffer::Buffer {
-            id: self.next_buffer_id(),
+            id,
             origin: buffer::Origin::Head(path.clone()),
             lines: Arc::new(text),
             syntax,
@@ -666,8 +705,18 @@ pub(super) struct PreviewText {
     pub(super) text: Option<FullText>,
 }
 
+/// A file the review did not change that the picker opens, while it is read.
+pub(crate) struct OpeningUnchanged {
+    /// The id of the buffer it opens in, which identifies this open among others of the file.
+    pub(crate) buffer: u64,
+    /// The file.
+    pub(crate) path: String,
+}
+
 /// A file the review did not change, read to open as a buffer at a line and column.
 pub(super) struct Unchanged {
+    /// The id of the buffer it opens in, which identifies the open.
+    pub(super) buffer: u64,
     pub(super) path: String,
     pub(super) line: usize,
     pub(super) column: usize,
@@ -692,10 +741,12 @@ fn read_text(review: &Review, oid: &ObjectId) -> Option<FullText> {
 /// tree, finds nothing, which never lands.
 fn search(review: &Review, query: &Query) -> Found {
     let mut found = Found {
-        entries: Vec::new(),
-        truncated: false,
+        results: Results {
+            entries: Vec::new(),
+            truncated: false,
+            error: None,
+        },
         listing: None,
-        error: None,
     };
     let cancelled = || query.cancel.load(Ordering::Relaxed);
     let mut listing = query.listing.clone();
@@ -706,7 +757,7 @@ fn search(review: &Review, query: &Query) -> Found {
                 found.listing = Some(Arc::clone(&loaded));
                 listing = Some(loaded);
             }
-            Err(err) => found.error = Some(format!("listing the tree failed: {err}")),
+            Err(err) => found.results.error = Some(format!("listing the tree failed: {err}")),
         }
     }
     if cancelled() {
@@ -734,8 +785,8 @@ fn search(review: &Review, query: &Query) -> Found {
                 );
             }
             let (entries, truncated) = match_files(&candidates, &query.text, LIMIT);
-            found.entries = entries;
-            found.truncated = truncated;
+            found.results.entries = entries;
+            found.results.truncated = truncated;
         }
         Kind::Content if query.text.is_empty() => {}
         Kind::Content => {
@@ -755,8 +806,8 @@ fn search(review: &Review, query: &Query) -> Found {
                         .collect();
                     let (entries, truncated) =
                         grep_texts(&files, &query.text, ignore_case, LIMIT, &query.cancel);
-                    found.entries = entries;
-                    found.truncated = truncated;
+                    found.results.entries = entries;
+                    found.results.truncated = truncated;
                 }
                 Scope::Tree => match review.snapshots().grep(
                     &query.head,
@@ -766,8 +817,8 @@ fn search(review: &Review, query: &Query) -> Found {
                     &query.cancel,
                 ) {
                     Ok(lines) => {
-                        found.truncated = lines.len() > LIMIT;
-                        found.entries = lines
+                        found.results.truncated = lines.len() > LIMIT;
+                        found.results.entries = lines
                             .into_iter()
                             .take(LIMIT)
                             .map(|hit| {
@@ -783,7 +834,7 @@ fn search(review: &Review, query: &Query) -> Found {
                             })
                             .collect();
                     }
-                    Err(err) => found.error = Some(format!("git grep failed: {err}")),
+                    Err(err) => found.results.error = Some(format!("git grep failed: {err}")),
                 },
             }
         }

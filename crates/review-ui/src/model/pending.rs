@@ -480,15 +480,12 @@ impl Model {
         self.request_texts();
         self.refresh_tree();
         let Some(record) = record else {
-            self.say_opened(found, "checking the review state…");
+            self.say_opened(found, "");
             self.confirm_opening();
             return;
         };
         self.restore_view_state(view_state);
-        self.say_opened(
-            found,
-            &format!("Revision {} · checking the review state…", record.number),
-        );
+        self.say_opened(found, &format!("Revision {}", record.number));
         self.request_syntax();
         if analyzed {
             self.replay_history();
@@ -688,6 +685,14 @@ impl Model {
         self.checking
             .as_ref()
             .is_some_and(|checking| checking.arrived.is_some())
+    }
+
+    /// What the verification behind the pending view does while it runs: nothing once it
+    /// failed, or once its outcome came and waits for the next frame.
+    pub(super) fn verification_step(&self) -> Option<Step> {
+        let checking = self.checking.as_ref()?;
+        let came = matches!(checking.arrived, Some(Arrived::Verified(_)));
+        checking.step().filter(|_| !came)
     }
 
     /// Shows what a job brought for the pending view: the revision's changes, or the verified

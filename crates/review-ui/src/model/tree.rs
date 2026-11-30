@@ -749,15 +749,7 @@ impl Model {
     /// Whether `path` has a unit the reviewer can still act on: one not approved, counting
     /// the marks still saving, and not only waiting for the approvals of all its changes.
     fn file_has_open_stop(&self, path: &str) -> bool {
-        let runs: HashSet<UnitId> = self
-            .approving
-            .iter()
-            .chain(self.queued_marks().filter_map(|job| match &job.mark {
-                crate::state::Mark::Run(run) => Some(run),
-                crate::state::Mark::Units { .. } | crate::state::Mark::Committed { .. } => None,
-            }))
-            .map(|run| run.unit)
-            .collect();
+        let runs: HashSet<UnitId> = self.approving_runs().map(|run| run.unit).collect();
         if runs.is_empty() {
             return true;
         }

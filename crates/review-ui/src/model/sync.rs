@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use review_core::{RefreshStep, Synced};
 
@@ -47,9 +47,8 @@ pub(super) enum Tick {
     /// The watch on the grant's wake, which reads it if a language server runs; it keeps itself
     /// going while the review is open with a checkout, until the servers' owner closes.
     Guard,
-    /// The end of the grace a comparison has before its place says it is decoding, for the
-    /// wait with this number; see the `compare` module.
-    Decoding(u64),
+    /// A deadline of a loading state, which shows or goes then; see the `loading` module.
+    Loading(Instant),
     /// A frame for the count of revisions replayed while the review state is checked; it keeps
     /// itself going until the verification lands.
     Checking,
@@ -174,12 +173,12 @@ impl Model {
     /// tick that keeps going asks for the next.
     pub(super) fn ticked(&mut self, tick: Tick) {
         match tick {
-            Tick::Spin if self.refreshing => self.spin(),
+            Tick::Spin if self.sync.step().is_some() => self.spin(),
             Tick::Minute => self.start_clock(),
             Tick::Reconcile => self.reconcile(),
             Tick::PullRequest => self.pull_request_due(),
             Tick::Guard => self.guard_due(),
-            Tick::Decoding(waits) => self.waited_for_comparison(waits),
+            Tick::Loading(at) => self.loading_woke(at),
             Tick::Checking => self.checking_ticked(),
             Tick::Spin | Tick::Recovered => {}
         }

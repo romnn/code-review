@@ -14,6 +14,7 @@ use review_core::{RefreshStep, Replay};
 use super::{Palette, Piece, Weight};
 use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
+use crate::model::loading::{Activity, Progress};
 use crate::model::sync::ago;
 use crate::model::{Field, Mode, Model, Phase, Replaced, Step, SyncStep, Trust, plural};
 use crate::scroll::{self, ease_out};
@@ -77,16 +78,11 @@ pub fn sync_label(
             ));
         }
     }
+    // Until the review has been busy a moment, the bar says what it said before (see the
+    // `loading` module).
     let spinner = SPINNER.get(spin_frame(now)).copied().unwrap_or_default();
-    let checked = model.checking().and_then(|checking| checking.step);
-    let activity = match (&model.phase, model.sync.step()) {
-        (Phase::Loading, _) => Some(format!("{spinner} opening…")),
-        _ if let Some(step) = checked => Some(step_text(step)),
-        (_, Some(step)) => Some(format!("{spinner} {}", step_label(model, step))),
-        (_, None) => None,
-    };
-    if let Some(activity) = activity {
-        parts.push(part(Piece::new(activity, palette.dim), 0));
+    if let Some(activity) = model.shown_activity() {
+        parts.push(part(activity_piece(model, activity, spinner, palette), 0));
     } else if let Some(replaced) = model.replaced() {
         let label = match replaced {
             Replaced::Clone => "checkout replaced",
@@ -97,12 +93,10 @@ pub fn sync_label(
         parts.push(part(Piece::new("sync failed", palette.error), 0));
     } else if let Some(live) = model.live_state() {
         // A review that follows the working tree is as fresh as the disk, unless something
-        // keeps it from updating or its pull request, which may move the base, is looked up.
-        parts.push(match (live.busy, live.updating, live.looking_up) {
-            (Some(busy), ..) => part(Piece::new(busy_label(busy), palette.flagged), 0),
-            (None, true, _) => part(Piece::new("updating…", palette.accent), 0),
-            (None, false, true) => part(Piece::new(step_text(Step::LookingUp), palette.dim), 0),
-            (None, false, false) => part(Piece::new("live", palette.faint), 2),
+        // keeps it from updating.
+        parts.push(match live.busy {
+            Some(busy) => part(Piece::new(busy_label(busy), palette.flagged), 0),
+            None => part(Piece::new("live", palette.faint), 2),
         });
     } else if let Some(synced) = &model.sync.synced {
         parts.push(part(
@@ -118,14 +112,15 @@ pub fn sync_label(
         } else {
             palette.flagged
         };
-        parts.push(part(
-            match model.trust {
-                Trust::Granted => Piece::new("trusted", granted),
-                Trust::Checking => Piece::new("checking trust", palette.faint),
-                Trust::Denied => Piece::new("untrusted", palette.faint),
-            },
-            2,
-        ));
+        // A decision says so once it lasts; until then the trust it changes still shows.
+        let trust = match model.trust {
+            _ if model.loading.trust.shows() => Piece::new("checking trust", palette.faint),
+            Trust::Granted | Trust::Checking { granting: false } => Piece::new("trusted", granted),
+            Trust::Denied | Trust::Checking { granting: true } => {
+                Piece::new("untrusted", palette.faint)
+            }
+        };
+        parts.push(part(trust, 2));
     }
     let separator = " · ";
     let total = |parts: &[SyncPart]| {
@@ -174,6 +169,20 @@ fn step_text(step: Step) -> String {
         Step::Replaying(replay) => checking_label(replay),
         Step::LookingUp => "Checking PR base…".to_owned(),
         Step::Comparing => "Comparing checkout…".to_owned(),
+    }
+}
+
+/// What the bar says the review is doing, with the spinner's frame where it turns.
+fn activity_piece(model: &Model, activity: Activity, spinner: &str, palette: &Palette) -> Piece {
+    match activity {
+        Activity::Opening => Piece::new(format!("{spinner} opening…"), palette.dim),
+        Activity::Checking(step) => Piece::new(step_text(step), palette.dim),
+        Activity::Syncing(step) => Piece::new(
+            format!("{spinner} {}", step_label(model, step)),
+            palette.dim,
+        ),
+        Activity::Updating => Piece::new("updating…", palette.accent),
+        Activity::LookingUp => Piece::new(step_text(Step::LookingUp), palette.dim),
     }
 }
 
@@ -381,22 +390,23 @@ pub struct Notice {
     pub background: Hsla,
 }
 
-/// The status line at `now`.
+/// The status line at `now`: what the work the reviewer started does once it lasts (see the
+/// `loading` module), unless the app waits to quit or a failure came since, else the status.
 #[must_use]
 pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
+    let progress = model.shown_progress();
     let failing = model
         .failed_at
+        .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
+    let text = match progress {
+        Some(progress) => Piece::new(progress_label(model, progress), palette.dim),
+        None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
+        None => Piece::new(model.status.clone(), palette.dim),
+    };
     Status {
-        text: Piece::new(
-            model.status.clone(),
-            if model.failed_at.is_some() {
-                palette.error
-            } else {
-                palette.dim
-            },
-        ),
+        text,
         background: match failing {
             Some(glow) => palette.error.alpha(0.25 * glow.max(0.0)),
             None => palette.surface,
@@ -409,6 +419,27 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
             background: palette.accent,
         }),
     }
+}
+
+/// What the status line says the work the reviewer started does.
+fn progress_label(model: &Model, progress: Progress) -> String {
+    let label = match progress {
+        Progress::Opening => "Opening the review…",
+        Progress::Checking => "Checking the review state…",
+        Progress::Fetching => "Fetching the latest changes…",
+        Progress::ApprovingCommitted => "Approving what the commits hold…",
+        Progress::Deciding { granting: true } => "Granting trust…",
+        Progress::Deciding { granting: false } => "Revoking trust…",
+        Progress::CheckingDisk => "Checking the code on disk…",
+        Progress::LookingUpDefinition => {
+            "Looking up the definition; the language server may need to index first…"
+        }
+        Progress::Capturing => "Capturing the working tree again…",
+        Progress::OpeningFile(_) => {
+            return format!("Opening {}…", model.opening_path().unwrap_or_default());
+        }
+    };
+    label.to_owned()
 }
 
 /// Whether the status line's failure tint is still fading at `now`, so the front end keeps

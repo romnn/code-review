@@ -57,7 +57,9 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
     answer.extend(screen.window());
     answer.insert("view".to_owned(), view_state(model, screen));
     answer.extend(screen.text());
-    answer.insert("status".to_owned(), json!(model.status));
+    // What the status line shows, the work's progress once it lasts among it.
+    let status = bars::status(model, &Palette::of(model), std::time::Instant::now());
+    answer.insert("status".to_owned(), json!(status.text.text));
     answer.insert("comparison".to_owned(), comparison(model));
     answer.insert("pages".to_owned(), json!(model.page_navigator()));
     answer.insert("viewer".to_owned(), viewer(model));
@@ -345,7 +347,7 @@ fn filter(model: &Model) -> Value {
 fn picker(model: &Model) -> Value {
     json!(model.picker.as_ref().map(|picker| {
         let entries: Vec<Value> = picker
-            .entries
+            .entries()
             .iter()
             .take(8)
             .map(|entry| {
@@ -363,8 +365,8 @@ fn picker(model: &Model) -> Value {
             "query": picker.query,
             "editing": picker.editing,
             "searching": picker.searching,
-            "count": picker.entries.len(),
-            "truncated": picker.truncated,
+            "count": picker.entries().len(),
+            "truncated": picker.results.as_ref().is_some_and(|results| results.truncated),
             "selected": picker.selected,
             "entries": entries,
         })
