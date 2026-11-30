@@ -16,7 +16,7 @@
 #   gui <command>     run the command only in review-gui, and `tui <command>` only in
 #                     review-tui, for a command whose arguments differ between them, such as
 #                     `resize`, which counts pixels in review-gui and cells in review-tui
-#   anything else     a QA command for the app (see crates/review-gui/src/app/qa.rs and
+#   anything else     a QA command for the app (see crates/review-gui/src/app/qa/mod.rs and
 #                     crates/review-tui/src/qa.rs); the runner waits for its one-line answer and
 #                     fails on `error: ...`
 # Every command and its full answer are also logged to target/qa/answers.log.
@@ -32,7 +32,8 @@
 # shoots the same layout at twice the pixels.
 # QA_RESIZE=<size> sends `resize <size>` after every launch, as review-tui starts at 160x50;
 # an `expect` right after `launch` still checks the launch's state.
-# review-gui needs sway and grim; sway and the app always shut down, even on failure.
+# review-gui needs sway, grim, and wl-clipboard's wl-paste, which its `clipboard` pastes with;
+# sway and the app always shut down, even on failure.
 
 set -euo pipefail
 

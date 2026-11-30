@@ -2055,7 +2055,7 @@ alike. It is the shared fixture for every front end.
 
 `review-gui --qa` reads line commands on standard input (`key`, `action`, `click`, `drag`,
 `hover`, `hit`, `file`, `find`, `scroll`, `pan`, `resize`, `state`, `quit` and more; see
-`crates/review-gui/src/app/qa.rs`) and answers each with one line once its background work is
+`crates/review-gui/src/app/qa/mod.rs`) and answers each with one line once its background work is
 done and a frame has rendered; `rapid <command>` answers without waiting, so a script can race
 input against background work. `state` prints the visible UI state as JSON, written by
 `review_ui::qa` so both apps answer alike apart from their geometry's units.

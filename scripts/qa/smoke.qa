@@ -85,6 +85,9 @@ shot 11-side-by-side
 drag 1110 280 1300 360
 state
 expect "column":"Right"
+key y
+clipboard
+expect ^"\\n\\n    /// Returns the accounts whose balance differs from `expected`\.\\n    pub fn reconcile\(&self"$
 key ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-= ctrl-=
 state
 expect "layout":"side-by-side","effective_layout":"unified"
@@ -629,19 +632,20 @@ state
 expect "hunk_badges":\["Changed"\]
 shot 09-revision-2
 
-# In a folder's diff, a double click on the header naming the folder selects and copies the
-# folder, and one on the row naming a file its path whole, as in the tree.
+# In a folder's diff, a double click on the header naming the folder copies the folder, and
+# one on the row naming a file copies its path whole, as in the tree.
 launch --demo
 file native/bridge.cpp
 key h
 state
 expect "folder":"native"
 click 320 50 2
-state
-expect "selected_text":"native/"
+clipboard
+expect ^"native/"$
 click 400 81 2
+clipboard
+expect ^"native/bridge\.cpp"$
 state
-expect "selected_text":"native/bridge\.cpp"
 expect "status":"Copied 1 line\."
 shot 19-folder-path-copied
 

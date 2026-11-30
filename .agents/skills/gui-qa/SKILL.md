@@ -51,7 +51,7 @@ scripts/qa/session.sh stop                  # always, before you report
 
 Each command answers only after its background work has finished and a frame has rendered, so a
 screenshot taken right after the answer shows the result. The authoritative list is the module
-comment in `crates/review-gui/src/app/qa.rs`; read it when a command here fails.
+comment in `crates/review-gui/src/app/qa/mod.rs`; read it when a command here fails.
 
 | Command | Effect |
 |---|---|
@@ -68,7 +68,7 @@ comment in `crates/review-gui/src/app/qa.rs`; read it when a command here fails.
 | `sample` | The diff's and the tree's scroll offsets right now, without waiting; call it several times during an animation, after a `rapid` wheel or key. |
 | `find <text>` | Selects the hunk of the next row containing the text. |
 | `resize <W>x<H>` | Resizes the window. |
-| `clipboard` | Prints the clipboard as a JSON string; use it after selecting and copying. |
+| `clipboard` | Prints the clipboard as a JSON string, pasted with `wl-paste` from the session's sway, so it shows the bytes another app would paste; use it after selecting and copying. |
 | `latency` | Input-to-frame latency percentiles. |
 | `state` | The observable UI state as one line of JSON: `mode` (Tree, Diff, Buffer), `area` (which key context has the keyboard), `screen`, `selected`, `hunk`, `hunk_units`, `hunk_badges`, `pending` and `queued` marks, `revision` and `newer`, visible `rows` with their `kind`, `hunk`, `tag` and `scope`, `tree` rows with change kind and `progress`, `collapsed` (the folded folders), `buffer` (cursor row and column), `find` (its `target` mode, query, matches, current match and its `current_column`), `filter` (the tree's `/` filter), `picker` (kind, scope, query, `editing`, `count`, the first entries), `shown` (the file whose diff rows show), `layout`, `window_events` (title-bar moves, zooms, minimizes, menus), and `view` (`overlay`, `token_emphasis`, `diff_style`, `theme`, `density`, `layout` and the `effective_` ones that show, `approved` (`folded` or `shown`), `previewing`, and the open `settings` list with its cursor and panel `geometry`). |
 

@@ -21,6 +21,10 @@ review-ui.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+wayland-client.workspace = true
+wayland-protocols-wlr.workspace = true
+
 [dev-dependencies]
 # The keymap tests bind keys the way the app does, which takes an `App`.
 gpui = { workspace = true, features = ["test-support"] }

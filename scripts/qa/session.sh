@@ -12,7 +12,7 @@
 #
 # QA commands are those of scripts/qa/run.sh, without launch, shot and expect: key, action,
 # click, drag, wheel, scroll, resize, find, clipboard, latency, sample, state and quit
-# (see crates/review-gui/src/app/qa.rs).
+# (see crates/review-gui/src/app/qa/mod.rs).
 #
 # QA_SIZE=WxH sets the output size (default 1600x1000).
 # QA_BINARY replaces target/debug/review-gui, which is otherwise built first;
