@@ -263,8 +263,9 @@ impl Model {
             ));
             return;
         }
+        // A refusal, as the press it answers: true once the approval saved too.
         if self.approving_change(&change) {
-            self.set_progress(format!("Approving {what}…"));
+            self.set_status(format!("Already approved: {what}."));
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -368,13 +369,12 @@ impl Model {
             revision: snapshot.revision,
             history: snapshot.history,
         }));
-        self.set_progress("Approving what the commits hold…");
         self.next_save();
     }
 
     /// Whether the approval of `change` is saving or waiting to.
     pub(super) fn approving_change(&self, change: &ShownRun) -> bool {
-        self.approving.as_ref() == Some(change)
+        matches!(&self.marking, Some(Mark::Run(run)) if run == change)
             || self
                 .queued_marks()
                 .any(|job| matches!(&job.mark, Mark::Run(run) if run == change))
@@ -519,10 +519,7 @@ impl Model {
         self.saving = true;
         match save {
             Save::Mark(job) => {
-                self.approving = match &job.mark {
-                    Mark::Run(run) => Some(run.clone()),
-                    Mark::Units { .. } | Mark::Committed { .. } => None,
-                };
+                self.marking = Some(job.mark.clone());
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
                     let saved = job.save(&parts.review);
                     let history = parts.review.history();
@@ -546,7 +543,7 @@ impl Model {
     /// Takes in a saved (or refused) mark: the new history, the remaining pending verdicts,
     /// and the view derived again from the current selection.
     fn saved(&mut self, marked: Marked) {
-        self.approving = None;
+        self.marking = None;
         if let Some(replaced) = marked.replaced() {
             if let Err(err) = &marked.saved {
                 let what = what(&marked.job.mark);
@@ -699,12 +696,10 @@ impl Model {
             self.switch_revision(newer);
             return;
         }
-        if self.refreshing || self.engine.is_none() {
+        if self.sync.step().is_some() || self.engine.is_none() {
             return;
         }
-        self.refreshing = true;
         self.sync.failed_at = None;
-        self.set_progress("Fetching the latest changes…");
         let step = self.sync.step.clone();
         step.set(Some(SyncStep::Refresh(review_core::RefreshStep::Fetching)));
         self.spawn_with(

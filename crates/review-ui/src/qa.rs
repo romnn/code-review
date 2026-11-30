@@ -343,11 +343,11 @@ fn filter(model: &Model) -> Value {
     }))
 }
 
-/// The open picker, what its query line says of its entries, and its first entries.
+/// The open picker and its first entries.
 fn picker(model: &Model) -> Value {
     json!(model.picker.as_ref().map(|picker| {
         let entries: Vec<Value> = picker
-            .entries
+            .entries()
             .iter()
             .take(8)
             .map(|entry| {
@@ -365,10 +365,8 @@ fn picker(model: &Model) -> Value {
             "query": picker.query,
             "editing": picker.editing,
             "searching": picker.searching,
-            "count": picker.entries.len(),
-            // What the query line says of them, which says it searches only once that lasts.
-            "says": crate::paint::picker::query(picker, &Palette::of(model)).count.text,
-            "truncated": picker.truncated,
+            "count": picker.entries().len(),
+            "truncated": picker.results.as_ref().is_some_and(|results| results.truncated),
             "selected": picker.selected,
             "entries": entries,
         })

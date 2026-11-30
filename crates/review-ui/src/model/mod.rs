@@ -56,7 +56,7 @@ mod guard;
 mod highlights;
 mod layout;
 mod live;
-pub mod loading;
+pub(crate) mod loading;
 mod marks;
 pub mod overview;
 mod pages;
@@ -560,18 +560,16 @@ pub struct Model {
     config_edits: VecDeque<remember::ConfigEdit>,
     /// Whether an edit of the configuration file is being saved.
     config_saving: bool,
-    /// The change whose approval is saving now: with those queued, it shows approved until
-    /// saved, and a press on it waits for it rather than asking for it again, which the engine
-    /// would refuse.
-    approving: Option<review_core::ShownRun>,
+    /// The mark saving now: a change being approved shows approved until saved, with those
+    /// queued, and a press on it waits for it rather than asking for it again, which the
+    /// engine would refuse.
+    marking: Option<state::Mark>,
     /// The key in hand.
     input: Option<guard::KeyInput>,
     /// The review key pressed last, while it may still repeat.
     press: Option<guard::Press>,
     /// Verdicts asked for but not yet recorded, shown at once.
     pub pending: HashMap<UnitId, MarkVerdict>,
-    /// Whether a fetch of the latest changes runs.
-    pub(crate) refreshing: bool,
     /// When the review last synced, and what a running fetch is doing.
     pub sync: Sync,
     /// Whether the app was asked to quit, and whether it may.
@@ -583,10 +581,6 @@ pub struct Model {
     pub layout: PaneLayout,
     /// The status line.
     pub status: String,
-    /// What the work the reviewer started is doing, such as `Fetching the latest changes…`,
-    /// until a status replaces it; the status line shows it only once the work lasts, and
-    /// [`Self::status`] until then.
-    pub progress: Option<String>,
     /// The displays' loading states, which show only once their work lasts.
     pub(crate) loading: loading::Loadings,
     /// Whether the status line says how the snapshot on screen stands, such as that a file is
@@ -649,10 +643,6 @@ impl Model {
     /// A window for `settings` before its review opens, drawn in the sizes `scale` gives and
     /// opening in `geometry`; see [`Self::open`].
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one struct literal with every field of the model, a line each"
-    )]
     pub fn new(settings: Settings, scale: Scale, geometry: Geometry) -> Self {
         let presented = present::opening(&settings, &scale, &geometry);
         Self {
@@ -719,17 +709,15 @@ impl Model {
             revoking: false,
             config_edits: VecDeque::new(),
             config_saving: false,
-            approving: None,
+            marking: None,
             input: None,
             press: None,
             pending: HashMap::new(),
-            refreshing: false,
             sync: Sync::default(),
             quitting: Quitting::No,
             quit_said: String::new(),
             layout: settings.layout,
             status: String::new(),
-            progress: Some("Opening the review…".to_owned()),
             loading: loading::Loadings::default(),
             scroll_mode: false,
             scrolled_from: None,
@@ -833,7 +821,7 @@ impl Model {
     }
 
     /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`, then `summary`.
+    /// failure, then how it was `found`, then `summary` unless it is empty.
     fn say_opened(&mut self, found: Option<&str>, summary: &str) {
         let (status, failed) = opening_status(summary, found, &self.settings.problems);
         if failed {
@@ -843,38 +831,27 @@ impl Model {
         }
     }
 
-    /// Says on the status line how the review opened while its review state is checked: a
-    /// configuration problem first, as a failure, else how it was `found`, then `progress`, as
-    /// the progress of the check.
-    fn say_checking(&mut self, found: Option<&str>, progress: &str) {
-        let (status, failed) = opening_status(progress, found, &self.settings.problems);
-        if failed {
-            self.fail(status);
-        } else {
-            self.set_progress(status);
-        }
-    }
-
-    /// The step every update ends with: saves the folded folders when they changed, quits
-    /// once nothing is left to save after the reviewer asked to, and hands over the effects
-    /// queued since the last update.
-    fn after_update(&mut self) -> Vec<Effect> {
+    /// The step every update ends with, at `now`: follows the loading states, saves the folded
+    /// folders when they changed, quits once nothing is left to save after the reviewer asked
+    /// to, and hands over the effects queued since the last update.
+    fn after_update(&mut self, now: Instant) -> Vec<Effect> {
+        // First, as a search's result it commits moves the selection the rest saves.
+        self.follow_loading(now);
         self.sync_folder_preview();
         self.save_view_state();
         self.finish_quitting();
-        self.follow_loading(Instant::now());
         std::mem::take(&mut self.effects)
     }
 
     /// Whether background work the model started, an eased scroll or a copy's flash is still
-    /// running, a loading state still shows for its minimum time, or the opened review or a
-    /// capture waits to show with the next frame.
+    /// running, a loading state shows, or the opened review or a capture waits to show with the
+    /// next frame.
     #[must_use]
     pub fn busy(&self) -> bool {
         self.publishes()
             || self.saving
             || !self.saves.is_empty()
-            || self.trust == Trust::Checking
+            || self.trust.deciding()
             || self.quitting == Quitting::Closing
             || self.saving_config()
             || self.looking_up
@@ -883,11 +860,11 @@ impl Model {
             || self.images.busy()
             || self.pdfs.busy()
             || self.picker.as_ref().is_some_and(picker::Picker::busy)
-            || self.refreshing
+            || self.sync.step().is_some()
             || self.live.as_ref().is_some_and(live::Live::capturing)
             || self.folders.busy()
             || self.copied.is_some()
-            || self.loading_lingers()
+            || self.loading.shows
             || List::ALL
                 .into_iter()
                 .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
@@ -1039,17 +1016,9 @@ impl Model {
 
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
-        self.progress = None;
         self.failed_at = None;
         self.about_view = false;
-    }
-
-    /// Says on the status line what the work the reviewer started is doing, until a status
-    /// replaces it; what the line said before stays until the work has lasted a moment (see
-    /// the `loading` module).
-    fn set_progress(&mut self, progress: impl Into<String>) {
-        self.progress = Some(progress.into());
-        self.about_view = false;
+        self.answered();
     }
 
     /// Says how the snapshot on screen stands, such as which file is next to review: the status
@@ -1067,9 +1036,9 @@ impl Model {
 
     fn fail(&mut self, status: impl Into<String>) {
         self.status = status.into();
-        self.progress = None;
         self.failed_at = Some(Instant::now());
         self.about_view = false;
+        self.answered();
     }
 
     /// The look on screen: the preview of the settings list, or the applied look.
@@ -1893,7 +1862,9 @@ fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (S
                 .map(|first| first.to_uppercase().chain(letters).collect::<String>()),
         );
     }
-    parts.push(summary.to_owned());
+    if !summary.is_empty() {
+        parts.push(summary.to_owned());
+    }
     (parts.join(" · "), !problems.is_empty())
 }
 

@@ -160,15 +160,18 @@ impl Model {
         (shown && compared.comparison.has_image()).then_some(compared)
     }
 
-    /// Whether the selected file waits for its comparison: a file that may be an image, while
-    /// its versions are read and decoded.
+    /// The pair the selected file shows, while the front end shows images.
+    pub(crate) fn wanted_pair(&self) -> Option<&Pair> {
+        self.images.wanted.as_ref().filter(|_| self.images.shown)
+    }
+
+    /// The pair the selected file waits for: a file that may be an image, while its versions
+    /// are read and decoded.
     #[must_use]
-    pub fn waits_for_comparison(&self) -> bool {
-        let Some(wanted) = self.images.wanted.as_ref().filter(|_| self.images.shown) else {
-            return false;
-        };
-        let compared = self.images.compared.as_ref();
-        compared.map(|compared| &compared.pair) != Some(wanted)
+    pub fn awaited_pair(&self) -> Option<&Pair> {
+        let compared = self.images.compared.as_ref().map(|compared| &compared.pair);
+        self.wanted_pair()
+            .filter(|wanted| compared != Some(*wanted))
     }
 
     /// Whether the front end shows images, so a changed image is compared.

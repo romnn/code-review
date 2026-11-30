@@ -312,35 +312,39 @@ fn checkout_details(model: &Model, palette: &Palette, no_commits: bool) -> Vec<P
     if let Some(note) = review_core::filtered_note(live.filtered.len()) {
         lines.push(Piece::new(note, palette.flagged));
     }
+    // A decision says so once it lasts; until then the trust it changes still shows.
     let trust = match model.trust {
         _ if model.loading.trust.shows() => {
-            Some("Checking whether language servers may run in this checkout…")
+            "Checking whether language servers may run in this checkout…"
         }
-        Trust::Granted => {
-            Some("Trusted: language servers may run in this checkout, until Ctrl+T revokes it")
+        Trust::Granted | Trust::Checking { granting: false } => {
+            "Trusted: language servers may run in this checkout, until Ctrl+T revokes it"
         }
-        Trust::Denied => Some("Untrusted: go to definition asks first"),
-        Trust::Checking => None,
+        Trust::Denied | Trust::Checking { granting: true } => {
+            "Untrusted: go to definition asks first"
+        }
     };
-    lines.extend(trust.map(|trust| plain(trust.to_owned())));
+    lines.push(plain(trust.to_owned()));
     lines
 }
 
-/// What is known of the branch's pull request, for the overview, and that it is looked up once
+/// What is known of the branch's pull request, for the overview, or that it is looked up while
 /// `looking_up` shows (see the `loading` module).
 fn pull_request_line(live: &crate::model::LiveState<'_>, looking_up: bool) -> String {
+    if looking_up {
+        return "Looking up the pull request…".to_owned();
+    }
     if let Some(why) = live.lookup {
         return format!("Pull request not looked up: {why}");
     }
     let Some(found) = live.pull_request else {
-        return match (looking_up, live.lookup_failed) {
-            (true, _) => "Looking up the pull request…".to_owned(),
-            (false, Some(why)) => {
+        return match live.lookup_failed {
+            Some(why) => {
                 format!(
                     "Could not look up the pull request; it is tried again later, or now with r: {why}"
                 )
             }
-            (false, None) => "Pull request not looked up yet".to_owned(),
+            None => "Pull request not looked up yet".to_owned(),
         };
     };
     let text = match &found.pull_request {

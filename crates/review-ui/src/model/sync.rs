@@ -173,12 +173,12 @@ impl Model {
     /// tick that keeps going asks for the next.
     pub(super) fn ticked(&mut self, tick: Tick) {
         match tick {
-            Tick::Spin if self.refreshing => self.spin(),
+            Tick::Spin if self.sync.step().is_some() => self.spin(),
             Tick::Minute => self.start_clock(),
             Tick::Reconcile => self.reconcile(),
             Tick::PullRequest => self.pull_request_due(),
             Tick::Guard => self.guard_due(),
-            Tick::Loading(at) => self.follow_loading(at),
+            Tick::Loading(at) => self.loading_woke(at),
             Tick::Checking => self.checking_ticked(),
             Tick::Spin | Tick::Recovered => {}
         }

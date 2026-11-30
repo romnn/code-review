@@ -50,8 +50,11 @@ use super::{Effect, Model, Overlay};
 /// Whether tools may run in the checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
-    /// Being read or decided in the background; nothing starts meanwhile.
-    Checking,
+    /// Being decided in the background; nothing starts meanwhile.
+    Checking {
+        /// Whether the decision grants trust, rather than revoking it.
+        granting: bool,
+    },
     /// No tool that runs the code may start.
     Denied,
     /// Tools may run in the checkout until the grant is revoked.
@@ -63,6 +66,12 @@ impl Trust {
     #[must_use]
     pub fn granted(self) -> bool {
         self == Self::Granted
+    }
+
+    /// Whether a decision is under way.
+    #[must_use]
+    pub fn deciding(self) -> bool {
+        matches!(self, Self::Checking { .. })
     }
 }
 
@@ -174,7 +183,7 @@ impl Model {
             return;
         }
         match self.trust {
-            Trust::Checking => {
+            Trust::Checking { .. } => {
                 self.set_status("Trust is being checked; press Ctrl+T again in a moment.");
             }
             Trust::Granted => self.decide(false),
@@ -205,12 +214,7 @@ impl Model {
             return;
         }
         self.next_epoch();
-        self.trust = Trust::Checking;
-        self.set_progress(if trusted {
-            "Granting trust…"
-        } else {
-            "Revoking trust…"
-        });
+        self.trust = Trust::Checking { granting: trusted };
         if trusted {
             self.saves.push_back(Save::Trust(Decision { trusted }));
             self.next_save();
@@ -357,7 +361,7 @@ impl Model {
     /// with no decision under way, whose own outcome alone ends [`Trust::Checking`]; returns
     /// whether it did.
     pub(super) fn take_reading(&mut self, reading: Reading) -> bool {
-        let holds = reading.generation == self.epoch() && self.trust != Trust::Checking;
+        let holds = reading.generation == self.epoch() && !self.trust.deciding();
         if holds {
             self.take_trust(reading.trust);
         }

@@ -750,12 +750,13 @@ impl Model {
     /// the marks still saving, and not only waiting for the approvals of all its changes.
     fn file_has_open_stop(&self, path: &str) -> bool {
         let runs: HashSet<UnitId> = self
-            .approving
+            .marking
             .iter()
-            .chain(self.queued_marks().filter_map(|job| match &job.mark {
+            .chain(self.queued_marks().map(|job| &job.mark))
+            .filter_map(|mark| match mark {
                 crate::state::Mark::Run(run) => Some(run),
                 crate::state::Mark::Units { .. } | crate::state::Mark::Committed { .. } => None,
-            }))
+            })
             .map(|run| run.unit)
             .collect();
         if runs.is_empty() {

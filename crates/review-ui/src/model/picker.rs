@@ -141,24 +141,21 @@ pub struct Picker {
     pub query: String,
     /// Whether the query takes typing; otherwise the list takes the keys, as vim's normal mode.
     pub editing: bool,
-    /// The entries the query found, in the order the list shows them.
-    pub entries: Arc<Vec<Entry>>,
-    /// The selected entry's index in `entries`.
+    /// What the last search that showed found, none before the first one lands.
+    pub results: Option<Results>,
+    /// The selected entry's index in the entries.
     pub selected: usize,
     /// Where the entries are scrolled.
     pub(crate) scroll: ListScroll,
-    /// Whether the search stopped at `LIMIT` entries.
-    pub truncated: bool,
-    /// Whether a search for the query is still running.
+    /// Whether a search for the query is still running, or its result waits to show.
     pub searching: bool,
-    /// Whether a search has landed, so the count is of a query.
-    pub searched: bool,
+    /// The newest search's result, while the loading state that says it searches still holds
+    /// it back (see the `loading` module).
+    pub(super) landed: Option<Results>,
     /// The search's loading state, for the count.
     pub(crate) search: Loading<()>,
-    /// The loading state of the read of a file for the preview.
-    pub(crate) preview: Loading<()>,
-    /// Why the last search failed, if it did.
-    pub error: Option<String>,
+    /// The loading state of the read of the selected entry's file, for the preview.
+    pub(crate) preview: Loading<String>,
     /// The revision the picker searches; a result for another one is dropped.
     revision: review_core::RevisionNumber,
     head: ObjectId,
@@ -192,12 +189,20 @@ pub(super) struct Query {
     cancel: Arc<AtomicBool>,
 }
 
-/// What one search found.
+/// What a search found, as the picker shows it.
+pub struct Results {
+    /// The entries, in the order the list shows them.
+    pub entries: Vec<Entry>,
+    /// Whether the search stopped at `LIMIT` entries.
+    pub truncated: bool,
+    /// Why the search failed, if it did.
+    pub error: Option<String>,
+}
+
+/// What one search found, with the head snapshot's listing when it read it.
 pub(super) struct Found {
-    pub(super) entries: Vec<Entry>,
-    pub(super) truncated: bool,
+    pub(super) results: Results,
     pub(super) listing: Option<Arc<Listing>>,
-    pub(super) error: Option<String>,
 }
 
 impl Picker {
@@ -211,10 +216,25 @@ impl Picker {
         self.reading.is_some()
     }
 
+    /// The selected entry's file while the preview waits for its text to be read.
+    pub(crate) fn reading_selected(&self) -> Option<String> {
+        let path = &self.entry()?.path;
+        let waits = self.reads() && self.text(path).is_none() && !self.unreadable.contains(path);
+        waits.then(|| path.clone())
+    }
+
+    /// The entries of the last search that showed.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        self.results
+            .as_ref()
+            .map_or(&[], |results| results.entries.as_slice())
+    }
+
     /// The selected entry.
     #[must_use]
     pub fn entry(&self) -> Option<&Entry> {
-        self.entries.get(self.selected)
+        self.entries().get(self.selected)
     }
 
     /// The head text of `path`, when it is in memory.
@@ -252,15 +272,13 @@ impl Model {
             scope: Scope::Changed,
             query: String::new(),
             editing: true,
-            entries: Arc::new(Vec::new()),
+            results: None,
             selected: 0,
             scroll: ListScroll::default(),
-            truncated: false,
             searching: false,
-            searched: false,
+            landed: None,
             search: Loading::default(),
             preview: Loading::default(),
-            error: None,
             revision,
             head: record.head,
             id: self.picker_runs,
@@ -341,6 +359,8 @@ impl Model {
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation = self.picker_runs;
         picker.searching = true;
+        // A newer query's search supersedes a result that waits to show.
+        picker.landed = None;
         let generation = picker.generation;
         let query = Query {
             generation,
@@ -374,18 +394,26 @@ impl Model {
         );
     }
 
-    /// Takes in what the open picker's newest search found.
+    /// Takes in what the open picker's newest search found, which shows once the loading
+    /// state that says it searches no longer holds it back; see [`Self::picker_landed`].
     pub(super) fn picker_found(&mut self, found: Found) {
-        let mut open = false;
         if let Some(picker) = &mut self.picker {
-            picker.entries = Arc::new(found.entries);
-            picker.truncated = found.truncated;
-            picker.error = found.error;
-            picker.searching = false;
-            picker.searched = true;
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
+            picker.landed = Some(found.results);
+        }
+    }
+
+    /// Shows the newest search's result in place of the last one, with the first entry
+    /// selected; Enter pressed while it ran opens that entry.
+    pub(super) fn picker_landed(&mut self) {
+        let mut open = false;
+        if let Some(picker) = &mut self.picker
+            && let Some(results) = picker.landed.take()
+        {
+            picker.results = Some(results);
+            picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
             open = std::mem::take(&mut picker.open_when_found);
@@ -453,7 +481,7 @@ impl Model {
         let Some(picker) = &mut self.picker else {
             return;
         };
-        let count = picker.entries.len();
+        let count = picker.entries().len();
         if count == 0 {
             return;
         }
@@ -625,7 +653,6 @@ impl Model {
         if self.engine.is_none() || self.snapshot.is_none() {
             return;
         }
-        self.set_progress(format!("Opening {path}…"));
         self.highlighting += 1;
         self.spawn_with(Lane::Selected, Subject::Shown(self.shown), move |parts| {
             let text = read_text(&parts.review, &oid);
@@ -708,10 +735,12 @@ fn read_text(review: &Review, oid: &ObjectId) -> Option<FullText> {
 /// tree, finds nothing, which never lands.
 fn search(review: &Review, query: &Query) -> Found {
     let mut found = Found {
-        entries: Vec::new(),
-        truncated: false,
+        results: Results {
+            entries: Vec::new(),
+            truncated: false,
+            error: None,
+        },
         listing: None,
-        error: None,
     };
     let cancelled = || query.cancel.load(Ordering::Relaxed);
     let mut listing = query.listing.clone();
@@ -722,7 +751,7 @@ fn search(review: &Review, query: &Query) -> Found {
                 found.listing = Some(Arc::clone(&loaded));
                 listing = Some(loaded);
             }
-            Err(err) => found.error = Some(format!("listing the tree failed: {err}")),
+            Err(err) => found.results.error = Some(format!("listing the tree failed: {err}")),
         }
     }
     if cancelled() {
@@ -750,8 +779,8 @@ fn search(review: &Review, query: &Query) -> Found {
                 );
             }
             let (entries, truncated) = match_files(&candidates, &query.text, LIMIT);
-            found.entries = entries;
-            found.truncated = truncated;
+            found.results.entries = entries;
+            found.results.truncated = truncated;
         }
         Kind::Content if query.text.is_empty() => {}
         Kind::Content => {
@@ -771,8 +800,8 @@ fn search(review: &Review, query: &Query) -> Found {
                         .collect();
                     let (entries, truncated) =
                         grep_texts(&files, &query.text, ignore_case, LIMIT, &query.cancel);
-                    found.entries = entries;
-                    found.truncated = truncated;
+                    found.results.entries = entries;
+                    found.results.truncated = truncated;
                 }
                 Scope::Tree => match review.snapshots().grep(
                     &query.head,
@@ -782,8 +811,8 @@ fn search(review: &Review, query: &Query) -> Found {
                     &query.cancel,
                 ) {
                     Ok(lines) => {
-                        found.truncated = lines.len() > LIMIT;
-                        found.entries = lines
+                        found.results.truncated = lines.len() > LIMIT;
+                        found.results.entries = lines
                             .into_iter()
                             .take(LIMIT)
                             .map(|hit| {
@@ -799,7 +828,7 @@ fn search(review: &Review, query: &Query) -> Found {
                             })
                             .collect();
                     }
-                    Err(err) => found.error = Some(format!("git grep failed: {err}")),
+                    Err(err) => found.results.error = Some(format!("git grep failed: {err}")),
                 },
             }
         }

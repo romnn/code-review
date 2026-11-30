@@ -3,7 +3,6 @@
 //! around each hit; what they find is [`review_ui::model::picker`].
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -29,11 +28,11 @@ impl ReviewApp {
         let sizes = self.sizes();
         let small = sizes.ui_size();
         let row_height = sizes.row_height();
-        let entries = Arc::clone(&picker.entries);
+        let count = picker.entries().len();
         let kind = picker.kind;
         let list = uniform_list(
             "picker",
-            entries.len(),
+            count,
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 this.render_picker_rows(range, cx)
             }),

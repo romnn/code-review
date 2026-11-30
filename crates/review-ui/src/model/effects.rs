@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use review_core::ObjectId;
 
@@ -370,6 +370,16 @@ impl Driver {
     /// nothing is returned: no key, click or anything else the reviewer does acts any more,
     /// since nothing it changes would be saved.
     pub fn update<R>(&mut self, change: impl FnOnce(&mut Model) -> R) -> Updated<R> {
+        self.update_at(Instant::now(), change)
+    }
+
+    /// [`Self::update`], with the clock reading `now` for the loading states, as a test hands
+    /// the time in.
+    pub fn update_at<R>(
+        &mut self,
+        now: Instant,
+        change: impl FnOnce(&mut Model) -> R,
+    ) -> Updated<R> {
         if self.model.quitting.over() {
             return Updated {
                 value: None,
@@ -377,7 +387,7 @@ impl Driver {
             };
         }
         let value = change(&mut self.model);
-        let effects = self.model.after_update();
+        let effects = self.model.after_update(now);
         Updated {
             value: Some(value),
             effects,
@@ -388,8 +398,14 @@ impl Driver {
     /// computed for still shows, even once the app closes, since quitting waits for the engine's
     /// job to stop it; returns every effect queued since the last update.
     pub fn complete(&mut self, completion: Completion) -> Vec<Effect> {
+        self.complete_at(Instant::now(), completion)
+    }
+
+    /// [`Self::complete`], with the clock reading `now` for the loading states, as a test
+    /// hands the time in.
+    pub fn complete_at(&mut self, now: Instant, completion: Completion) -> Vec<Effect> {
         self.model.complete(completion);
-        self.model.after_update()
+        self.model.after_update(now)
     }
 }
 
@@ -459,10 +475,7 @@ impl Model {
             Outcome::Compared(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
             Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
-            Outcome::Refreshed(_) => {
-                self.refreshing = false;
-                self.sync.step.set(None);
-            }
+            Outcome::Refreshed(_) => self.sync.step.set(None),
             Outcome::FoldersSaved(_) => self.folders.saving = false,
             Outcome::ConfigSaved(_) => self.config_saving = false,
             Outcome::OnDisk(_) | Outcome::Definition(_) => self.looking_up = false,

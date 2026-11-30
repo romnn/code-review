@@ -141,7 +141,7 @@ impl Model {
             List::Picker => self
                 .picker
                 .as_ref()
-                .map_or(0, |picker| picker.entries.len()),
+                .map_or(0, |picker| picker.entries().len()),
             List::Settings => self.settings_line_count(),
         }
     }

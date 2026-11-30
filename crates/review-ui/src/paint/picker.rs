@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::files::progress_glyph;
 use super::{Palette, Piece, Run, Style, Styled, Weight};
 use crate::color::Hsla;
-use crate::model::picker::{Kind, Picker, Scope, occurrences};
+use crate::model::picker::{Kind, Picker, Results, Scope, occurrences};
 use crate::model::plural;
 
 /// How many lines the preview shows above a hit.
@@ -43,24 +43,27 @@ pub fn query(picker: &Picker, palette: &Palette) -> Query {
         Scope::Changed => "changed files",
         Scope::Tree => "whole tree",
     };
-    // A quick search keeps the count of the one before, as the `loading` module has it.
-    let count = if picker.search.shows() {
-        "searching…".to_owned()
-    } else if !picker.searched {
-        String::new()
-    } else if let Some(error) = &picker.error {
-        error.clone()
-    } else if picker.truncated {
-        format!("first {}", picker.entries.len())
-    } else {
-        plural(
-            picker.entries.len(),
+    // A quick search keeps the count of the one before with its entries, as the `loading`
+    // module has it.
+    let count = match &picker.results {
+        _ if picker.search.shows() => "searching…".to_owned(),
+        None => String::new(),
+        Some(Results {
+            error: Some(error), ..
+        }) => error.clone(),
+        Some(Results {
+            entries,
+            truncated: true,
+            ..
+        }) => format!("first {}", entries.len()),
+        Some(Results { entries, .. }) => plural(
+            entries.len(),
             if picker.kind == Kind::Files {
                 "file"
             } else {
                 "hit"
             },
-        )
+        ),
     };
     Query {
         title: Piece::new(format!("{title} ›"), palette.accent).weighted(Weight::Semibold),
@@ -133,7 +136,7 @@ pub enum Content {
 /// The picker's entry `index`.
 #[must_use]
 pub fn row(picker: &Picker, palette: &Palette, index: usize) -> Option<Row> {
-    let entry = picker.entries.get(index)?;
+    let entry = picker.entries().get(index)?;
     let change = entry.change;
     let letter = change.map_or_else(
         || Piece::new(" ", palette.faint),
@@ -196,10 +199,12 @@ pub struct PreviewLine {
 pub fn preview(picker: &Picker, palette: &Palette) -> Option<Preview> {
     let entry = picker.entry()?;
     let line = entry.line.unwrap_or(0);
-    let text = picker.text(&entry.path).filter(|_| !picker.preview.shows());
+    // The selected file's own wait only, which holds its lines back for its minimum time; a
+    // quick read shows nothing until they land.
+    let reading = picker.preview.shown() == Some(&entry.path);
+    let text = picker.text(&entry.path).filter(|_| !reading);
     let Some(text) = text else {
-        // A quick read shows nothing until its lines land.
-        let note = if picker.preview.shows() {
+        let note = if reading {
             "Reading the file…"
         } else if picker.unreadable.contains(&entry.path) {
             "Binary, or could not be read."
