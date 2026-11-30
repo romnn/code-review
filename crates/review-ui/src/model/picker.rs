@@ -141,8 +141,9 @@ pub struct Picker {
     pub query: String,
     /// Whether the query takes typing; otherwise the list takes the keys, as vim's normal mode.
     pub editing: bool,
-    /// What the last search that showed found, none before the first one lands.
-    pub results: Option<Results>,
+    /// What the last search that showed found, none before the first one lands; a click on
+    /// an entry names them, so a newer search's results are others.
+    pub results: Option<Arc<Results>>,
     /// The selected entry's index in the entries.
     pub selected: usize,
     /// Where the entries are scrolled.
@@ -187,6 +188,7 @@ pub(super) struct Query {
 }
 
 /// What a search found, as the picker shows it.
+#[derive(Debug)]
 pub struct Results {
     /// The entries, in the order the list shows them.
     pub entries: Vec<Entry>,
@@ -396,7 +398,7 @@ impl Model {
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
-            picker.results = Some(found.results);
+            picker.results = Some(Arc::new(found.results));
             picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));

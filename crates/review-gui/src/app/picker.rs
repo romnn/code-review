@@ -42,7 +42,7 @@ impl ReviewApp {
         .track_scroll(&self.lists.handles.picker)
         .size_full();
         // The overlay's rows in reading order: the query, the entries, the preview, the footer.
-        let next = Cell::new(1 + entries.len());
+        let next = Cell::new(1 + count);
         let row = || next.replace(next.get() + 1);
         let preview = (kind == Kind::Content).then(|| {
             div()
@@ -172,14 +172,10 @@ impl ReviewApp {
                     .hover(|row| row.bg(to_gpui(colors.hairline)))
                     .child(self.around_row(Pane::Overlay, line))
                     .child(piece(entry.letter).w(px(letter_width)).flex_none());
-                let row = Self::clickable(
-                    row,
-                    Clickable::PickerEntry {
-                        entries: Arc::clone(&picker.entries),
-                        slot: index,
-                    },
-                    cx,
-                );
+                let row = match Clickable::picker_entry(picker, index) {
+                    Some(target) => Self::clickable(row, target, cx),
+                    None => row,
+                };
                 let row = match entry.content {
                     Content::File {
                         path,

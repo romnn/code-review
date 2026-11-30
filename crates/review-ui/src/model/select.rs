@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use review_core::tree::NodeKind;
 
-use super::picker::Entry;
+use super::picker::{Picker, Results};
 use super::settings::Choice;
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
@@ -158,28 +158,37 @@ pub enum Hit {
 /// What a click on an overlay's text acts on besides selecting it, as the frame drew it.
 #[derive(Debug, Clone)]
 pub enum Clickable {
-    /// Entry `slot` of a picker's results `entries`, as long as they are the ones it shows: a
-    /// click shows it, a double click opens it.
+    /// Entry `slot` of a picker's `results`, as long as they are the ones it shows: a click
+    /// shows it, a double click opens it.
     PickerEntry {
-        /// The results.
-        entries: Arc<Vec<Entry>>,
-        /// Which of them.
+        /// The results, which a newer search replaces with others.
+        results: Arc<Results>,
+        /// Which of their entries.
         slot: usize,
     },
     /// A setting of the open list: a click applies it.
     Setting(Choice),
 }
 
+impl Clickable {
+    /// Entry `slot` of the results `picker` shows, if it shows any.
+    #[must_use]
+    pub fn picker_entry(picker: &Picker, slot: usize) -> Option<Self> {
+        let results = Arc::clone(picker.results.as_ref()?);
+        Some(Self::PickerEntry { results, slot })
+    }
+}
+
 impl PartialEq for Clickable {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Self::PickerEntry { entries, slot },
+                Self::PickerEntry { results, slot },
                 Self::PickerEntry {
-                    entries: others,
+                    results: others,
                     slot: other,
                 },
-            ) => Arc::ptr_eq(entries, others) && slot == other,
+            ) => Arc::ptr_eq(results, others) && slot == other,
             (Self::Setting(choice), Self::Setting(other)) => choice == other,
             (Self::PickerEntry { .. } | Self::Setting(_), _) => false,
         }
@@ -752,11 +761,11 @@ impl Model {
     /// setting of the open list.
     fn shows(&self, target: &Clickable) -> bool {
         match target {
-            Clickable::PickerEntry { entries, slot } => {
-                self.picker.as_ref().is_some_and(|picker| {
-                    Arc::ptr_eq(entries, &picker.entries) && *slot < entries.len()
-                })
-            }
+            Clickable::PickerEntry { results, slot } => self
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.results.as_ref())
+                .is_some_and(|shown| Arc::ptr_eq(results, shown) && *slot < results.entries.len()),
             Clickable::Setting(_) => self.settings_panel.is_some(),
         }
     }
@@ -772,8 +781,8 @@ impl Model {
                 }
                 self.read_preview();
             }
-            (Clickable::PickerEntry { entries, slot }, 2) => {
-                if let Some(entry) = entries.get(*slot) {
+            (Clickable::PickerEntry { results, slot }, 2) => {
+                if let Some(entry) = results.entries.get(*slot) {
                     self.open_entry(entry.clone());
                 }
             }

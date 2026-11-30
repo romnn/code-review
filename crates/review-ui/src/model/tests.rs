@@ -679,8 +679,7 @@ fn a_double_click_opens_the_row_it_hit() {
         .clone();
     host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
     assert!(host.model().picker.as_ref().unwrap().searching);
-    host.update(|model| model.click_picker_entry(1, 1));
-    host.update(|model| model.click_picker_entry(1, 2));
+    click_picker_entry(&mut host, 1, 2);
     assert!(
         host.model().picker.is_none(),
         "the double click opened its row"
@@ -810,7 +809,7 @@ fn the_preview_says_it_reads_only_for_its_own_file() {
         .position(|entry| entry.change.is_some())
         .expect("a hit in a changed file");
     let step = |host: &mut Host, to: usize| {
-        host.update(|model| model.click_picker_entry(to, 1));
+        click_picker_entry(host, to, 1);
     };
 
     // The unchanged file is read; once that lasts, its preview says so.
@@ -3065,12 +3064,22 @@ fn esc_in_the_buffer_ends_a_held_double_click() {
 
 /// The picker's entry slot `slot` among the results it shows now.
 fn picker_entry(host: &Host, slot: usize) -> Clickable {
-    let entries = &host.model().picker.as_ref().unwrap().entries;
-    assert!(slot < entries.len(), "{} entries", entries.len());
-    Clickable::PickerEntry {
-        entries: Arc::clone(entries),
-        slot,
-    }
+    let picker = host.model().picker.as_ref().unwrap();
+    assert!(
+        slot < picker.entries().len(),
+        "{} entries",
+        picker.entries().len()
+    );
+    Clickable::picker_entry(picker, slot).unwrap()
+}
+
+/// Clicks the picker's entry slot `slot` `times` times in a row, on the row a frame drew it
+/// on below the query, as a front end hands the clicks over.
+fn click_picker_entry(host: &mut Host, slot: usize, times: usize) {
+    let rows = vec![String::new(); slot + 2];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    let press = click_press(picker_entry(host, slot), slot + 1, 0);
+    click_times(host, &press, times);
 }
 
 /// A click on a picker's entry shows it, and a double click opens that entry, at once, even
@@ -3107,7 +3116,7 @@ fn a_double_click_on_a_picker_entry_opens_it_and_copies_nothing() {
     // The click that closed the picker keeps none of its results.
     assert!(matches!(
         &entry.target,
-        Some(Clickable::PickerEntry { entries, .. }) if Arc::strong_count(entries) == 1
+        Some(Clickable::PickerEntry { results, .. }) if Arc::strong_count(results) == 1
     ));
 }
 

@@ -638,10 +638,6 @@ impl Model {
     /// A window for `settings` before its review opens, drawn in the sizes `scale` gives and
     /// opening in `geometry`; see [`Self::open`].
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one struct literal with an initializer for each of the model's fields"
-    )]
     pub fn new(settings: Settings, scale: Scale, geometry: Geometry) -> Self {
         let presented = present::opening(&settings, &scale, &geometry);
         Self {

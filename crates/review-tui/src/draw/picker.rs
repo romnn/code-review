@@ -2,8 +2,6 @@
 //! entries, for the content search a preview of the lines around the selected hit, and a
 //! footer saying what the keys do.
 
-use std::sync::Arc;
-
 use ratatui::layout::{Margin, Rect};
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
@@ -166,13 +164,9 @@ fn entries(
         let Some(row) = picker::row(picker, palette, first + offset) else {
             break;
         };
-        clickables.push((
-            Rect::new(area.x, y, area.width, 1),
-            Clickable::PickerEntry {
-                entries: Arc::clone(&picker.entries),
-                slot: first + offset,
-            },
-        ));
+        if let Some(target) = Clickable::picker_entry(picker, first + offset) {
+            clickables.push((Rect::new(area.x, y, area.width, 1), target));
+        }
         let bg = row
             .background
             .map_or(surface, |background| over(surface, background));
