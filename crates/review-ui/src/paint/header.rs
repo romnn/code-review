@@ -1,6 +1,7 @@
 //! The headers over the diff and the buffer, the progress meter, and the diff's loading, empty
 //! and error states.
 
+use review_core::UnitId;
 use review_core::analysis::FileUnit;
 
 use crate::images::Version;
@@ -111,6 +112,19 @@ pub struct FileHeader {
     pub meter: Option<Meter>,
 }
 
+/// How many of `units` are approved, pending marks included.
+fn approved_units(model: &Model, units: &[UnitId]) -> usize {
+    model
+        .view()
+        .map(|view| {
+            state::badges(&view, units, &model.pending)
+                .into_iter()
+                .filter(|&badge| state::is_approved(badge))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// The selected file's header, with the parts that fit `room`, or `None` with no file
 /// selected; [`no_file`] says so in [`Palette::faint`].
 ///
@@ -141,15 +155,7 @@ pub fn file_header(
     // The meter counts units, so neither approving one change of a unit nor folding a unit
     // changes what it counts.
     let units = &section.units;
-    let approved = model
-        .view()
-        .map(|view| {
-            state::badges(&view, units, &model.pending)
-                .into_iter()
-                .filter(|&badge| state::is_approved(badge))
-                .count()
-        })
-        .unwrap_or(0);
+    let approved = approved_units(model, units);
     let Room { budget, cell, gap } = room;
     let text = |text: &str| float(display_width(text)) * cell;
     let added = format!("+{}", section.added);
