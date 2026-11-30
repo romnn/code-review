@@ -16,8 +16,7 @@ use std::time::Instant;
 use super::present::{diff_anchor, diff_offset};
 use super::{Mode, Model};
 use crate::frame::{
-    self, Geometry, Grid, List, ListScroll, Metrics, PAN_SLACK, Sizes, TextPan, Wheel, Wheeled,
-    pan_extent,
+    self, Geometry, Grid, List, ListScroll, Metrics, PAN_SLACK, Sizes, TextPan, Wheel, pan_extent,
 };
 use crate::paint::display::display_width;
 use crate::rows::{self, WrapRoom};
@@ -218,10 +217,9 @@ impl Model {
         if !self.settings.mouse.scroll {
             return;
         }
-        let over = Wheeled::List(list);
         let (delta, glide) = match wheel {
-            Wheel::Notches { rows, at } => (self.wheel_momentum.turn(over, rows, at), None),
-            Wheel::Glide { rows, at } => (self.wheel_momentum.turn(over, rows, at), Some(at)),
+            Wheel::Notches { rows, at } => (self.wheel_momentum.turn(list, rows, at), None),
+            Wheel::Glide { rows, at } => (self.wheel_momentum.turn(list, rows, at), Some(at)),
             Wheel::Precise(rows) => {
                 self.wheel_momentum.stop();
                 (rows, None)

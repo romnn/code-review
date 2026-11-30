@@ -20,7 +20,7 @@
 use std::time::Instant;
 
 use crate::config::{Density, HunkPosition};
-use crate::scroll::{self, Animation};
+use crate::scroll::{self, Animation, within};
 
 /// A turn of the wheel over a list, in rows, down when positive.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,15 +45,6 @@ pub enum Wheel {
     /// A continuous scroll, such as a touchpad's, which scrolls exactly as far as it says:
     /// the platform already gives it momentum of its own.
     Precise(f64),
-}
-
-/// What a wheel turns, whose notches build momentum together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wheeled {
-    /// A list.
-    List(List),
-    /// The page viewer.
-    Pages,
 }
 
 /// A scrolled list the model drives.
@@ -467,12 +458,6 @@ pub(crate) fn clamp(offset: f64, count: usize, viewport: Option<f64>) -> f64 {
     within(offset, max_offset(count, viewport))
 }
 
-/// `offset` kept within `0..=max`.
-fn within(offset: f64, max: f64) -> f64 {
-    // Never a negative zero, which front ends that report pixels would print as `-0.0`.
-    if offset > 0.0 { offset.min(max) } else { 0.0 }
-}
-
 /// Where one list is: its offset in rows, the eased scroll moving it, and what waits for its
 /// next layout.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -554,9 +539,8 @@ impl ListScroll {
         }
     }
 
-    /// Glides the list `delta` rows, within the list: a wheel's notch. A notch the way a glide
-    /// already heads goes on from where it heads, so notches that come faster than they glide
-    /// add up; any other starts from where the list is.
+    /// Glides the list `delta` rows, within the list: a wheel's notch, as [`scroll::notch`]
+    /// glides it. It takes over from anything else easing the list.
     pub(crate) fn glide_by(
         &mut self,
         delta: f64,
@@ -564,12 +548,10 @@ impl ListScroll {
         viewport: Option<f64>,
         now: Instant,
     ) {
-        let onward = self.glide && (self.target() - self.offset) * delta >= 0.0;
-        if !onward {
-            self.stop();
-        }
-        self.ease(self.target() + delta, count, viewport, now);
-        self.glide = true;
+        let glide = self.animation.filter(|_| self.glide);
+        self.stop();
+        self.animation = scroll::notch(glide, self.offset, delta, max_offset(count, viewport), now);
+        self.glide = self.animation.is_some();
     }
 
     /// Ends a running glide where the list is, as anything else that moves the list does.
