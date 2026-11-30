@@ -129,9 +129,10 @@ pub struct Palette {
     pub removed_text: Hsla,
     /// An added line's text, likewise.
     pub added_text: Hsla,
-    /// The `−` sign and the removed line count.
+    /// The `−` sign and the removed line count: the theme's, lifted to stay legible on a
+    /// removed line.
     pub removed_sign: Hsla,
-    /// The `+` sign and the added line count.
+    /// The `+` sign and the added line count, likewise on an added line.
     pub added_sign: Hsla,
     /// A moved line's `−` or `+`: the move's color, lifted to stay legible on its line.
     pub moved_sign: Hsla,
@@ -172,6 +173,16 @@ impl Palette {
             None,
             theme::mix(theme.kind.moved, theme.ui.background, MOVED_LINE_SHARE),
         );
+        let removed_line = line(removed, theme.diff.removed_line);
+        let added_line = line(added, theme.diff.added_line);
+        // A sign stands on its line, or on the editor in a style without line backgrounds.
+        let sign = |color: Hsla, line: Hsla| {
+            let behind = match background {
+                Background::None => theme.ui.background,
+                Background::Muted | Background::Bold => line,
+            };
+            theme::legible(color, behind, theme.ui.text)
+        };
         Self {
             background: theme.ui.background,
             surface: theme.ui.panel,
@@ -202,8 +213,8 @@ impl Palette {
             kind_renamed: theme.kind.renamed,
             kind_type: theme.kind.type_change,
             kind_quiet: theme.kind.quiet,
-            removed_line: line(removed, theme.diff.removed_line),
-            added_line: line(added, theme.diff.added_line),
+            removed_line,
+            added_line,
             quiet_line: theme.diff.quiet_line,
             moved_line,
             edited_line: line(
@@ -212,8 +223,8 @@ impl Palette {
             ),
             removed_text: theme.diff.removed_text,
             added_text: theme.diff.added_text,
-            removed_sign: theme.diff.removed_sign,
-            added_sign: theme.diff.added_sign,
+            removed_sign: sign(theme.diff.removed_sign, removed_line),
+            added_sign: sign(theme.diff.added_sign, added_line),
             moved_sign: theme::legible(theme.kind.moved, moved_line, theme.ui.text),
         }
     }
@@ -387,5 +398,34 @@ mod tests {
                 "{tone:?} reads on its header in {theme}"
             );
         }
+    }
+
+    /// The `−` and `+` signs keep a contrast of 3:1 or better on what their line stands on, in
+    /// every theme and diff style: the line's background, or the editor's in a style without
+    /// line backgrounds.
+    #[test]
+    fn signs_are_legible_on_their_lines() {
+        let (themes, _) = theme::all(None);
+        let mut illegible = Vec::new();
+        for theme in &themes {
+            for style in look::styles(&std::collections::BTreeMap::new()) {
+                let palette = Palette::new(theme, None, None, style.background);
+                let behind = |line| match style.background {
+                    Background::None => palette.background,
+                    Background::Muted | Background::Bold => line,
+                };
+                let signs = [
+                    ("−", palette.removed_sign, palette.removed_line),
+                    ("+", palette.added_sign, palette.added_line),
+                ];
+                for (sign, color, line) in signs {
+                    let ratio = theme::contrast(color, behind(line));
+                    if ratio < 3.0 {
+                        illegible.push(format!("{} {} {sign}: {ratio:.2}", theme.name, style.name));
+                    }
+                }
+            }
+        }
+        assert!(illegible.is_empty(), "{illegible:#?}");
     }
 }
