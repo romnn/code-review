@@ -16,7 +16,7 @@
 #   gui <command>     run the command only in review-gui, and `tui <command>` only in
 #                     review-tui, for a command whose arguments differ between them, such as
 #                     `resize`, which counts pixels in review-gui and cells in review-tui
-#   anything else     a QA command for the app (see crates/review-gui/src/app/qa.rs and
+#   anything else     a QA command for the app (see crates/review-gui/src/app/qa/mod.rs and
 #                     crates/review-tui/src/qa.rs); the runner waits for its one-line answer and
 #                     fails on `error: ...`
 # Every command and its full answer are also logged to target/qa/answers.log.
@@ -32,9 +32,15 @@
 # shoots the same layout at twice the pixels.
 # QA_RESIZE=<size> sends `resize <size>` after every launch, as review-tui starts at 160x50;
 # an `expect` right after `launch` still checks the launch's state.
-# review-gui needs sway and grim; sway and the app always shut down, even on failure.
+# review-gui needs sway, grim, and wl-clipboard's wl-paste, which its `clipboard` pastes with.
+# Each run's sway has a runtime directory of its own, so its socket is the only one there and
+# concurrent runs never take each other's display; the app gets exactly that socket, and
+# CODE_REVIEW_QA_SWAY=1, which lets it press a virtual pointer and paste there.
+# sway and the app always shut down, even on failure.
 
 set -euo pipefail
+# The runner and the app reach only the sway it starts, which WAYLAND_DISPLAY names.
+unset WAYLAND_SOCKET
 
 script=${1:?usage: scripts/qa/run.sh <script> [binary]}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -61,7 +67,7 @@ if [[ -z $binary ]]; then
     binary="$root/target/debug/review-$front_end"
 fi
 
-runtime=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set}
+runtime=""
 sway_pid=""
 app_pid=""
 socket=""
@@ -76,6 +82,9 @@ cleanup() {
         kill "$sway_pid" 2>/dev/null || true
         wait "$sway_pid" 2>/dev/null || true
     fi
+    if [[ -n $runtime ]]; then
+        rm -rf "$runtime"
+    fi
     if ((status != 0)); then
         echo "qa: failed; the app's log is $log" >&2
     fi
@@ -83,7 +92,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Starts headless sway and finds the socket it creates.
+# Starts headless sway in a runtime directory of its own and finds the socket it creates there.
 start_sway() {
     local config="$out/sway.conf"
     local size=${QA_SIZE:-1600x1000} scale=${QA_SCALE:-1}
@@ -91,19 +100,15 @@ start_sway() {
     # The resolution is in physical pixels.
     printf 'output HEADLESS-1 resolution %.0fx%.0f scale %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "$(bc <<<"${size%x*} * $scale")" "$(bc <<<"${size#*x} * $scale")" "$scale" >"$config"
-    local -A before=()
-    local path
-    for path in "$runtime"/wayland-*; do
-        before[$path]=1
-    done
-    WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
+    XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
         timeout 900 sway -c "$config" >"$out/sway.log" 2>&1 &
     sway_pid=$!
-    local attempt
+    local attempt path
     for attempt in $(seq 100); do
         for path in "$runtime"/wayland-*; do
-            if [[ $path != *.lock && -S $path && -z ${before[$path]:-} ]]; then
-                socket=$(basename "$path")
+            if [[ $path != *.lock && -S $path ]]; then
+                socket=$path
                 return
             fi
         done
@@ -142,7 +147,7 @@ launch() {
     quit_app
     local -a env=(CODE_REVIEW_CONFIG="$out/smoke-config.toml" CODE_REVIEW_DEMO_DIR="$out/smoke-demo")
     if [[ $front_end == gui ]]; then
-        env=(-u DISPLAY WAYLAND_DISPLAY="$socket" "${env[@]}")
+        env=(-u DISPLAY WAYLAND_DISPLAY="$socket" CODE_REVIEW_QA_SWAY=1 "${env[@]}")
     fi
     if [[ ${QA_VULKAN:-} == lavapipe ]]; then
         env+=(VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json)

@@ -12,23 +12,27 @@
 #
 # QA commands are those of scripts/qa/run.sh, without launch, shot and expect: key, action,
 # click, drag, wheel, scroll, resize, find, clipboard, latency, sample, state and quit
-# (see crates/review-gui/src/app/qa.rs).
+# (see crates/review-gui/src/app/qa/mod.rs).
 #
 # QA_SIZE=WxH sets the output size (default 1600x1000).
 # QA_BINARY replaces target/debug/review-gui, which is otherwise built first;
 # QA_VULKAN=lavapipe renders with Mesa's software Vulkan driver.
 # QA_SESSION=<name> keeps a separate session under target/qa/<name>, for agents working in parallel.
+# Each session's sway has a runtime directory of its own, so its socket is the only one there and
+# sessions never take each other's display; the app gets exactly that socket, and
+# CODE_REVIEW_QA_SWAY=1, which lets it press a virtual pointer and paste there.
 # QA_TTL bounds the session in seconds (default 3600); every process is started under timeout.
 # The app reads and remembers settings in target/qa/<session>-config.toml, never the user's, and
 # keeps its demo under target/qa/<session>-demo, apart from other front ends' demos.
 
 set -euo pipefail
+# The runner and the app reach only the sway it starts, which WAYLAND_DISPLAY names.
+unset WAYLAND_SOCKET
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 out="$root/target/qa"
 # QA_SESSION names the session, so several agents can each drive their own app at once.
 dir="$out/${QA_SESSION:-session}"
-runtime=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR must be set}
 ttl=${QA_TTL:-3600}
 
 alive() {
@@ -56,6 +60,9 @@ stop() {
             kill "$(cat "$dir/$name.pid")" 2>/dev/null || true
         fi
     done
+    if [[ -f $dir/runtime ]]; then
+        rm -rf "$(cat "$dir/runtime")"
+    fi
     rm -rf "$dir"
 }
 
@@ -71,19 +78,17 @@ start() {
     # Client-side decorations, as on GNOME, so screenshots show the app's own title bar.
     printf 'output HEADLESS-1 resolution %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "${QA_SIZE:-1600x1000}" >"$dir/sway.conf"
-    local -A before=()
-    local path
-    for path in "$runtime"/wayland-*; do
-        before[$path]=1
-    done
-    WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    local runtime path
+    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
+    echo "$runtime" >"$dir/runtime"
+    XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
         setsid timeout "$ttl" sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
     echo $! >"$dir/sway.pid"
     local socket=""
     for _ in $(seq 100); do
         for path in "$runtime"/wayland-*; do
-            if [[ $path != *.lock && -S $path && -z ${before[$path]:-} ]]; then
-                socket=$(basename "$path")
+            if [[ $path != *.lock && -S $path ]]; then
+                socket=$path
                 break 2
             fi
         done
@@ -104,7 +109,8 @@ start() {
     echo $! >"$dir/holder.pid"
     # The session's own configuration file outlives restarts, so remembered pane widths and
     # diff styles can be checked across launches; delete it for the defaults.
-    local -a env=(-u DISPLAY WAYLAND_DISPLAY="$socket" CODE_REVIEW_CONFIG="$out/${QA_SESSION:-session}-config.toml"
+    local -a env=(-u DISPLAY WAYLAND_DISPLAY="$socket" CODE_REVIEW_QA_SWAY=1
+        CODE_REVIEW_CONFIG="$out/${QA_SESSION:-session}-config.toml"
         CODE_REVIEW_DEMO_DIR="$out/${QA_SESSION:-session}-demo")
     if [[ ${QA_VULKAN:-} == lavapipe ]]; then
         env+=(VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json)
@@ -156,5 +162,5 @@ case ${1:-} in
     log) tail -n "${2:-40}" "$dir/app.log" ;;
     status) if alive app; then echo "running on $(cat "$dir/socket")"; else echo "stopped"; fi ;;
     stop) stop; echo "stopped" ;;
-    *) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

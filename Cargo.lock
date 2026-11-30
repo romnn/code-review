@@ -6623,6 +6623,8 @@ dependencies = [
  "indoc",
  "review-ui",
  "serde_json",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

@@ -25,7 +25,13 @@
 //! - `find <text>` selects the hunk of the next diff row containing `text`, wrapping around.
 //! - `scroll <pixels>` scrolls the hunk list by `pixels`, down when positive.
 //! - `pan <pixels>` moves the side-by-side diff's text sideways, left when positive.
-//! - `clipboard` prints the clipboard's text as a JSON string.
+//! - `clipboard` prints the clipboard's text as a JSON string, or `null` when nothing is
+//!   copied. In the sway that `scripts/qa/run.sh` or `scripts/qa/session.sh` starts, which
+//!   sets `CODE_REVIEW_QA_SWAY=1`, it pastes with `wl-paste` from the compositor, as another
+//!   app would, and so that the window can copy at all, QA mode starts by pressing an unused
+//!   button of a virtual pointer on the window's top left corner (see `wayland.rs`). Anywhere
+//!   else, such as on the reviewer's own desktop, it reads gpui's clipboard and presses
+//!   nothing.
 //! - `latency` prints input-to-frame latency percentiles as JSON.
 //! - `repeat <count> <milliseconds> <keystroke>` types a keystroke `count` times, one every
 //!   `milliseconds`, as a held key repeats, and prints how long each keystroke's handling took
@@ -62,6 +68,17 @@ use review_ui::state;
 use serde_json::{Map, Value, json};
 
 use super::{ReviewApp, scroll};
+
+mod gpui_clipboard;
+cfg_select! {
+    any(target_os = "linux", target_os = "freebsd") => {
+        mod wayland;
+        use wayland as clipboard;
+    }
+    _ => {
+        use gpui_clipboard as clipboard;
+    }
+}
 
 /// How often QA mode checks whether background work or the next frame is done.
 const POLL: Duration = Duration::from_millis(4);
@@ -233,6 +250,22 @@ impl Command {
 /// Starts reading QA commands from standard input.
 pub(super) fn start(window: &Window, cx: &mut Context<ReviewApp>) {
     cx.spawn_in(window, async move |this, cx| {
+        // The window has to be on screen for the pointer to land on it.
+        if let Err(err) = settle(&this, cx).await {
+            eprintln!("review-gui: qa: {err}");
+        }
+        // The window keeps its pointer focus, which copying takes, while the pointer lives.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let _pointer = if wayland::in_qa_sway() {
+            wayland::Pointer::press(cx)
+                .await
+                .inspect_err(|err| {
+                    eprintln!("review-gui: qa: copies stay off the clipboard: {err}");
+                })
+                .ok()
+        } else {
+            None
+        };
         loop {
             let line = cx
                 .background_executor()
@@ -558,9 +591,12 @@ async fn run(
     }
     let reply = match command {
         Command::State => this.update(cx, |this, _| this.qa_state().to_string()),
-        Command::Clipboard => cx.update(|_, cx| {
-            json!(cx.read_from_clipboard().and_then(|item| item.text())).to_string()
-        }),
+        Command::Clipboard => {
+            return clipboard::read(cx).await.map_or_else(
+                |err| format!("error: {err}"),
+                |text| json!(text).to_string(),
+            );
+        }
         Command::Latency => this.update(cx, |this, _| this.qa_latency().to_string()),
         Command::Hit(x, y) => this.update(cx, |this, _| {
             let hit = this.regions.hit(point(px(x), px(y)));

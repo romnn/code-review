@@ -108,6 +108,10 @@ pdfium-embed = { git = "https://github.com/romnn/pdfium-embed", rev = "1cc7d39cd
 # clusters ratatui's buffer draws.
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
+# Gives review-gui's window in QA mode, in a headless sway, the pointer press that copying on
+# Wayland takes; the versions gpui links.
+wayland-client = "0.31.11"
+wayland-protocols-wlr = { version = "0.3.9", features = ["client"] }
 
 # Terminal front-end dependencies, of review-tui.
 # crossterm is the version ratatui's crossterm backend uses, so both share one terminal;
