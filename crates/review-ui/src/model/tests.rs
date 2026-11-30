@@ -11684,8 +11684,8 @@ fn viewer_top(host: &Host) -> usize {
 
 /// A mouse wheel's notch glides the page viewer over the frames of one eased scroll, the frames
 /// coming until it lands, and a notch past the end goes nowhere. On a zoomed page, Shift with
-/// the wheel glides across and ends a glide down; a touchpad, or a key mid-glide, ends it where
-/// it is.
+/// the wheel glides across and ends a glide down. A touchpad mid-glide moves at once and ends
+/// the glide, and so does a key, even one that moves nothing.
 #[cfg(feature = "pdf")]
 #[test]
 fn notches_glide_in_the_page_viewer() {
@@ -11723,8 +11723,18 @@ fn notches_glide_in_the_page_viewer() {
     );
     assert_eq!(down(&host), top + 100.0);
 
+    let at = start + Duration::from_secs(1);
+    host.update(|model| model.wheel_pages(100.0, 0.0, Some(at)));
+    frame(&mut host, at + third);
+    let midway = down(&host);
     host.update(|model| model.wheel_pages(-25.0, 0.0, None));
-    assert_eq!(down(&host), top + 75.0, "a touchpad moves at once");
+    assert_eq!(down(&host), midway - 25.0, "a touchpad moves at once");
+    assert!(
+        !frame(&mut host, at + scroll::DURATION),
+        "and ends the glide"
+    );
+    assert_eq!(down(&host), midway - 25.0);
+
     host.update(|model| model.wheel_pages(-1e6, 0.0, None));
     assert_eq!(down(&host), 0.0);
     let at = start + Duration::from_secs(2);
@@ -11753,8 +11763,8 @@ fn notches_glide_in_the_page_viewer() {
     let at = start + Duration::from_secs(6);
     host.update(|model| model.wheel_pages(0.0, -40.0, Some(at)));
     frame(&mut host, at + third);
-    host.dispatch(Action::HalfPageDown);
     let panned = across(&host);
+    host.dispatch(Action::ToggleChangedPixels);
     assert!(
         !frame(&mut host, at + scroll::DURATION),
         "a key ends the glide"

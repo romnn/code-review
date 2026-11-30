@@ -518,6 +518,9 @@ impl Model {
     /// anything else, such as a touchpad, moves at once.
     pub fn wheel_pages(&mut self, down: f32, across: f32, glide: Option<Instant>) {
         self.wheel_momentum.stop();
+        if down == 0.0 && across == 0.0 {
+            return;
+        }
         let Some(now) = glide else {
             self.scroll_pages(down, across);
             return;

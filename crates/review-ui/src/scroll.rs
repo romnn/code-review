@@ -111,12 +111,12 @@ impl Animation {
 }
 
 /// Where a wheel's notch of `delta` glides a scroll that shows `offset`, within `0..=max`, when
-/// `glide` already runs: on from where that glide heads if it heads the same way, so notches
-/// that come faster than they glide add up, and otherwise from `offset`.
+/// `glide` already runs. Same-direction notches add to the pending target; a reversal starts
+/// from the shown offset.
 ///
 /// `None` when the notch goes nowhere, as past either end, which ends the glide.
 #[must_use]
-pub fn notch(
+pub(crate) fn notch(
     glide: Option<Animation>,
     offset: f64,
     delta: f64,
@@ -126,6 +126,8 @@ pub fn notch(
     let onward = glide.filter(|glide| (glide.target() - offset) * delta >= 0.0);
     let to = within(onward.map_or(offset, |glide| glide.target()) + delta, max);
     match onward {
+        // Past an end, the glide already heads there.
+        Some(glide) if (to - glide.target()).abs() <= f64::EPSILON => Some(glide),
         Some(mut glide) => {
             glide.retarget(to, now);
             Some(glide)
@@ -136,7 +138,7 @@ pub fn notch(
 
 /// `offset` kept within `0..=max`.
 #[must_use]
-pub fn within(offset: f64, max: f64) -> f64 {
+pub(crate) fn within(offset: f64, max: f64) -> f64 {
     // Never a negative zero, which front ends that report pixels would print as `-0.0`.
     if offset > 0.0 { offset.min(max) } else { 0.0 }
 }
