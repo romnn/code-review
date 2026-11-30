@@ -163,14 +163,14 @@ impl Languages {
         })
     }
 
-    /// The row a document's name for a language selects, such as a Markdown fence's `py`: by
-    /// name or alias, then by the injection regex that matches it whole.
+    /// The row a document's name for a language selects, such as a Markdown fence's `py`, as
+    /// [`document_token`] reads it: by name or alias, then by the injection regex that matches
+    /// it whole.
     ///
     /// Helix finds the longest match anywhere in the name, which works when every language has
     /// a row; with most languages in the bat tier it would read `csharp` as C, so the regexes
     /// must match the whole name and anything else is left to bat.
     pub(super) fn by_token(&self, token: &str) -> Option<usize> {
-        let token = token.trim();
         self.by_name(token).or_else(|| {
             self.matchers
                 .iter()
@@ -259,6 +259,17 @@ impl Languages {
     }
 }
 
+/// A document's name for a language as both tiers read it: trimmed, and without one pair of
+/// quotes around it, since a query may take it from a string literal, as Just's injections take
+/// `"bash"` from `set shell := ["bash", "-c"]`.
+pub(super) fn document_token(token: &str) -> &str {
+    let token = token.trim();
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| token.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(token)
+}
+
 impl LanguageLoader for Languages {
     /// Resolves an injection to a tree-house-tier row; a bat row or no row leaves it to
     /// [`tree_house::Syntax::unresolved_injections`], which the bridge to bat reads.
@@ -271,7 +282,7 @@ impl LanguageLoader for Languages {
                 return None;
             }
             InjectionLanguageMarker::Name(name) => self.by_name(name),
-            InjectionLanguageMarker::Match(text) => self.by_token(&Cow::from(text)),
+            InjectionLanguageMarker::Match(text) => self.by_token(document_token(&Cow::from(text))),
             InjectionLanguageMarker::Filename(text) => self.by_path(&Cow::from(text)),
             InjectionLanguageMarker::Shebang(text) => self.by_interpreter(&Cow::from(text)),
         }?;

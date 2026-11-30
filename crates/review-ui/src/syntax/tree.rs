@@ -10,7 +10,7 @@ use tree_house::highlighter::Highlighter;
 use tree_house::{Budget, LanguageLoader, OwnedInjectionLanguageMarker, UnresolvedInjection};
 
 use super::budget::Deadline;
-use super::languages::{BAT_MARKER, Languages, PLAIN_MARKER};
+use super::languages::{BAT_MARKER, Languages, PLAIN_MARKER, document_token};
 use super::registry::Engine;
 use super::tones::Tone;
 use super::{Run, Runs, bat};
@@ -166,6 +166,15 @@ fn bat_syntax(
             return bat::by_name(syntax);
         }
     }
+    // The document's name, read once for the registry and bat alike.
+    let read;
+    let marker = match marker {
+        OwnedInjectionLanguageMarker::Match(token) => {
+            read = OwnedInjectionLanguageMarker::Match(document_token(token).into());
+            &read
+        }
+        _ => marker,
+    };
     let row = match marker {
         OwnedInjectionLanguageMarker::Name(name) => languages.by_name(name),
         OwnedInjectionLanguageMarker::Match(name) => languages.by_token(name),

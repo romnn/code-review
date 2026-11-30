@@ -748,7 +748,8 @@ fn make_tokens() {
     );
 }
 
-/// A Justfile: settings, recipes and their dependencies, and recipe lines injected as Bash.
+/// A Justfile: settings, recipes and their dependencies, and recipe lines injected as Bash
+/// by default, and as the shell `set shell` names in quotes, in either tier.
 #[test]
 fn just_tokens() {
     let text = indoc! {"
@@ -770,6 +771,28 @@ fn just_tokens() {
             ("echo", Tone::Function),
             ("{{", Tone::Punctuation),
         ],
+    );
+    let text = indoc! {"
+        set shell := [\"bash\", \"-c\"]
+        build:
+            echo hi
+    "};
+    expect_tones(
+        "justfile",
+        text,
+        &tree("just"),
+        &[("\"bash\"", Tone::String), ("echo", Tone::Function)],
+    );
+    let text = indoc! {"
+        set shell := [\"fish\", \"-c\"]
+        build:
+            echo hi
+    "};
+    expect_tones(
+        "justfile",
+        text,
+        &tree("just"),
+        &[("\"fish\"", Tone::String), ("echo", Tone::Function)],
     );
 }
 

@@ -105,6 +105,9 @@ the project whose work it uses: `tree-house` and `bat`.
     script is what its `#!` line runs before what its name says), then the path chezmoi writes
     (`dot_gitconfig.tmpl` is bat's Git Config, and `dot_vscode/settings.json.tmpl` JSON with
     comments, as `.vscode/settings.json` is).
+    A decoded name that another language's glob matches takes that language, as the written
+    file does: `executable_dockerfile.sh.tmpl` writes `dockerfile.sh`, which Helix's
+    `dockerfile.*` glob makes a Dockerfile.
     Then it comes from the path without the template's extension (`helmfile.yaml.gotmpl` is
     YAML), or the path itself for Helm's globs (`templates/deployment.yaml`), by the ordinary
     detection apart from template rows; then from the first line.

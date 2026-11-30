@@ -380,7 +380,7 @@ filenames = ["justfile", "Justfile", ".justfile", ".Justfile"]
 [language.grammar]
 git = "https://github.com/poliorcetics/tree-sitter-just"
 rev = "00859eebfb774d371af174ea1e582d46e697b469"
-sources = ["parser.c", "scanner.c"]
+sources = ["parser.c"]
 license = "MIT"
 
 [[language]]
