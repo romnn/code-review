@@ -478,7 +478,8 @@ impl App {
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position),
             MouseEventKind::Up(MouseButton::Left) => {
-                self.update(|model| model.release_text(pointer(position)));
+                let target = self.clickable_at(position);
+                self.update(|model| model.release_text(pointer(position), target.as_ref()));
             }
             MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
                 self.dispatch(Action::Copy);
@@ -562,7 +563,7 @@ impl App {
                     if resized {
                         model.remember_layout();
                     }
-                    model.release_text(pointer(position));
+                    model.release_text(pointer(position), None);
                 });
             }
             // A right click copies the selection, as `y` does, and leaves it as it is.
@@ -821,11 +822,7 @@ impl App {
         let Some((pos, screen)) = self.around_pos(pane, area, position) else {
             return;
         };
-        let target = self
-            .clickables
-            .iter()
-            .find(|(at, _)| at.contains(position))
-            .map(|(_, clickable)| clickable.clone());
+        let target = self.clickable_at(position);
         let press = TextPress {
             pane,
             column: Column::Whole,
@@ -836,6 +833,14 @@ impl App {
             pointer: pointer(position),
         };
         self.update(|model| model.press_text(press));
+    }
+
+    /// What the last frame drew at `position` that a click acts on.
+    fn clickable_at(&self, position: Position) -> Option<Clickable> {
+        self.clickables
+            .iter()
+            .find(|(at, _)| at.contains(position))
+            .map(|(_, clickable)| clickable.clone())
     }
 
     /// The place in the text the last frame drew in `area`, where `pane` around the lists
@@ -1864,6 +1869,38 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("compact"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(app.model().selection.is_some(), "the value stays selected");
+    }
+
+    /// With selecting off, a setting the wheel scrolls away from under the held button is not
+    /// applied when the button comes up over the one that took its place; a click is.
+    #[test]
+    fn a_setting_scrolled_away_under_the_button_is_not_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        app.update(|model| model.settings.mouse.select = false);
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::OpenSettings);
+        settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 0, "compact");
+        let status = app.model().status.clone();
+
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::ScrollDown, x, y);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_ne!(
+            find_cell(&terminal, 0, "compact"),
+            (x, y),
+            "the list scrolled"
+        );
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.model().status, status, "nothing applied");
+
+        let (x, y) = find_cell(&terminal, 0, "compact");
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        assert_eq!(app.model().status, "Density compact.");
     }
 
     /// With `[keys] Copy = ["alt-y"]`, Alt+Y in the picker's query copies what is selected in

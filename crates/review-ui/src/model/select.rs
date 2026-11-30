@@ -48,6 +48,9 @@ enum Gesture {
         at: Pointer,
         /// Which click of a quick series it makes once it comes up.
         clicks: usize,
+        /// The column and place where it put a caret, where a double or triple click selects
+        /// once it is a click.
+        caret: Option<(Column, TextPos)>,
     },
     /// The pointer went away from where the button went down in `pane`: until the button
     /// comes up, the press selects and clicks nothing.
@@ -447,11 +450,11 @@ impl Model {
     }
 
     /// A press on text: ends a copy's flash; where the mouse may navigate, acts on what it
-    /// lands on, as [`Self::navigate_press`] says; where it may select, starts a text selection,
-    /// a double click selecting and copying a word of code or, on any other row, the run of
-    /// non-space text under it, a triple click selecting a line. Only clicks count towards a
-    /// double click: presses that end where they began, on the same target, soon after one
-    /// another.
+    /// lands on, as [`Self::navigate_press`] says; where it may select, puts a caret there,
+    /// which a drag extends and which a double or triple click selects from once it is a click,
+    /// as [`Self::release_text`] says. Only clicks count towards a double click: presses that
+    /// end where they began, on the same target, soon after one another. A press that extends
+    /// a selection, as Shift does, only selects, as a drag does, and never clicks.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -487,12 +490,23 @@ impl Model {
         if screen >= rows {
             return;
         }
+        let extends = extend
+            && self.settings.mouse.select
+            && self
+                .selection
+                .is_some_and(|selection| selection.pane == pane);
+        let clicks = if extends { 1 } else { clicks };
         let opens = matches!(target, Some(Clickable::PickerEntry { .. }));
-        self.selecting.gesture = Gesture::Pressed {
-            pane,
-            target,
-            at: pointer,
-            clicks,
+        self.selecting.gesture = if extends {
+            Gesture::Dragging { pane }
+        } else {
+            Gesture::Pressed {
+                pane,
+                target,
+                at: pointer,
+                clicks,
+                caret: None,
+            }
         };
         if self.settings.mouse.navigate && self.navigate_press(pane, pos, screen, clicks, opens) {
             return;
@@ -500,6 +514,21 @@ impl Model {
         if !self.settings.mouse.select {
             return;
         }
+        self.selection = Some(match self.selection {
+            Some(selection) if extends => Selection {
+                head: pos,
+                ..selection
+            },
+            _ => Selection::caret(pane, column, pos),
+        });
+        if let Gesture::Pressed { caret, .. } = &mut self.selecting.gesture {
+            *caret = Some((column, pos));
+        }
+    }
+
+    /// Selects what the `clicks`th click of a series, a double or triple click, takes at `pos`,
+    /// and copies what a double click takes.
+    fn select_clicked(&mut self, pane: Pane, column: Column, pos: TextPos, clicks: usize) {
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
         // A double click takes the word of the code it is on, and anywhere else the value
         // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
@@ -512,29 +541,21 @@ impl Model {
             }
         };
         let range = match clicks {
-            0 | 1 => None,
-            2 if code => Some(text::word_at(line, pos.col)),
-            2 => Some(text::value_at(line, pos.col)),
-            _ => Some(0..line.len()),
+            2 if code => text::word_at(line, pos.col),
+            2 => text::value_at(line, pos.col),
+            _ => 0..line.len(),
         };
-        self.selection = Some(match (range, self.selection) {
-            (Some(range), _) => Selection {
-                pane,
-                column,
-                anchor: TextPos {
-                    row: pos.row,
-                    col: range.start,
-                },
-                head: TextPos {
-                    row: pos.row,
-                    col: range.end,
-                },
+        self.selection = Some(Selection {
+            pane,
+            column,
+            anchor: TextPos {
+                row: pos.row,
+                col: range.start,
             },
-            (None, Some(selection)) if extend && selection.pane == pane => Selection {
-                head: pos,
-                ..selection
+            head: TextPos {
+                row: pos.row,
+                col: range.end,
             },
-            (None, _) => Selection::caret(pane, column, pos),
         });
         if clicks == 2
             && self
@@ -636,11 +657,14 @@ impl Model {
         }
     }
 
-    /// The button came up at `pointer`. A drag ends, and with copy-on-select its text is
-    /// copied as an explicit copy does; without it, selecting copies nothing. A press that ends
-    /// where it began is a click, which, where the mouse may navigate, acts on its target while
-    /// the target still shows.
-    pub fn release_text(&mut self, pointer: Pointer) {
+    /// The button came up at `pointer`, over `target`, what the frame drew there that a click
+    /// acts on. A drag ends, and with copy-on-select its text is copied as an explicit copy
+    /// does; without it, selecting copies nothing. A press that ends where it began, over the
+    /// target it went down on while that target still shows, is a click: where the mouse may
+    /// navigate, it acts on its target as [`Self::click`] says, and otherwise a double click
+    /// selects and copies a word of code or, on any other row, the run of non-space text at
+    /// its caret, and a triple click selects the line.
+    pub fn release_text(&mut self, pointer: Pointer, target: Option<&Clickable>) {
         match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Dragging { pane }
                 if self.settings.mouse.copy_on_select
@@ -651,16 +675,28 @@ impl Model {
                 self.copy();
             }
             Gesture::Pressed {
-                target, at, clicks, ..
+                pane,
+                target: pressed,
+                at,
+                clicks,
+                caret,
             } if self.stays(at, pointer)
-                && target.as_ref().is_none_or(|target| self.shows(target)) =>
+                && pressed.as_ref() == target
+                && pressed.as_ref().is_none_or(|pressed| self.shows(pressed)) =>
             {
-                if let Some(target) = &target
-                    && self.settings.mouse.navigate
-                {
-                    self.act_on(target, clicks);
+                // Recorded first, so a click that closes the overlay, as opening an entry does,
+                // ends it with the overlay.
+                self.selecting.gesture = Gesture::Clicked {
+                    target: pressed.clone(),
+                    at,
+                    clicks,
+                };
+                let acted = pressed.as_ref().is_some_and(|pressed| {
+                    self.settings.mouse.navigate && self.click(pressed, clicks)
+                });
+                if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
+                    self.select_clicked(pane, column, pos, clicks);
                 }
-                self.selecting.gesture = Gesture::Clicked { target, at, clicks };
             }
             _ => {}
         }
@@ -685,9 +721,10 @@ impl Model {
         }
     }
 
-    /// Acts on `target` as the `clicks`th click of a series does: the first click on a picker's
-    /// entry shows it and the second opens it, and the first on a setting applies it.
-    fn act_on(&mut self, target: &Clickable, clicks: usize) {
+    /// Acts on `target` as the `clicks`th click of a series does, and returns whether it did:
+    /// the first click on a picker's entry shows it and the second opens it, and the first on
+    /// a setting applies it.
+    fn click(&mut self, target: &Clickable, clicks: usize) -> bool {
         match (target, clicks) {
             (Clickable::PickerEntry { slot, .. }, 1) => {
                 if let Some(picker) = &mut self.picker {
@@ -701,8 +738,9 @@ impl Model {
                 }
             }
             (Clickable::Setting(choice), 1) => self.click_setting(choice.clone()),
-            (Clickable::PickerEntry { .. } | Clickable::Setting(_), _) => {}
+            (Clickable::PickerEntry { .. } | Clickable::Setting(_), _) => return false,
         }
+        true
     }
 
     /// A double click on the divider between the files and the diff: the files fit their tree

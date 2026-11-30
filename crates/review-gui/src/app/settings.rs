@@ -317,7 +317,7 @@ impl ReviewApp {
         } else {
             label.flex_1()
         };
-        h_flex()
+        let row = h_flex()
             .id(("setting", position))
             .w_full()
             .h(px(row_height))
@@ -350,12 +350,8 @@ impl ReviewApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                Self::press_target(Clickable::Setting(choice), cx),
-            )
-            .into_any_element()
+            }));
+        Self::clickable(row, Clickable::Setting(choice), cx).into_any_element()
     }
 }
 

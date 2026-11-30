@@ -187,6 +187,9 @@ pub struct ReviewApp {
     focused: Focus,
     /// The edge being dragged, if any.
     resizing: Option<select::Edge>,
+    /// What the button came up over that a click acts on, set by that element's own handler
+    /// for the window's to hand over; see [`ReviewApp::clickable`].
+    released_on: Option<review_ui::model::Clickable>,
     /// Named hit regions and window operations, for the title bar and QA mode.
     regions: Rc<chrome::Regions>,
     client_decorated: bool,
@@ -269,6 +272,7 @@ impl ReviewApp {
             help_scroll: ScrollHandle::new(),
             inputs: Vec::new(),
             resizing: None,
+            released_on: None,
             regions: Rc::new(chrome::Regions::default()),
             client_decorated: false,
             painted: PaintedRows::default(),

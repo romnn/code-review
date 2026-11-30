@@ -4,12 +4,14 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
     Bounds, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, StyledText, TextLayout, Window, canvas, div, fill, point, px,
+    Point, StyledText, TextLayout, Window, WrapBoundary, WrappedLineLayout, canvas, div, fill,
+    point, px,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::model::{Clickable, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of};
@@ -361,6 +363,7 @@ impl ReviewApp {
         cx: &mut Context<Self>,
     ) {
         self.latency.pending = Some(Instant::now());
+        self.released_on = None;
         // A shift-click extends a selection in its own column; anything else starts in the
         // column under the pointer.
         let column = match self.selection {
@@ -397,16 +400,27 @@ impl ReviewApp {
         cx.listener(move |this, event, window, cx| this.mouse_down(pane, None, event, window, cx))
     }
 
-    /// What a press of the main button on `target`, in the overlay, does: it starts the press
-    /// there, which the overlay's text under it does not then start again.
-    pub(super) fn press_target(
+    /// `element`, an overlay's row a click acts on as `target`: a press on it starts the press
+    /// there, which the overlay's text under it does not then start again, and the button
+    /// coming up over it says so to [`Self::mouse_up`], which its handler runs before.
+    pub(super) fn clickable<E: InteractiveElement>(
+        element: E,
         target: Clickable,
         cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
-        cx.listener(move |this, event, window, cx| {
-            cx.stop_propagation();
-            this.mouse_down(Pane::Overlay, Some(target.clone()), event, window, cx);
-        })
+    ) -> E {
+        let released = target.clone();
+        element
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    cx.stop_propagation();
+                    this.mouse_down(Pane::Overlay, Some(target.clone()), event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| this.released_on = Some(released.clone())),
+            )
     }
 
     /// `owner`, an element over the whole window that keeps the pointer from the window's own
@@ -496,12 +510,13 @@ impl ReviewApp {
         cx: &mut Context<Self>,
     ) {
         let resized = self.resizing.take();
+        let released_on = self.released_on.take();
         let at = pointer(event.position);
         self.update_model(window, cx, |model| {
             if let Some(edge) = resized {
                 remember(model, edge);
             }
-            model.release_text(at);
+            model.release_text(at, released_on.as_ref());
         });
     }
 
@@ -576,7 +591,7 @@ pub(super) struct AroundRow {
     chars: Vec<Char>,
 }
 
-/// A character of a row's text that shows whole.
+/// A character of a row's text that shows whole: a shaped cluster, usually one character.
 #[derive(Debug, Clone, PartialEq)]
 struct Char {
     /// The piece it is in.
@@ -590,24 +605,38 @@ struct Char {
 }
 
 /// A character of a piece's text where it was laid out, before what shows of it is known.
+#[derive(Debug, PartialEq)]
 struct Laid {
-    /// The character.
-    text: char,
     /// Its bytes in the piece's text.
     bytes: Range<usize>,
     /// Where it was laid out.
     bounds: Bounds<Pixels>,
 }
 
+/// A piece of a row as [`shown_text`] reads it: its text, its characters where they were laid
+/// out, and the part of the window it shows in.
+type LaidPiece = (String, Vec<Laid>, Bounds<Pixels>);
+
 impl AroundRow {
     /// Puts together what shows of the row's text from its pieces, as [`shown_text`] does.
     ///
     /// Returns whether anything of the row shows.
     fn finish(&mut self) -> bool {
-        let pieces: Vec<(Vec<Laid>, Bounds<Pixels>)> = self
+        let pieces: Vec<LaidPiece> = self
             .pieces
             .iter()
-            .map(|(layout, clip)| (laid_out(layout), *clip))
+            .map(|(layout, clip)| {
+                // A piece that shows nothing at all is not laid out again.
+                if !layout.bounds().intersects(clip) {
+                    return (String::new(), Vec::new(), *clip);
+                }
+                let laid = laid_out(
+                    layout.bounds().origin,
+                    layout.line_height(),
+                    &layout.line_layouts(),
+                );
+                (layout.text(), laid, *clip)
+            })
             .collect();
         (self.text, self.chars) = shown_text(&pieces);
         // An empty row shows where it was placed whole, as a blank line of a paragraph does.
@@ -633,12 +662,28 @@ impl AroundRow {
     /// edge of the character nearest to it on its line, or the end of the text before it in
     /// reading order.
     ///
-    /// A row of its own is one line, read by `position`'s x alone, so the padding above and
-    /// below its text counts as the text beside it.
+    /// In a row of its own, the padding above and below its text counts as the line of text
+    /// nearest to it.
     fn col_at(&self, position: Point<Pixels>) -> usize {
+        let off_line = |char: &Char| {
+            let y = position.y.max(char.bounds.top()).min(char.bounds.bottom());
+            f32::from((y - position.y).abs())
+        };
+        let line = self
+            .chars
+            .iter()
+            .find(|char| char.bounds.top() <= position.y && position.y < char.bounds.bottom())
+            .or_else(|| {
+                self.area?;
+                self.chars
+                    .iter()
+                    .min_by(|one, other| off_line(one).total_cmp(&off_line(other)))
+            })
+            .map(|char| char.bounds);
         let on_line = |char: &&Char| {
-            self.area.is_some()
-                || (char.bounds.top() <= position.y && position.y < char.bounds.bottom())
+            line.is_some_and(|line| {
+                char.bounds.top() < line.bottom() && line.top() < char.bounds.bottom()
+            })
         };
         let off = |char: &&Char| {
             let x = position.x.max(char.bounds.left()).min(char.bounds.right());
@@ -673,52 +718,74 @@ impl AroundRow {
     }
 }
 
-/// The characters of `layout`'s text where gpui laid them out, line breaks left out.
-fn laid_out(layout: &TextLayout) -> Vec<Laid> {
-    let text = layout.text();
-    let line = layout.line_height();
-    // Where each character starts, and where the text ends.
-    let edges: Vec<(usize, Option<Point<Pixels>>)> = text
-        .char_indices()
-        .map(|(at, _)| at)
-        .chain([text.len()])
-        .map(|at| (at, layout.position_for_index(at)))
-        .collect();
-    edges
-        .windows(2)
-        .zip(text.chars())
-        .filter_map(|(pair, char)| {
-            let [(start, Some(at)), (end, next)] = *pair else {
-                return None;
-            };
-            // A character ends where the next starts on its line; the last of a line that
-            // wraps has no width there.
-            let to = next
-                .filter(|next| next.y == at.y)
-                .map_or(at.x, |next| next.x);
-            (char != '\n').then(|| Laid {
-                text: char,
-                bytes: start..end,
-                bounds: Bounds::from_corners(at, point(to, at.y + line)),
+/// The characters of a text laid out in `lines` from `origin`, each line `line` high, where
+/// gpui paints them, in one pass over the shaped glyphs: each glyph with its bytes up to the
+/// next one's and its room up to where the next one starts, the line breaks between `lines`
+/// left out. A line that wraps goes on below from its left edge at the glyph it wraps at.
+fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>]) -> Vec<Laid> {
+    let mut laid = Vec::new();
+    // Where the line in hand starts, in the text and on screen.
+    let (mut start, mut top) = (0, origin.y);
+    for wrapped in lines {
+        let layout = &wrapped.unwrapped_layout;
+        let mut wraps = wrapped.wrap_boundaries.iter().peekable();
+        let mut glyphs = layout
+            .runs
+            .iter()
+            .enumerate()
+            .flat_map(|(run_ix, run)| {
+                run.glyphs
+                    .iter()
+                    .enumerate()
+                    .map(move |(glyph_ix, glyph)| (WrapBoundary { run_ix, glyph_ix }, glyph))
             })
-        })
-        .collect()
+            .peekable();
+        // Where the screen line in hand starts in the unwrapped line, and its top.
+        let (mut left, mut y) = (px(0.0), top);
+        // Where a character made of several glyphs starts.
+        let mut cluster = None;
+        while let Some((at, glyph)) = glyphs.next() {
+            if wraps.next_if(|wrap| **wrap == at).is_some() {
+                left = glyph.position.x;
+                y += line;
+            }
+            let from = *cluster.get_or_insert(glyph.position.x);
+            let (end, to) = glyphs
+                .peek()
+                .map_or((layout.len, layout.width), |(_, next)| {
+                    (next.index, next.position.x)
+                });
+            // The next glyph shows the same character.
+            if end <= glyph.index {
+                continue;
+            }
+            cluster = None;
+            laid.push(Laid {
+                bytes: start + glyph.index..start + end,
+                bounds: Bounds::from_corners(
+                    point(origin.x + from - left, y),
+                    point(origin.x + to - left, y + line),
+                ),
+            });
+        }
+        // The next line starts below this one's last screen line.
+        start += wrapped.len() + 1;
+        top = y + line;
+    }
+    laid
 }
 
-/// The text a row shows of its `pieces`, each laid out and with the part of the window it shows
-/// in, and its characters: those that show whole, in order, a space between two pieces with
-/// room between them. A piece clipped short gives only what shows of it, and one in a strip
-/// too thin for a whole character gives nothing.
-fn shown_text(pieces: &[(Vec<Laid>, Bounds<Pixels>)]) -> (String, Vec<Char>) {
+/// The text a row shows of its `pieces` and its characters: those that show whole, in order,
+/// a space between two pieces with room between them. A piece clipped short gives only what
+/// shows of it, and one in a strip too thin for a whole character gives nothing.
+fn shown_text(pieces: &[LaidPiece]) -> (String, Vec<Char>) {
     let mut text = String::new();
     let mut chars: Vec<Char> = Vec::new();
-    for (piece, (laid, clip)) in pieces.iter().enumerate() {
-        for Laid {
-            text: char,
-            bytes,
-            bounds,
-        } in laid
-        {
+    for (piece, (piece_text, laid, clip)) in pieces.iter().enumerate() {
+        for Laid { bytes, bounds } in laid {
+            let Some(char) = piece_text.get(bytes.clone()) else {
+                continue;
+            };
             if !within(*bounds, *clip) {
                 continue;
             }
@@ -730,7 +797,7 @@ fn shown_text(pieces: &[(Vec<Laid>, Bounds<Pixels>)]) -> (String, Vec<Char>) {
                 text.push(' ');
             }
             let at = text.len();
-            text.push(*char);
+            text.push_str(char);
             chars.push(Char {
                 piece,
                 in_piece: bytes.clone(),
@@ -800,25 +867,55 @@ fn remember(model: &mut Model, edge: Edge) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::size;
+    use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+    use indoc::indoc;
 
     use super::*;
 
-    /// `text` laid out on one line from `x` across, at `y`, ten pixels a character and twenty
-    /// high.
-    fn laid(text: &str, x: f32, y: f32) -> Vec<Laid> {
-        let mut left = x;
-        text.char_indices()
-            .map(|(at, char)| {
-                let bounds = Bounds::new(point(px(left), px(y)), size(px(10.0), px(20.0)));
-                left += 10.0;
-                Laid {
-                    text: char,
-                    bytes: at..at + char.len_utf8(),
-                    bounds,
+    /// `text` as gpui shapes it in a font ten pixels a character, a glyph a character, wrapped
+    /// before the characters `wraps` counts.
+    fn shaped(text: &str, wraps: &[usize]) -> Arc<WrappedLineLayout> {
+        let mut x = 0.0;
+        let glyphs = text
+            .char_indices()
+            .map(|(index, _)| {
+                let position = point(px(x), px(0.0));
+                x += 10.0;
+                ShapedGlyph {
+                    id: GlyphId(0),
+                    position,
+                    index,
+                    is_emoji: false,
                 }
             })
-            .collect()
+            .collect();
+        let unwrapped_layout = LineLayout {
+            width: px(x),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            }],
+            len: text.len(),
+            ..LineLayout::default()
+        };
+        Arc::new(WrappedLineLayout {
+            unwrapped_layout: Arc::new(unwrapped_layout),
+            wrap_boundaries: wraps
+                .iter()
+                .map(|&glyph_ix| WrapBoundary {
+                    run_ix: 0,
+                    glyph_ix,
+                })
+                .collect(),
+            wrap_width: None,
+        })
+    }
+
+    /// A piece of `text` laid out on one line from `x` across, at `y`, in lines twenty high,
+    /// showing in `clip`.
+    fn piece(text: &str, x: f32, y: f32, clip: Bounds<Pixels>) -> LaidPiece {
+        let laid = laid_out(point(px(x), px(y)), px(20.0), &[shaped(text, &[])]);
+        (text.to_owned(), laid, clip)
     }
 
     /// The part of the window from `left` to `right` and from `top` to `bottom`.
@@ -827,7 +924,7 @@ mod tests {
     }
 
     /// A row of `pieces`, placed in `area` when it is a row of its own.
-    fn row(pieces: &[(Vec<Laid>, Bounds<Pixels>)], area: Option<Bounds<Pixels>>) -> AroundRow {
+    fn row(pieces: &[LaidPiece], area: Option<Bounds<Pixels>>) -> AroundRow {
         let (text, chars) = shown_text(pieces);
         AroundRow {
             area,
@@ -844,11 +941,8 @@ mod tests {
     fn a_clipped_piece_gives_only_what_shows() {
         let window = clip(0.0, 0.0, 1000.0, 100.0);
         let pieces = [
-            (laid("M", 0.0, 0.0), window),
-            (
-                laid("src/engine.rs", 20.0, 0.0),
-                clip(0.0, 0.0, 75.0, 100.0),
-            ),
+            piece("M", 0.0, 0.0, window),
+            piece("src/engine.rs", 20.0, 0.0, clip(0.0, 0.0, 75.0, 100.0)),
         ];
         let (text, chars) = shown_text(&pieces);
         assert_eq!(text, "M src/e");
@@ -865,7 +959,7 @@ mod tests {
     #[test]
     fn a_sub_pixel_strip_gives_nothing() {
         let strip = clip(0.0, 19.5, 1000.0, 20.0);
-        let pieces = [(laid("Ctrl+P", 0.0, 0.0), strip)];
+        let pieces = [piece("Ctrl+P", 0.0, 0.0, strip)];
         let shown = row(&pieces, Some(strip));
         assert_eq!(shown.text, "");
         assert_eq!(shown.col_at(point(px(500.0), px(400.0))), 0);
@@ -878,9 +972,11 @@ mod tests {
     fn a_truncated_description_keeps_its_label_clickable() {
         let area = clip(0.0, 0.0, 300.0, 20.0);
         let pieces = [
-            (laid("compact", 0.0, 0.0), area),
-            (
-                laid("rows as tight as they go", 100.0, 0.0),
+            piece("compact", 0.0, 0.0, area),
+            piece(
+                "rows as tight as they go",
+                100.0,
+                0.0,
                 clip(100.0, 0.0, 160.0, 20.0),
             ),
         ];
@@ -890,6 +986,64 @@ mod tests {
         assert!(shown.hit().is_some_and(|hit| hit.contains(&label)));
         assert_eq!(shown.col_at(label), 2);
         assert_eq!(shown.col_at(point(px(290.0), px(10.0))), shown.text.len());
+    }
+
+    /// Where a line wraps, the character it wraps at starts the next screen line at its left
+    /// edge, as gpui paints it, and a press there lands on it; a line after a line break goes
+    /// on below the wrapped one.
+    #[test]
+    fn a_wrapped_line_goes_on_below_at_its_left_edge() {
+        let origin = point(px(100.0), px(40.0));
+        let lines = [shaped("ab cd", &[3]), shaped("ef", &[])];
+        let laid = laid_out(origin, px(20.0), &lines);
+        let at = |bytes: Range<usize>| {
+            let laid = laid.iter().find(|laid| laid.bytes == bytes).unwrap();
+            let Bounds { origin, size } = laid.bounds;
+            (origin.x, origin.y, size.width)
+        };
+        assert_eq!(at(2..3), (px(120.0), px(40.0), px(10.0)), "the space");
+        assert_eq!(
+            at(3..4),
+            (px(100.0), px(60.0), px(10.0)),
+            "c begins the next"
+        );
+        assert_eq!(at(4..5), (px(110.0), px(60.0), px(10.0)));
+        assert_eq!(
+            at(6..7),
+            (px(100.0), px(80.0), px(10.0)),
+            "e below the break"
+        );
+        assert_eq!(laid.len(), 7);
+
+        let area = clip(100.0, 40.0, 300.0, 100.0);
+        let text = indoc! {"
+            ab cd
+            ef"};
+        let shown = row(&[(text.to_owned(), laid, area)], Some(area));
+        assert_eq!(shown.text, "ab cdef");
+        assert_eq!(shown.col_at(point(px(103.0), px(70.0))), 3, "on c");
+        assert_eq!(shown.col_at(point(px(103.0), px(45.0))), 0, "on a");
+        assert_eq!(shown.col_at(point(px(103.0), px(98.0))), 5, "on e");
+    }
+
+    /// A character shaped as several glyphs, as a combining mark can be, is one character.
+    #[test]
+    fn glyphs_of_one_character_make_one() {
+        let mut shaped = Arc::into_inner(shaped("ab", &[])).unwrap();
+        let mut layout = Arc::into_inner(shaped.unwrapped_layout).unwrap();
+        let first = layout.runs[0].glyphs[0].clone();
+        layout.runs[0].glyphs.insert(
+            1,
+            ShapedGlyph {
+                position: point(px(4.0), px(0.0)),
+                ..first
+            },
+        );
+        shaped.unwrapped_layout = Arc::new(layout);
+        let laid = laid_out(point(px(0.0), px(0.0)), px(20.0), &[Arc::new(shaped)]);
+        let bytes: Vec<Range<usize>> = laid.iter().map(|laid| laid.bytes.clone()).collect();
+        assert_eq!(bytes, [0..1, 1..2]);
+        assert_eq!(laid[0].bounds.size.width, px(10.0));
     }
 
     /// A drag of the comparison's edge is remembered only when it changed the height, so one

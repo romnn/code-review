@@ -7,8 +7,8 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
-    div, px, relative, uniform_list,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
+    relative, uniform_list,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
@@ -171,17 +171,15 @@ impl ReviewApp {
                     .when_some(entry.background.map(to_gpui), gpui::Styled::bg)
                     .hover(|row| row.bg(to_gpui(colors.hairline)))
                     .child(self.around_row(Pane::Overlay, line))
-                    .child(piece(entry.letter).w(px(letter_width)).flex_none())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        Self::press_target(
-                            Clickable::PickerEntry {
-                                entries: Arc::clone(&picker.entries),
-                                slot: index,
-                            },
-                            cx,
-                        ),
-                    );
+                    .child(piece(entry.letter).w(px(letter_width)).flex_none());
+                let row = Self::clickable(
+                    row,
+                    Clickable::PickerEntry {
+                        entries: Arc::clone(&picker.entries),
+                        slot: index,
+                    },
+                    cx,
+                );
                 let row = match entry.content {
                     Content::File {
                         path,
