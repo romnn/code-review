@@ -2224,6 +2224,20 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         None,
         "a row scrolled away drops it"
     );
+    redraw(&mut host, Some(shown));
+    host.update(|model| {
+        model.press_text(TextPress {
+            screen,
+            clicks: 2,
+            ..text_press(row, at("only"))
+        });
+    });
+    assert!(redraw(&mut host, Some("")));
+    assert_eq!(
+        host.model().selected_text(),
+        None,
+        "a row that turned into code, as an unfolded hunk's first line, drops it"
+    );
 
     let (code, _) = engine_line(&mut host);
     host.update(|model| {

@@ -165,14 +165,19 @@ impl Model {
             return false;
         };
         let (start, end) = selection.ordered();
-        let of_code =
-            start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
-        if pane == Pane::Diff && of_code {
-            return false;
-        }
         let was = before
             .as_ref()
             .and_then(|drawn| drawn.rows(start.row, end.row));
+        // The diff hands over only what its rows that are not code drew, so a selection of a
+        // row that drew such text before is checked against it even when the row is code now,
+        // as when unfolding a hunk puts its first line where its header was.
+        let of_note = start.row == end.row
+            && was.is_some_and(|rows| rows.iter().any(|text| !text.is_empty()));
+        let of_code =
+            start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
+        if pane == Pane::Diff && of_code && !of_note {
+            return false;
+        }
         let now = self
             .drawn
             .get(&pane)
