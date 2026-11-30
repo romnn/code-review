@@ -368,7 +368,7 @@ impl Model {
             places,
             text_code_size: self.code_size,
         });
-        self.overlay = Some(Overlay::Settings);
+        self.set_overlay(Some(Overlay::Settings));
         self.settings_cursor_moved();
     }
 
@@ -377,7 +377,7 @@ impl Model {
         self.preview(Preview::default());
         self.settings_panel = None;
         if self.overlay == Some(Overlay::Settings) {
-            self.overlay = None;
+            self.set_overlay(None);
         }
     }
 
@@ -610,10 +610,7 @@ impl Model {
     }
 
     /// A click on the entry that sets `choice`: the cursor moves there and applies it.
-    pub fn click_setting(&mut self, choice: Choice) {
-        if !self.settings.mouse.navigate {
-            return;
-        }
+    pub(super) fn click_setting(&mut self, choice: Choice) {
         if let Some(panel) = &mut self.settings_panel {
             panel.cursor = choice;
         }

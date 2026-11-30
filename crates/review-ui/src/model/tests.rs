@@ -2227,6 +2227,7 @@ fn a_copy_under_the_buffers_cursor_flashes() {
         screen: 0,
         clicks: 1,
         extend: false,
+        target: None,
     };
     host.update(|model| model.press_text(press));
     host.update(|model| model.drag_text(Pane::Source, TextPos { row: 0, col: 1 }));
@@ -2325,6 +2326,7 @@ fn around_press(pane: Pane, row: usize, col: usize, clicks: usize) -> TextPress 
         screen: row,
         clicks,
         extend: false,
+        target: None,
     }
 }
 
@@ -2636,7 +2638,12 @@ fn a_double_click_off_text_copies_nothing() {
     settings.mouse.copy_on_select = true;
     let mut host = Host::open_with(demo(dir.path()), settings);
     let double_click = |host: &mut Host, press: TextPress| {
-        host.update(|model| model.press_text(TextPress { clicks: 2, ..press }));
+        host.update(|model| {
+            model.press_text(TextPress {
+                clicks: 2,
+                ..press.clone()
+            });
+        });
         host.update(Model::release_text);
         assert_eq!(host.model().selected_text(), None, "{press:?}");
     };
@@ -2741,6 +2748,107 @@ fn an_overlay_copies_only_its_own_selection() {
         host.dispatch(Action::Copy);
         assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
     }
+}
+
+/// Closing an overlay or opening another ends its selection along with its text, so the
+/// settings opened right after the cheat sheet closes, before any frame, as when a terminal
+/// hands over `Esc , y` at once, copy nothing of the sheet.
+#[test]
+fn a_new_overlay_never_copies_the_last_ones_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::ToggleHelp);
+    let sheet = vec!["Ctrl+P  find a file by name".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(sheet)));
+    host.update(|model| model.press_text(around_press(Pane::Overlay, 0, 1, 2)));
+    assert_eq!(host.copied, ["Ctrl+P".to_owned()]);
+
+    host.dispatch(Action::CloseOverlay);
+    host.dispatch(Action::OpenSettings);
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied, ["Ctrl+P".to_owned()], "nothing more is copied");
+    assert_eq!(host.model().selection, None);
+    assert_eq!(host.model().drawn(Pane::Overlay), None);
+}
+
+/// A press on `clickable` at byte `col` of row `row` of the overlay, the `clicks`th of a series.
+fn click_press(clickable: Clickable, row: usize, col: usize, clicks: usize) -> TextPress {
+    TextPress {
+        target: Some(clickable),
+        ..around_press(Pane::Overlay, row, col, clicks)
+    }
+}
+
+/// A click on a setting applies it once the button comes up, and a drag over it selects its
+/// text and applies nothing; a double click copies the value under it, and its status says so
+/// after the button comes up.
+#[test]
+fn a_click_applies_a_setting_and_a_drag_only_selects() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(Model::open_settings);
+    let rows = vec!["  off   approve nothing automatically".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows.clone())));
+    let off = || Clickable::Setting(settings::Choice::AutoApprove(false));
+    assert_eq!(host.model().auto_approved(), 6);
+
+    host.update(|model| model.press_text(click_press(off(), 0, 2, 1)));
+    host.update(|model| model.drag_text(Pane::Overlay, TextPos { row: 0, col: 5 }));
+    host.update(Model::release_text);
+    assert_eq!(host.model().auto_approved(), 6, "a drag applies nothing");
+    host.dispatch(Action::Copy);
+    assert_eq!(host.copied, ["off".to_owned()]);
+
+    host.update(|model| model.press_text(click_press(off(), 0, 3, 1)));
+    host.update(Model::release_text);
+    assert_eq!(host.model().auto_approved(), 0, "a click applies it");
+
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    host.update(|model| model.press_text(click_press(off(), 0, 3, 2)));
+    host.update(Model::release_text);
+    assert_eq!(host.copied.last().unwrap(), "off");
+    assert_eq!(host.model().status, "Copied 1 line.");
+}
+
+/// A double click on a picker's entry opens it and selects and copies nothing, even while the
+/// search it opens from still runs; only clicks count towards it, so a press right after a
+/// drag over the entry is a first click.
+#[test]
+fn a_double_click_on_a_picker_entry_opens_it_and_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::FindFiles);
+    host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
+    host.settle();
+    let rows = vec!["files › engine".to_owned(), "M src/engine.rs".to_owned()];
+    host.update(|model| model.show_text(Pane::Overlay, from_top(rows)));
+    let entry = || Clickable::PickerEntry(0);
+
+    // A drag, then a press the front end counts as its second: no double click.
+    host.update(|model| model.press_text(click_press(entry(), 1, 2, 1)));
+    host.update(|model| model.drag_text(Pane::Overlay, TextPos { row: 1, col: 15 }));
+    host.update(Model::release_text);
+    host.update(|model| model.press_text(click_press(entry(), 1, 2, 2)));
+    assert_eq!(host.model().overlay, Some(Overlay::Picker));
+    host.update(Model::release_text);
+
+    // A double click while a newer search runs waits for it, and opens what it finds.
+    host.update(|model| model.edit_field(Field::PickerQuery, "engine.rs"));
+    assert!(host.model().picker.as_ref().unwrap().searching);
+    host.update(|model| model.press_text(click_press(entry(), 1, 2, 1)));
+    host.update(Model::release_text);
+    host.update(|model| model.press_text(click_press(entry(), 1, 2, 2)));
+    host.update(Model::release_text);
+    assert!(host.model().selected_text().is_none());
+    assert_eq!(
+        host.model().overlay,
+        Some(Overlay::Picker),
+        "the open waits"
+    );
+    host.settle();
+    assert_eq!(host.model().overlay, None);
+    assert_eq!(host.model().shown_file(), Some("src/engine.rs"));
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
 }
 
 /// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
@@ -2873,6 +2981,7 @@ fn text_press(row: usize, col: usize) -> TextPress {
         screen: row,
         clicks: 1,
         extend: false,
+        target: None,
     }
 }
 

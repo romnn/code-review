@@ -2,6 +2,8 @@
 //! panes around them for the model's selection, and dragging the divider between the files and
 //! the diff and the edge under the comparison.
 
+use std::cell::{RefCell, RefMut};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
@@ -12,7 +14,7 @@ use gpui::{
     StyledText, TextLayout, Window, canvas, div, fill, point, px,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
-use review_ui::model::{DrawnText, Hit, Model, TextPress, Updated, list_of};
+use review_ui::model::{Clickable, DrawnText, Hit, Model, TextPress, Updated, list_of};
 use review_ui::paint::Piece;
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
@@ -197,18 +199,20 @@ impl ReviewApp {
             selection.pane == pane && (pane != Pane::Diff || start.row == end.row)
         });
         let color = to_gpui(self.palette().selection_tint(self));
-        // Kept once gpui places the text, so a row of a list measured without being drawn is
-        // never kept; the selected part paints over the piece's background, under its text.
+        // Kept once gpui places the text where it shows, so a row of a list measured without
+        // being drawn, or one scrolled out of its pane, is never kept; the selected part paints
+        // over the piece's background, under its text.
         let keep = canvas(
-            move |_, _, _| {
-                let mut kept = kept.borrow_mut();
-                let pieces = &mut kept.entry((pane, row)).or_default().pieces;
-                pieces.push(layout);
-                pieces.len() - 1
+            move |bounds, window, _| {
+                let mut shown = keep_shown(&kept, (pane, row), bounds, window)?;
+                shown.pieces.push(layout);
+                Some(shown.pieces.len() - 1)
             },
             move |_, index, window, _| {
                 let around = read.borrow();
-                let (Some(selection), Some(shown)) = (selection, around.get(&(pane, row))) else {
+                let (Some(selection), Some(index), Some(shown)) =
+                    (selection, index, around.get(&(pane, row)))
+                else {
                     return;
                 };
                 let (Some(layout), Some(&start)) =
@@ -216,7 +220,7 @@ impl ReviewApp {
                 else {
                     return;
                 };
-                let Some(bytes) = selection.range_in_row(row, shown.text.len()) else {
+                let Some(bytes) = selection.range_in_row(shown.row, shown.text.len()) else {
                     return;
                 };
                 let from = bytes.start.max(start) - start;
@@ -226,7 +230,7 @@ impl ReviewApp {
                 }
             },
         );
-        div().child(keep.absolute()).child(styled)
+        div().child(keep.absolute().inset_0()).child(styled)
     }
 
     /// What keeps the bounds gpui placed row `row` of `pane` in, where a press lands on it:
@@ -234,8 +238,10 @@ impl ReviewApp {
     pub(super) fn around_row(&self, pane: Pane, row: usize) -> impl IntoElement + use<> {
         let kept = Rc::clone(&self.around);
         canvas(
-            move |bounds, _, _| {
-                kept.borrow_mut().entry((pane, row)).or_default().bounds = Some(bounds);
+            move |bounds, window, _| {
+                if let Some(mut shown) = keep_shown(&kept, (pane, row), bounds, window) {
+                    shown.bounds = Some(bounds);
+                }
             },
             |_, (), _, _| {},
         )
@@ -244,20 +250,21 @@ impl ReviewApp {
     }
 
     /// The place in the text the last frame drew in `pane`, one of the panes around the lists,
-    /// at window position `position`, in the row placed there; with `clamp`, as a drag goes
-    /// on, also off every row: in the nearest one, above them all at the start of the first
-    /// and below them at the end of the last.
+    /// at window position `position`, in the part of a row that shows there; with `clamp`, as
+    /// a drag goes on, also off every row: in the nearest one, above them all at the start of
+    /// the first and below them at the end of the last.
     fn around_pos(&self, pane: Pane, position: Point<Pixels>, clamp: bool) -> Option<TextPos> {
         let around = self.around.borrow();
         let mut rows: Vec<(usize, &AroundRow, Bounds<Pixels>)> = around
             .iter()
             .filter(|((shown, _), _)| *shown == pane)
-            .filter_map(|(&(_, row), shown)| {
+            .filter_map(|(_, shown)| {
                 let text = shown.pieces.iter().map(TextLayout::bounds);
                 let bounds = shown
                     .bounds
-                    .or_else(|| text.reduce(|one, other| one.union(&other)))?;
-                Some((row, shown, bounds))
+                    .or_else(|| text.reduce(|one, other| one.union(&other)))?
+                    .intersect(&shown.clip);
+                (!bounds.is_empty()).then_some((shown.row, shown, bounds))
             })
             .collect();
         rows.sort_by_key(|&(row, _, _)| row);
@@ -299,7 +306,8 @@ impl ReviewApp {
     /// An empty element after everything else that, once gpui laid the frame out, puts
     /// together each row of the panes around the lists and each of the diff's own rows from
     /// its pieces and hands the model their text; when that drops a selection whose text
-    /// changed, the next frame shows it gone.
+    /// changed, the next frame shows it gone. Only the rows that show are handed over, numbered
+    /// as [`shown_rows`] says.
     pub(super) fn around_check(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         canvas(
@@ -310,27 +318,25 @@ impl ReviewApp {
                         for row in around.values_mut() {
                             (row.text, row.starts) = row_text(&row.pieces);
                         }
-                        // Each pane's rows from the first placed, as the frame drew them.
                         let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
                         let shown: Vec<_> = panes
                             .map(|pane| {
-                                let placed = around.keys().filter(|(at, _)| *at == pane);
-                                let (first, last) = (
-                                    placed.clone().map(|&(_, row)| row).min(),
-                                    placed.map(|&(_, row)| row).max(),
-                                );
-                                let rows =
-                                    first.zip(last).map_or_else(Vec::new, |(first, last)| {
-                                        (first..=last)
-                                            .map(|row| {
-                                                around
-                                                    .get(&(pane, row))
-                                                    .map(|shown| shown.text.clone())
-                                                    .unwrap_or_default()
-                                            })
-                                            .collect()
-                                    });
-                                let first = first.unwrap_or(0);
+                                let mut placed: Vec<usize> = around
+                                    .keys()
+                                    .filter(|(at, _)| *at == pane)
+                                    .map(|&(_, row)| row)
+                                    .collect();
+                                placed.sort_unstable();
+                                let first = placed.first().copied().unwrap_or(0);
+                                let mut rows = Vec::new();
+                                for (key, row) in placed.iter().zip(shown_rows(pane, &placed)) {
+                                    let Some(shown) = around.get_mut(&(pane, *key)) else {
+                                        continue;
+                                    };
+                                    shown.row = row;
+                                    rows.resize(row - first, String::new());
+                                    rows.push(shown.text.clone());
+                                }
                                 (pane, DrawnText { first, rows })
                             })
                             .collect();
@@ -353,10 +359,12 @@ impl ReviewApp {
         .absolute()
     }
 
-    /// A press in the diff or the buffer, handed to the model at the text under the pointer.
+    /// A press on `pane`, handed to the model at the text under the pointer, with what it
+    /// landed on that a click acts on.
     pub(super) fn mouse_down(
         &mut self,
         pane: Pane,
+        target: Option<Clickable>,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -385,6 +393,7 @@ impl ReviewApp {
             screen,
             clicks: event.click_count,
             extend: event.modifiers.shift,
+            target,
         };
         self.update_model(window, cx, |model| model.press_text(press));
     }
@@ -394,15 +403,25 @@ impl ReviewApp {
         pane: Pane,
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
-        cx.listener(move |this, event, window, cx| this.mouse_down(pane, event, window, cx))
+        cx.listener(move |this, event, window, cx| this.mouse_down(pane, None, event, window, cx))
     }
 
-    /// `owner`, an element over the whole window that keeps the pointer from what is under
-    /// it, made to let the overlay's text it holds select as the panes' does: a press on that
-    /// text starts a selection, and a drag anywhere over it goes on until the release.
-    pub(super) fn selects_over(owner: Div, cx: &mut Context<Self>) -> Div {
+    /// What a press of the main button on `target`, in the overlay, does: it starts the press
+    /// there, which the overlay's text under it does not then start again.
+    pub(super) fn press_target(
+        target: Clickable,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |this, event, window, cx| {
+            cx.stop_propagation();
+            this.mouse_down(Pane::Overlay, Some(target.clone()), event, window, cx);
+        })
+    }
+
+    /// `owner`, an element over the whole window that keeps the pointer from the window's own
+    /// handlers under it, made to follow a drag over it to the release itself.
+    pub(super) fn follows_drags(owner: Div, cx: &mut Context<Self>) -> Div {
         owner
-            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
@@ -485,17 +504,16 @@ impl ReviewApp {
         }
     }
 
-    /// The button came up: an edge's drag is remembered, and a dragged selection ends.
+    /// The button came up: an edge's drag is remembered, a dragged selection ends, and a press
+    /// that selected nothing acts as a click.
     pub(super) fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let resized = self.resizing.take();
-        if resized.is_some() || self.dragging.is_some() {
-            self.update_model(window, cx, |model| {
-                if let Some(edge) = resized {
-                    remember(model, edge);
-                }
-                model.release_text();
-            });
-        }
+        self.update_model(window, cx, |model| {
+            if let Some(edge) = resized {
+                remember(model, edge);
+            }
+            model.release_text();
+        });
     }
 
     /// Starts dragging the divider, or resets the files' width on a double click.
@@ -556,6 +574,11 @@ impl ReviewApp {
 /// A row of text in a pane around the lists, as the last frame laid it out.
 #[derive(Default)]
 pub(super) struct AroundRow {
+    /// The row of its pane's text it is, as the model knows it; see
+    /// [`ReviewApp::around_check`].
+    row: usize,
+    /// The part of the window it shows in, where its pane clips it.
+    clip: Bounds<Pixels>,
     /// Where it was placed, where it is a row of its own; else it is where its pieces are.
     bounds: Option<Bounds<Pixels>>,
     /// Its pieces, in order.
@@ -596,6 +619,37 @@ impl AroundRow {
         }
         col
     }
+}
+
+/// The rows of `pane`'s text that the rows placed under `keys`, in order, are: around the
+/// lists, one after the other from the first, whatever is scrolled away between them; in the
+/// diff, its own rows, which keep their places among its rows of code.
+fn shown_rows(pane: Pane, keys: &[usize]) -> Vec<usize> {
+    let first = keys.first().copied().unwrap_or(0);
+    if pane == Pane::Diff {
+        keys.to_vec()
+    } else {
+        (first..).take(keys.len()).collect()
+    }
+}
+
+/// The row `key` kept in `kept`, from the first of its parts gpui placed in `bounds` where it
+/// shows in `window`; none for a part that shows nowhere, as one scrolled out of its pane.
+fn keep_shown<'a>(
+    kept: &'a RefCell<HashMap<(Pane, usize), AroundRow>>,
+    key: (Pane, usize),
+    bounds: Bounds<Pixels>,
+    window: &Window,
+) -> Option<RefMut<'a, AroundRow>> {
+    let clip = window.content_mask().bounds;
+    if bounds.intersect(&clip).is_empty() {
+        return None;
+    }
+    Some(RefMut::map(kept.borrow_mut(), |kept| {
+        let shown = kept.entry(key).or_default();
+        shown.clip = clip;
+        shown
+    }))
 }
 
 /// Paints the bytes `bytes` of `layout` on `color`, line by line where it wraps.
@@ -664,6 +718,17 @@ fn remember(model: &mut Model, edge: Edge) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An overlay hands over the rows it shows one after the other, so a drag from a picker's
+    /// last entry on screen to its footer copies no lines for the entries scrolled away; the
+    /// diff's own rows keep their places.
+    #[test]
+    fn rows_around_the_lists_follow_the_rows_shown() {
+        let keys = [0, 1, 2, 300, 301];
+        assert_eq!(shown_rows(Pane::Overlay, &keys), [0, 1, 2, 3, 4]);
+        assert_eq!(shown_rows(Pane::Tree, &[4, 5, 6]), [4, 5, 6]);
+        assert_eq!(shown_rows(Pane::Diff, &keys), keys);
+    }
 
     /// A drag of the comparison's edge is remembered only when it changed the height, so one
     /// that a short window held at its largest keeps the taller height remembered before.

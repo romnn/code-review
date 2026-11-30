@@ -183,6 +183,7 @@ impl<F: Clone + PartialEq> Matcher<F> {
         let keystrokes = waiting
             .map(|pending| pending.keystrokes)
             .unwrap_or_default();
+        let alone = keystrokes.is_empty();
 
         let dispatched = self.dispatch_key(keystrokes, &key.keystroke, target.contexts);
         replays.extend(dispatched.replays);
@@ -202,8 +203,13 @@ impl<F: Clone + PartialEq> Matcher<F> {
             };
         }
 
-        // Complete, or unclaimed
-        let character_input = key.prefer_character_input && target.takes_text;
+        // Complete, or unclaimed: while a field takes text, a key alone that types a character
+        // types it, whatever it is bound to, as does one the platform would rather type; a key
+        // completing a sequence begun in time runs its binding.
+        let text = key.keystroke.key_char.as_deref();
+        let types = (alone && text.is_some_and(|text| !text.contains(char::is_control)))
+            || key.prefer_character_input;
+        let character_input = types && target.takes_text;
         let outcome = match dispatched.actions.first() {
             Some(&action) if !character_input => Outcome::Dispatch(action),
             _ => Outcome::Unclaimed,

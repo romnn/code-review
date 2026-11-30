@@ -287,7 +287,7 @@ impl Model {
             reading: None,
             open_when_found: false,
         });
-        self.overlay = Some(Overlay::Picker);
+        self.set_overlay(Some(Overlay::Picker));
         self.drop_list_selection();
         self.run_picker(Duration::ZERO);
     }
@@ -478,12 +478,8 @@ impl Model {
         self.read_preview();
     }
 
-    /// A click on the picker's entry `index`: selects it, and a double click opens it, the
-    /// entry clicked even while a newer search runs.
-    pub fn click_picker_entry(&mut self, index: usize, clicks: usize) {
-        if !self.settings.mouse.navigate {
-            return;
-        }
+    /// A click on the picker's entry `index`: selects it, and a double click opens it.
+    pub(super) fn click_picker_entry(&mut self, index: usize, clicks: usize) {
         if let Some(picker) = &mut self.picker {
             picker.selected = index;
         }
@@ -518,7 +514,7 @@ impl Model {
         if let Some(picker) = self.picker.take() {
             picker.cancel.store(true, Ordering::Relaxed);
         }
-        self.overlay = None;
+        self.set_overlay(None);
     }
 
     /// Enter: opens the selected entry, or while a search runs, the first entry of its result

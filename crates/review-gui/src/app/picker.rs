@@ -2,18 +2,19 @@
 //! its path, and `Ctrl+G` searches file contents as you type, with a preview of the lines
 //! around each hit; what they find is [`review_ui::model::picker`].
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    Styled as _, div, px, relative, uniform_list,
+    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Styled as _,
+    div, px, relative, uniform_list,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::frame::List;
-use review_ui::model::Field;
 use review_ui::model::picker::{Kind, Picker};
+use review_ui::model::{Clickable, Field};
 use review_ui::paint::picker::{self, Content, Preview};
 use review_ui::text::Pane;
 
@@ -40,25 +41,22 @@ impl ReviewApp {
         )
         .track_scroll(&self.lists.handles.picker)
         .size_full();
-        // The overlay's rows, as it reads: the query, the entries, the preview, the footer.
-        let after_entries = 1 + entries.len();
-        let (preview, preview_rows) = if kind == Kind::Content {
-            let (preview, rows) = self.render_picker_preview(row_height, after_entries);
-            let preview = div()
+        // The overlay's rows in reading order: the query, the entries, the preview, the footer.
+        let next = Cell::new(1 + entries.len());
+        let row = || next.replace(next.get() + 1);
+        let preview = (kind == Kind::Content).then(|| {
+            div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .border_l_1()
                 .border_color(to_gpui(colors.hairline))
                 .bg(to_gpui(colors.background))
-                .child(preview);
-            (Some(preview), rows)
-        } else {
-            (None, 0)
-        };
+                .child(self.render_picker_preview(row_height, &row))
+        });
         let query = self.render_picker_query(picker);
         let footer = picker::footer(picker, &colors);
-        let footer_row = after_entries + preview_rows;
+        let footer_row = row();
         Some(
             div()
                 .absolute()
@@ -176,16 +174,7 @@ impl ReviewApp {
                     .child(piece(entry.letter).w(px(letter_width)).flex_none())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            // A double click opens the entry rather than selecting its text.
-                            let clicks = event.click_count;
-                            if clicks > 1 {
-                                cx.stop_propagation();
-                            }
-                            this.update_model(window, cx, |model| {
-                                model.click_picker_entry(index, clicks);
-                            });
-                        }),
+                        Self::press_target(Clickable::PickerEntry(index), cx),
                     );
                 let row = match entry.content {
                     Content::File {
@@ -239,39 +228,40 @@ impl ReviewApp {
             .collect()
     }
 
-    /// The lines around the selected content hit, the overlay's rows from `first` on, and how
-    /// many rows they take.
-    fn render_picker_preview(&self, row_height: f32, first: usize) -> (gpui::AnyElement, usize) {
+    /// The lines around the selected content hit, each the overlay's row `row()`.
+    fn render_picker_preview(&self, row_height: f32, row: &dyn Fn() -> usize) -> gpui::AnyElement {
         let colors = self.palette();
         let Some(preview) = self
             .picker
             .as_ref()
             .and_then(|picker| picker::preview(picker, &colors))
         else {
-            return (div().into_any_element(), 0);
+            return div().into_any_element();
         };
         let (path, lines) = match preview {
             Preview::Note(note) => {
-                let note = self.overlay_piece(first, note).p(px(GRID * 3.0));
-                return (note.into_any_element(), 1);
+                return self
+                    .overlay_piece(row(), note)
+                    .p(px(GRID * 3.0))
+                    .into_any_element();
             }
             Preview::Lines { path, lines } => (path, lines),
         };
-        let rows = 1 + lines.len();
-        let preview = v_flex()
+        v_flex()
             .size_full()
             .overflow_hidden()
             .font(self.fonts.code.clone())
             .text_size(px(self.code_size))
             .child(
-                self.overlay_piece(first, ink::shown_text(path))
+                self.overlay_piece(row(), ink::shown_text(path))
                     .h(px(row_height))
                     .flex_none()
                     .px(px(GRID * 3.0))
                     .text_size(px(self.sizes().ui_size()))
                     .truncate(),
             )
-            .children(lines.into_iter().zip(first + 1..).map(|(line, row)| {
+            .children(lines.into_iter().map(|line| {
+                let row = row();
                 h_flex()
                     .h(px(row_height))
                     .flex_none()
@@ -290,7 +280,7 @@ impl ReviewApp {
                             .whitespace_nowrap()
                             .text_color(to_gpui(line.color)),
                     )
-            }));
-        (preview.into_any_element(), rows)
+            }))
+            .into_any_element()
     }
 }

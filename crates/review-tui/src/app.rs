@@ -29,8 +29,8 @@ use review_ui::frame::{List, Scale, Wheel};
 use review_ui::keys::{KeyDown, Keystroke, Matcher, Outcome, Replay, Resolution, Target};
 use review_ui::line_edit::{Edited, LineEdit};
 use review_ui::model::{
-    Action, Completion, Driver, Effect, Field, Hit, Mode, Model, Opener, Overlay, Phase, QuitKind,
-    Settings, TextPress, Updated, list_of,
+    Action, Clickable, Completion, Driver, Effect, Field, Hit, Mode, Model, Opener, Overlay, Phase,
+    QuitKind, Settings, TextPress, Updated, list_of,
 };
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
@@ -452,8 +452,8 @@ impl App {
     }
 
     /// The mouse over `overlay`: the wheel scrolls it, a press acts on a picker's or the
-    /// settings' entries as review-gui's does, and its text selects as the panes' does, a
-    /// right click copying the selection.
+    /// settings' entries as review-gui's does, its text selecting as the panes' does, and a
+    /// right click copies the selection.
     fn overlay_mouse(
         &mut self,
         overlay: Overlay,
@@ -464,19 +464,16 @@ impl App {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let clicks = self.count_press(position);
-                match overlay {
-                    Overlay::Picker => self.press_picker(panes, position, clicks),
+                let target = match overlay {
+                    Overlay::Picker => self.picker_target(panes, position),
                     Overlay::Settings => self.press_settings(panes, position),
-                    Overlay::Help | Overlay::Overview | Overlay::Trust => {}
-                }
-                // Unless the press closed it, as one beside the settings or a double click on a
-                // picker's entry does.
-                if self.model().overlay == Some(overlay)
-                    && let Some(area) = panes.around(Pane::Overlay)
+                    Overlay::Help | Overlay::Overview | Overlay::Trust => None,
+                };
+                if let Some(area) = panes.around(Pane::Overlay)
                     && area.contains(position)
                 {
                     let shift = event.modifiers.contains(KeyModifiers::SHIFT);
-                    self.press_around(Pane::Overlay, area, position, clicks, shift);
+                    self.press_around(Pane::Overlay, area, position, clicks, shift, target);
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position),
@@ -593,26 +590,19 @@ impl App {
         }
     }
 
-    /// The `clicks`th press of a series on the picker at `position`: on an entry, it selects
-    /// it, and a double press opens it.
-    fn press_picker(&mut self, panes: &Panes, position: Position, clicks: usize) {
-        let Some(at) = panes.picker.filter(|at| at.list.contains(position)) else {
-            return;
-        };
+    /// The picker's entry at `position`, if any.
+    fn picker_target(&self, panes: &Panes, position: Position) -> Option<Clickable> {
+        let at = panes.picker.filter(|at| at.list.contains(position))?;
         let index = first_row(self.model(), List::Picker) + usize::from(position.y - at.list.y);
-        if index < self.model().list_rows(List::Picker) {
-            self.update(|model| model.click_picker_entry(index, clicks));
-        }
+        (index < self.model().list_rows(List::Picker)).then_some(Clickable::PickerEntry(index))
     }
 
-    /// A press on the settings at `position`: on an entry, it applies it, on the search it
-    /// gives it the keys, and beside the panel it closes it.
-    fn press_settings(&mut self, panes: &Panes, position: Position) {
-        let Some(at) = panes.settings else {
-            return;
-        };
+    /// A press on the settings at `position`: on the search it gives it the keys, and beside
+    /// the panel it closes it. Returns the entry it is on, which a click applies.
+    fn press_settings(&mut self, panes: &Panes, position: Position) -> Option<Clickable> {
+        let at = panes.settings?;
         if !self.model().settings.mouse.navigate {
-            return;
+            return None;
         }
         let in_panel =
             at.area.contains(position) || at.edge.is_some_and(|edge| edge.contains(position));
@@ -624,14 +614,13 @@ impl App {
             let line =
                 first_row(self.model(), List::Settings) + usize::from(position.y - at.list.y);
             let palette = Palette::of(self.model());
-            let choice = match settings_lines(self.model(), &palette).into_iter().nth(line) {
-                Some(SettingsLine::Entry(entry)) => Some(entry.choice),
-                _ => None,
-            };
-            if let Some(choice) = choice {
-                self.update(|model| model.click_setting(choice));
+            if let Some(SettingsLine::Entry(entry)) =
+                settings_lines(self.model(), &palette).into_iter().nth(line)
+            {
+                return Some(Clickable::Setting(entry.choice));
             }
         }
+        None
     }
 
     /// The list at `position`.
@@ -698,7 +687,7 @@ impl App {
             let area = panes.around(pane)?;
             area.contains(position).then_some((pane, area))
         }) {
-            self.press_around(pane, area, position, count, shift);
+            self.press_around(pane, area, position, count, shift, None);
             return;
         }
         if !panes.list.contains(position) {
@@ -725,6 +714,7 @@ impl App {
             screen,
             clicks: count,
             extend: shift,
+            target: None,
         };
         self.update(|model| model.press_text(press));
     }
@@ -842,7 +832,7 @@ impl App {
     }
 
     /// A press of the left button at `position` on `pane`, drawn in `area`, the `clicks`th of a
-    /// series, extending a selection when `shift`.
+    /// series, extending a selection when `shift`, on `target`, which a click acts on.
     fn press_around(
         &mut self,
         pane: Pane,
@@ -850,6 +840,7 @@ impl App {
         position: Position,
         clicks: usize,
         shift: bool,
+        target: Option<Clickable>,
     ) {
         let Some((pos, screen)) = self.around_pos(pane, area, position) else {
             return;
@@ -861,6 +852,7 @@ impl App {
             screen,
             clicks,
             extend: shift,
+            target,
         };
         self.update(|model| model.press_text(press));
     }
@@ -1852,8 +1844,13 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("src/engine.rs"));
         assert_eq!(app.model().overlay, Some(Overlay::Picker));
-        // On a cell apart from the drag's, whose press would count as the first of the series.
-        assert_eq!(double_click(&mut app, x + 1, y), None, "it opens the entry");
+        // A press on the cell the drag began on, which the terminal's count makes a second,
+        // starts another drag rather than opening the entry, which a double click then does.
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 3, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 3, y);
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+        assert_eq!(double_click(&mut app, x, y), None, "it opens the entry");
         assert_eq!(app.model().overlay, None);
         assert_eq!(app.model().shown_file(), Some("src/engine.rs"));
 

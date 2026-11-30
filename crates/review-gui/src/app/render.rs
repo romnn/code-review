@@ -852,7 +852,7 @@ impl ReviewApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
-                    this.mouse_down(Pane::Diff, event, window, cx);
+                    this.mouse_down(Pane::Diff, None, event, window, cx);
                 }),
             )
             .child(scroll::wheel_layer(cx.entity().downgrade(), List::Diff))
@@ -902,7 +902,7 @@ impl ReviewApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event, window, cx| {
-                            this.mouse_down(Pane::Source, event, window, cx);
+                            this.mouse_down(Pane::Source, None, event, window, cx);
                         }),
                     )
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Buffer))
@@ -1642,7 +1642,9 @@ impl Render for ReviewApp {
                     .occlude()
                     .key_context(Area::Overlay.context())
                     .track_focus(&self.overlay_focus);
-                Self::selects_over(owner, cx).child(overlay)
+                Self::follows_drags(owner, cx)
+                    .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+                    .child(overlay)
             }))
             .children(self.render_picker(cx).map(|picker| {
                 // The picker owns the pointer and the keyboard too; its query or its list
@@ -1654,7 +1656,9 @@ impl Render for ReviewApp {
                     .occlude()
                     .key_context(area.context())
                     .track_focus(&self.overlay_focus);
-                Self::selects_over(owner, cx).child(picker)
+                Self::follows_drags(owner, cx)
+                    .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+                    .child(picker)
             }))
             .children(self.render_settings(window, cx))
             .child(Self::relayout_check(cx))

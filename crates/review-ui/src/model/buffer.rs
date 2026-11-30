@@ -542,7 +542,7 @@ impl Model {
             Ok(()) if self.trust_resumes.is_none() => {}
             Ok(()) if self.trust == Trust::Denied => {
                 self.set_status("");
-                self.overlay = Some(super::Overlay::Trust);
+                self.set_overlay(Some(super::Overlay::Trust));
             }
             Ok(()) => self.go_to_definition(),
             Err(why) => self.definition_found(Err(why)),

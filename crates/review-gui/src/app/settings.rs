@@ -10,7 +10,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::frame::List;
 use review_ui::model::settings::{Line, Panel, lines};
-use review_ui::model::{Action, Field};
+use review_ui::model::{Action, Clickable, Field};
 use review_ui::paint::Palette;
 use review_ui::paint::settings::{
     self, DETAILS_MIN_CELLS, LABEL_CELLS, PANEL_CELLS, PANEL_MAX_SHARE, SettingsEntry,
@@ -101,7 +101,7 @@ impl ReviewApp {
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
                     cx.stop_propagation();
-                    this.mouse_down(Pane::Overlay, event, window, cx);
+                    this.mouse_down(Pane::Overlay, None, event, window, cx);
                 }),
             )
             .child(self.render_settings_title(panel, &colors))
@@ -135,7 +135,7 @@ impl ReviewApp {
             .key_context(self.area().context())
             .track_focus(&self.overlay_focus);
         Some(
-            Self::selects_over(owner, cx)
+            Self::follows_drags(owner, cx)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -351,14 +351,9 @@ impl ReviewApp {
                     .min_w_0()
                     .truncate()
             }))
-            // On the press, as review-tui applies it, so a double click copies after applying
-            // and the status says what it copied.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    let choice = choice.clone();
-                    this.update_model(window, cx, |model| model.click_setting(choice));
-                }),
+                Self::press_target(Clickable::Setting(choice), cx),
             )
             .into_any_element()
     }

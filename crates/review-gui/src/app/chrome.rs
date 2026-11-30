@@ -110,7 +110,7 @@ impl ReviewApp {
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
                     cx.stop_propagation();
-                    this.mouse_down(Pane::Title, event, window, cx);
+                    this.mouse_down(Pane::Title, None, event, window, cx);
                 }),
             )
     }

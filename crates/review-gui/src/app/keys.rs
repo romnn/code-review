@@ -185,6 +185,19 @@ impl ReviewApp {
             self.keys.intercepted = true;
             return self.resolve_key(&key, Some(pressed), window, cx);
         }
+        // The field copies what is selected in it; with nothing selected there, a copy key
+        // copies the selection made with the mouse, which the field's own copy would ignore.
+        let copies = self
+            .keys
+            .matcher
+            .bindings_for_input(std::slice::from_ref(&key.keystroke), &contexts)
+            .actions
+            .first()
+            == Some(&Action::Copy);
+        if copies && !self.field_selects(window, cx) {
+            self.keys.intercepted = true;
+            return self.resolve_key(&key, Some(pressed), window, cx);
+        }
         let Flushed { steps, claimed } = flushed(
             replay_steps(self.keys.matcher.flush(&target), true),
             pressed,
@@ -345,6 +358,14 @@ impl ReviewApp {
         self.inputs
             .iter()
             .any(|input| input.state.focus_handle(cx).is_focused(window))
+    }
+
+    /// Whether the text field that has the keyboard has text selected in it.
+    fn field_selects(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.inputs.iter().any(|input| {
+            input.state.focus_handle(cx).is_focused(window)
+                && !input.state.read(cx).selected_range().is_empty()
+        })
     }
 }
 

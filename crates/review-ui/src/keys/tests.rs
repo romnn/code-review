@@ -735,3 +735,54 @@ fn keystrokes_parse_like_gpui() {
     assert_eq!(Keystroke::parse_sequence("g  g").unwrap().len(), 2);
     assert!(Keystroke::parse_sequence("g bogus-x").is_err());
 }
+
+/// While a field takes text, a key alone that types a character types it, whatever it is bound
+/// to: with `[keys] Copy = ["y"]`, `y` types into the picker's query and copies from its list.
+/// Enter, which a platform may hand over with a control character, still opens the entry.
+#[test]
+fn a_bound_character_types_into_a_field() {
+    let matcher = defaults(&[("Copy", &["y"])]);
+    let mut keyboard = Keyboard::new(matcher, Area::Picker);
+    keyboard.typing = true;
+    assert_eq!(keyboard.outcome("y"), Outcome::Unclaimed);
+    let mut enter = press("enter");
+    enter.keystroke.key_char = Some("\r".to_owned());
+    let contexts = [Area::Window, Area::Picker];
+    let target = Target {
+        contexts: &contexts,
+        focus: Area::Picker,
+        takes_text: true,
+    };
+    assert_eq!(
+        keyboard
+            .matcher
+            .key_down(&enter, &target, keyboard.now)
+            .outcome,
+        Outcome::Dispatch(Action::PickerOpen)
+    );
+    keyboard.area = Area::PickerList;
+    keyboard.typing = false;
+    assert_eq!(keyboard.outcome("y"), Outcome::Dispatch(Action::Copy));
+}
+
+/// The copy keys that type nothing copy everywhere, as in the page viewer and while a field
+/// takes text, where a selection made with the mouse, such as one in the title bar, still is.
+#[test]
+fn the_copy_shortcuts_copy_everywhere() {
+    for (area, typing) in [
+        (Area::Pages, false),
+        (Area::Picker, true),
+        (Area::SettingsSearch, true),
+        (Area::Find, true),
+    ] {
+        let mut keyboard = Keyboard::new(defaults(&[]), area);
+        keyboard.typing = typing;
+        assert_eq!(
+            keyboard.outcome("ctrl-c"),
+            Outcome::Dispatch(Action::Copy),
+            "{area:?}"
+        );
+    }
+    let mut keyboard = Keyboard::new(defaults(&[]), Area::Pages);
+    assert_eq!(keyboard.outcome("y"), Outcome::Dispatch(Action::Copy));
+}
