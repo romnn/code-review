@@ -597,7 +597,7 @@ pub struct Model {
     /// Background reads of file text still running.
     pub(crate) highlighting: usize,
     /// The file the review did not change that the picker opens, while it is read.
-    opening_unchanged: Option<String>,
+    opening_unchanged: Option<picker::OpeningUnchanged>,
     /// Whether a read of other files' texts runs; one runs at a time.
     reading_texts: bool,
     /// The read of the selected file's text, ahead of the rest.
@@ -1022,6 +1022,8 @@ impl Model {
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
         self.failed_at = None;
+        // A failure replaced no longer keeps the work's progress from showing.
+        self.loading.failed = false;
         self.about_view = false;
         self.answered();
     }

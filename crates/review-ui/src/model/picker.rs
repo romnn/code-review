@@ -643,7 +643,11 @@ impl Model {
             return;
         }
         self.highlighting += 1;
-        self.opening_unchanged = Some(path.clone());
+        let buffer = self.next_buffer_id();
+        self.opening_unchanged = Some(OpeningUnchanged {
+            buffer,
+            path: path.clone(),
+        });
         self.spawn_with(Lane::Selected, Subject::Shown(self.shown), move |parts| {
             let text = read_text(&parts.review, &oid);
             // A text blob under the size limit, which `read_text` checks, is highlighted
@@ -652,6 +656,7 @@ impl Model {
                 .as_ref()
                 .map(|text| Arc::new(crate::syntax::analyze(&path, &text.lines.join("\n"))));
             Outcome::Unchanged(Unchanged {
+                buffer,
                 path,
                 line,
                 column,
@@ -665,6 +670,7 @@ impl Model {
     /// read-only buffer.
     pub(super) fn unchanged_read(&mut self, unchanged: Unchanged) {
         let Unchanged {
+            buffer: id,
             path,
             line,
             column,
@@ -676,7 +682,7 @@ impl Model {
             return;
         };
         let buffer = buffer::Buffer {
-            id: self.next_buffer_id(),
+            id,
             origin: buffer::Origin::Head(path.clone()),
             lines: Arc::new(text),
             syntax,
@@ -699,8 +705,18 @@ pub(super) struct PreviewText {
     pub(super) text: Option<FullText>,
 }
 
+/// A file the review did not change that the picker opens, while it is read.
+pub(crate) struct OpeningUnchanged {
+    /// The id of the buffer it opens in, which identifies this open among others of the file.
+    pub(crate) buffer: u64,
+    /// The file.
+    pub(crate) path: String,
+}
+
 /// A file the review did not change, read to open as a buffer at a line and column.
 pub(super) struct Unchanged {
+    /// The id of the buffer it opens in, which identifies the open.
+    pub(super) buffer: u64,
     pub(super) path: String,
     pub(super) line: usize,
     pub(super) column: usize,

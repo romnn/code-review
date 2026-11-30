@@ -473,7 +473,12 @@ impl Model {
             }
             Outcome::Unchanged(unchanged) => {
                 self.highlighting = self.highlighting.saturating_sub(1);
-                if self.opening_unchanged.as_ref() == Some(&unchanged.path) {
+                // Only the newest open's own read ends its wait.
+                if self
+                    .opening_unchanged
+                    .as_ref()
+                    .is_some_and(|opening| opening.buffer == unchanged.buffer)
+                {
                     self.opening_unchanged = None;
                 }
             }

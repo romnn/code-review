@@ -97,7 +97,7 @@ pub(crate) enum Activity {
 }
 
 /// What the work the reviewer started does, as the status line says it while it runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Progress {
     /// The review opens.
     Opening,
@@ -116,8 +116,9 @@ pub(crate) enum Progress {
     CheckingDisk,
     /// A definition is looked up.
     LookingUpDefinition,
-    /// A file the review did not change, opened from the picker, is read and highlighted.
-    OpeningFile(String),
+    /// A file the review did not change, opened from the picker, is read and highlighted, for
+    /// the buffer with this id.
+    OpeningFile(u64),
     /// The working tree is captured again, as the reviewer asked.
     Capturing,
 }
@@ -133,13 +134,15 @@ pub(crate) struct Loadings {
     pub(crate) decoding: Loading<Pair>,
     /// The first lookup of the branch's pull request, for the overview.
     pub(crate) lookup: Loading<()>,
-    /// What the status line says the work the reviewer started does.
-    pub(crate) progress: Loading<()>,
+    /// What the status line says the work the reviewer started does: one wait while it moves
+    /// from one piece of work to the next, except that each open of a file waits on its own.
+    pub(crate) progress: Loading<Option<u64>>,
     /// Whether a failure came since that work started, which the status line then shows
     /// instead.
     pub(crate) failed: bool,
-    /// The deadlines of the timers queued and not yet fired.
-    wakes: Vec<Instant>,
+    /// The deadline of the timer queued last, until it fires: every deadline is its work's
+    /// start plus [`DELAY`], so a later wait never needs an earlier one.
+    wake: Option<Instant>,
 }
 
 /// One pass over the loading states: the earliest deadline among them.
@@ -203,13 +206,20 @@ impl Model {
                 Looking::OnDisk => Progress::CheckingDisk,
                 Looking::Definition => Progress::LookingUpDefinition,
             }
-        } else if let Some(path) = &self.opening_unchanged {
-            Progress::OpeningFile(path.clone())
+        } else if let Some(opening) = &self.opening_unchanged {
+            Progress::OpeningFile(opening.buffer)
         } else if self.live.as_ref().is_some_and(super::live::Live::asked) {
             Progress::Capturing
         } else {
             return None;
         })
+    }
+
+    /// The file the status line says is opened, while it is.
+    pub(crate) fn opening_path(&self) -> Option<&str> {
+        self.opening_unchanged
+            .as_ref()
+            .map(|opening| opening.path.as_str())
     }
 
     /// The progress the status line shows once its work lasted, unless the app waits to quit
@@ -223,7 +233,9 @@ impl Model {
     /// Takes in the timer for the loading states' deadline `at`: the pass that ends the update
     /// follows them, and queues the next timer.
     pub(super) fn loading_woke(&mut self, at: Instant) {
-        self.loading.wakes.retain(|wake| *wake != at);
+        if self.loading.wake == Some(at) {
+            self.loading.wake = None;
+        }
     }
 
     /// Follows every loading state at `now`, and wakes the model with a timer when the next one
@@ -240,7 +252,10 @@ impl Model {
         let awaited = self.awaited_pair().cloned();
         // A pull request found once keeps showing while it is looked up again.
         let lookup = (self.pulls.running() && self.pulls.current().is_none()).then_some(());
-        let progress = self.progress().map(drop);
+        let progress = self.progress().map(|progress| match progress {
+            Progress::OpeningFile(buffer) => Some(buffer),
+            _ => None,
+        });
         let loading = &mut self.loading;
         pass.follow(&mut loading.activity, activity);
         pass.follow(&mut loading.trust, deciding);
@@ -254,10 +269,10 @@ impl Model {
         let Some(next) = pass.next else {
             return;
         };
-        if loading.wakes.iter().any(|wake| *wake <= next) {
+        if loading.wake.is_some_and(|wake| wake <= next) {
             return;
         }
-        loading.wakes.push(next);
+        loading.wake = Some(next);
         self.after(
             next.saturating_duration_since(now),
             Subject::Always(Because::Clock),

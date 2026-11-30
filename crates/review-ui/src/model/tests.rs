@@ -866,6 +866,82 @@ fn a_slow_open_of_an_unchanged_file_says_so() {
     assert_ne!(status_line(&host), "Opening docs/v1.md…");
 }
 
+/// Opens `path`, a file the review did not change, from the whole-tree picker, and returns its
+/// read, run but not landed.
+fn open_from_the_tree(host: &mut Host, path: &str) -> Completion {
+    let search = |host: &mut Host| {
+        let found = run_until(host, |outcome| matches!(outcome, Outcome::Found(_)));
+        host.complete(found);
+    };
+    host.dispatch(Action::FindFiles);
+    search(host);
+    host.dispatch(Action::PickerScope);
+    search(host);
+    host.update(|model| model.edit_field(Field::PickerQuery, path));
+    search(host);
+    host.update(|model| model.submit_field(Field::PickerQuery));
+    assert!(host.model().picker.is_none());
+    let read = host.jobs.pop_back().expect("the file is read").run();
+    assert!(matches!(*read.outcome, Outcome::Unchanged(_)));
+    read
+}
+
+/// Each open of an unchanged file waits its own delay before the status line says so: a quick
+/// open after a slow one never inherits the slow one's time.
+#[test]
+fn each_open_of_an_unchanged_file_waits_its_own_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.settle();
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    let slow = open_from_the_tree(&mut host, "docs/v1.md");
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+
+    let quick = open_from_the_tree(&mut host, "docs/v2.md");
+    assert!(
+        !status_line(&host).starts_with("Opening"),
+        "{}",
+        status_line(&host)
+    );
+    host.complete(quick);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert!(!status_line(&host).starts_with("Opening"));
+    drop(slow);
+}
+
+/// An earlier open of a file that lands while a newer open of the same file reads it leaves
+/// the newer one's wait in place, which says so once it lasts and ends with its own read.
+#[test]
+fn an_earlier_open_never_ends_a_newer_ones_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.settle();
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    let first = open_from_the_tree(&mut host, "docs/v1.md");
+    let second = open_from_the_tree(&mut host, "docs/v1.md");
+    host.complete(first);
+    assert!(
+        host.model().opening_unchanged.is_some(),
+        "the newer open still waits"
+    );
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+    host.complete(second);
+    assert!(host.model().opening_unchanged.is_none());
+    assert!(!status_line(&host).starts_with("Opening"));
+}
+
 /// The central check drops a preview's text read for a picker since closed, so it never lands
 /// in the picker opened after it.
 #[test]
@@ -960,6 +1036,8 @@ fn a_file_read_for_another_revision_is_dropped_centrally() {
     let read = |generation| Completion {
         subject: Subject::Shown(generation),
         outcome: Box::new(Outcome::Unchanged(Unchanged {
+            // An id no open handed out.
+            buffer: 1000,
             path: "README.md".to_owned(),
             line: 0,
             column: 0,
@@ -8063,8 +8141,8 @@ fn a_decision_on_trust_changes_each_display_once() {
 
 /// The status line's progress never covers a failure that came since its work started, nor the
 /// quitting: such a failure replaces it at once, or keeps it from showing once the delay
-/// passed, as does what the app waits for to quit; a failure from before the work started is
-/// what the progress shows over.
+/// passed, as does what the app waits for to quit, until another status replaces it; a failure
+/// from before the work started is what the progress shows over.
 #[test]
 fn the_status_line_progress_yields_to_failures_and_quitting() {
     let dir = tempfile::tempdir().unwrap();
@@ -8098,6 +8176,14 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     host.update(|model| model.fail("A failure meanwhile."));
     host.pass_loading();
     assert_eq!(status_line(&host), "A failure meanwhile.");
+    host.settle();
+
+    // A failure that another status replaced no longer keeps the progress from showing.
+    host.dispatch(Action::Refresh);
+    host.update(|model| model.fail("A failure replaced."));
+    host.update(|model| model.set_status("Something else."));
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Fetching the latest changes…");
     host.settle();
 
     // The quitting while the progress shows.
@@ -8766,6 +8852,8 @@ fn an_untrusted_lookup_on_a_file_unlike_on_disk_asks_for_no_trust() {
     host.complete(Completion {
         subject: Subject::Shown(shown),
         outcome: Box::new(Outcome::Unchanged(Unchanged {
+            // An id no open handed out.
+            buffer: 1000,
             path: "util.rs".to_owned(),
             line: 0,
             column: 3,

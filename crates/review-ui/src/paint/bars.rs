@@ -401,7 +401,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
     let text = match progress {
-        Some(progress) => Piece::new(progress_label(progress), palette.dim),
+        Some(progress) => Piece::new(progress_label(model, progress), palette.dim),
         None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
         None => Piece::new(model.status.clone(), palette.dim),
     };
@@ -422,7 +422,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
 }
 
 /// What the status line says the work the reviewer started does.
-fn progress_label(progress: Progress) -> String {
+fn progress_label(model: &Model, progress: Progress) -> String {
     let label = match progress {
         Progress::Opening => "Opening the review…",
         Progress::Checking => "Checking the review state…",
@@ -435,7 +435,9 @@ fn progress_label(progress: Progress) -> String {
             "Looking up the definition; the language server may need to index first…"
         }
         Progress::Capturing => "Capturing the working tree again…",
-        Progress::OpeningFile(path) => return format!("Opening {path}…"),
+        Progress::OpeningFile(_) => {
+            return format!("Opening {}…", model.opening_path().unwrap_or_default());
+        }
     };
     label.to_owned()
 }
