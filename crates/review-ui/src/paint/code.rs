@@ -223,7 +223,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         None => Some(0..cell.text.len()),
     };
     let first = piece.is_none() || model.rows.starts_row(at.row);
-    let mut ink = cell_ink(model, cell, palette);
+    let mut ink = cell_ink(model, cell, at.column, palette);
     let frame = frame(model, at.row);
     // Bold backgrounds only on the selected hunk, when asked, so it stands out.
     let look = model.look();
@@ -378,10 +378,11 @@ fn gutter(cell: &Cell, column: Column, selected: bool, palette: &Palette) -> Pie
     Piece::new(number, color)
 }
 
-/// How the diff style inks a line of code: its sign, background, text color and change bar.
+/// How the diff style inks a line of code in `column`: its sign, background, text color and
+/// change bar.
 ///
 /// A formatting-only line is shown, but never as a removal or an addition.
-fn cell_ink(model: &Model, cell: &Cell, palette: &Palette) -> CellInk {
+fn cell_ink(model: &Model, cell: &Cell, column: Column, palette: &Palette) -> CellInk {
     let style = &model.look().style;
     let line = |color: Hsla| (style.background != Background::None).then_some(color);
     let text = |color: Hsla| (!style.syntax).then_some(color);
@@ -402,15 +403,16 @@ fn cell_ink(model: &Model, cell: &Cell, palette: &Palette) -> CellInk {
                 bar: bar(palette.faint),
             }
         }
-        // Moved code, and the lines a move with edits keeps, in the move's color; the edits
-        // themselves stay removed and added.
+        // Moved code, and the lines a move with edits keeps, in the move's color, signed
+        // removed where it left and added where it arrived; the edits themselves stay removed
+        // and added. A kept line is drawn where the move arrived, and side by side again in the
+        // left half, where it left.
         RowKind::Removed | RowKind::Added | RowKind::NestedSame if cell.moved => CellInk {
-            sign: match cell.kind {
-                RowKind::Removed => "−",
-                RowKind::Added => "+",
-                _ => " ",
+            sign: match (cell.kind, column) {
+                (RowKind::Removed, _) | (RowKind::NestedSame, Column::Left) => "−",
+                _ => "+",
             },
-            sign_color: palette.moved,
+            sign_color: palette.moved_sign,
             background: line(palette.moved_line),
             text_color: text(palette.moved),
             bar: bar(palette.moved),

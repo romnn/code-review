@@ -1596,15 +1596,15 @@ fn marked_words_stay_readable() {
 }
 
 /// The file view shows moved code at both ends of a move, in the move's color: the moved lines
-/// where they left, under their note, and where they arrived the lines the move kept, with its
-/// edits still removed and added.
+/// where they left, under their note, signed removed, and where they arrived the lines the move
+/// kept, signed added, with its edits still removed and added in red and green.
 #[test]
 fn moved_code_shows_in_the_move_color() {
-    use crate::paint::Palette;
     use crate::paint::code::{At, code_cell};
+    use crate::paint::{Palette, Piece};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), whole_file());
-    let painted = |model: &Model| -> Vec<(rows::RowKind, bool, Option<crate::color::Hsla>)> {
+    let painted = |model: &Model| -> Vec<(rows::RowKind, bool, Option<crate::color::Hsla>, Piece)> {
         let palette = Palette::of(model);
         model
             .rows
@@ -1618,11 +1618,8 @@ fn moved_code_shows_in_the_move_color() {
                     file: row.file,
                     column: Column::Whole,
                 };
-                Some((
-                    cell.kind,
-                    cell.moved,
-                    code_cell(model, &palette, at, cell).background,
-                ))
+                let painted = code_cell(model, &palette, at, cell);
+                Some((cell.kind, cell.moved, painted.background, painted.sign))
             })
             .collect()
     };
@@ -1633,13 +1630,14 @@ fn moved_code_shows_in_the_move_color() {
     let palette = Palette::of(model);
     let source = painted(model);
     assert!(
-        source.iter().filter(|(_, moved, _)| *moved).count() >= 10,
+        source.iter().filter(|(_, moved, ..)| *moved).count() >= 10,
         "the moved lines show where they left"
     );
-    for (kind, moved, background) in &source {
+    for (kind, moved, background, shown) in &source {
         if *moved {
             assert_eq!(*kind, rows::RowKind::Removed);
             assert_eq!(*background, Some(palette.moved_line));
+            assert_eq!(*shown, Piece::new("−", palette.moved_sign));
         }
     }
 
@@ -1648,17 +1646,30 @@ fn moved_code_shows_in_the_move_color() {
     lay_out(&mut host);
     let model = host.model();
     let target = painted(model);
-    let kept = target
+    let kept: Vec<_> = target
         .iter()
-        .filter(|(kind, moved, _)| *moved && *kind == rows::RowKind::NestedSame)
-        .count();
-    assert!(kept >= 8, "the lines the move kept show in its color");
-    assert!(
-        target.iter().any(|(kind, moved, background)| *moved
-            && *kind == rows::RowKind::NestedNew
-            && *background == Some(palette.added_line)),
+        .filter(|(kind, moved, ..)| *moved && *kind == rows::RowKind::NestedSame)
+        .collect();
+    assert!(kept.len() >= 8, "the lines the move kept show in its color");
+    for (.., shown) in kept {
+        assert_eq!(*shown, Piece::new("+", palette.moved_sign));
+    }
+    let edit = |kind| {
+        target
+            .iter()
+            .find(|(each, moved, ..)| *moved && *each == kind)
+            .unwrap()
+    };
+    let (.., background, shown) = edit(rows::RowKind::NestedNew);
+    assert_eq!(
+        *background,
+        Some(palette.added_line),
         "its edits stay added"
     );
+    assert_eq!(*shown, Piece::new("+", palette.added_sign));
+    let (.., background, shown) = edit(rows::RowKind::NestedOld);
+    assert_eq!(*background, Some(palette.removed_line), "and removed");
+    assert_eq!(*shown, Piece::new("−", palette.removed_sign));
 }
 
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its

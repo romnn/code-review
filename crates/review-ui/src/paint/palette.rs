@@ -133,6 +133,8 @@ pub struct Palette {
     pub removed_sign: Hsla,
     /// The `+` sign and the added line count.
     pub added_sign: Hsla,
+    /// A moved line's `−` or `+`: the move's color, lifted to stay legible on its line.
+    pub moved_sign: Hsla,
 }
 
 impl Palette {
@@ -166,6 +168,10 @@ impl Palette {
                 Background::Muted => theme::mix(color, theme.ui.background, look::MUTED_SHARE),
             }
         };
+        let moved_line = line(
+            None,
+            theme::mix(theme.kind.moved, theme.ui.background, MOVED_LINE_SHARE),
+        );
         Self {
             background: theme.ui.background,
             surface: theme.ui.panel,
@@ -199,10 +205,7 @@ impl Palette {
             removed_line: line(removed, theme.diff.removed_line),
             added_line: line(added, theme.diff.added_line),
             quiet_line: theme.diff.quiet_line,
-            moved_line: line(
-                None,
-                theme::mix(theme.kind.moved, theme.ui.background, MOVED_LINE_SHARE),
-            ),
+            moved_line,
             edited_line: line(
                 None,
                 theme::mix(theme.kind.modified, theme.ui.background, EDITED_LINE_SHARE),
@@ -211,6 +214,7 @@ impl Palette {
             added_text: theme.diff.added_text,
             removed_sign: theme.diff.removed_sign,
             added_sign: theme.diff.added_sign,
+            moved_sign: theme::legible(theme.kind.moved, moved_line, theme.ui.text),
         }
     }
 
