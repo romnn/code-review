@@ -267,14 +267,14 @@ fn template(languages: &Languages, index: usize, data: Option<Data>) -> Resolved
 /// The language of the literal text of a file of the template row at `index` whose path
 /// without the template's extension is `inner`, found, in order, by:
 ///
-/// 1. chezmoi's source kind, for a symbolic link, a modify script or a script it runs (see
-///    [`chezmoi_data`]);
+/// 1. chezmoi's source name, when `inner` holds chezmoi's attributes: its kind, then the path
+///    chezmoi writes, so `dot_vscode/settings.json` is `.vscode/settings.json`, JSON with
+///    comments (see [`chezmoi_data`]);
 /// 2. `inner`, by the registry's path detection and then bat's, apart from template rows, where
 ///    bat's plain text is plain data;
-/// 3. chezmoi's target name;
-/// 4. the first line, by the registry's interpreters and then bat's.
+/// 3. the first line, by the registry's interpreters and then bat's.
 ///
-/// A Go template's first line, for its kind and for 4., is its first line of literal text (see
+/// A Go template's first line, for its kind and for 3., is its first line of literal text (see
 /// [`past_actions`]); other template languages' is their first line.
 ///
 /// chezmoi's names count only for `chezmoi`, a template with chezmoi's suffix, so a view such as
@@ -288,17 +288,11 @@ fn template_data(
 ) -> Option<Data> {
     let go = languages.row(index).is_some_and(|row| row.name == "gotmpl");
     let head = if go { past_actions(text) } else { Some(text) };
-    let source = chezmoi.then(|| chezmoi::source(inner)).flatten();
-    let by_kind = source
-        .as_ref()
-        .filter(|source| source.kind != chezmoi::Kind::Target)
-        .and_then(|source| chezmoi_data(languages, source, text, head));
-    by_kind
+    chezmoi
+        .then(|| chezmoi::source(inner))
+        .flatten()
+        .and_then(|source| chezmoi_data(languages, &source, text, head))
         .or_else(|| path_data(languages, inner))
-        .or_else(|| {
-            let source = source.as_ref()?;
-            path_data(languages, &source.target)
-        })
         .or_else(|| first_line_data(languages, head?))
 }
 

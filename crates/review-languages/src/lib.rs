@@ -137,7 +137,7 @@ mod tests {
     /// errors.
     #[test]
     fn every_grammar_parses() {
-        let samples: [(&str, LanguageFn, &str); 19] = [
+        let samples: [(&str, LanguageFn, &str); 21] = [
             ("bash", BASH, "echo hi\n"),
             ("c", C, "int main(void) { return 0; }\n"),
             ("cpp", CPP, "class A { int f(); };\n"),
@@ -164,6 +164,15 @@ mod tests {
                 "jinja",
                 JINJA,
                 "{% if user %}<p>{{ user.name | e }}</p>{% endif %}\n",
+            ),
+            ("json5", JSON5, "{ key: 'value', }\n"),
+            (
+                "just",
+                JUST,
+                indoc! {"
+                    build:
+                        cargo build
+                "},
             ),
             ("lua", LUA, "local x = 1\n"),
             // A recipe line starts with a tab.
@@ -192,7 +201,7 @@ mod tests {
                 tree.root_node().to_sexp()
             );
         }
-        assert_eq!(LICENSES.len(), 19);
+        assert_eq!(LICENSES.len(), 21);
         assert!(
             LICENSES
                 .iter()
@@ -205,7 +214,7 @@ mod tests {
     /// tier's, a grammar that rows share, such as ERB's and EJS's, once.
     #[test]
     fn the_table_is_the_manifests() {
-        assert_eq!(LANGUAGES.len(), 31);
+        assert_eq!(LANGUAGES.len(), 35);
         let mut compiled = std::collections::HashSet::new();
         for language in LANGUAGES {
             match language.tier {

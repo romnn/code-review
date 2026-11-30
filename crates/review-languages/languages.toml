@@ -140,6 +140,30 @@ filenames = [
 globs = [".vscode/*.json"]
 add = { filenames = [".eslintrc.json"] }
 
+# JSON-LD, on JSON's grammar, with Helix's queries, which color its `@` keywords.
+[[language]]
+name = "json-ld"
+tier = "tree-house"
+queries = "json-ld"
+proof = "json"
+injection-regex = "json-ld"
+extensions = ["jsonld"]
+
+# JSON5 takes a grammar of its own, 56 KB of C: JSON's cannot parse its unquoted keys, single
+# quotes and trailing commas, and bat has no JSON5 syntax.
+[[language]]
+name = "json5"
+tier = "tree-house"
+queries = "json5"
+injection-regex = "json5"
+extensions = ["json5"]
+
+[language.grammar]
+git = "https://github.com/Joakker/tree-sitter-json5"
+rev = "248b8564567087d7866be76569b182f6dd7e14e9"
+sources = ["parser.c"]
+license = "MIT"
+
 [[language]]
 name = "toml"
 tier = "tree-house"
@@ -344,6 +368,21 @@ rev = "a4b9187417d6be349ee5fd4b6e77b4172c6827dd"
 sources = ["parser.c"]
 license = "MIT"
 
+# Justfiles, which bat has no syntax for; their recipes are injected as Bash.
+[[language]]
+name = "just"
+tier = "tree-house"
+queries = "just"
+injection-regex = "just"
+extensions = ["just"]
+filenames = ["justfile", "Justfile", ".justfile", ".Justfile"]
+
+[language.grammar]
+git = "https://github.com/poliorcetics/tree-sitter-just"
+rev = "00859eebfb774d371af174ea1e582d46e697b469"
+sources = ["parser.c"]
+license = "MIT"
+
 [[language]]
 name = "lua"
 tier = "tree-house"
@@ -523,3 +562,12 @@ tier = "bat"
 bat = "SQL"
 injection-regex = "sql"
 extensions = ["sql", "dsql"]
+
+# HCL, which Terraform and Nomad's job files are written in, and bat's Terraform syntax
+# highlights.
+[[language]]
+name = "hcl"
+tier = "bat"
+bat = "Terraform"
+injection-regex = "(hcl|tf|nomad)"
+extensions = ["hcl", "tf", "nomad"]

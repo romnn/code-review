@@ -238,6 +238,52 @@ fn a_jsonc_template_highlights_jsonc() {
     );
 }
 
+/// A chezmoi template whose name holds chezmoi's attributes takes the language of the path
+/// chezmoi writes before its own name's: `dot_vscode/settings.json.tmpl` is JSON with
+/// comments, as `.vscode/settings.json` is, while a target that says what the name says keeps
+/// its language, and a template without attributes is read by its name alone.
+#[test]
+fn a_chezmoi_template_takes_its_targets_language_first() {
+    let text = indoc! {r#"
+        // Managed by chezmoi.
+        {
+          "editor.fontSize": {{ .fontSize }}
+        }
+    "#};
+    expect_tones(
+        "dotfiles/dot_vscode/settings.json.tmpl",
+        text,
+        &template("gotmpl", "jsonc"),
+        &[
+            ("⟨// Managed by chezmoi.⟩", Tone::Comment),
+            ("⟨\"editor.fontSize\"⟩", Tone::Property),
+            ("⟨{{⟩ .fontSize", Tone::Punctuation),
+        ],
+    );
+    let cases = [
+        (
+            "dotfiles/dot_gitconfig.tmpl",
+            template_bat("gotmpl", "Git Config"),
+        ),
+        ("dotfiles/dot_zshrc.tmpl", template("gotmpl", "bash")),
+        (
+            "dotfiles/private_executable_dot_foo.sh.tmpl",
+            template("gotmpl", "bash"),
+        ),
+        (
+            "dotfiles/private_dot_config/app/settings.json.tmpl",
+            template("gotmpl", "json"),
+        ),
+        (
+            "deploy/vscode/settings.json.tmpl",
+            template("gotmpl", "json"),
+        ),
+    ];
+    for (path, syntax) in cases {
+        assert_eq!(resolve(path, "").syntax, syntax, "{path}");
+    }
+}
+
 /// Every file under chezmoi's `.chezmoitemplates` is a Go template whatever its suffix, its
 /// text the language its own name gives, JSON for a `.json` name, and else plain, never Go's
 /// default HTML.
