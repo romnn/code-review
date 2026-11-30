@@ -286,7 +286,14 @@ expect "layout":"unified"
 # Ctrl+P finds a file by a fuzzy match of its path; Escape gives the list the keys, a click
 # selects an entry and Enter opens it in the diff.
 key ctrl-p
-key e n g
+state
+expect "says":"[0-9]+ files"
+# A quick search keeps the count of the last one on screen until its own replaces it: the
+# frame right after a keystroke never says it searches.
+rapid key e
+rapid state
+expect "query":"e","editing":true,"searching":(true|false),"count":[0-9]+,"says":"[0-9]+ files"
+key n g
 state
 expect "overlay":"Picker"
 expect "area":"Picker"

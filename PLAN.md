@@ -1341,7 +1341,11 @@ it, muted, so it never reads as code.
   commit, a newer revision waiting, and when the review last synced (`rev 1 · 08990e0 · synced
   4m ago`), or `live` for a review that follows the working tree; while a fetch runs it says what it does (`syncing…`, `analyzing rev 4…`, `carrying
   marks…`) with a spinner, and a failed fetch says so for five seconds before the last good
-  sync shows again. The engine records each sync in `synced.json` (`Review::synced`) and reports
+  sync shows again. Like every loading state in both apps (the picker's `searching…`, the
+  status line's `Fetching the latest changes…`, the files pane's `checking…`, an image's
+  `decoding…`), it shows only once its work has run 300 ms, keeping what showed before until
+  then, and once shown stays at least 500 ms; review-ui's `loading` module is that one rule,
+  with the model waking itself at each deadline, so quick work never flickers. The engine records each sync in `synced.json` (`Review::synced`) and reports
   a refresh's steps through `Review::refresh_reporting`; a minute timer keeps the time current
   and the spinner turns only while something runs. When room runs out the commit makes way
   first, then the time, then the newer revision. The file shown and the selected hunk are in
@@ -1537,8 +1541,8 @@ it, muted, so it never reads as code.
   when it lands (in review-gui, dragging its bottom edge sets another height, between room for its
   bars and 96 px of images and what leaves the diff three rows under the window's bars and the find
   bar, remembered as `[layout] comparison` in logical pixels once a drag changes it), or move once
-  when the file turns out not to be an image; it says "decoding…" only after 100 ms, on the model's
-  timer, so a quick decode never flashes. An image draws only for the comparison on screen, never
+  when the file turns out not to be an image; it says "decoding…" only once the decode lasts, as
+  every loading state does (see the bottom bar), so a quick decode never flashes. An image draws only for the comparison on screen, never
   under another file's header. The front end says whether it shows images, and nothing is read or
   decoded while it does not: review-tui shows them only where the terminal is known to (see
   review-tui's "Images"), and elsewhere the file keeps the binary line it always had.

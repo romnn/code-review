@@ -1243,7 +1243,7 @@ mod tests {
 
         app.update(|model| model.show_file("web/images/chart.png"));
         app.render(&mut terminal).unwrap();
-        assert!(app.model().pending_comparison().is_some());
+        assert!(app.model().waits_for_comparison());
         let pending = app.panes.as_ref().map(|panes| panes.list);
         let row = binary_row(&terminal);
         assert!(
@@ -1270,14 +1270,20 @@ mod tests {
     }
 
     /// While the review opens, the screen shows the panes empty where the review will fill
-    /// them, the status line saying it opens, and only the key that quits: no card, nothing
-    /// counted and no review keys, none of which does anything yet.
+    /// them, the status line saying it opens once that lasts, and only the key that quits: no
+    /// card, nothing counted and no review keys, none of which does anything yet.
     #[test]
     fn the_loading_view_shows_only_what_works() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
         let (mut app, _receiver) = demo(dir.path());
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        app.render(&mut terminal).unwrap();
+        assert!(matches!(app.model().phase, Phase::Loading));
+        let first = screen(&terminal).join("\n");
+        assert!(!first.contains("Opening the review…"), "{first}");
+        // The opening has lasted once the loading state's timer runs.
+        app.tick(Instant::now() + review_ui::model::loading::DELAY);
         app.render(&mut terminal).unwrap();
         assert!(matches!(app.model().phase, Phase::Loading));
         let screen = screen(&terminal).join("\n");

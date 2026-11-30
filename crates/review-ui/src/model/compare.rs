@@ -13,7 +13,7 @@
 //!
 //! From the moment a file that may be an image is selected, its comparison is pending, so the
 //! front ends lay out its place at once and the rows below never move when it lands; it says
-//! it is decoding only once that takes longer than [`DECODING`], so a quick one never flashes.
+//! it is decoding only once that lasts, as every loading state does (see the `loading` module).
 //!
 //! One job compares at a time, and one comparison is kept, for the pair compared last, failures
 //! included; the page viewer's renders take the same one job at a time (see the `viewer`
@@ -27,7 +27,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use review_core::analysis::{FileUnit, UnitKind};
 use review_core::git::Blob;
@@ -37,7 +36,6 @@ use super::Model;
 use super::effects::{Because, Outcome, Subject};
 use super::pages::{Read, render_pair};
 use super::pool::Lane;
-use super::sync::Tick;
 use crate::images::{Changes, Comparison, Encoded, MAX_BYTES};
 
 /// The blobs of a changed file's base and head, in that order; either is absent for an
@@ -60,16 +58,6 @@ pub struct Page {
     pub base: Option<u32>,
     /// The head's page.
     pub head: Option<u32>,
-}
-
-/// How long a comparison may take before its place says it is decoding.
-const DECODING: Duration = Duration::from_millis(100);
-
-/// A comparison the selected file waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pending {
-    /// Whether it has taken longer than [`DECODING`], so its place says it is decoding.
-    pub slow: bool,
 }
 
 /// A pair, with what comparing its versions found.
@@ -97,10 +85,6 @@ pub(super) struct Images {
     /// Whether a PDF's selected page pair renders and shows, as the reviewer chose for the
     /// session; it does until they hide it.
     pages: bool,
-    /// How many times the wanted pair changed, by which a timer knows its pair still waits.
-    waits: u64,
-    /// Whether the wanted pair has waited longer than [`DECODING`].
-    slow: bool,
 }
 
 impl Images {
@@ -113,8 +97,6 @@ impl Images {
             comparing: None,
             changes: false,
             pages: true,
-            waits: 0,
-            slow: false,
         }
     }
 
@@ -178,15 +160,15 @@ impl Model {
         (shown && compared.comparison.has_image()).then_some(compared)
     }
 
-    /// The comparison the selected file waits for: a file that may be an image, while its
-    /// versions are read and decoded.
+    /// Whether the selected file waits for its comparison: a file that may be an image, while
+    /// its versions are read and decoded.
     #[must_use]
-    pub fn pending_comparison(&self) -> Option<Pending> {
-        let wanted = self.images.wanted.as_ref().filter(|_| self.images.shown)?;
+    pub fn waits_for_comparison(&self) -> bool {
+        let Some(wanted) = self.images.wanted.as_ref().filter(|_| self.images.shown) else {
+            return false;
+        };
         let compared = self.images.compared.as_ref();
-        (compared.map(|compared| &compared.pair) != Some(wanted)).then_some(Pending {
-            slow: self.images.slow,
-        })
+        compared.map(|compared| &compared.pair) != Some(wanted)
     }
 
     /// Whether the front end shows images, so a changed image is compared.
@@ -200,7 +182,6 @@ impl Model {
     pub fn show_images(&mut self, shown: bool) {
         if self.images.shown != shown {
             self.images.shown = shown;
-            self.wait();
             self.compare_wanted();
         }
     }
@@ -253,7 +234,6 @@ impl Model {
         });
         if wanted != self.images.wanted {
             self.images.wanted = wanted;
-            self.wait();
             self.follow_renders();
         }
         self.compare_wanted();
@@ -266,28 +246,6 @@ impl Model {
             running.follow(|pair| {
                 self.images.wanted.as_ref() == Some(pair) || self.page_pair_shown(pair)
             });
-        }
-    }
-
-    /// Starts the wait of the pair wanted now: its place says it is decoding once
-    /// [`DECODING`] has passed.
-    fn wait(&mut self) {
-        self.images.waits += 1;
-        self.images.slow = false;
-        if self.images.shown && self.images.wanted.is_some() {
-            self.after(
-                DECODING,
-                Subject::Always(Because::Clock),
-                Outcome::Tick(Tick::Decoding(self.images.waits)),
-            );
-        }
-    }
-
-    /// Takes in the timer of wait `waits`: while that wait lasts, its place says it is
-    /// decoding.
-    pub(super) fn waited_for_comparison(&mut self, waits: u64) {
-        if waits == self.images.waits {
-            self.images.slow = true;
         }
     }
 

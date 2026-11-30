@@ -519,7 +519,7 @@ impl Model {
             // Asked only once the disk holds what shows, the reviewer never trusts the checkout
             // for a lookup that could not run.
             self.trust_resumes = Some(lookup);
-            self.set_status("Checking the code on disk…");
+            self.set_progress("Checking the code on disk…");
             self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
                 let checked = tree_shown(parts, &asking.head)
                     .and_then(|shown| preflight(parts, &asking, &shown))
@@ -528,7 +528,9 @@ impl Model {
             });
             return;
         }
-        self.set_status("Looking up the definition; the language server may need to index first…");
+        self.set_progress(
+            "Looking up the definition; the language server may need to index first…",
+        );
         self.spawn_with(Lane::Own, Subject::Lookup(lookup), move |parts| {
             Outcome::Definition(look_up(parts, &asking))
         });

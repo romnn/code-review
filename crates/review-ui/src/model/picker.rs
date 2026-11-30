@@ -21,6 +21,7 @@ use review_core::tree::NodeKind;
 use review_core::{FileTone, ObjectId, Review};
 
 use super::effects::{Outcome, Subject};
+use super::loading::Loading;
 use super::pool::Lane;
 use super::{Mode, Model, Overlay, buffer};
 use crate::frame::{ListScroll, Request};
@@ -150,6 +151,12 @@ pub struct Picker {
     pub truncated: bool,
     /// Whether a search for the query is still running.
     pub searching: bool,
+    /// Whether a search has landed, so the count is of a query.
+    pub searched: bool,
+    /// The search's loading state, for the count.
+    pub(crate) search: Loading<()>,
+    /// The loading state of the read of a file for the preview.
+    pub(crate) preview: Loading<()>,
     /// Why the last search failed, if it did.
     pub error: Option<String>,
     /// The revision the picker searches; a result for another one is dropped.
@@ -196,7 +203,12 @@ pub(super) struct Found {
 impl Picker {
     /// Whether a search or a preview read is running.
     pub(crate) fn busy(&self) -> bool {
-        self.searching || self.reading.is_some()
+        self.searching || self.reads()
+    }
+
+    /// Whether a file is read for the preview.
+    pub(crate) fn reads(&self) -> bool {
+        self.reading.is_some()
     }
 
     /// The selected entry.
@@ -245,6 +257,9 @@ impl Model {
             scroll: ListScroll::default(),
             truncated: false,
             searching: false,
+            searched: false,
+            search: Loading::default(),
+            preview: Loading::default(),
             error: None,
             revision,
             head: record.head,
@@ -367,6 +382,7 @@ impl Model {
             picker.truncated = found.truncated;
             picker.error = found.error;
             picker.searching = false;
+            picker.searched = true;
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
@@ -609,7 +625,7 @@ impl Model {
         if self.engine.is_none() || self.snapshot.is_none() {
             return;
         }
-        self.set_status(format!("Opening {path}…"));
+        self.set_progress(format!("Opening {path}…"));
         self.highlighting += 1;
         self.spawn_with(Lane::Selected, Subject::Shown(self.shown), move |parts| {
             let text = read_text(&parts.review, &oid);

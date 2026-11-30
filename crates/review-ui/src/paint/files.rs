@@ -86,11 +86,12 @@ fn checkout_heading(model: &Model) -> Option<(Option<u64>, String, Option<String
     }
     if let Some(checking) = model.checking() {
         return Some(match checking.record {
-            Some(_) => (
+            Some(_) if model.loading.checking.shows() => (
                 None,
                 "Last recorded revision · checking review state".to_owned(),
                 Some("checking review state".to_owned()),
             ),
+            Some(_) => (None, "Last recorded revision".to_owned(), None),
             None => (None, String::new(), None),
         });
     }
@@ -327,8 +328,9 @@ pub struct ProgressLine {
 /// hunks approved automatically fill the end of their bar in a quieter color, and while the
 /// tree shows only the files that need review, the files line says so instead.
 ///
-/// Before the review state is checked, nothing counts, so each line says so instead, and
-/// before the review opens, each line is only its label.
+/// Before the review state is checked, nothing counts, so each line says so instead once the
+/// check lasts (see the `loading` module), and before the review opens, each line is only its
+/// label.
 #[must_use]
 pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [ProgressLine; 2] {
     if matches!(model.phase, Phase::Loading) {
@@ -340,11 +342,12 @@ pub fn progress_lines(model: &Model, palette: &Palette, room: Room) -> [Progress
         };
         return [line("files"), line("hunks")];
     }
-    if model.checking().is_some() {
+    let checking = model.loading.checking.shows();
+    if checking || model.checking().is_some() {
         let line = |label| ProgressLine {
             label: Some(Piece::new(label, palette.dim)),
             bar: None,
-            counts: Piece::new("checking…", palette.faint),
+            counts: Piece::new(if checking { "checking…" } else { "" }, palette.faint),
             percent: None,
         };
         return [line("files"), line("hunks")];

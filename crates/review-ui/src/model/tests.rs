@@ -243,6 +243,17 @@ impl Host {
         }
     }
 
+    /// Lets the loading states' deadlines pass, as a front end does by waiting for their
+    /// timers: work still running shows its loading state, and one shown long enough after its
+    /// work ended goes.
+    fn pass_loading(&mut self) {
+        while let Some(index) = self.timers.iter().position(|timer| {
+            matches!(*timer.outcome, Outcome::Tick(super::sync::Tick::Loading(_)))
+        }) {
+            self.fire(index);
+        }
+    }
+
     /// Does what drawing a frame does to the model: shows the opened review or the capture that
     /// waits for it.
     fn draw(&mut self) {
@@ -566,6 +577,69 @@ fn only_the_newest_picker_search_lands() {
     assert_eq!(picker.entries.len(), listed);
 }
 
+/// Typing in the picker keeps the count of the last search until a search lasts: a quick one
+/// replaces the count directly, a slow one says it searches once its delay passed, with a
+/// redraw asked for at that deadline, and keeps saying so for the minimum time; a new picker
+/// shows no count before its first search lands.
+#[test]
+fn the_picker_says_it_searches_only_once_a_search_lasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let count = |host: &Host| {
+        let model = host.model();
+        let picker = model.picker.as_ref().unwrap();
+        crate::paint::picker::query(picker, &crate::paint::Palette::of(model))
+            .count
+            .text
+    };
+    host.dispatch(Action::FindFiles);
+    assert_eq!(count(&host), "", "no count before the first search lands");
+    host.settle();
+    let all = count(&host);
+    assert!(all.ends_with(" files"), "{all}");
+
+    // A quick search: the count of the last one stays until the new one replaces it.
+    let typed = Instant::now();
+    host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
+    assert!(host.model().picker.as_ref().unwrap().searching);
+    assert_eq!(count(&host), all);
+    let deadline = host
+        .timers
+        .iter()
+        .find_map(|timer| match *timer.outcome {
+            Outcome::Tick(super::sync::Tick::Loading(at)) => Some(at),
+            _ => None,
+        })
+        .expect("a redraw is asked for at the search's deadline");
+    assert!(deadline >= typed + super::loading::DELAY);
+    assert!(deadline <= Instant::now() + super::loading::DELAY);
+    let found = host.run_job();
+    host.complete(found);
+    assert_eq!(count(&host), "1 file");
+    host.pass_loading();
+    assert_eq!(
+        count(&host),
+        "1 file",
+        "a quick search never says it searches"
+    );
+    assert!(!host.model().busy());
+
+    // A slow search: it says so once its delay passed, and for the minimum time after it
+    // ended.
+    host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
+    assert_eq!(count(&host), "1 file");
+    host.pass_loading();
+    assert_eq!(count(&host), "searching…");
+    let found = host.run_job();
+    host.complete(found);
+    assert_eq!(count(&host), "searching…", "it stays to be read");
+    assert!(host.model().busy(), "the front ends wait for it to go");
+    host.pass_loading();
+    assert_ne!(count(&host), "searching…");
+    assert!(count(&host).ends_with(" file") || count(&host).ends_with(" files"));
+    assert!(!host.model().busy());
+}
+
 /// The content search waits for typing to pause, and a pause that a newer keystroke cut short
 /// starts no search.
 #[test]
@@ -578,9 +652,15 @@ fn the_content_search_waits_for_a_pause() {
     host.update(|model| model.edit_field(Field::PickerQuery, "balance"));
     assert!(host.jobs.is_empty(), "nothing searches while typing");
     assert!(host.model().picker.as_ref().unwrap().searching);
-    host.fire(0);
+    let pause = |host: &Host| {
+        host.timers
+            .iter()
+            .position(|timer| matches!(*timer.outcome, Outcome::Paused(_)))
+            .expect("a pause runs")
+    };
+    host.fire(pause(&host));
     assert!(host.jobs.is_empty(), "the first pause was cut short");
-    host.fire(0);
+    host.fire(pause(&host));
     let found = host.run_job();
     host.complete(found);
     let picker = host.model().picker.as_ref().unwrap();
@@ -834,7 +914,7 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     // revocation has stopped every server, the one in use included, and its process has exited
     // and is reaped, though the lookup still holds the server.
     host.dispatch(Action::ToggleTrust);
-    assert_eq!(host.model().status, "Revoking trust…");
+    assert_eq!(host.model().progress.as_deref(), Some("Revoking trust…"));
     let revoked = host.run_newest_job();
     host.complete(revoked);
     let recorded = host.run_newest_job();
@@ -3855,11 +3935,34 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     assert_eq!(sync_text(host.model(), 24.0), "rev 1 · synced just now");
     assert_eq!(sync_text(host.model(), 10.0), "rev 1");
 
-    // A fetch says what it does while it runs, and when it synced once it ends.
+    // A fetch says what it does once it has run a moment, and when it synced once it ends;
+    // until then the bar says what it said before.
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    let before = status_line(&host);
     host.dispatch(Action::Refresh);
+    assert!(sync_text(host.model(), 100.0).ends_with("synced just now"));
+    assert_eq!(
+        status_line(&host),
+        before,
+        "the status line keeps what it said"
+    );
+    host.pass_loading();
     assert!(sync_text(host.model(), 100.0).ends_with("syncing…"));
-    let fetched = host.run_job();
-    host.complete(fetched);
+    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    // Once the fetch ended, the bar keeps saying what it did for the minimum time.
+    while let Some(job) = host.jobs.pop_front() {
+        let completion = job.run();
+        host.complete(completion);
+    }
+    assert!(!host.model().refreshing);
+    let said = sync_text(host.model(), 100.0);
+    assert!(said.ends_with('…'), "{said}");
+    assert!(host.model().busy(), "the front ends wait for it to go");
     host.settle();
     assert!(sync_text(host.model(), 100.0).ends_with("synced just now"));
 
@@ -4946,17 +5049,24 @@ fn a_key_before_the_next_frame_acts_on_what_the_last_frame_showed() {
     );
 }
 
-/// Opening the review starts no timer, so none ticks on once it opened: the front ends draw
-/// the loading view's frames themselves for as long as it opens.
+/// Opening the review starts no timer but the one-off deadline of its loading state, so none
+/// ticks on once it opened: the front ends draw the loading view's frames themselves for as
+/// long as it opens.
 #[test]
 fn opening_starts_no_timer() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::opening(loaded(demo(dir.path())), settings());
-    assert!(host.timers.is_empty(), "nothing ticks while it opens");
+    let ticking = |host: &Host| {
+        host.timers
+            .iter()
+            .any(|timer| !matches!(*timer.outcome, Outcome::Tick(super::sync::Tick::Loading(_))))
+    };
+    assert!(!ticking(&host), "nothing ticks while it opens");
     let opened = host.run_job();
     host.complete(opened);
     host.draw();
     assert!(matches!(host.model().phase, Phase::Ready));
+    host.pass_loading();
     assert!(host.timers.is_empty(), "nothing ticks once it opened");
 }
 
@@ -5323,8 +5433,8 @@ fn a_revocation_stops_lookups_at_the_key_press() {
     host.complete(answered);
     assert!(!host.model().looking_up);
     assert_eq!(
-        host.model().status,
-        "Revoking trust…",
+        host.model().progress.as_deref(),
+        Some("Revoking trust…"),
         "the answer says nothing"
     );
 
@@ -6948,6 +7058,7 @@ fn a_capture_older_than_a_change_never_shows() {
     assert!(host.model().live.as_ref().unwrap().updating());
     host.complete(first);
     assert_eq!(host.model().shown, shown, "the older capture does not show");
+    host.pass_loading();
     assert!(bar(host.model()).contains("updating…"));
     host.dispatch(Action::ToggleApprove);
     assert!(
@@ -7079,7 +7190,10 @@ fn approving_what_is_committed_keeps_every_mark() {
 
     host.dispatch(Action::ApproveCommitted);
     assert_eq!(host.model().saves_waiting(), 1, "one save for the batch");
-    assert_eq!(host.model().status, "Approving what the commits hold…");
+    assert_eq!(
+        host.model().progress.as_deref(),
+        Some("Approving what the commits hold…")
+    );
     host.settle();
     let model = host.model();
     assert_eq!(model.status, "Approved 1 unit the commits hold.");
@@ -7610,6 +7724,7 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
     assert!(host.model().live.as_ref().unwrap().has_waiting());
     host.dispatch(Action::TrustCheckout);
     assert_eq!(host.model().trust, Trust::Checking);
+    host.pass_loading();
     assert!(bar(host.model()).ends_with("checking trust"));
     host.settle();
     assert!(!host.model().live.as_ref().unwrap().has_waiting());
@@ -7624,7 +7739,7 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
     assert_eq!(host.model().trust, Trust::Granted, "it lasts");
 
     host.dispatch(Action::ToggleTrust);
-    assert_eq!(host.model().status, "Revoking trust…");
+    assert_eq!(host.model().progress.as_deref(), Some("Revoking trust…"));
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(
@@ -10369,9 +10484,12 @@ fn changes_pressed_while_another_saves_are_all_approved() {
     host.dispatch(Action::PreviousHunk);
     host.dispatch(Action::ToggleApprove);
     assert!(
-        host.model().status.starts_with("Approving"),
-        "{}",
-        host.model().status
+        host.model()
+            .progress
+            .as_ref()
+            .is_some_and(|progress| progress.starts_with("Approving")),
+        "{:?}",
+        host.model().progress
     );
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::ToggleApprove);
@@ -11209,7 +11327,8 @@ fn nothing_is_decoded_where_no_image_shows() {
 
 /// Moving from one image to another, the new one's comparison is pending from the first frame:
 /// its place shows both labels and nothing of the other file's images, says it is decoding
-/// only once its timer ran, and shows the new file's images once its job lands.
+/// only once its loading state's delay passed, and shows the new file's images once its job
+/// lands and the loading state has shown its minimum time.
 #[test]
 fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
     let dir = tempfile::tempdir().unwrap();
@@ -11249,13 +11368,8 @@ fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
     let timer = host
         .timers
         .iter()
-        .position(|timer| {
-            matches!(
-                *timer.outcome,
-                Outcome::Tick(super::sync::Tick::Decoding(_))
-            )
-        })
-        .expect("the comparison's grace runs");
+        .position(|timer| matches!(*timer.outcome, Outcome::Tick(super::sync::Tick::Loading(_))))
+        .expect("the comparison's loading state waits for its delay");
     host.fire(timer);
     let slow = paint(&host).expect("the comparison keeps its place");
     assert_eq!(
@@ -11350,7 +11464,7 @@ fn a_changed_pdf_shows_its_pages() {
     let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
     assert_eq!(header.details.text, "PDF");
     assert!(host.model().comparison().is_none());
-    assert!(host.model().pending_comparison().is_none());
+    assert!(!host.model().waits_for_comparison());
 
     for _ in 0..2 {
         host.dispatch(Action::NextPage);
@@ -11582,7 +11696,7 @@ fn a_pdf_renders_its_pages_until_they_are_hidden() {
 
     host.dispatch(Action::TogglePages);
     assert!(host.model().comparison().is_none());
-    assert!(host.model().pending_comparison().is_none());
+    assert!(!host.model().waits_for_comparison());
     host.dispatch(Action::PreviousPage);
     assert_eq!(renders(&mut host), 0, "a page rendered while hidden");
     // The choice holds for another PDF, which shows its text alone too.
@@ -12624,6 +12738,7 @@ fn the_bar_counts_the_revisions_the_verification_replayed() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _repo) = recorded_checkout(dir.path(), false);
     show_opened(&mut host);
+    host.pass_loading();
     // In the room the front ends keep for it, the count shows alone.
     let narrow = |model: &Model| -> String {
         crate::paint::bars::sync_label(
@@ -13316,6 +13431,7 @@ fn the_first_markable_frame_compares_with_the_base_the_lookup_decides() {
             assert!(host.model().saves.is_empty(), "{case}");
             host.complete(completion);
             assert!(host.model().checking().is_some(), "{case}");
+            host.pass_loading();
             shown.push(kept_bar(host.model()));
         }
         assert_eq!(shown, steps, "{case}");
@@ -13444,6 +13560,7 @@ fn a_failed_lookup_opens_on_the_default_branch_until_one_succeeds() {
     let shown = host.model().shown;
 
     host.dispatch(Action::Refresh);
+    host.pass_loading();
     assert!(kept_bar(host.model()).contains("Checking PR base…"));
     host.settle();
     let model = host.model();
@@ -13505,6 +13622,7 @@ fn an_unborn_branch_opens_without_a_lookup() {
     let mut host = Host::opening(loaded, settings());
     show_opened(&mut host);
     assert!(!host.model().pulls.running());
+    host.pass_loading();
     assert!(kept_bar(host.model()).starts_with("Comparing checkout…"));
     host.settle();
     assert_eq!(header(host.model()), "main → empty tree");

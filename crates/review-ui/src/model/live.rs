@@ -633,7 +633,7 @@ impl Model {
             return;
         };
         live.asked = true;
-        self.set_status(CAPTURING_AGAIN);
+        self.set_progress(CAPTURING_AGAIN);
         self.capture(false);
         self.look_up_pull_request_now();
     }
@@ -896,7 +896,7 @@ impl Model {
                 // Nothing replaces a failure that stopped the quitting.
                 _ if self.quitting == Quitting::Stopped => {}
                 Some(news) => self.set_status(news),
-                None if asked && self.status == CAPTURING_AGAIN => {
+                None if asked && self.progress.as_deref() == Some(CAPTURING_AGAIN) => {
                     self.set_view_status(format!("Up to date. {}", self.summary()));
                 }
                 None => {}
@@ -958,7 +958,7 @@ impl Model {
         };
         match status {
             Some(status) => self.set_status(status),
-            None if asked && self.status == CAPTURING_AGAIN => {
+            None if asked && self.progress.as_deref() == Some(CAPTURING_AGAIN) => {
                 self.set_view_status(format!("Updated. {}", self.summary()));
             }
             None if self.about_view => self.set_status(""),

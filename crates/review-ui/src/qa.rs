@@ -57,7 +57,9 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
     answer.extend(screen.window());
     answer.insert("view".to_owned(), view_state(model, screen));
     answer.extend(screen.text());
-    answer.insert("status".to_owned(), json!(model.status));
+    // What the status line shows, the work's progress once it lasts among it.
+    let status = bars::status(model, &Palette::of(model), std::time::Instant::now());
+    answer.insert("status".to_owned(), json!(status.text.text));
     answer.insert("comparison".to_owned(), comparison(model));
     answer.insert("pages".to_owned(), json!(model.page_navigator()));
     answer.insert("viewer".to_owned(), viewer(model));
@@ -341,7 +343,7 @@ fn filter(model: &Model) -> Value {
     }))
 }
 
-/// The open picker and its first entries.
+/// The open picker, what its query line says of its entries, and its first entries.
 fn picker(model: &Model) -> Value {
     json!(model.picker.as_ref().map(|picker| {
         let entries: Vec<Value> = picker
@@ -364,6 +366,8 @@ fn picker(model: &Model) -> Value {
             "editing": picker.editing,
             "searching": picker.searching,
             "count": picker.entries.len(),
+            // What the query line says of them, which says it searches only once that lasts.
+            "says": crate::paint::picker::query(picker, &Palette::of(model)).count.text,
             "truncated": picker.truncated,
             "selected": picker.selected,
             "entries": entries,

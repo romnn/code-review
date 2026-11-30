@@ -23,7 +23,8 @@ const PREVIEW_CHARS: usize = 400;
 pub struct Query {
     /// `files ›` or `grep ›`, semibold in the accent.
     pub title: Piece,
-    /// How many entries there are, or that the search runs or failed.
+    /// How many entries there are, or that the search runs or failed; empty before the first
+    /// search lands.
     pub count: Piece,
     /// `changed files` or `whole tree`, on [`Self::scope_background`].
     pub scope: Piece,
@@ -42,8 +43,11 @@ pub fn query(picker: &Picker, palette: &Palette) -> Query {
         Scope::Changed => "changed files",
         Scope::Tree => "whole tree",
     };
-    let count = if picker.searching {
+    // A quick search keeps the count of the one before, as the `loading` module has it.
+    let count = if picker.search.shows() {
         "searching…".to_owned()
+    } else if !picker.searched {
+        String::new()
     } else if let Some(error) = &picker.error {
         error.clone()
     } else if picker.truncated {
@@ -192,11 +196,15 @@ pub struct PreviewLine {
 pub fn preview(picker: &Picker, palette: &Palette) -> Option<Preview> {
     let entry = picker.entry()?;
     let line = entry.line.unwrap_or(0);
-    let Some(text) = picker.text(&entry.path) else {
-        let note = if picker.unreadable.contains(&entry.path) {
+    let text = picker.text(&entry.path).filter(|_| !picker.preview.shows());
+    let Some(text) = text else {
+        // A quick read shows nothing until its lines land.
+        let note = if picker.preview.shows() {
+            "Reading the file…"
+        } else if picker.unreadable.contains(&entry.path) {
             "Binary, or could not be read."
         } else {
-            "Reading the file…"
+            ""
         };
         return Some(Preview::Note(Piece::new(note, palette.faint)));
     };

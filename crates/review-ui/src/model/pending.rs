@@ -480,12 +480,12 @@ impl Model {
         self.request_texts();
         self.refresh_tree();
         let Some(record) = record else {
-            self.say_opened(found, "checking the review state…");
+            self.say_checking(found, "checking the review state…");
             self.confirm_opening();
             return;
         };
         self.restore_view_state(view_state);
-        self.say_opened(
+        self.say_checking(
             found,
             &format!("Revision {} · checking the review state…", record.number),
         );

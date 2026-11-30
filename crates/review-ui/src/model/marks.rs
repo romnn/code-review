@@ -264,7 +264,7 @@ impl Model {
             return;
         }
         if self.approving_change(&change) {
-            self.set_status(format!("Approving {what}…"));
+            self.set_progress(format!("Approving {what}…"));
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -368,7 +368,7 @@ impl Model {
             revision: snapshot.revision,
             history: snapshot.history,
         }));
-        self.set_status("Approving what the commits hold…");
+        self.set_progress("Approving what the commits hold…");
         self.next_save();
     }
 
@@ -704,7 +704,7 @@ impl Model {
         }
         self.refreshing = true;
         self.sync.failed_at = None;
-        self.set_status("Fetching the latest changes…");
+        self.set_progress("Fetching the latest changes…");
         let step = self.sync.step.clone();
         step.set(Some(SyncStep::Refresh(review_core::RefreshStep::Fetching)));
         self.spawn_with(

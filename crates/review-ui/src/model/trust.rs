@@ -206,7 +206,7 @@ impl Model {
         }
         self.next_epoch();
         self.trust = Trust::Checking;
-        self.set_status(if trusted {
+        self.set_progress(if trusted {
             "Granting trust…"
         } else {
             "Revoking trust…"
