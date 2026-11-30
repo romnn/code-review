@@ -10,6 +10,8 @@
 //! A nested diff (a move's edits, or what changed since a review) pairs the same way within its
 //! own block: its old side on the left, its new side on the right.
 
+use review_core::UnitId;
+
 use crate::config::{Density, DiffLayout, DiffView};
 
 use super::{Body, Cell, Layout, Note, Pair, Row, RowKind};
@@ -51,7 +53,12 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
         DiffLayout::Unified => rows,
         DiffLayout::SideBySide => pair(rows, &mut projected),
     };
-    layout.rows = space(rows, &mut projected, air(presentation.density));
+    layout.rows = space(
+        rows,
+        &mut projected,
+        air(presentation.density),
+        presentation.view,
+    );
     let at = |row: usize| projected.get(row).copied().unwrap_or(row);
     for row in layout.unit_rows.values_mut() {
         *row = at(*row);
@@ -221,12 +228,12 @@ enum Block {
     Air,
     /// A file's header in a folder's diff.
     File,
-    /// A hunk's header, its lines, the code around them and the rows within it, such as a
-    /// move's.
+    /// A hunk: its header, its lines, the unchanged lines around them and the rows within it,
+    /// such as a move's.
     Code,
     /// A gap of unchanged lines.
     Gap,
-    /// A note, however many rows long.
+    /// A note, however many rows long; its first row carries its tag.
     Note,
     /// A folded hunk's header; a run of them reads as one list.
     Folded,
@@ -256,38 +263,88 @@ fn air(density: Density) -> usize {
     }
 }
 
-/// Sets every block of rows apart from the next with `air` blank rows: each hunk, from its
-/// header on, each gap of unchanged lines, each note, each run of folded hunks' headers and
-/// each file.
+/// The hunk a code block shows, as far as its rows have said: the unit its rows are of, and
+/// the display hunk of its changed lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owner {
+    unit: UnitId,
+    hunk: Option<usize>,
+}
+
+/// Whether `row` starts a block after a row of block `before`, a code block's rows so far
+/// being of `owner`, in `view`.
+fn starts_block(before: Block, owner: Option<Owner>, row: &Row, view: DiffView) -> bool {
+    match (before, block(row)) {
+        // A file's first block sits right under its header, as the list's first sits at the
+        // top; a gap and the next file still stand apart.
+        (Block::File, here) => matches!(here, Block::Gap | Block::File),
+        // In the hunks view a code block is one hunk, with the unchanged lines around it: a
+        // row of another unit's lines, or of another of the unit's changes, starts the next,
+        // with or without a header. The file view reads as the file, its hunks marked by
+        // their bars.
+        (Block::Code, Block::Code) => {
+            view == DiffView::Hunks
+                && owner.is_some_and(|owner| {
+                    owner.unit != row.unit
+                        || (owner.hunk.is_some() && row.hunk.is_some() && owner.hunk != row.hunk)
+                })
+        }
+        // Each note starts with the row that says where it comes from.
+        (Block::Note, Block::Note) => row.note().is_some_and(|note| note.tag.is_some()),
+        (Block::Folded, Block::Folded) => false,
+        (before, here) => before != here || here == Block::Gap,
+    }
+}
+
+/// Sets every block of rows apart from the next with `air` blank rows: each hunk, each gap of
+/// unchanged lines, each note, each run of folded hunks' headers and each file.
 ///
-/// Never at the top or right under a file's header, which starts its section as the top does,
+/// Never at the top, never between a file's header and its first block unless that is a gap,
 /// and never more than `air` rows where blocks meet, the blank row between files counted.
-fn space(rows: Vec<Row>, projected: &mut [usize], air: usize) -> Vec<Row> {
+fn space(rows: Vec<Row>, projected: &mut [usize], air: usize, view: DiffView) -> Vec<Row> {
+    if air == 0 {
+        return rows;
+    }
     let mut out: Vec<Row> = Vec::with_capacity(rows.len() + rows.len() * air / 4);
     // Where each row moved, so the earlier pass's targets can follow.
     let mut moved: Vec<usize> = Vec::with_capacity(rows.len());
+    // The block of the last row that is not air, and the hunk of the code block's rows.
+    let mut last: Option<Block> = None;
+    let mut owner: Option<Owner> = None;
+    // The blank rows since then.
+    let mut blank = 0;
     for row in rows {
-        let blank = out
-            .iter()
-            .rev()
-            .take_while(|row| block(row) == Block::Air)
-            .count();
-        let after = out.iter().rev().find(|row| block(row) != Block::Air);
-        let starts_block = after.is_some_and(|after| match (block(after), block(&row)) {
-            (_, Block::Air) | (Block::File, _) => false,
-            (Block::Code, Block::Code) => row.kind() == RowKind::Header,
-            (before, here) => before != here || here == Block::Gap,
-        });
-        if starts_block {
-            for _ in blank..air {
-                out.push(Row {
-                    file: row.file,
-                    unit: row.unit,
-                    hunk: None,
-                    source: row.source,
-                    body: Body::Note(Note::plain(RowKind::Spacer, String::new())),
-                });
+        let here = block(&row);
+        if here == Block::Air {
+            // A single file's diff starts with an empty row where a folder's diff names the
+            // file, and its first block follows it as it would that name.
+            if out.is_empty() {
+                last = Some(Block::File);
+            } else {
+                blank += 1;
             }
+        } else {
+            let starts = last.is_some_and(|before| starts_block(before, owner, &row, view));
+            if starts {
+                for _ in blank..air {
+                    out.push(Row {
+                        file: row.file,
+                        unit: row.unit,
+                        hunk: None,
+                        source: row.source,
+                        body: Body::Note(Note::plain(RowKind::Spacer, String::new())),
+                    });
+                }
+            }
+            let hunk = owner
+                .filter(|_| !starts && last == Some(here))
+                .and_then(|owner| owner.hunk);
+            owner = Some(Owner {
+                unit: row.unit,
+                hunk: row.hunk.or(hunk),
+            });
+            last = Some(here);
+            blank = 0;
         }
         moved.push(out.len());
         out.push(row);
@@ -628,8 +685,8 @@ mod tests {
         }
     }
 
-    /// Each hunk is set apart from its header on, and the unit and file header indices and the
-    /// projection follow the rows that move; nothing comes before the first row.
+    /// Each hunk is set apart from the hunk before, and the unit indices and the projection
+    /// follow the rows that move; nothing comes before the first row.
     #[test]
     fn hunks_stand_apart_and_indices_follow() {
         let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
@@ -730,26 +787,57 @@ mod tests {
         );
     }
 
+    /// A file section of `path` whose header is row `header_row`.
+    fn section(path: &str, header_row: usize) -> super::super::FileSection {
+        super::super::FileSection {
+            path: path.to_owned(),
+            old_path: None,
+            added: 0,
+            removed: 0,
+            reviewed: 0,
+            total: 0,
+            flagged: 0,
+            changed: 0,
+            formatting_only: false,
+            moved: false,
+            noise: None,
+            header_row,
+            collapsed: false,
+            has_head: true,
+            lines: None,
+            units: Vec::new(),
+            change: None,
+        }
+    }
+
     /// In a folder's diff, files stand apart by the density's air, the blank row between them
-    /// counted, and nothing comes between a file's header and its first row, as at the top of
-    /// a single file's diff, which starts with an empty row where a folder's diff names it.
+    /// counted, a folded file's header alone included; a file's first hunk sits right under its
+    /// header, as at the top of a single file's diff, but a gap stands apart there too; and the
+    /// files' header rows follow the rows.
     #[test]
-    fn files_stand_apart_and_start_as_the_top_does() {
-        let (unit, other) = (unit_id("u1-0"), unit_id("u2-0"));
+    fn files_stand_apart_and_their_gaps_too() {
+        let (unit, folded, other) = (unit_id("u1-0"), unit_id("u2-0"), unit_id("u3-0"));
         let rows = vec![
             note(RowKind::FileHeader, "native/bridge.cpp", unit, None),
             note(RowKind::Gap, "3 unchanged lines", unit, None),
             code(RowKind::Context, "a", unit, None),
+            note(RowKind::Spacer, "", folded, None),
+            note(RowKind::FileHeader, "native/ffi.c", folded, None),
             note(RowKind::Spacer, "", other, None),
-            note(RowKind::FileHeader, "native/ffi.c", other, None),
+            note(RowKind::FileHeader, "native/ffi.h", other, None),
             code(RowKind::Added, "b", other, Some(0)),
         ];
+        let between = |air: usize| vec![RowKind::Spacer; air.max(1)];
         let file = |air: usize| {
             [
-                &[RowKind::FileHeader, RowKind::Gap][..],
+                &[RowKind::FileHeader][..],
+                &vec![RowKind::Spacer; air],
+                &[RowKind::Gap],
                 &vec![RowKind::Spacer; air],
                 &[RowKind::Context],
-                &vec![RowKind::Spacer; air.max(1)],
+                &between(air),
+                &[RowKind::FileHeader],
+                &between(air),
                 &[RowKind::FileHeader, RowKind::Added],
             ]
             .concat()
@@ -759,7 +847,39 @@ mod tests {
             (Density::Normal, 1),
             (Density::Comfortable, 2),
         ] {
-            assert_eq!(spaced(rows.clone(), density), file(air), "{density:?}");
+            let mut unified = layout(rows.clone());
+            unified.files = vec![
+                section("native/bridge.cpp", 0),
+                section("native/ffi.c", 4),
+                section("native/ffi.h", 6),
+            ];
+            let shown = present(
+                unified,
+                Presentation {
+                    layout: DiffLayout::Unified,
+                    density,
+                    view: DiffView::Hunks,
+                },
+            );
+            let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
+            assert_eq!(kinds, file(air), "{density:?}");
+            let headers: Vec<usize> = shown.files.iter().map(|file| file.header_row).collect();
+            let at = |path: &str| {
+                shown
+                    .rows
+                    .iter()
+                    .position(|row| row.note().is_some_and(|note| note.text == path))
+                    .unwrap()
+            };
+            assert_eq!(
+                headers,
+                [
+                    at("native/bridge.cpp"),
+                    at("native/ffi.c"),
+                    at("native/ffi.h")
+                ],
+                "{density:?}"
+            );
         }
         let single = vec![
             note(RowKind::Spacer, "", unit, None),
@@ -768,7 +888,110 @@ mod tests {
         ];
         assert_eq!(
             spaced(single, Density::Comfortable),
-            apart(&[&[RowKind::Spacer, RowKind::Gap], &[RowKind::Context]], 2)
+            apart(
+                &[&[RowKind::Spacer], &[RowKind::Gap], &[RowKind::Context]],
+                2
+            )
+        );
+    }
+
+    /// In the hunks view a hunk is a block of its own even without a header row: where the
+    /// unchanged lines after one hunk lead into the next, the next starts after a blank row, at
+    /// the first of its own unchanged lines or else at its first changed one. The file view
+    /// reads on as the file.
+    #[test]
+    fn hunks_stand_apart_without_headers() {
+        let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
+        let one_unit = vec![
+            code(RowKind::Context, "steps:", unit, None),
+            code(RowKind::Added, "components: clippy", unit, Some(0)),
+            code(
+                RowKind::Context,
+                "- uses: Swatinem/rust-cache@v2",
+                unit,
+                None,
+            ),
+            code(RowKind::Added, "- name: Clippy", unit, Some(1)),
+            code(RowKind::Context, "- name: Test", unit, None),
+        ];
+        let two_units = vec![
+            code(RowKind::Added, "x", unit, Some(0)),
+            code(RowKind::Context, "after x", unit, None),
+            code(RowKind::Context, "before y", other, None),
+            code(RowKind::Added, "y", other, Some(1)),
+        ];
+        for (density, air) in [
+            (Density::Compact, 0),
+            (Density::Normal, 1),
+            (Density::Comfortable, 2),
+        ] {
+            assert_eq!(
+                spaced(one_unit.clone(), density),
+                apart(
+                    &[
+                        &[RowKind::Context, RowKind::Added, RowKind::Context],
+                        &[RowKind::Added, RowKind::Context],
+                    ],
+                    air
+                ),
+                "{density:?}"
+            );
+            assert_eq!(
+                spaced(two_units.clone(), density),
+                apart(
+                    &[
+                        &[RowKind::Added, RowKind::Context],
+                        &[RowKind::Context, RowKind::Added],
+                    ],
+                    air
+                ),
+                "{density:?}"
+            );
+        }
+        let file_view = present(
+            layout(two_units),
+            Presentation {
+                layout: DiffLayout::Unified,
+                density: Density::Comfortable,
+                view: DiffView::File,
+            },
+        );
+        assert!(
+            file_view
+                .rows
+                .iter()
+                .all(|row| row.kind() != RowKind::Spacer)
+        );
+    }
+
+    /// Two notes in a row are two blocks, each starting with the row that says where it comes
+    /// from; a note's further lines stay with it.
+    #[test]
+    fn each_note_stands_apart() {
+        let unit = unit_id("u1-0");
+        let tagged = |text: &str| {
+            let mut row = note(RowKind::Note, text, unit, None);
+            if let Body::Note(note) = &mut row.body {
+                note.tag = Some("note · revision 1".to_owned());
+            }
+            row
+        };
+        let rows = vec![
+            code(RowKind::Added, "x", unit, Some(0)),
+            tagged("first"),
+            note(RowKind::Note, "its second line", unit, None),
+            tagged("another"),
+        ];
+        assert_eq!(
+            spaced(rows, Density::Normal),
+            apart(
+                &[
+                    &[RowKind::Added],
+                    &[RowKind::Note, RowKind::Note],
+                    &[RowKind::Note]
+                ],
+                1
+            )
         );
     }
 

@@ -63,14 +63,14 @@ expect "overlay":null
 # za folds the selected hunk to its header and unfolds it again, keeping the place; a hunk
 # unfolded by hand stays open once approved.
 state
-expect "row_count":46,
+expect "row_count":47,
 key z a
 state
 expect "row_count":29,
 expect "hunk":1,"hunks"
 key z a
 state
-expect "row_count":46,
+expect "row_count":47,
 
 # The mouse in the diff: a drag selects text across rows and copies nothing by itself, since
 # copy-on-select is off by default, and `y`, as Ctrl+C, copies it to the clipboard and the
@@ -92,15 +92,15 @@ key ctrl-c
 clipboard
 expect ^"pub fn apply_batch
 shot 16-selection
-click 49 27
+click 49 28
 state
 expect "hunk":2,"hunks"
 click 49 4
 state
-expect "row_count":59,
+expect "row_count":60,
 click 49 4
 state
-expect "row_count":59,
+expect "row_count":60,
 
 # Shift with a press extends the selection from where it started.
 click 44 20
@@ -444,7 +444,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":59,
+expect "row_count":60,
 shot 07b-approved-shown
 key z shift-a
 state

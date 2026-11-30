@@ -155,18 +155,21 @@ impl Model {
     }
 
     /// Takes in the text a frame drew in `pane`, one of the panes around the lists, or the
-    /// text of the diff's own rows; a selection around the lists is dropped once the rows it
-    /// covers changed, and one in the diff when its rows change instead. Returns whether it
+    /// text of the diff's own rows; a selection of that text is dropped once the rows it
+    /// covers changed, or are no longer drawn, as when the diff pans or scrolls. A selection of
+    /// code is of the diff's rows instead, and is dropped when they change. Returns whether it
     /// dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
         let before = self.drawn.insert(pane, drawn);
-        if list_of(pane).is_some() {
-            return false;
-        }
         let Some(selection) = self.selection.filter(|selection| selection.pane == pane) else {
             return false;
         };
         let (start, end) = selection.ordered();
+        let of_code =
+            start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
+        if pane == Pane::Diff && of_code {
+            return false;
+        }
         let was = before
             .as_ref()
             .and_then(|drawn| drawn.rows(start.row, end.row));

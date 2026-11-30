@@ -113,7 +113,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":59,
+expect "row_count":60,
 shot 07b-approved-shown
 key z shift-a
 state
@@ -258,24 +258,24 @@ key u
 key 0
 scroll 5000
 state
-expect "scroll_offset":1476.0,
+expect "scroll_offset":1504.0,
 key ,
 key tab
 key f o n t
 state
 expect "cursor":"Font size: 10 pt"
-expect "scroll_offset":1059.0,
+expect "scroll_offset":1080.0,
 key escape
 key escape
 state
-expect "scroll_offset":(1476\.0|1475\.99[0-9]*),
+expect "scroll_offset":(1504\.0|1503\.99[0-9]*),
 # A mouse wheel's notch glides three lines up, and six lines down stop at the end, never past it.
 wheel -3 lines
 state
-expect "scroll_offset":(1392\.0|1391\.99[0-9]*),
+expect "scroll_offset":(1420\.0|1419\.99[0-9]*),
 wheel 6 lines
 state
-expect "scroll_offset":1476.0,
+expect "scroll_offset":1504.0,
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.
@@ -303,7 +303,7 @@ key escape
 file src/engine.rs
 scroll -700
 state
-expect "rows":\[\{"row":27,"source":23,
+expect "rows":\[\{"row":28,"source":24,
 file src/compat.rs
 
 # Zed's look, a setting at a time, each found by search and applied with Enter: One Dark, the
@@ -339,7 +339,7 @@ expect "applied_theme":"one-dark"
 shot 10-zed
 file src/engine.rs
 state
-expect "rows":\[\{"row":[0-9]+,"source":23,
+expect "rows":\[\{"row":[0-9]+,"source":24,
 expect "row_height":30.0
 file src/engine.rs
 

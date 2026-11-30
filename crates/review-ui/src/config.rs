@@ -525,8 +525,9 @@ impl Background {
 /// How much air the diff's rows have; only the density moves rows, never a diff style.
 ///
 /// The air is whole blank rows, the same in every front end, between the blocks of the diff:
-/// each hunk from its header on, each gap of unchanged lines, each note, each run of folded
-/// hunks' headers and each file of a folder's diff. A window also makes the lines taller as
+/// in the hunks view each hunk with the unchanged lines around it, header or not; each gap
+/// of unchanged lines, each note, each run of folded hunks' headers and each file of a
+/// folder's diff. A window also makes the lines taller as
 /// the density grows; a terminal's lines cannot grow, so there the blank rows alone tell the
 /// densities apart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

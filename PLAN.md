@@ -1463,12 +1463,14 @@ it, muted, so it never reads as code.
   whole marks nothing, since its color says so. A mark is a subtle step from the line's
   background toward red or green, its code lifted to stay readable on it.
 - **Density.** The rows' spacing is its own setting, `[diff] density`, and one rule in
-  `rows::present`: the diff is blocks (each hunk from its header on, each gap of unchanged
-  lines, each note, each run of folded hunks' headers, each file of a folder's diff), and the
-  density sets how many blank rows stand between two blocks: none at `compact`, one at
-  `normal` (the default) and two at `comfortable`, never at the top or right under a file's
-  header. So at `normal` and `comfortable` every gap stands apart, a blank row above and below,
-  whatever is next to it. A window also grows the line height from `compact` to
+  `rows::present`: the diff is blocks (in the hunks view each hunk with the unchanged lines
+  around it, told apart by its unit and display hunk rather than by a header row; each gap of
+  unchanged lines; each note; each run of folded hunks' headers; each file of a folder's
+  diff), and the density sets how many blank rows stand between two blocks: none at
+  `compact`, one at `normal` (the default) and two at `comfortable`, never at the top, and
+  under a file's header only before a gap. So at `normal` and `comfortable` every gap stands
+  apart, a blank row above and below, whatever is next to it. The file view reads as the file,
+  its hunks marked by their bars, so it puts no air between them. A window also grows the line height from `compact` to
   `comfortable`, toward Zed's; a terminal's lines cannot grow, so there the second blank row is
   what makes `comfortable` roomier than `normal`. Two rows of air rather than a blank row
   inside a hunk, because a hunk's header and its code read as one only while nothing

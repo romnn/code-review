@@ -2154,7 +2154,8 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
 
 /// A double click on one of the diff's own rows takes the value under it in the text the
 /// frame drew there, which for a hunk header is its scopes and lines rather than the note
-/// behind it; the drawn text never drops a selection of code.
+/// behind it; that selection lasts only while the frames draw the same text there, while the
+/// drawn text never drops a selection of code.
 #[test]
 fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     let dir = tempfile::tempdir().unwrap();
@@ -2193,6 +2194,36 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         });
         assert_eq!(host.copied.last().unwrap(), value);
     }
+
+    // The next frame draws the same text, and the selection stays; once the row's text moves,
+    // as when the diff pans, or is no longer drawn, its bytes would name other text, and it
+    // goes.
+    let redraw = |host: &mut Host, text: Option<&str>| {
+        let mut drawn = vec![String::new(); row + 1];
+        if let Some(text) = text {
+            drawn[row] = text.to_owned();
+        }
+        host.update(|model| model.show_text(Pane::Diff, from_top(drawn)))
+    };
+    assert!(!redraw(&mut host, Some(shown)));
+    assert_eq!(host.model().selected_text().as_deref(), Some("only)"));
+    assert!(redraw(&mut host, Some(&shown[4..])));
+    assert_eq!(host.model().selected_text(), None, "a panned row drops it");
+    redraw(&mut host, Some(shown));
+    host.update(|model| {
+        model.press_text(TextPress {
+            screen,
+            clicks: 2,
+            ..text_press(row, at("only"))
+        });
+    });
+    assert!(!redraw(&mut host, Some(shown)));
+    host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
+    assert_eq!(
+        host.model().selected_text(),
+        None,
+        "a row scrolled away drops it"
+    );
 
     let (code, _) = engine_line(&mut host);
     host.update(|model| {
