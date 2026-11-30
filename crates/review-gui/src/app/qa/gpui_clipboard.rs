@@ -1,18 +1,8 @@
-//! The clipboard in QA mode where gpui owns it without the compositor's say, as off Wayland.
+//! The clipboard in QA mode as gpui reads it, off Wayland and outside the QA runners' sway.
 
 use std::future::{self, Future};
 
 use gpui::AsyncWindowContext;
-
-/// Nothing: the window copies without a pointer's press.
-pub(super) struct Pointer;
-
-impl Pointer {
-    /// Does nothing.
-    pub(super) fn press(_: &mut AsyncWindowContext) -> impl Future<Output = Result<Self, String>> {
-        future::ready(Ok(Self))
-    }
-}
 
 /// The clipboard's text as gpui reads it, or `None` when it holds none.
 pub(super) fn read(

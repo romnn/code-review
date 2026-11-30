@@ -15,7 +15,9 @@ screenshot critically against the quality bar below. Never report UI work as don
 ## Interactive session
 
 `scripts/qa/session.sh` keeps the app running in a headless sway output between calls. It
-renders like GNOME, with client-side decorations, at 1600x1000.
+renders like GNOME, with client-side decorations, at 1600x1000. Each session's sway has a
+runtime directory of its own, so sessions with different `QA_SESSION` names never share a
+display, and the app never touches yours.
 
 ```sh
 scripts/qa/session.sh start --demo          # builds, starts sway, launches the demo review
@@ -68,7 +70,7 @@ comment in `crates/review-gui/src/app/qa/mod.rs`; read it when a command here fa
 | `sample` | The diff's and the tree's scroll offsets right now, without waiting; call it several times during an animation, after a `rapid` wheel or key. |
 | `find <text>` | Selects the hunk of the next row containing the text. |
 | `resize <W>x<H>` | Resizes the window. |
-| `clipboard` | Prints the clipboard as a JSON string, pasted with `wl-paste` from the session's sway, so it shows the bytes another app would paste; use it after selecting and copying. |
+| `clipboard` | Prints the clipboard as a JSON string, pasted with `wl-paste` from the session's sway, so it shows the bytes another app would paste; use it after selecting and copying. Only in the runners' sway, which sets `CODE_REVIEW_QA_SWAY=1`; a `--qa` app started by hand reads gpui's clipboard instead. |
 | `latency` | Input-to-frame latency percentiles. |
 | `state` | The observable UI state as one line of JSON: `mode` (Tree, Diff, Buffer), `area` (which key context has the keyboard), `screen`, `selected`, `hunk`, `hunk_units`, `hunk_badges`, `pending` and `queued` marks, `revision` and `newer`, visible `rows` with their `kind`, `hunk`, `tag` and `scope`, `tree` rows with change kind and `progress`, `collapsed` (the folded folders), `buffer` (cursor row and column), `find` (its `target` mode, query, matches, current match and its `current_column`), `filter` (the tree's `/` filter), `picker` (kind, scope, query, `editing`, `count`, the first entries), `shown` (the file whose diff rows show), `layout`, `window_events` (title-bar moves, zooms, minimizes, menus), and `view` (`overlay`, `token_emphasis`, `diff_style`, `theme`, `density`, `layout` and the `effective_` ones that show, `approved` (`folded` or `shown`), `previewing`, and the open `settings` list with its cursor and panel `geometry`). |
 

@@ -5,7 +5,8 @@
 //! a press, and gpui drops every copy without asking the compositor for the clipboard.
 //! [`Pointer::press`] gives the window focus and a serial with a press through a virtual
 //! pointer, and [`read`] pastes what the compositor then hands out as the clipboard, as any
-//! other app would.
+//! other app would. Both act only in the sway a QA runner starts for the app, as
+//! [`in_qa_sway`] tells, never on the reviewer's own display.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -28,6 +29,16 @@ const BTN_TASK: u32 = 0x117;
 
 /// How long the pointer may take to enter the window.
 const ENTER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long `wl-paste` may take to paste.
+const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether the app runs in the sway of its own that `scripts/qa/run.sh` or
+/// `scripts/qa/session.sh` starts, which says so with `CODE_REVIEW_QA_SWAY=1`: only there are
+/// the pointer and the clipboard QA mode's to use.
+pub(super) fn in_qa_sway() -> bool {
+    std::env::var_os("CODE_REVIEW_QA_SWAY").is_some_and(|value| value == "1")
+}
 
 /// A virtual pointer resting on the window's top left corner.
 pub(super) struct Pointer {
@@ -82,19 +93,36 @@ impl Pointer {
     }
 }
 
-/// Pastes the clipboard's text with `wl-paste`, or `None` when it pastes nothing, as when
-/// nothing is copied; why goes to the app's log.
+/// Pastes the clipboard's text with `wl-paste` in a QA runner's sway, or `None` when it
+/// pastes nothing, as when nothing is copied, and why goes to the app's log; elsewhere reads
+/// the clipboard as gpui does.
 pub(super) async fn read(cx: &mut AsyncWindowContext) -> Result<Option<String>, String> {
+    if !in_qa_sway() {
+        return super::gpui_clipboard::read(cx).await;
+    }
     // The app serves the paste on its own event loop, so the wait happens off it.
     let output = cx
         .background_executor()
         .spawn(async {
-            Command::new("wl-paste")
-                .args(["--no-newline", "--type", "text/plain;charset=utf-8"])
+            Command::new("timeout")
+                .arg(PASTE_TIMEOUT.as_secs().to_string())
+                .args([
+                    "wl-paste",
+                    "--no-newline",
+                    "--type",
+                    "text/plain;charset=utf-8",
+                ])
                 .output()
         })
         .await
         .map_err(|err| format!("cannot run wl-paste: {err}"))?;
+    // `timeout` exits with 124 when it stopped the command.
+    if output.status.code() == Some(124) {
+        return Err(format!(
+            "wl-paste did not paste within {} s",
+            PASTE_TIMEOUT.as_secs()
+        ));
+    }
     if !output.status.success() {
         let why = String::from_utf8_lossy(&output.stderr);
         eprintln!("review-gui: qa: wl-paste: {}", why.trim());

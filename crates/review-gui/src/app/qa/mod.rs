@@ -26,9 +26,12 @@
 //! - `scroll <pixels>` scrolls the hunk list by `pixels`, down when positive.
 //! - `pan <pixels>` moves the side-by-side diff's text sideways, left when positive.
 //! - `clipboard` prints the clipboard's text as a JSON string, or `null` when nothing is
-//!   copied. On Wayland it pastes with `wl-paste` from the compositor, as another app would,
-//!   and so that the window can copy at all, QA mode starts by pressing an unused button of a
-//!   virtual pointer on the window's top left corner (see `wayland.rs`).
+//!   copied. In the sway that `scripts/qa/run.sh` or `scripts/qa/session.sh` starts, which
+//!   sets `CODE_REVIEW_QA_SWAY=1`, it pastes with `wl-paste` from the compositor, as another
+//!   app would, and so that the window can copy at all, QA mode starts by pressing an unused
+//!   button of a virtual pointer on the window's top left corner (see `wayland.rs`). Anywhere
+//!   else, such as on the reviewer's own desktop, it reads gpui's clipboard and presses
+//!   nothing.
 //! - `latency` prints input-to-frame latency percentiles as JSON.
 //! - `repeat <count> <milliseconds> <keystroke>` types a keystroke `count` times, one every
 //!   `milliseconds`, as a held key repeats, and prints how long each keystroke's handling took
@@ -66,13 +69,13 @@ use serde_json::{Map, Value, json};
 
 use super::{ReviewApp, scroll};
 
+mod gpui_clipboard;
 cfg_select! {
     any(target_os = "linux", target_os = "freebsd") => {
         mod wayland;
         use wayland as clipboard;
     }
     _ => {
-        mod gpui_clipboard;
         use gpui_clipboard as clipboard;
     }
 }
@@ -252,9 +255,17 @@ pub(super) fn start(window: &Window, cx: &mut Context<ReviewApp>) {
             eprintln!("review-gui: qa: {err}");
         }
         // The window keeps its pointer focus, which copying takes, while the pointer lives.
-        let _pointer = clipboard::Pointer::press(cx)
-            .await
-            .inspect_err(|err| eprintln!("review-gui: qa: copies stay off the clipboard: {err}"));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let _pointer = if wayland::in_qa_sway() {
+            wayland::Pointer::press(cx)
+                .await
+                .inspect_err(|err| {
+                    eprintln!("review-gui: qa: copies stay off the clipboard: {err}");
+                })
+                .ok()
+        } else {
+            None
+        };
         loop {
             let line = cx
                 .background_executor()
