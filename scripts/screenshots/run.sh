@@ -198,9 +198,8 @@ compress() {
 }
 
 # Writes the configuration `$1` with the theme `$2`, the diff style `$3`, and the approved hunks
-# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show, and the comfortable
-# density, which in review-tui sets each gap of unchanged lines apart with a blank row on both
-# sides.
+# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show, and the normal
+# density, which sets each gap of unchanged lines apart with one blank row on both sides.
 write_config() {
     mkdir -p "$(dirname "$1")"
     cat >"$1" <<EOF
@@ -210,7 +209,7 @@ name = "$2"
 
 [diff]
 style = "$3"
-density = "comfortable"
+density = "normal"
 approved = "$4"
 layout = "$5"
 view = "hunks"
