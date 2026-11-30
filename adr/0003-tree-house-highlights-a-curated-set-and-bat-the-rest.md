@@ -35,14 +35,20 @@ the project whose work it uses: `tree-house` and `bat`.
 
 - **The tree-house tier** is parsed by tree-house with each language's tree-sitter grammar and
   highlighted with Helix's queries, injections and locals included.
-  It has 30 languages: review-core's eight, JSON with comments on JSON's grammar, then Bash,
-  Markdown and its inline grammar, YAML, C, C++, CSS, HTML, diff, Dockerfile, Make, Lua, Ruby,
-  Java and PowerShell, and the template languages Go templates, Helm, Jinja, ERB, EJS and Twig.
+  It has 33 languages: review-core's eight, JSON with comments and JSON-LD on JSON's grammar,
+  then JSON5, Bash, Markdown and its inline grammar, YAML, C, C++, CSS, HTML, diff, Dockerfile,
+  Make, Just, Lua, Ruby, Java and PowerShell, and the template languages Go templates, Helm,
+  Jinja, ERB, EJS and Twig.
+  A language bat has a fitting syntax for goes to the bat tier, and one it has none for takes a
+  tree-house row only when its grammar is worth its size: JSON5's is 56 KB of C and Just's
+  578 KB.
 - **The bat tier** is syntect with bat's syntaxes, through two-face on the pure-Rust fancy-regex
   engine, for everything else.
   PowerShell is in the tree-house tier because fancy-regex cannot run bat's PowerShell syntax.
   SQL starts in the bat tier: its grammar, tree-sitter-sequel, is 47 MB of C with about 10 MB of
   parse tables, too much for every `cr` until a comparison shows it highlights SQL better.
+  HCL, Terraform's and Nomad's language, is a bat-tier row on bat's Terraform syntax with
+  Helix's detection, so a Nomad job file (`.nomad`), which bat does not know, is HCL.
 - **A row** of the manifest holds a language's Helix name (`markdown.inline`), its tier, its
   grammar (a proof language's, or one fetched at a pinned commit), its queries directory, its
   aliases and injection regex, its detection (extensions, file names, globs, interpreters, from
@@ -93,13 +99,17 @@ the project whose work it uses: `tree-house` and `bat`.
 - **Templates take the language of the file they produce.**
   A template's own syntax is highlighted by its grammar, and its literal text, its data, as the
   language of the file it produces, in either tier.
-  - The data's language comes from the path without the template's extension
-    (`helmfile.yaml.gotmpl` is YAML), or the path itself for Helm's globs
-    (`templates/deployment.yaml`), by the ordinary detection apart from template rows; then from
-    chezmoi's source names, whose kind decides first (a `symlink_` file is plain, a `modify_`
-    script is what its `#!` line runs, or its target's language only as a modify template, a
-    `run_` script is what its `#!` line runs before what its name says), then from the target
-    name (`dot_gitconfig.tmpl` is bat's Git Config); then from the first line.
+  - The data's language comes first, for a chezmoi template whose name holds chezmoi's
+    attributes, from its source name: its kind (a `symlink_` file is plain, a `modify_` script
+    is what its `#!` line runs, or its target's language only as a modify template, a `run_`
+    script is what its `#!` line runs before what its name says), then the path chezmoi writes
+    (`dot_gitconfig.tmpl` is bat's Git Config, and `dot_vscode/settings.json.tmpl` JSON with
+    comments, as `.vscode/settings.json` is).
+    Then it comes from the path without the template's extension (`helmfile.yaml.gotmpl` is
+    YAML), or the path itself for Helm's globs (`templates/deployment.yaml`), by the ordinary
+    detection apart from template rows; then from the first line.
+    Rejected: the path chezmoi writes only after the source name, which made
+    `dot_vscode/settings.json.tmpl` JSON by its extension, never JSON with comments.
     A Go template's first line, `#!` line included, is its first line of literal text, past the
     actions and comments it starts with, as a chezmoi script chooses its `#!` line in an
     `{{ if }}`; an action that does not end as Go's lexer ends it leaves no first line.
@@ -249,7 +259,7 @@ the project whose work it uses: `tree-house` and `bat`.
   row, Helix's queries at the manifest's commit and exact-token tests.
 - Following Helix is one `task grammars:sync` and the token fixtures it changes.
 - `cr` grows by the grammars of the new tree-house-tier languages and bat's syntax set; release
-  targets compile about 25 grammars' C, and the first build of a checkout fetches 19 of them and
+  targets compile about 28 grammars' C, and the first build of a checkout fetches 21 of them and
   Helix's queries.
 - Tokens take the classes Helix's queries give them rather than Zed's, so some change tone.
 - review-ui no longer contains code copied from Zed; it stays GPL-3.0-or-later as the shared model

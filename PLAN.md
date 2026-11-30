@@ -1650,7 +1650,7 @@ it, muted, so it never reads as code.
 - **Syntax highlighting.** Two tiers, chosen per language in one manifest,
   `crates/review-languages/languages.toml` (`review_ui::syntax`,
   [ADR 3](adr/0003-tree-house-highlights-a-curated-set-and-bat-the-rest.md)):
-  a curated set of 30 languages parsed by tree-house with their tree-sitter grammars and Helix's
+  a curated set of 33 languages parsed by tree-house with their tree-sitter grammars and Helix's
   queries, injections and locals included, and bat's syntaxes through syntect for every other
   file. Six of them are template languages (Go templates, Helm, Jinja, ERB, EJS and Twig),
   whose literal text is highlighted as the language of the file they produce, in either tier:

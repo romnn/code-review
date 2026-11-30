@@ -395,6 +395,43 @@ fn json_tokens() {
     );
 }
 
+/// JSON-LD, on JSON's grammar: its `@` keywords stand apart from ordinary keys.
+#[test]
+fn json_ld_tokens() {
+    let text = "{\"@context\": \"https://schema.org\", \"name\": \"a\"}\n";
+    expect_tones(
+        "site/person.jsonld",
+        text,
+        &tree("json-ld"),
+        &[
+            ("\"⟨@context⟩\"", Tone::Keyword),
+            ("\"name\"", Tone::Property),
+            (": ⟨\"a\"⟩", Tone::String),
+        ],
+    );
+}
+
+/// JSON5: unquoted keys, single-quoted strings, comments and trailing commas.
+#[test]
+fn json5_tokens() {
+    let text = indoc! {"
+        // c
+        {key: 'value', n: 1, ok: true,}
+    "};
+    expect_tones(
+        "config.json5",
+        text,
+        &tree("json5"),
+        &[
+            ("// c", Tone::Comment),
+            ("key", Tone::Property),
+            ("'value'", Tone::String),
+            ("1", Tone::Constant),
+            ("true", Tone::Constant),
+        ],
+    );
+}
+
 /// TOML, which Helix gives no locals: tables, keys and values.
 #[test]
 fn toml_tokens() {
@@ -711,6 +748,31 @@ fn make_tokens() {
     );
 }
 
+/// A Justfile: settings, recipes and their dependencies, and recipe lines injected as Bash.
+#[test]
+fn just_tokens() {
+    let text = indoc! {"
+        set dotenv-load
+        # Builds it.
+        build target: lint
+            echo \"{{target}}\"
+    "};
+    expect_tones(
+        "justfile",
+        text,
+        &tree("just"),
+        &[
+            ("set", Tone::Keyword),
+            ("# Builds it.", Tone::Comment),
+            ("build", Tone::Function),
+            ("build ⟨target⟩", Tone::Parameter),
+            ("lint", Tone::Function),
+            ("echo", Tone::Function),
+            ("{{", Tone::Punctuation),
+        ],
+    );
+}
+
 /// Lua: a parameter in the body.
 #[test]
 fn lua_tokens() {
@@ -831,6 +893,29 @@ fn sql_tokens() {
     );
 }
 
+/// HCL is in the bat tier through its registry row, as bat's Terraform syntax, Nomad's job
+/// files included.
+#[test]
+fn hcl_tokens() {
+    let text = indoc! {r#"
+        job "web" {
+          count = 2 # c
+        }
+    "#};
+    expect_tones(
+        "deploy/web.nomad",
+        text,
+        &bat("Terraform"),
+        &[
+            ("job", Tone::Type),
+            ("\"web\"", Tone::String),
+            ("count", Tone::Plain),
+            ("2", Tone::Constant),
+            ("# c", Tone::Comment),
+        ],
+    );
+}
+
 /// Kotlin, which only bat knows, found by its extension.
 #[test]
 fn kotlin_tokens() {
@@ -935,6 +1020,27 @@ fn json_with_comments_is_detected_apart_from_json() {
     }
     for path in ["config/settings.json", "web/package.json"] {
         assert_eq!(syntax(path), tree("json"), "{path}");
+    }
+}
+
+/// JSON-LD, JSON5, Justfiles under every name Helix gives them, and HCL, Nomad's job files
+/// among it, are each found by their row's detection.
+#[test]
+fn json_variants_justfiles_and_hcl_are_detected() {
+    let syntax = |path: &str| resolve(path, "").syntax;
+    assert_eq!(syntax("site/person.jsonld"), tree("json-ld"));
+    assert_eq!(syntax("config/app.json5"), tree("json5"));
+    for path in [
+        "justfile",
+        "Justfile",
+        "tools/.justfile",
+        "tools/.Justfile",
+        "tools/release.just",
+    ] {
+        assert_eq!(syntax(path), tree("just"), "{path}");
+    }
+    for path in ["deploy/web.nomad", "infra/main.tf", "infra/vars.hcl"] {
+        assert_eq!(syntax(path), bat("Terraform"), "{path}");
     }
 }
 
