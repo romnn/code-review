@@ -43,14 +43,10 @@ pub struct VersionPaint {
 /// one.
 #[must_use]
 pub fn comparison(model: &Model, palette: &Palette) -> Option<ComparisonPaint> {
-    // The selected file's own wait only, which holds its images back for its minimum time.
-    let decoding =
-        model.wanted_pair().is_some() && model.loading.decoding.shown() == model.wanted_pair();
-    let compared = model.comparison();
-    let Some(compared) = compared.filter(|_| !decoding) else {
-        if compared.is_none() && model.awaited_pair().is_none() {
-            return None;
-        }
+    let Some(compared) = model.comparison() else {
+        let awaited = model.awaited_pair()?;
+        // The selected file's own wait only.
+        let decoding = model.loading.decoding.shown() == Some(awaited);
         let waiting = |name: &str| VersionPaint {
             name: Piece::new(name, palette.text).weighted(Weight::Bold),
             detail: Piece::new("", palette.dim),

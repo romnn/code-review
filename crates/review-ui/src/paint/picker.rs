@@ -199,12 +199,9 @@ pub struct PreviewLine {
 pub fn preview(picker: &Picker, palette: &Palette) -> Option<Preview> {
     let entry = picker.entry()?;
     let line = entry.line.unwrap_or(0);
-    // The selected file's own wait only, which holds its lines back for its minimum time; a
-    // quick read shows nothing until they land.
-    let reading = picker.preview.shown() == Some(&entry.path);
-    let text = picker.text(&entry.path).filter(|_| !reading);
-    let Some(text) = text else {
-        let note = if reading {
+    let Some(text) = picker.text(&entry.path) else {
+        // The selected file's own wait only; a quick read shows nothing until its lines land.
+        let note = if picker.preview.shown() == Some(&entry.path) {
             "Reading the file…"
         } else if picker.unreadable.contains(&entry.path) {
             "Binary, or could not be read."

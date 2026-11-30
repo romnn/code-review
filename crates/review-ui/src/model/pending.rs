@@ -680,17 +680,19 @@ impl Model {
         }
     }
 
-    /// Whether what a job brought for the pending view waits for the next frame: its outcome
-    /// waits too while the bar says the review state is checked for less than its minimum time
-    /// (see the `loading` module), so the panes, the files' counts and the bar change together.
+    /// Whether what a job brought for the pending view waits for the next frame.
     pub(super) fn arrived(&self) -> bool {
         self.checking
             .as_ref()
-            .is_some_and(|checking| match checking.arrived {
-                Some(Arrived::Verified(_)) => !self.loading.activity.holds(),
-                Some(Arrived::Analysis { .. }) => true,
-                None => false,
-            })
+            .is_some_and(|checking| checking.arrived.is_some())
+    }
+
+    /// What the verification behind the pending view does while it runs: nothing once it
+    /// failed, or once its outcome came and waits for the next frame.
+    pub(super) fn verification_step(&self) -> Option<Step> {
+        let checking = self.checking.as_ref()?;
+        let came = matches!(checking.arrived, Some(Arrived::Verified(_)));
+        checking.step().filter(|_| !came)
     }
 
     /// Shows what a job brought for the pending view: the revision's changes, or the verified

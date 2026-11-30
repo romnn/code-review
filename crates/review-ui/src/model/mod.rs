@@ -560,10 +560,10 @@ pub struct Model {
     config_edits: VecDeque<remember::ConfigEdit>,
     /// Whether an edit of the configuration file is being saved.
     config_saving: bool,
-    /// The mark saving now: a change being approved shows approved until saved, with those
+    /// The approval saving now: a change being approved shows approved until saved, with those
     /// queued, and a press on it waits for it rather than asking for it again, which the
     /// engine would refuse.
-    marking: Option<state::Mark>,
+    marking: Option<marks::Marking>,
     /// The key in hand.
     input: Option<guard::KeyInput>,
     /// The review key pressed last, while it may still repeat.
@@ -592,10 +592,12 @@ pub struct Model {
     scrolled_from: Option<rows::Hunk>,
     /// When the status line last reported a failure, for tinting it.
     pub failed_at: Option<Instant>,
-    /// Whether a definition lookup runs.
-    pub(crate) looking_up: bool,
+    /// What the definition lookup that runs does.
+    pub(crate) looking_up: Option<buffer::Looking>,
     /// Background reads of file text still running.
     pub(crate) highlighting: usize,
+    /// The file the review did not change that the picker opens, while it is read.
+    opening_unchanged: Option<String>,
     /// Whether a read of other files' texts runs; one runs at a time.
     reading_texts: bool,
     /// The read of the selected file's text, ahead of the rest.
@@ -643,6 +645,10 @@ impl Model {
     /// A window for `settings` before its review opens, drawn in the sizes `scale` gives and
     /// opening in `geometry`; see [`Self::open`].
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one struct literal with an initializer for each of the model's fields"
+    )]
     pub fn new(settings: Settings, scale: Scale, geometry: Geometry) -> Self {
         let presented = present::opening(&settings, &scale, &geometry);
         Self {
@@ -723,8 +729,9 @@ impl Model {
             scrolled_from: None,
             failed_at: None,
             about_view: false,
-            looking_up: false,
+            looking_up: None,
             highlighting: 0,
+            opening_unchanged: None,
             reading_texts: false,
             urgent_text: UrgentText::default(),
             highlights: highlights::Highlights::new(highlights::Highlights::machine_workers()),
@@ -844,8 +851,7 @@ impl Model {
     }
 
     /// Whether background work the model started, an eased scroll or a copy's flash is still
-    /// running, a loading state shows, or the opened review or a capture waits to show with the
-    /// next frame.
+    /// running, or the opened review or a capture waits to show with the next frame.
     #[must_use]
     pub fn busy(&self) -> bool {
         self.publishes()
@@ -854,7 +860,7 @@ impl Model {
             || self.trust.deciding()
             || self.quitting == Quitting::Closing
             || self.saving_config()
-            || self.looking_up
+            || self.looking_up.is_some()
             || self.highlighting > 0
             || self.highlights.running()
             || self.images.busy()
@@ -864,7 +870,6 @@ impl Model {
             || self.live.as_ref().is_some_and(live::Live::capturing)
             || self.folders.busy()
             || self.copied.is_some()
-            || self.loading.shows
             || List::ALL
                 .into_iter()
                 .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
@@ -1038,6 +1043,7 @@ impl Model {
         self.status = status.into();
         self.failed_at = Some(Instant::now());
         self.about_view = false;
+        self.loading.failed = true;
         self.answered();
     }
 

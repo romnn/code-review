@@ -607,9 +607,8 @@ fn only_the_newest_picker_search_lands() {
 
 /// Typing in the picker keeps the last search's count and entries until a search lasts: a
 /// quick one replaces them directly; a slow one says it searches from its delay on, asking for
-/// a wake at that deadline, and its result, count and entries together, replaces that only
-/// once the minimum is over, so Enter never opens an entry the count does not describe. A new
-/// picker shows no count before its first search lands.
+/// a wake at that deadline, and Enter meanwhile opens the first entry of its result the moment
+/// it lands. A new picker shows no count before its first search lands.
 #[test]
 fn the_picker_says_it_searches_only_once_a_search_lasts() {
     let dir = tempfile::tempdir().unwrap();
@@ -653,25 +652,42 @@ fn the_picker_says_it_searches_only_once_a_search_lasts() {
     // A slow search says so from its delay on, over the last search's entries.
     host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
     assert_eq!(count(&host), "1 file");
-    let shown = host.pass_loading();
+    host.pass_loading();
     assert_eq!(count(&host), "searching…");
     assert_eq!(first(&host).as_deref(), Some("src/engine.rs"));
 
-    // Its result lands before the minimum is over: the count, the entries and Enter all wait
-    // for it together.
+    // Enter waits for the newest result, which opens its first entry the moment it lands.
+    host.update(|model| model.submit_field(Field::PickerQuery));
+    assert!(host.model().picker.is_some(), "Enter waits for the result");
     let found = host.run_job();
     host.complete(found);
-    host.update(|model| model.submit_field(Field::PickerQuery));
-    assert_eq!(count(&host), "searching…", "it stays to be read");
-    assert_eq!(first(&host).as_deref(), Some("src/engine.rs"));
-    assert!(host.model().picker.is_some(), "Enter waits for the result");
-    assert!(host.model().busy(), "the front ends wait for it to go");
-
-    // Once the minimum is over, the result shows, and Enter opens its first entry.
-    host.pass_loading_to(shown + super::loading::SHOWN_AT_LEAST);
     assert!(host.model().picker.is_none(), "Enter opened the result");
     assert_ne!(host.model().selected.as_deref(), Some("src/engine.rs"));
     assert!(!host.model().busy());
+}
+
+/// A double click opens the entry it hit, even while a newer search runs whose result would
+/// replace the rows.
+#[test]
+fn a_double_click_opens_the_row_it_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.dispatch(Action::FindFiles);
+    host.settle();
+    let second = host.model().picker.as_ref().unwrap().entries()[1]
+        .path
+        .clone();
+    host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
+    assert!(host.model().picker.as_ref().unwrap().searching);
+    host.update(|model| model.click_picker_entry(1, 1));
+    host.update(|model| model.click_picker_entry(1, 2));
+    assert!(
+        host.model().picker.is_none(),
+        "the double click opened its row"
+    );
+    assert_eq!(host.model().selected.as_deref(), Some(second.as_str()));
+    host.settle();
+    assert_eq!(host.model().selected.as_deref(), Some(second.as_str()));
 }
 
 /// The content search waits for typing to pause, and a pause that a newer keystroke cut short
@@ -756,7 +772,7 @@ fn an_older_search_is_dropped_centrally() {
 
 /// The content search's preview waits for the selected hit's own file: a read that lasts says
 /// so for that file alone, a hit whose text is in memory shows at once whatever another file
-/// waits for, and a read that lands before the minimum is over shows its lines once that is.
+/// waits for, and a read shows its lines the moment it lands.
 #[test]
 fn the_preview_says_it_reads_only_for_its_own_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -799,32 +815,55 @@ fn the_preview_says_it_reads_only_for_its_own_file() {
 
     // The unchanged file is read; once that lasts, its preview says so.
     step(&mut host, unchanged);
-    let reading = host.pass_loading();
+    host.pass_loading();
     assert_eq!(note(&host).as_deref(), Some("Reading the file…"));
 
     // A changed file's hit shows its lines at once.
     step(&mut host, changed);
     assert_eq!(note(&host), None, "the changed file's lines show");
 
-    // Back on the unchanged file, whose text lands before the minimum is over.
+    // Back on the unchanged file, its wait starts over, and its lines show the moment its
+    // text lands.
     step(&mut host, unchanged);
+    assert_eq!(note(&host).as_deref(), Some(""), "its wait starts over");
+    host.pass_loading();
+    assert_eq!(note(&host).as_deref(), Some("Reading the file…"));
     while let Some(job) = host.jobs.pop_front() {
         let completion = job.run();
         host.complete(completion);
     }
-    let path = host
-        .model()
-        .picker
-        .as_ref()
-        .unwrap()
-        .entry()
-        .unwrap()
-        .path
-        .clone();
-    assert!(host.model().picker.as_ref().unwrap().text(&path).is_some());
-    assert_eq!(note(&host).as_deref(), Some("Reading the file…"));
-    host.pass_loading_to(reading + super::loading::SHOWN_AT_LEAST);
     assert_eq!(note(&host), None, "its lines show");
+}
+
+/// Opening a file the review did not change from the whole-tree picker says so on the status
+/// line once the read lasts, and the buffer replaces that the moment the file is read.
+#[test]
+fn a_slow_open_of_an_unchanged_file_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    host.dispatch(Action::FindFiles);
+    host.settle();
+    host.dispatch(Action::PickerScope);
+    host.update(|model| model.edit_field(Field::PickerQuery, "docs/v1.md"));
+    host.settle();
+    let before = status_line(&host);
+    host.update(|model| model.submit_field(Field::PickerQuery));
+    assert!(host.model().picker.is_none());
+    assert_eq!(status_line(&host), before, "a quick open says nothing");
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+    while let Some(job) = host.jobs.pop_front() {
+        let completion = job.run();
+        host.complete(completion);
+    }
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_ne!(status_line(&host), "Opening docs/v1.md…");
 }
 
 /// The central check drops a preview's text read for a picker since closed, so it never lands
@@ -874,7 +913,7 @@ fn go_to_definition_is_off_without_language_servers() {
     buffer_on_a_name(&mut host);
     host.dispatch(Action::GoToDefinition);
     let model = host.model();
-    assert!(!model.looking_up);
+    assert!(model.looking_up.is_none());
     assert!(host.jobs.is_empty(), "no lookup runs");
     assert_eq!(model.parts().servers.len(), 0);
     assert!(
@@ -893,7 +932,7 @@ fn an_untrusted_lookup_is_dropped_centrally() {
     trust(&mut host);
     buffer_on_a_name(&mut host);
     host.dispatch(Action::GoToDefinition);
-    assert!(host.model().looking_up);
+    assert!(host.model().looking_up.is_some());
     let asked = lookup(host.model());
     host.dispatch(Action::ToggleTrust);
     assert_eq!(
@@ -905,7 +944,7 @@ fn an_untrusted_lookup_is_dropped_centrally() {
 
     host.complete(found_for(asked));
     let model = host.model();
-    assert!(!model.looking_up);
+    assert!(model.looking_up.is_none());
     assert!(model.buffer.as_ref().unwrap().previous.is_none());
     assert_eq!(model.status, status, "the dropped answer says nothing");
 }
@@ -1023,7 +1062,7 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     trust(&mut host);
     buffer_on_a_name(&mut host);
     host.dispatch(Action::GoToDefinition);
-    assert!(host.model().looking_up);
+    assert!(host.model().looking_up.is_some());
     assert_eq!(host.jobs.len(), 1, "the lookup runs in the background");
     let asked = lookup(host.model());
     let buffer = host.model().buffer.as_ref().unwrap().id;
@@ -1063,7 +1102,7 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     host.complete(found_for(asked));
 
     let model = host.model();
-    assert!(!model.looking_up);
+    assert!(model.looking_up.is_none());
     assert_eq!(
         model.buffer.as_ref().unwrap().id,
         buffer,
@@ -1104,11 +1143,11 @@ fn a_definition_lands_only_where_it_was_asked() {
         shown: current.shown + 1,
         ..current
     };
-    host.update(|model| model.looking_up = true);
+    host.update(|model| model.looking_up = Some(super::buffer::Looking::Definition));
     host.complete(found_for(other));
     assert!(host.model().buffer.as_ref().unwrap().previous.is_none());
     assert!(
-        !host.model().looking_up,
+        host.model().looking_up.is_none(),
         "a dropped answer still ends the lookup"
     );
 
@@ -4076,22 +4115,16 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
         before,
         "the status line keeps what it said"
     );
-    let shown = host.pass_loading();
+    host.pass_loading();
     assert!(sync_text(host.model(), 100.0).ends_with("syncing…"));
     assert_eq!(status_line(&host), "Fetching the latest changes…");
 
-    // The fetch ends before the minimum is over: the bar and the status line still say what
-    // it did until then, and then what it brought, each in one step.
+    // The moment the fetch ends, the bar and the status line say what it brought.
     while let Some(job) = host.jobs.pop_front() {
         let completion = job.run();
         host.complete(completion);
     }
     assert!(host.model().sync.step().is_none(), "the fetch ended");
-    let said = sync_text(host.model(), 100.0);
-    assert!(said.ends_with('…'), "{said}");
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
-    assert!(host.model().busy(), "the front ends wait for it to go");
-    host.pass_loading_to(shown + super::loading::SHOWN_AT_LEAST);
     assert!(sync_text(host.model(), 100.0).ends_with("synced just now"));
     assert_ne!(status_line(&host), "Fetching the latest changes…");
     host.settle();
@@ -5484,7 +5517,7 @@ fn a_review_without_code_on_disk_asks_for_no_trust() {
     host.dispatch(Action::GoToDefinition);
     let model = host.model();
     assert_eq!(model.overlay, None);
-    assert!(!model.looking_up);
+    assert!(model.looking_up.is_none());
     assert!(host.jobs.is_empty(), "a lookup runs");
     assert!(
         model
@@ -5585,7 +5618,7 @@ fn a_revocation_stops_lookups_at_the_key_press() {
     );
     assert_eq!(host.model().parts().servers.len(), 0);
     host.complete(answered);
-    assert!(!host.model().looking_up);
+    assert!(host.model().looking_up.is_none());
     assert_eq!(
         host.model().progress(),
         Some(Progress::Deciding { granting: false }),
@@ -5609,15 +5642,15 @@ fn a_definition_from_before_a_revocation_never_lands_after_a_regrant() {
     let asked = lookup(host.model());
     // The lookup would start a language server, so it never runs here.
     drop(host.jobs.pop_back());
-    host.update(|model| model.looking_up = false);
+    host.update(|model| model.looking_up = None);
     host.dispatch(Action::ToggleTrust);
     host.settle();
     trust(&mut host);
 
-    host.update(|model| model.looking_up = true);
+    host.update(|model| model.looking_up = Some(super::buffer::Looking::Definition));
     host.complete(found_for(asked));
     let model = host.model();
-    assert!(!model.looking_up);
+    assert!(model.looking_up.is_none());
     assert!(
         model.buffer.as_ref().unwrap().previous.is_none(),
         "the answer from before the revocation landed"
@@ -6126,10 +6159,10 @@ fn a_definition_waiting_for_trust_goes_on_once_granted() {
     ask(&mut host);
     let granted = host.run_newest_job();
     host.complete(granted);
-    assert!(host.model().looking_up, "{}", host.model().status);
+    assert!(host.model().looking_up.is_some(), "{}", host.model().status);
     // The lookup would start a language server, so it never runs here.
     drop(host.jobs.pop_back());
-    host.update(|model| model.looking_up = false);
+    host.update(|model| model.looking_up = None);
     host.dispatch(Action::ToggleTrust);
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
@@ -6138,7 +6171,73 @@ fn a_definition_waiting_for_trust_goes_on_once_granted() {
     host.dispatch(Action::CursorDown);
     host.settle();
     assert!(host.model().trust.granted());
-    assert!(!host.model().looking_up, "another key came first");
+    assert!(host.model().looking_up.is_none(), "another key came first");
+}
+
+/// The disk check of an untrusted go to definition says it checks the disk while it runs, even
+/// once another key cut the wait for trust: the job that runs is what the status line says.
+#[test]
+fn the_disk_check_says_what_runs_after_another_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    host.dispatch(Action::NextWord);
+    host.dispatch(Action::GoToDefinition);
+    assert_eq!(
+        host.model().looking_up,
+        Some(super::buffer::Looking::OnDisk)
+    );
+    host.dispatch(Action::CursorDown);
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Checking the code on disk…");
+}
+
+/// A capture that waits behind the open picker while the bar says the review updates leaves
+/// the model idle, so a front end that waits for it to settle still takes the key that closes
+/// the picker, which lets the capture show.
+#[test]
+fn a_capture_waiting_behind_the_picker_leaves_the_model_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    host.settle();
+    host.dispatch(Action::FindFiles);
+    host.settle();
+    // An editor saves a burst, which the bar says once it lasts, then settles.
+    host.update(Model::stirred);
+    host.pass_loading();
+    assert!(
+        bar(host.model()).contains("updating…"),
+        "{}",
+        bar(host.model())
+    );
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
+    host.update(Model::changed);
+    while let Some(job) = host.jobs.pop_front() {
+        let completion = job.run();
+        host.complete(completion);
+    }
+    assert!(host.model().live.as_ref().unwrap().has_waiting());
+    assert!(
+        bar(host.model()).contains("updating…"),
+        "the bar still says so"
+    );
+    assert!(!host.model().busy(), "nothing runs while the capture waits");
+
+    host.dispatch(Action::PickerClose);
+    host.settle();
+    assert!(!host.model().live.as_ref().unwrap().has_waiting());
+    assert!(!bar(host.model()).contains("updating…"));
 }
 
 /// A capture cuts the way back from a definition into a buffer of the old snapshot, whose
@@ -6149,7 +6248,7 @@ fn a_capture_cuts_the_way_back_to_an_old_review_buffer() {
     let (mut host, repo) = live_host(dir.path());
     trust(&mut host);
     host.dispatch(Action::ToggleBuffer);
-    host.update(|model| model.looking_up = true);
+    host.update(|model| model.looking_up = Some(super::buffer::Looking::Definition));
     let asked = lookup(host.model());
     host.complete(found_for(asked));
     assert!(host.model().buffer.as_ref().unwrap().previous.is_some());
@@ -7344,6 +7443,11 @@ fn approving_what_is_committed_keeps_every_mark() {
 
     host.dispatch(Action::ApproveCommitted);
     assert_eq!(host.model().saves_waiting(), 1, "one save for the batch");
+    // The window keeps only the kind of the mark saving, never a copy of its batch.
+    assert!(matches!(
+        host.model().marking,
+        Some(super::marks::Marking::Committed)
+    ));
     assert_eq!(host.model().progress(), Some(Progress::ApprovingCommitted));
     host.settle();
     let model = host.model();
@@ -7904,9 +8008,8 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
 }
 
 /// A decision on trust changes each display once: until it lasts, the bar and the overview keep
-/// the trust it changes and the status line what it said; then they say trust is checked, until
-/// the minimum is over even when the decision was recorded sooner; then the trust and the
-/// outcome it decided.
+/// the trust it changes and the status line what it said; then they say trust is checked until
+/// the decision is recorded, and then the trust and the outcome it decided.
 #[test]
 fn a_decision_on_trust_changes_each_display_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -7942,30 +8045,26 @@ fn a_decision_on_trust_changes_each_display_once() {
     assert_eq!(status_line(&host), before);
 
     // Then each says it checks.
-    let shown = host.pass_loading();
+    host.pass_loading();
     assert!(bar(host.model()).ends_with(" · checking trust"));
     assert!(overview_trust(&host).starts_with("Checking whether"));
     assert_eq!(status_line(&host), "Revoking trust…");
 
-    // The decision is recorded before the minimum is over: each still says it checks.
+    // The moment the decision is recorded, each shows the outcome.
     while let Some(job) = host.jobs.pop_front() {
         let completion = job.run();
         host.complete(completion);
     }
     assert_eq!(host.model().trust, Trust::Denied);
-    assert!(bar(host.model()).ends_with(" · checking trust"));
-    assert_eq!(status_line(&host), "Revoking trust…");
-
-    // Once it is over, each shows the outcome.
-    host.pass_loading_to(shown + super::loading::SHOWN_AT_LEAST);
     assert!(bar(host.model()).ends_with(" · untrusted"));
     assert!(overview_trust(&host).starts_with("Untrusted"));
     assert!(status_line(&host).starts_with("Trust in this checkout revoked"));
 }
 
-/// The status line's progress never covers a failure or the quitting: a failure that comes
-/// while it shows replaces it at once, as does what the app waits for to quit; an operation
-/// that ends silently within the delay never shows its progress at all.
+/// The status line's progress never covers a failure that came since its work started, nor the
+/// quitting: such a failure replaces it at once, or keeps it from showing once the delay
+/// passed, as does what the app waits for to quit; a failure from before the work started is
+/// what the progress shows over.
 #[test]
 fn the_status_line_progress_yields_to_failures_and_quitting() {
     let dir = tempfile::tempdir().unwrap();
@@ -7985,6 +8084,22 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     assert_eq!(status_line(&host), "The fetch failed.");
     host.settle();
 
+    // A failure before the work started: the progress shows over it once the work lasts.
+    host.update(|model| model.fail("An earlier failure."));
+    host.dispatch(Action::Refresh);
+    assert_eq!(status_line(&host), "An earlier failure.");
+    host.pass_loading();
+    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    host.settle();
+
+    // A failure while the work runs but before its progress shows: it stays once the delay
+    // passed.
+    host.dispatch(Action::Refresh);
+    host.update(|model| model.fail("A failure meanwhile."));
+    host.pass_loading();
+    assert_eq!(status_line(&host), "A failure meanwhile.");
+    host.settle();
+
     // The quitting while the progress shows.
     host.dispatch(Action::Refresh);
     host.pass_loading();
@@ -7993,9 +8108,9 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     assert_ne!(status_line(&host), "Fetching the latest changes…");
 }
 
-/// Loading states that wait together share one wake: a fetch, which the bar and the status
-/// line both say, queues one timer for its delay, and a search that starts with it reuses that
-/// timer rather than queuing its own.
+/// Loading states share one outstanding wake: a fetch queues one timer for its delay, a search
+/// that starts later reuses it, and once it fires, one timer waits for the search's own
+/// deadline, never a second one for a deadline a queued timer already serves.
 #[test]
 fn loading_states_share_one_wake() {
     let dir = tempfile::tempdir().unwrap();
@@ -8007,9 +8122,28 @@ fn loading_states_share_one_wake() {
             .count()
     };
     host.dispatch(Action::Refresh);
+    let fetch = host
+        .loading_deadline()
+        .expect("the fetch waits for its delay");
     assert_eq!(wakes(&host), 1);
+
+    host.now += super::loading::DELAY / 3;
+    let searched = host.now;
     host.dispatch(Action::FindFiles);
-    assert_eq!(wakes(&host), 1, "the earlier wake serves the search too");
+    assert_eq!(
+        wakes(&host),
+        1,
+        "the fetch's wake comes first, and serves the search"
+    );
+
+    host.pass_loading_to(fetch);
+    assert_eq!(wakes(&host), 1, "one wake for the search's deadline");
+    assert_eq!(
+        host.loading_deadline(),
+        Some(searched + super::loading::DELAY)
+    );
+    host.pass_loading();
+    assert_eq!(wakes(&host), 0);
 }
 
 /// What the files pane's counts say, as the files line draws them.
@@ -8025,8 +8159,8 @@ fn files_counts(model: &Model) -> String {
 }
 
 /// A check of the review state that lasts changes the bar, the files pane's counts and its
-/// header together, once each: they say it checks from its delay on, and the verified review
-/// that lands before the minimum is over waits for it, then replaces all of it in one frame.
+/// header together: they say it checks from its delay on, and the verified review replaces all
+/// of it with the next frame.
 #[test]
 fn a_lasting_check_of_the_review_state_shows_and_ends_as_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -8036,7 +8170,7 @@ fn a_lasting_check_of_the_review_state_shows_and_ends_as_one() {
     assert_eq!(files_counts(host.model()), "");
     assert_eq!(header(host.model()), "Last recorded revision");
 
-    let shown = host.pass_loading();
+    host.pass_loading();
     assert_eq!(files_counts(host.model()), "checking…");
     assert_eq!(
         header(host.model()),
@@ -8044,18 +8178,11 @@ fn a_lasting_check_of_the_review_state_shows_and_ends_as_one() {
     );
     assert!(bar(host.model()).contains("Checking review state"));
 
-    // The verified review lands before the minimum is over and waits for it.
     verify_behind(&mut host);
-    host.draw();
     assert!(
-        host.model().checking().is_some(),
-        "the verified review waits"
+        host.model().publishes(),
+        "the verified review asks for a frame"
     );
-    assert!(!host.model().publishes(), "no frame is asked for meanwhile");
-    assert_eq!(files_counts(host.model()), "checking…");
-
-    host.pass_loading_to(shown + super::loading::SHOWN_AT_LEAST);
-    assert!(host.model().publishes());
     host.draw();
     assert!(
         host.model().checking().is_none(),
@@ -8065,16 +8192,34 @@ fn a_lasting_check_of_the_review_state_shows_and_ends_as_one() {
     assert!(!bar(host.model()).contains("Checking review state"));
 }
 
-/// A check of the review state that fails says so at once and keeps the last recorded revision,
-/// whose counts say it was not checked, and never says it checks once the check is over.
+/// A verified review that came just before the check's delay passed, and waits for the next
+/// frame, never has the check say it runs: the deadline finds the check over.
 #[test]
-fn a_failed_check_of_the_review_state_never_says_it_checks() {
+fn a_check_that_ended_before_its_delay_never_says_it_checks() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _repo) = recorded_checkout(dir.path(), false);
     show_opened(&mut host);
-    let verified = run_until(&mut host, |outcome| {
-        matches!(outcome, Outcome::Verified(..))
-    });
+    let deadline = host
+        .loading_deadline()
+        .expect("the check waits for its delay");
+    verify_behind(&mut host);
+    assert!(
+        host.model().publishes(),
+        "the verified review waits for a frame"
+    );
+    host.pass_loading_to(deadline);
+    assert_ne!(files_counts(host.model()), "checking…");
+    assert!(!bar(host.model()).contains("Checking review state"));
+    host.draw();
+    assert!(
+        host.model().checking().is_none(),
+        "the verified review shows"
+    );
+}
+
+/// Hands the pending view's verification a failure, as its job would.
+fn fail_verification(host: &mut Host) {
+    let verified = run_until(host, |outcome| matches!(outcome, Outcome::Verified(..)));
     let Outcome::Verified(_, request) = *verified.outcome else {
         panic!("not the verification's outcome");
     };
@@ -8085,6 +8230,17 @@ fn a_failed_check_of_the_review_state_never_says_it_checks() {
             request,
         )),
     });
+}
+
+/// A check of the review state that fails before its delay passed says so with the next frame
+/// and keeps the last recorded revision, whose counts say it was not checked; the deadline the
+/// check asked for finds it over.
+#[test]
+fn a_quickly_failed_check_of_the_review_state_never_says_it_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = recorded_checkout(dir.path(), false);
+    show_opened(&mut host);
+    fail_verification(&mut host);
     host.draw();
     assert!(
         host.model()
@@ -8093,12 +8249,37 @@ fn a_failed_check_of_the_review_state_never_says_it_checks() {
     );
     assert_eq!(files_counts(host.model()), "not checked");
 
-    // The deadline the check asked for finds it over.
     host.pass_loading();
     assert_eq!(files_counts(host.model()), "not checked");
     assert_eq!(header(host.model()), "Last recorded revision");
     assert!(!bar(host.model()).contains("Checking"));
     assert!(!host.model().busy());
+}
+
+/// A check of the review state that fails after it said it checks stops saying so the moment
+/// the failure comes, and the failure shows with the next frame, over the progress.
+#[test]
+fn a_failure_ends_the_check_it_said_it_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = recorded_checkout(dir.path(), false);
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+            .text
+            .text
+    };
+    show_opened(&mut host);
+    host.pass_loading();
+    assert_eq!(files_counts(host.model()), "checking…");
+    assert_eq!(status_line(&host), "Checking the review state…");
+
+    fail_verification(&mut host);
+    assert!(host.model().publishes(), "the failure asks for a frame");
+    assert_ne!(files_counts(host.model()), "checking…");
+    assert!(!bar(host.model()).contains("Checking"));
+    host.draw();
+    assert!(status_line(&host).starts_with("Could not check the review state"));
+    assert_eq!(files_counts(host.model()), "not checked");
 }
 
 /// A lookup on a view the disk has moved past, as before the capture of an edit shows, is
@@ -8162,13 +8343,13 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
         "Go to definition needs the code on disk, which revision 2 holds; press R to switch to \
          it."
     );
-    assert!(!host.model().looking_up, "a lookup runs");
+    assert!(host.model().looking_up.is_none(), "a lookup runs");
 
     host.dispatch(Action::Refresh);
     host.settle();
     buffer_on_a_name(&mut host);
     host.dispatch(Action::GoToDefinition);
-    assert!(host.model().looking_up, "{}", host.model().status);
+    assert!(host.model().looking_up.is_some(), "{}", host.model().status);
 }
 
 /// A checkout replaced by another clone stops the language servers in the capture that finds
@@ -8206,7 +8387,7 @@ fn a_replaced_clone_stops_the_servers() {
         "{}",
         host.model().status
     );
-    assert!(!host.model().looking_up, "a lookup runs");
+    assert!(host.model().looking_up.is_none(), "a lookup runs");
 }
 
 /// A mark made after another clone took the checkout's place, before any capture or wake of
@@ -8624,7 +8805,7 @@ fn a_key_while_the_disk_is_checked_cancels_the_trust_question() {
         status,
         "the cancelled check said something"
     );
-    assert!(!host.model().looking_up);
+    assert!(host.model().looking_up.is_none());
 }
 
 /// A lookup queued before the review ends in the window starts no language server, though it
@@ -11683,7 +11864,7 @@ fn nothing_is_decoded_where_no_image_shows() {
 /// its place shows both labels and nothing of the other file's images, and says it is decoding
 /// only once its own wait passed its delay; moving on to another pending image starts that wait
 /// over, and an image compared already shows at once, whatever another one waits for. Images
-/// that land before the minimum is over wait for it, then replace the note in one step.
+/// replace the note the moment they land.
 #[test]
 fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
     let dir = tempfile::tempdir().unwrap();
@@ -11736,21 +11917,16 @@ fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
     let shown = paint(&host).expect("a.png compared");
     assert_eq!((shade(&shown.base), shade(&shown.head)), (Some(1), Some(2)));
 
-    // b.png says it decodes once its wait passed its delay again; its images land before the
-    // minimum is over and wait for it.
+    // b.png says it decodes once its wait passed its delay again; its images show the moment
+    // they land.
     host.update(|model| model.show_file("b.png"));
     assert_eq!(note(&host), None);
-    let decoding = host.pass_loading();
+    host.pass_loading();
     assert_eq!(note(&host).as_deref(), Some("decoding…"));
     while let Some(job) = host.jobs.pop_front() {
         let completion = job.run();
         host.complete(completion);
     }
-    assert!(host.model().comparison().is_some(), "b.png compared");
-    let held = paint(&host).expect("the comparison keeps its place");
-    assert_eq!((shade(&held.base), shade(&held.head)), (None, None));
-    assert_eq!(note(&host).as_deref(), Some("decoding…"));
-    host.pass_loading_to(decoding + super::loading::SHOWN_AT_LEAST);
     let landed = paint(&host).expect("b.png compares");
     assert_eq!(
         (shade(&landed.base), shade(&landed.head)),
@@ -13766,8 +13942,8 @@ fn looked(host: &mut Host, looked: super::pulls::Looked) {
 }
 
 /// The overview's line on the branch's pull request keeps what it said while a lookup with no
-/// answer yet runs, says it looks up once that lasts, and keeps saying so until the minimum is
-/// over even when the answer came sooner.
+/// answer yet runs, says it looks up once that lasts, and shows the answer the moment it
+/// comes.
 #[cfg(unix)]
 #[test]
 fn the_overview_says_a_lookup_once_it_lasts() {
@@ -13797,13 +13973,11 @@ fn the_overview_says_a_lookup_once_it_lasts() {
     drop(hold_back(&mut host, pull_request_lookup));
     assert!(host.model().pulls.running());
     assert_eq!(pull_request(&host), failed);
-    let shown = host.pass_loading();
+    host.pass_loading();
     assert_eq!(pull_request(&host), "Looking up the pull request…");
 
-    // Its answer comes before the minimum is over, and shows once that is.
+    // Its answer shows the moment it comes.
     looked(&mut host, super::pulls::Looked::found(branch, None));
-    assert_eq!(pull_request(&host), "Looking up the pull request…");
-    host.pass_loading_to(shown + super::loading::SHOWN_AT_LEAST);
     assert_eq!(pull_request(&host), "No pull request");
 }
 
@@ -13846,7 +14020,10 @@ fn the_first_markable_frame_compares_with_the_base_the_lookup_decides() {
             assert!(host.model().saves.is_empty(), "{case}");
             host.complete(completion);
             assert!(host.model().checking().is_some(), "{case}");
-            host.pass_loading();
+            // The bar says what the review does once the first step lasted.
+            if host.loading_deadline().is_some() {
+                host.pass_loading();
+            }
             shown.push(kept_bar(host.model()));
         }
         assert_eq!(shown, steps, "{case}");

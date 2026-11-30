@@ -16,7 +16,7 @@ use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
 use crate::model::sync::ago;
-use crate::model::{Field, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural};
+use crate::model::{Field, Mode, Model, Phase, Replaced, Step, SyncStep, Trust, plural};
 use crate::scroll::{self, ease_out};
 use crate::state;
 
@@ -394,19 +394,14 @@ pub struct Notice {
 /// `loading` module), unless the app waits to quit or a failure came since, else the status.
 #[must_use]
 pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
-    let failed_since = model.failed_at.is_some() && model.failed_at != model.loading.failure_before;
-    let progress = model
-        .loading
-        .progress
-        .shown()
-        .filter(|_| model.quitting == Quitting::No && !failed_since);
+    let progress = model.shown_progress();
     let failing = model
         .failed_at
         .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
     let text = match progress {
-        Some(progress) => Piece::new(progress_label(*progress), palette.dim),
+        Some(progress) => Piece::new(progress_label(progress), palette.dim),
         None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
         None => Piece::new(model.status.clone(), palette.dim),
     };
@@ -427,8 +422,8 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
 }
 
 /// What the status line says the work the reviewer started does.
-fn progress_label(progress: Progress) -> &'static str {
-    match progress {
+fn progress_label(progress: Progress) -> String {
+    let label = match progress {
         Progress::Opening => "Opening the review…",
         Progress::Checking => "Checking the review state…",
         Progress::Fetching => "Fetching the latest changes…",
@@ -440,7 +435,9 @@ fn progress_label(progress: Progress) -> &'static str {
             "Looking up the definition; the language server may need to index first…"
         }
         Progress::Capturing => "Capturing the working tree again…",
-    }
+        Progress::OpeningFile(path) => return format!("Opening {path}…"),
+    };
+    label.to_owned()
 }
 
 /// Whether the status line's failure tint is still fading at `now`, so the front end keeps

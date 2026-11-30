@@ -373,9 +373,9 @@ impl Driver {
         self.update_at(Instant::now(), change)
     }
 
-    /// [`Self::update`], with the clock reading `now` for the loading states, as a test hands
-    /// the time in.
-    pub fn update_at<R>(
+    /// [`Self::update`], with the clock reading `now` for the loading states, as the model's
+    /// tests hand the time in.
+    pub(super) fn update_at<R>(
         &mut self,
         now: Instant,
         change: impl FnOnce(&mut Model) -> R,
@@ -401,9 +401,9 @@ impl Driver {
         self.complete_at(Instant::now(), completion)
     }
 
-    /// [`Self::complete`], with the clock reading `now` for the loading states, as a test
-    /// hands the time in.
-    pub fn complete_at(&mut self, now: Instant, completion: Completion) -> Vec<Effect> {
+    /// [`Self::complete`], with the clock reading `now` for the loading states, as the model's
+    /// tests hand the time in.
+    pub(super) fn complete_at(&mut self, now: Instant, completion: Completion) -> Vec<Effect> {
         self.model.complete(completion);
         self.model.after_update(now)
     }
@@ -471,14 +471,19 @@ impl Model {
                     self.reading_texts = false;
                 }
             }
-            Outcome::Unchanged(_) => self.highlighting = self.highlighting.saturating_sub(1),
+            Outcome::Unchanged(unchanged) => {
+                self.highlighting = self.highlighting.saturating_sub(1);
+                if self.opening_unchanged.as_ref() == Some(&unchanged.path) {
+                    self.opening_unchanged = None;
+                }
+            }
             Outcome::Compared(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
             Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
             Outcome::Refreshed(_) => self.sync.step.set(None),
             Outcome::FoldersSaved(_) => self.folders.saving = false,
             Outcome::ConfigSaved(_) => self.config_saving = false,
-            Outcome::OnDisk(_) | Outcome::Definition(_) => self.looking_up = false,
+            Outcome::OnDisk(_) | Outcome::Definition(_) => self.looking_up = None,
             // The opening ends when the review shows; a picker searches until its newest search
             // lands, and reads a preview until that picker takes the text in; every highlight job
             // lands, and its landing retires it; a reading of trust that no longer counts leaves

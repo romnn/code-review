@@ -147,11 +147,8 @@ pub struct Picker {
     pub selected: usize,
     /// Where the entries are scrolled.
     pub(crate) scroll: ListScroll,
-    /// Whether a search for the query is still running, or its result waits to show.
+    /// Whether a search for the query is still running.
     pub searching: bool,
-    /// The newest search's result, while the loading state that says it searches still holds
-    /// it back (see the `loading` module).
-    pub(super) landed: Option<Results>,
     /// The search's loading state, for the count.
     pub(crate) search: Loading<()>,
     /// The loading state of the read of the selected entry's file, for the preview.
@@ -276,7 +273,6 @@ impl Model {
             selected: 0,
             scroll: ListScroll::default(),
             searching: false,
-            landed: None,
             search: Loading::default(),
             preview: Loading::default(),
             revision,
@@ -359,8 +355,6 @@ impl Model {
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation = self.picker_runs;
         picker.searching = true;
-        // A newer query's search supersedes a result that waits to show.
-        picker.landed = None;
         let generation = picker.generation;
         let query = Query {
             generation,
@@ -394,25 +388,15 @@ impl Model {
         );
     }
 
-    /// Takes in what the open picker's newest search found, which shows once the loading
-    /// state that says it searches no longer holds it back; see [`Self::picker_landed`].
+    /// Shows what the open picker's newest search found in place of the last result, with the
+    /// first entry selected; Enter pressed while it ran opens that entry.
     pub(super) fn picker_found(&mut self, found: Found) {
+        let mut open = false;
         if let Some(picker) = &mut self.picker {
             if found.listing.is_some() {
                 picker.listing = found.listing;
             }
-            picker.landed = Some(found.results);
-        }
-    }
-
-    /// Shows the newest search's result in place of the last one, with the first entry
-    /// selected; Enter pressed while it ran opens that entry.
-    pub(super) fn picker_landed(&mut self) {
-        let mut open = false;
-        if let Some(picker) = &mut self.picker
-            && let Some(results) = picker.landed.take()
-        {
-            picker.results = Some(results);
+            picker.results = Some(found.results);
             picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
@@ -494,7 +478,8 @@ impl Model {
         self.read_preview();
     }
 
-    /// A click on the picker's entry `index`: selects it, and a double click opens it.
+    /// A click on the picker's entry `index`: selects it, and a double click opens it, the
+    /// entry clicked even while a newer search runs.
     pub fn click_picker_entry(&mut self, index: usize, clicks: usize) {
         if !self.settings.mouse.navigate {
             return;
@@ -503,7 +488,7 @@ impl Model {
             picker.selected = index;
         }
         if clicks > 1 {
-            self.picker_open();
+            self.open_picker_entry();
         } else {
             self.read_preview();
         }
@@ -536,21 +521,25 @@ impl Model {
         self.overlay = None;
     }
 
-    /// Enter: opens the selected entry. A changed file opens in the diff, at the hunk that holds
-    /// a content hit, or in the buffer at the hit's line when no hunk shows it; a file outside
-    /// the review opens read-only in the buffer.
+    /// Enter: opens the selected entry, or while a search runs, the first entry of its result
+    /// once it lands, since the entries that show belong to the query before.
     pub(super) fn picker_open(&mut self) {
+        if let Some(picker) = &mut self.picker
+            && picker.searching
+        {
+            picker.open_when_found = true;
+            return;
+        }
+        self.open_picker_entry();
+    }
+
+    /// Opens the selected entry. A changed file opens in the diff, at the hunk that holds a
+    /// content hit, or in the buffer at the hit's line when no hunk shows it; a file outside the
+    /// review opens read-only in the buffer.
+    fn open_picker_entry(&mut self) {
         let Some(picker) = &self.picker else {
             return;
         };
-        // The entries belong to the query before the one being searched; the newest result
-        // opens once it lands.
-        if picker.searching {
-            if let Some(picker) = &mut self.picker {
-                picker.open_when_found = true;
-            }
-            return;
-        }
         let Some(entry) = picker.entry().cloned() else {
             return;
         };
@@ -654,6 +643,7 @@ impl Model {
             return;
         }
         self.highlighting += 1;
+        self.opening_unchanged = Some(path.clone());
         self.spawn_with(Lane::Selected, Subject::Shown(self.shown), move |parts| {
             let text = read_text(&parts.review, &oid);
             // A text blob under the size limit, which `read_text` checks, is highlighted

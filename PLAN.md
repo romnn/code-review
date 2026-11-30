@@ -1343,9 +1343,10 @@ it, muted, so it never reads as code.
   marks…`) with a spinner, and a failed fetch says so for five seconds before the last good
   sync shows again. Like every loading state in both apps (the picker's `searching…`, the
   status line's `Fetching the latest changes…`, the files pane's `checking…`, an image's
-  `decoding…`), it shows only once its work has run 300 ms, keeping what showed before until
-  then, and once shown stays at least 500 ms; review-ui's `loading` module is that one rule,
-  with the model waking itself at each deadline, so quick work never flickers. The engine records each sync in `synced.json` (`Review::synced`) and reports
+  `decoding…`, `Opening <file>…`), it shows only once its work has run 300 ms, keeping what
+  showed before until then, and the result replaces whatever shows the moment it is ready;
+  review-ui's `loading` module is that one rule, with the model waking itself at each
+  deadline, so quick work never flickers. The engine records each sync in `synced.json` (`Review::synced`) and reports
   a refresh's steps through `Review::refresh_reporting`; a minute timer keeps the time current
   and the spinner turns only while something runs. When room runs out the commit makes way
   first, then the time, then the newer revision. The file shown and the selected hunk are in
