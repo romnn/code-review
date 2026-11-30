@@ -100,8 +100,8 @@ impl SheetScroll {
 /// What a frame draws besides the model: the panes it is laid out in, the text field's editor
 /// and where a sheet is scrolled.
 pub struct Scene<'a> {
-    /// The panes.
-    pub panes: &'a Panes,
+    /// The panes, which learn where the overlay's text is drawn.
+    pub panes: &'a mut Panes,
     /// The editor of the field taking typing.
     pub editor: &'a LineEdit,
     /// Where the cheat sheet or the overview is scrolled.
@@ -161,23 +161,30 @@ pub fn frame(
         .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
         .chain([(Pane::Diff, notes)])
         .collect();
-    match model.overlay {
-        Some(Overlay::Help) => sheet::draw(&mut painter, model, &palette, panes.area, sheet),
+    panes.overlay = match model.overlay {
+        Some(Overlay::Help) => Some(sheet::draw(
+            &mut painter,
+            model,
+            &palette,
+            panes.area,
+            sheet,
+        )),
         Some(Overlay::Overview) => {
             overview::draw(&mut painter, model, &palette, panes.area, sheet);
+            Some(panes.area)
         }
         Some(Overlay::Picker) => picker::draw(&mut painter, model, &palette, panes, editor),
         Some(Overlay::Settings) => settings::draw(&mut painter, model, &palette, panes, editor),
         Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
-        None => {}
-    }
-    let overview = (model.overlay == Some(Overlay::Overview)).then_some(panes.area);
+        None => None,
+    };
+    let overlay = panes.around(Pane::Overlay);
     shown.push(around(
         &mut painter,
         model,
         &palette,
-        Pane::Overview,
-        overview,
+        Pane::Overlay,
+        overlay,
     ));
     painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
@@ -188,7 +195,7 @@ pub fn frame(
     shown
 }
 
-/// The text drawn in `pane` in `area`, one of the panes around the lists or the overview, row
+/// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row
 /// by row as read back from the cells and without the blank rows after it, with its selected
 /// text on the selection's color.
 fn around(

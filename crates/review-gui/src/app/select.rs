@@ -152,7 +152,9 @@ impl ReviewApp {
                     col: col.min(len),
                 }
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                return None;
+            }
         };
         Some((pos, pointed))
     }
@@ -170,6 +172,12 @@ impl ReviewApp {
             .text_color(to_gpui(color))
             .when_some(super::ink::weight(weight), gpui::Styled::font_weight)
             .when(italic, gpui::Styled::italic)
+    }
+
+    /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a
+    /// piece.
+    pub(super) fn overlay_piece(&self, row: usize, piece: Piece) -> Div {
+        self.around_piece(Pane::Overlay, row, piece)
     }
 
     /// `piece`, text of the diff's own row `row` from the review, such as a path, as the
@@ -387,6 +395,19 @@ impl ReviewApp {
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
         cx.listener(move |this, event, window, cx| this.mouse_down(pane, event, window, cx))
+    }
+
+    /// `owner`, an element over the whole window that keeps the pointer from what is under
+    /// it, made to let the overlay's text it holds select as the panes' does: a press on that
+    /// text starts a selection, and a drag anywhere over it goes on until the release.
+    pub(super) fn selects_over(owner: Div, cx: &mut Context<Self>) -> Div {
+        owner
+            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.mouse_up(window, cx)),
+            )
     }
 
     /// Drags an edge, or extends a drag selection, scrolling when the mouse leaves the pane.

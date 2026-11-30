@@ -22,16 +22,16 @@ use crate::measure::{Panes, SettingsPanes};
 const MARKER: u16 = 2;
 
 /// The settings panel.
+///
+/// Returns where its text is: the panel.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     panes: &Panes,
     editor: &LineEdit,
-) {
-    let Some(at) = panes.settings else {
-        return;
-    };
+) -> Option<Rect> {
+    let at = panes.settings?;
     let surface = opaque(palette.surface);
     painter.fill(at.area, surface);
     if let Some(edge) = at.edge {
@@ -56,6 +56,7 @@ pub fn draw(
     );
     entries(painter, model, palette, at.list);
     footer(painter, model, palette, at.footer);
+    Some(at.area)
 }
 
 /// A rule across `area`.

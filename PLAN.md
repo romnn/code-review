@@ -1902,7 +1902,8 @@ The terminal app, which `cr` runs without a command (and the unreleased `review-
 QA scripts drive), draws `review-ui`'s model in a terminal and works as review-gui does: the same keys
 and `[keys]` overrides, configuration file, marks, folded folders, themes, diff styles, pickers,
 settings, find, file buffer, overview and `?` sheet, and mouse selection. A drag selects text
-inside one pane and copies nothing by itself; `y`, a right click, Ctrl+C or Ctrl+Insert copy it
+inside one pane, an overlay being one, and copies nothing by itself; while an overlay is open, a
+copy takes only a selection in it; `y`, a right click, Ctrl+C or Ctrl+Insert copy it
 to the clipboard and the primary selection (Ctrl+Shift+C and Super+C too, where the terminal
 passes them on rather than keeping them for its own copy, as Ghostty's `performable:` binding
 does and Alacritty cannot), Esc drops it, and the bar dims `y copy` while nothing is selected.

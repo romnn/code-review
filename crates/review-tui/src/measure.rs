@@ -83,10 +83,12 @@ pub struct Panes {
     pub picker: Option<PickerPanes>,
     /// The open settings list.
     pub settings: Option<SettingsPanes>,
+    /// Where the open overlay's text is, as the frame drew it.
+    pub overlay: Option<Rect>,
 }
 
 impl Panes {
-    /// Where `pane`, one of the panes around the lists or the overview over them, is drawn,
+    /// Where `pane`, one of the panes around the lists or the overlay over them, is drawn,
     /// while it shows.
     #[must_use]
     pub fn around(&self, pane: Pane) -> Option<Rect> {
@@ -95,8 +97,8 @@ impl Panes {
             Pane::Files => self.sidebar?.header.union(self.sidebar?.progress),
             Pane::Header => self.header,
             Pane::Bars => self.status.union(self.hints),
-            Pane::Overview => self.area,
-            Pane::Diff | Pane::Source => return None,
+            Pane::Overlay => self.overlay?,
+            Pane::Diff | Pane::Source | Pane::Title => return None,
         };
         (!area.is_empty()).then_some(area)
     }
@@ -227,6 +229,7 @@ impl Panes {
             hints,
             picker: None,
             settings: None,
+            overlay: None,
         }
     }
 }

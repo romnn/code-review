@@ -19,6 +19,12 @@ click 100 445
 state
 expect "selected":"src/engine.rs"
 expect "overlay":"Help"
+# The sheet's text selects as the panes' does: a double click copies a key whole.
+click 845 443 2
+state
+expect "selected_text":"Ctrl\+P"
+expect "selection":\{"pane":"Overlay"
+expect "status":"Copied 1 line\."
 key escape
 key i
 key space
@@ -129,6 +135,11 @@ key shift-t
 state
 expect "overlay":"Settings"
 expect "cursor":"Theme: Carbonfox"
+# A double click on the theme in use copies its name, applying what is applied.
+click 75 139 2
+state
+expect "selected_text":"Carbonfox"
+expect "applied_theme":"carbonfox","previewing":false
 key j
 state
 expect "theme":"tokyonight-night"
@@ -356,17 +367,28 @@ key _
 state
 expect "screen":"Split"
 
-# The title bar: buttons, dragging the bar moves the window, a double click maximizes.
+# The title bar: buttons, dragging the bar beside the title moves the window, a double click
+# there maximizes, and the title's text selects as the panes' does: a double click on it copies
+# a word and maximizes nothing.
 hit 1583 18
 expect "region":"close","cursor":"pointer"
-hit 800 18
+hit 300 18
 expect "region":"title-bar"
-drag 800 18 860 80
+drag 300 18 360 80
 state
 expect "window_events":\{"move":1\}
-click 800 18 2
+click 300 18 2
 state
 expect "window_events":\{"move":1,"zoom":1\}
+click 700 16 2
+state
+expect "selected_text":"ledger"
+expect "selection":\{"pane":"Title"
+expect "window_events":\{"move":1,"zoom":1\}
+# Esc drops it, as any selection.
+key escape
+state
+expect "selection":null
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.
@@ -477,6 +499,13 @@ shot 12-file-finder
 key escape
 state
 expect "area":"PickerList"
+# An entry's text selects with a drag, and `y` copies it while the list has the keys.
+drag 235 119 362 119
+key y
+state
+expect "selected_text":"src/engine.rs"
+expect "status":"Copied 1 line\."
+expect "overlay":"Picker"
 key enter
 state
 expect "overlay":null

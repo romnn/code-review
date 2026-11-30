@@ -446,35 +446,84 @@ impl App {
         };
         let position = Position::new(event.column, event.row);
         match self.model().overlay {
-            // The overview's text selects as the panes' under it does.
-            Some(Overlay::Overview) if self.model().settings.mouse.select => match event.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    let clicks = self.count_press(position);
-                    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
-                    self.press_around(Pane::Overview, panes.area, position, clicks, shift);
-                }
-                MouseEventKind::Drag(MouseButton::Left) => self.drag_to(&panes, position),
-                MouseEventKind::Up(MouseButton::Left) => {
-                    self.update(Model::release_text);
-                }
-                MouseEventKind::Up(MouseButton::Right) => self.dispatch(Action::Copy),
-                _ => self.scroll_sheet(event),
-            },
-            Some(Overlay::Help | Overlay::Overview) => self.scroll_sheet(event),
-            Some(Overlay::Picker) => self.picker_mouse(&panes, event, position),
-            Some(Overlay::Settings) => self.settings_mouse(&panes, event, position),
-            // The trust question takes an answer from the keyboard only.
-            Some(Overlay::Trust) => {}
+            Some(overlay) => self.overlay_mouse(overlay, &panes, event, position),
             None => self.main_mouse(&panes, event, position),
         }
     }
 
-    /// The wheel over the cheat sheet or the overview scrolls it.
-    fn scroll_sheet(&mut self, event: MouseEvent) {
-        if let Some(rows) = wheel_rows(event.kind)
-            && self.model().settings.mouse.scroll
-        {
-            self.sheet.scroll_by(rows);
+    /// The mouse over `overlay`: the wheel scrolls it, a press acts on a picker's or the
+    /// settings' entries as review-gui's does, and its text selects as the panes' does, a
+    /// right click copying the selection.
+    fn overlay_mouse(
+        &mut self,
+        overlay: Overlay,
+        panes: &Panes,
+        event: MouseEvent,
+        position: Position,
+    ) {
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let clicks = self.count_press(position);
+                match overlay {
+                    Overlay::Picker => self.press_picker(panes, position, clicks),
+                    Overlay::Settings => self.press_settings(panes, position),
+                    Overlay::Help | Overlay::Overview | Overlay::Trust => {}
+                }
+                // Unless the press closed it, as one beside the settings or a double click on a
+                // picker's entry does.
+                if self.model().overlay == Some(overlay)
+                    && let Some(area) = panes.around(Pane::Overlay)
+                    && area.contains(position)
+                {
+                    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
+                    self.press_around(Pane::Overlay, area, position, clicks, shift);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position),
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.update(Model::release_text);
+            }
+            MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
+                self.dispatch(Action::Copy);
+            }
+            MouseEventKind::Moved if self.model().dragging.is_some() => {
+                self.update(Model::drop_drag);
+            }
+            _ => self.overlay_wheel(overlay, panes, event, position),
+        }
+    }
+
+    /// The wheel over `overlay` scrolls the cheat sheet or the overview, or the entries of a
+    /// picker or the settings under the pointer.
+    fn overlay_wheel(
+        &mut self,
+        overlay: Overlay,
+        panes: &Panes,
+        event: MouseEvent,
+        position: Position,
+    ) {
+        let Some(rows) = wheel_rows(event.kind) else {
+            return;
+        };
+        let list = match overlay {
+            Overlay::Help | Overlay::Overview => {
+                if self.model().settings.mouse.scroll {
+                    self.sheet.scroll_by(rows);
+                }
+                return;
+            }
+            Overlay::Picker => panes
+                .picker
+                .filter(|at| at.list.contains(position))
+                .map(|_| List::Picker),
+            Overlay::Settings => panes
+                .settings
+                .filter(|at| at.list.contains(position))
+                .map(|_| List::Settings),
+            Overlay::Trust => None,
+        };
+        if let Some(list) = list {
+            self.update(|model| model.wheel_list(list, notches(rows)));
         }
     }
 
@@ -544,41 +593,24 @@ impl App {
         }
     }
 
-    /// The mouse over the picker: the wheel scrolls its entries, a press selects one and a
-    /// double press opens it.
-    fn picker_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position) {
+    /// The `clicks`th press of a series on the picker at `position`: on an entry, it selects
+    /// it, and a double press opens it.
+    fn press_picker(&mut self, panes: &Panes, position: Position, clicks: usize) {
         let Some(at) = panes.picker.filter(|at| at.list.contains(position)) else {
             return;
         };
-        if let Some(rows) = wheel_rows(event.kind) {
-            self.update(|model| model.wheel_list(List::Picker, notches(rows)));
-            return;
-        }
-        if event.kind != MouseEventKind::Down(MouseButton::Left) {
-            return;
-        }
-        let count = self.count_press(position);
         let index = first_row(self.model(), List::Picker) + usize::from(position.y - at.list.y);
         if index < self.model().list_rows(List::Picker) {
-            self.update(|model| model.click_picker_entry(index, count));
+            self.update(|model| model.click_picker_entry(index, clicks));
         }
     }
 
-    /// The mouse over the settings list: the wheel scrolls it, a press on an entry applies it,
-    /// one on the search gives it the keys, and one beside the panel closes it.
-    fn settings_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position) {
+    /// A press on the settings at `position`: on an entry, it applies it, on the search it
+    /// gives it the keys, and beside the panel it closes it.
+    fn press_settings(&mut self, panes: &Panes, position: Position) {
         let Some(at) = panes.settings else {
             return;
         };
-        if let Some(rows) = wheel_rows(event.kind) {
-            if at.list.contains(position) {
-                self.update(|model| model.wheel_list(List::Settings, notches(rows)));
-            }
-            return;
-        }
-        if event.kind != MouseEventKind::Down(MouseButton::Left) {
-            return;
-        }
         if !self.model().settings.mouse.navigate {
             return;
         }
@@ -802,7 +834,9 @@ impl App {
                     col: col.min(len),
                 }
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                return None;
+            }
         };
         Some((pos, pointed))
     }
@@ -899,7 +933,9 @@ impl App {
                     skip,
                 )
             }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => return None,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                return None;
+            }
         };
         let cell = usize::from(x.saturating_sub(code_at)) + skip;
         Some(DisplayLine::new(text).byte_at(cell))
@@ -1002,7 +1038,6 @@ impl App {
         self.images
             .follow(comparison.as_ref(), &panes, &self.sender);
         self.drop_images(false);
-        self.panes = Some(panes);
         // Each sheet opens at its top.
         let overlay = self.model().overlay;
         if overlay != self.sheet_of {
@@ -1024,7 +1059,7 @@ impl App {
         let mut drawn = Vec::new();
         terminal.draw(|frame| {
             let scene = Scene {
-                panes: &panes,
+                panes: &mut panes,
                 editor,
                 sheet,
                 comparison: comparison.as_ref(),
@@ -1033,6 +1068,7 @@ impl App {
             drawn = draw::frame(frame.buffer_mut(), *colors, model, scene, now);
         })?;
         drop(drawing);
+        self.panes = Some(panes);
         let dropped = self.update(|model| {
             drawn.into_iter().fold(false, |dropped, (pane, rows)| {
                 model.show_text(pane, rows) || dropped
@@ -1741,5 +1777,102 @@ mod tests {
         app.dispatch(Action::ZoomIn);
         assert_eq!(app.model().code_size.to_bits(), size.to_bits());
         assert!(!app.quitting());
+    }
+
+    /// Double clicks the cell at `x`, `y` and returns what that copied.
+    fn double_click(app: &mut App, x: u16, y: u16) -> Option<String> {
+        let _ = app.take_outgoing();
+        for _ in 0..2 {
+            mouse_at(app, MouseEventKind::Down(MouseButton::Left), x, y);
+            mouse_at(app, MouseEventKind::Up(MouseButton::Left), x, y);
+        }
+        app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// The first screen row of `terminal` from `top` on that shows `text`, and the cell where
+    /// it starts.
+    fn find_cell(terminal: &Terminal<TestBackend>, top: u16, text: &str) -> (u16, u16) {
+        let rows = screen(terminal);
+        let y = (usize::from(top)..rows.len())
+            .find(|&y| rows[y].contains(text))
+            .unwrap_or_else(|| panic!("{text} shows"));
+        let y = u16::try_from(y).unwrap();
+        (cell_of(terminal, y, text), y)
+    }
+
+    /// Text in an overlay selects and copies as anywhere else: a double click copies a key in
+    /// the cheat sheet and a setting's value, and `y` copies a picker's entry selected with a
+    /// drag, since a double click on an entry opens it. Meanwhile a selection in the files hidden
+    /// under the overlay is never copied.
+    #[test]
+    fn text_in_an_overlay_copies_what_it_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let tree = app.panes.unwrap().sidebar.unwrap().tree;
+        let (x, y) = find_cell(&terminal, tree.y, "ci.yaml");
+        let copied = drag_and_copy(&mut app, (x, y), (x + 2, y));
+        assert_eq!(copied.as_deref(), Some("ci"));
+
+        app.dispatch(Action::ToggleHelp);
+        settle(&mut app, &receiver, &mut terminal);
+        let _ = app.take_outgoing();
+        app.dispatch(Action::Copy);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Right), 0, 0);
+        assert!(
+            !app.take_outgoing()
+                .iter()
+                .any(|out| matches!(out, Outgoing::Copy(_))),
+            "the files' selection under the sheet copies nothing"
+        );
+        let (x, y) = find_cell(&terminal, 0, "Ctrl+P");
+        assert_eq!(double_click(&mut app, x + 1, y).as_deref(), Some("Ctrl+P"));
+        assert_eq!(app.model().status, "Copied 1 line.");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+        // The list takes the keys, so `y` copies rather than types.
+        app.dispatch(Action::FindFiles);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        let list = app.panes.unwrap().picker.unwrap().list;
+        let (x, y) = find_cell(&terminal, list.y, "src/engine.rs");
+        let _ = app.take_outgoing();
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 13, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 13, y);
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        let copied = app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some("src/engine.rs"));
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+        // On a cell apart from the drag's, whose press would count as the first of the series.
+        assert_eq!(double_click(&mut app, x + 1, y), None, "it opens the entry");
+        assert_eq!(app.model().overlay, None);
+        assert_eq!(app.model().shown_file(), Some("src/engine.rs"));
+
+        app.dispatch(Action::OpenSettings);
+        settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 0, "compact");
+        let _ = app.take_outgoing();
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        // Applying it redraws the list, as a frame does between two presses.
+        settle(&mut app, &receiver, &mut terminal);
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        let copied = app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        });
+        assert_eq!(copied.as_deref(), Some("compact"));
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().selection.is_some(), "the value stays selected");
     }
 }

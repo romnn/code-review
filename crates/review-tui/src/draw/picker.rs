@@ -2,7 +2,7 @@
 //! entries, for the content search a preview of the lines around the selected hit, and a
 //! footer saying what the keys do.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
@@ -25,15 +25,17 @@ const LETTER: u16 = 2;
 const GLYPH: u16 = 2;
 
 /// The open picker over the screen.
+///
+/// Returns where its text is: inside its border.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     panes: &Panes,
     editor: &LineEdit,
-) {
+) -> Option<Rect> {
     let (Some(picker), Some(at)) = (model.picker.as_ref(), panes.picker) else {
-        return;
+        return None;
     };
     painter.veil(panes.area, picker::backdrop(palette));
     let surface = opaque(palette.surface);
@@ -54,6 +56,7 @@ pub fn draw(
         &shown,
         Brush::piece(&footer, surface),
     );
+    Some(at.area.inner(Margin::new(1, 1)))
 }
 
 /// The box's border in the first of `colors`, and in the second, hairline, the rules under

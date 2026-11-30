@@ -16,10 +16,11 @@ use review_ui::paint::settings::{
     self, DETAILS_MIN_CELLS, LABEL_CELLS, PANEL_CELLS, PANEL_MAX_SHARE, SettingsEntry,
     SettingsLine, Swatch,
 };
+use review_ui::text::Pane;
 
 use super::measure::PanelSizes;
 use super::render::{GRID, LINE, bar_height};
-use super::{ReviewApp, chrome, ink};
+use super::{ReviewApp, chrome};
 use crate::color::to_gpui;
 
 /// Where an entry's row is and how it draws.
@@ -33,6 +34,9 @@ struct EntryRow {
     /// Whether a theme shows its swatch, which gives way before a name would be cut.
     swatches: bool,
 }
+
+/// The overlay's row the list's first line is, after the title and the search.
+const FIRST_LINE: usize = 2;
 
 /// The panel's own text size and row height, which follow the code size it opened with.
 fn panel_sizes(panel: &Panel) -> PanelSizes {
@@ -74,11 +78,13 @@ impl ReviewApp {
         )
         .track_scroll(&self.lists.handles.settings)
         .size_full();
+        // The overlay's rows, as it reads: the title, the search, the list, the footer.
         let empty = lines.is_empty().then(|| {
-            ink::piece(settings::empty(&colors))
+            self.overlay_piece(FIRST_LINE, settings::empty(&colors))
                 .px(px(GRID * 3.0))
                 .py(px(GRID * 2.0))
         });
+        let footer_row = FIRST_LINE + lines.len().max(1);
         let body = v_flex()
             .absolute()
             .left_0()
@@ -90,8 +96,15 @@ impl ReviewApp {
             .bg(to_gpui(colors.surface))
             .border_r_1()
             .border_color(to_gpui(colors.hairline))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Self::render_settings_title(panel, &colors))
+            // A press on the panel selects its text; only one beside it closes it.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    cx.stop_propagation();
+                    this.mouse_down(Pane::Overlay, event, window, cx);
+                }),
+            )
+            .child(self.render_settings_title(panel, &colors))
             .child(
                 search.capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                     // A click into the field gives it the keys, as Tab does.
@@ -114,15 +127,15 @@ impl ReviewApp {
                     )
                     .children(empty),
             )
-            .child(self.render_settings_footer(&colors));
-        let overlay = div()
+            .child(self.render_settings_footer(footer_row, &colors));
+        let owner = div()
             .absolute()
             .inset_0()
             .occlude()
             .key_context(self.area().context())
             .track_focus(&self.overlay_focus);
         Some(
-            overlay
+            Self::selects_over(owner, cx)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -149,12 +162,13 @@ impl ReviewApp {
         }
     }
 
-    /// The footer: what the entry under the cursor does, and whether it shows as a preview.
-    fn render_settings_footer(&self, colors: &Palette) -> gpui::Div {
+    /// The footer, the overlay's row `row`: what the entry under the cursor does, and whether
+    /// it shows as a preview.
+    fn render_settings_footer(&self, row: usize, colors: &Palette) -> gpui::Div {
         let footer = settings::footer(self, colors);
         let detail = footer
             .detail
-            .map(|detail| ink::piece(detail).min_w_0().truncate());
+            .map(|detail| self.overlay_piece(row, detail).min_w_0().truncate());
         let height = self.settings_panel.as_ref().map_or_else(
             || self.sizes().bar(),
             |panel| bar_height(panel_sizes(panel).text_size),
@@ -170,23 +184,24 @@ impl ReviewApp {
             .children(
                 footer
                     .preview
-                    .map(|preview| ink::piece(preview).flex_none()),
+                    .map(|preview| self.overlay_piece(row, preview).flex_none()),
             )
             .children(detail)
     }
 
-    /// The panel's title row.
-    fn render_settings_title(panel: &Panel, colors: &Palette) -> gpui::Div {
+    /// The panel's title row, the overlay's first.
+    fn render_settings_title(&self, panel: &Panel, colors: &Palette) -> gpui::Div {
         h_flex()
             .h(px(bar_height(panel_sizes(panel).text_size)))
             .flex_none()
             .px(px(GRID * 3.0))
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
-            .child(ink::piece(settings::title(colors)))
+            .child(self.overlay_piece(0, settings::title(colors)))
     }
 
-    /// The search row: the field, accented while it has the keys, and how many entries show.
+    /// The search row, the overlay's second: the field, accented while it has the keys, and how
+    /// many entries show.
     fn render_settings_search(&self, panel: &Panel, colors: &Palette) -> gpui::Div {
         let row = h_flex()
             .h(px(bar_height(panel_sizes(panel).text_size)))
@@ -199,18 +214,19 @@ impl ReviewApp {
             return row;
         };
         row.border_color(to_gpui(search.rule))
-            .child(ink::piece(search.slash).flex_none())
+            .child(self.overlay_piece(1, search.slash).flex_none())
             .children(self.input(Field::SettingsSearch).map(|input| {
                 div().flex_1().min_w_0().child(super::render::text_field(
                     input,
                     panel_sizes(panel).text_size,
                 ))
             }))
-            .child(ink::piece(search.count).flex_none())
+            .child(self.overlay_piece(1, search.count).flex_none())
     }
 
-    /// The list's lines in `range`: section titles, and entries with their marker, label,
-    /// swatch when `swatches` and, when `details`, their detail.
+    /// The list's lines in `range`, the overlay's rows from [`FIRST_LINE`] on: section titles,
+    /// and entries with their marker, label, swatch when `swatches` and, when `details`, their
+    /// detail.
     fn render_settings_lines(
         &mut self,
         range: std::ops::Range<usize>,
@@ -246,8 +262,7 @@ impl ReviewApp {
                         .when_some(rule, |title, rule| {
                             title.border_t_1().border_color(to_gpui(rule))
                         })
-                        .text_color(to_gpui(title.color))
-                        .child(title.text)
+                        .child(self.overlay_piece(FIRST_LINE + position, title))
                         .into_any_element(),
                     SettingsLine::Entry(entry) => {
                         let row = EntryRow {
@@ -292,8 +307,9 @@ impl ReviewApp {
                 .as_ref()
                 .map_or(sizes.ui_size(), |panel| panel_sizes(panel).text_size),
         );
+        let line = FIRST_LINE + position;
         // The row's parts and gaps are the ones `label_room` counts.
-        let label = ink::piece(label).min_w_0().truncate();
+        let label = self.overlay_piece(line, label).min_w_0().truncate();
         // With details, labels share one column so swatches and details line up down the
         // list; without, the label takes the room and the swatch sits at the edge.
         let label = if details {
@@ -317,18 +333,33 @@ impl ReviewApp {
                     .flex_none()
                     .when_some(bar.map(to_gpui), gpui::Styled::bg),
             )
-            .child(ink::piece(marker).w(px((cell * 1.5).round())).flex_none())
+            .child(self.around_row(Pane::Overlay, line))
+            .child(
+                self.overlay_piece(line, marker)
+                    .w(px((cell * 1.5).round()))
+                    .flex_none(),
+            )
             .child(label)
             .children(
                 swatch
                     .filter(|_| swatches)
                     .map(|swatch| render_swatch(swatch, cell)),
             )
-            .children(details.then(|| ink::piece(detail).flex_1().min_w_0().truncate()))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let choice = choice.clone();
-                this.update_model(window, cx, |model| model.click_setting(choice));
+            .children(details.then(|| {
+                self.overlay_piece(line, detail)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
             }))
+            // On the press, as review-tui applies it, so a double click copies after applying
+            // and the status says what it copied.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    let choice = choice.clone();
+                    this.update_model(window, cx, |model| model.click_setting(choice));
+                }),
+            )
             .into_any_element()
     }
 }

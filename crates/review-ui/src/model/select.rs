@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use review_core::tree::NodeKind;
 
-use super::{Effect, Mode, Model, Overlay, plural};
+use super::{Effect, Mode, Model, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
 use crate::text::{self, Column, Pane, Selection, TextPos};
@@ -45,7 +45,7 @@ pub fn list_of(pane: Pane) -> Option<List> {
     match pane {
         Pane::Diff => Some(List::Diff),
         Pane::Source => Some(List::Buffer),
-        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => None,
+        Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => None,
     }
 }
 
@@ -135,7 +135,9 @@ impl Model {
                 .as_ref()
                 .and_then(|buffer| buffer.lines.lines.get(row))
                 .map(String::as_str),
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => drawn(pane),
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                drawn(pane)
+            }
         }
     }
 
@@ -267,19 +269,19 @@ impl Model {
                 | Pane::Files
                 | Pane::Header
                 | Pane::Bars
-                | Pane::Overview => &[],
+                | Pane::Title
+                | Pane::Overlay => &[],
             };
             Some((text, skipped))
         }))
     }
 
     /// Copies the selected text to the clipboard and the primary selection, while it shows:
-    /// over the panes, only a selection in the overview open over them.
+    /// while an overlay is open, only a selection in it, and otherwise only one in the panes.
     pub(super) fn copy(&mut self) {
-        let visible = self.selection.is_some_and(|selection| match self.overlay {
-            None => selection.pane != Pane::Overview,
-            Some(overlay) => overlay == Overlay::Overview && selection.pane == Pane::Overview,
-        });
+        let visible = self
+            .selection
+            .is_some_and(|selection| (selection.pane == Pane::Overlay) == self.overlay.is_some());
         match self.selected_text().filter(|_| visible) {
             // So the clipboard keeps what it held.
             Some(text) if text.is_empty() => {
@@ -382,7 +384,7 @@ impl Model {
                         return;
                     }
                 }
-                Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => {}
+                Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {}
             }
         }
         if !self.settings.mouse.select {
@@ -395,7 +397,9 @@ impl Model {
         let code = match pane {
             Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
             Pane::Source => true,
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Overview => false,
+            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
+                false
+            }
         };
         let range = match clicks {
             0 | 1 => None,

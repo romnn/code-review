@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use gpui::prelude::*;
-use gpui::{Context, MouseButton, div, px};
+use gpui::{Context, div, px};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::paint::Piece;
@@ -24,7 +24,7 @@ fn render_markdown(
     app: &ReviewApp,
     row: &dyn Fn() -> usize,
 ) -> gpui::Div {
-    let shown = |row, text| app.around_text(Pane::Overview, row, ink::styled(text));
+    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::styled(text));
     v_flex()
         .gap(px(GRID * 2.0))
         .children(blocks.into_iter().map(|block| {
@@ -49,7 +49,7 @@ fn render_markdown(
                         .items_start()
                         .pl(px(GRID * 4.0 * (super::scroll::float(depth) + 1.0)))
                         .gap(px(GRID * 2.0))
-                        .child(app.overview_piece(line, marker))
+                        .child(app.overlay_piece(line, marker))
                         .child(
                             shown(line, text)
                                 .flex_1()
@@ -74,7 +74,7 @@ fn render_markdown(
                         lines
                             .into_iter()
                             .map(|line| {
-                                app.around_text(Pane::Overview, row(), gpui::StyledText::new(line))
+                                app.around_text(Pane::Overlay, row(), gpui::StyledText::new(line))
                             })
                             .collect::<Vec<_>>(),
                     )
@@ -91,14 +91,9 @@ const LARGE: f32 = 1.125;
 const TITLE: f32 = 1.25;
 
 impl ReviewApp {
-    /// `piece` as text of row `row` of the overview, where it selects.
-    fn overview_piece(&self, row: usize, piece: Piece) -> gpui::Div {
-        self.around_piece(Pane::Overview, row, piece)
-    }
-
     /// A section title in the overview, on row `row`.
     fn section(&self, row: usize, title: Piece) -> gpui::Div {
-        self.overview_piece(row, title)
+        self.overlay_piece(row, title)
             .pt(px(GRID * 4.0))
             .pb(px(GRID))
     }
@@ -119,8 +114,8 @@ impl ReviewApp {
         // Each line of the overview is a row of its text, counted down the page.
         let next = Cell::new(0);
         let row = || next.replace(next.get() + 1);
-        let piece = |row, piece| self.overview_piece(row, piece);
-        let shown = |row, shown| self.overview_piece(row, ink::shown_text(shown));
+        let piece = |row, piece| self.overlay_piece(row, piece);
+        let shown = |row, shown| self.overlay_piece(row, ink::shown_text(shown));
         let mut body = v_flex()
             .max_w(px((cell * 100.0).round()))
             .w_full()
@@ -259,14 +254,6 @@ impl ReviewApp {
             .id("overview")
             .relative()
             .size_full()
-            // The overview's text selects as the panes' under it does; the overlay keeps the
-            // pointer from them.
-            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overview, cx))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.mouse_up(window, cx)),
-            )
             .child(
                 div()
                     .id("overview-scroll")

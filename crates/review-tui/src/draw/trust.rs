@@ -1,7 +1,7 @@
 //! The question whether to trust the checkout's code, as a box over a dimmed screen: the
 //! question, why it is asked, and a row for each answer.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use review_ui::model::Model;
 use review_ui::paint::trust::trust_prompt;
 use review_ui::paint::{Palette, Piece};
@@ -20,10 +20,15 @@ const PAD: u16 = 3;
 const KEY_CELLS: u16 = 5;
 
 /// The trust question over `screen`, while it shows.
-pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, screen: Rect) {
-    let Some(prompt) = trust_prompt(model, palette) else {
-        return;
-    };
+///
+/// Returns where its text is: inside its border.
+pub fn draw(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    screen: Rect,
+) -> Option<Rect> {
+    let prompt = trust_prompt(model, palette)?;
     let cells = BOX_CELLS.min(screen.width.saturating_sub(4));
     let inner = cells.saturating_sub(2 + 2 * PAD).max(1);
     let mut rows: Vec<(u16, Piece)> = vec![(0, prompt.title.clone()), (0, blank(palette))];
@@ -70,24 +75,26 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, screen:
     let surface = opaque(palette.surface);
     painter.fill(area, surface);
     border(painter, palette.hairline, area, surface);
+    let text = Some(area.inner(Margin::new(1, 1)));
     let left = area.x + 1 + PAD;
     let bottom = area.bottom().saturating_sub(2);
     let mut y = area.y + 2;
     for (_, piece) in &rows {
         if y > bottom {
-            return;
+            return text;
         }
         painter.piece(left, y, inner, piece, surface);
         y += 1;
     }
     for (key, label) in &answers {
         if y > bottom {
-            return;
+            return text;
         }
         painter.piece(left, y, KEY_CELLS.min(width(&key.text) + 1), key, surface);
         painter.piece(left + KEY_CELLS, y, label_cells, label, surface);
         y += 1;
     }
+    text
 }
 
 /// An empty row.

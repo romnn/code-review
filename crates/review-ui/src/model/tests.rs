@@ -2444,8 +2444,8 @@ fn a_double_click_copies_the_value_under_it() {
 
     host.dispatch(Action::ToggleOverview);
     let overview = vec!["#128 Split ledger helpers".to_owned()];
-    host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
-    host.update(|model| model.press_text(around_press(Pane::Overview, 0, 1, 2)));
+    host.update(|model| model.show_text(Pane::Overlay, from_top(overview)));
+    host.update(|model| model.press_text(around_press(Pane::Overlay, 0, 1, 2)));
     assert_eq!(host.copied.last().unwrap(), "#128");
 }
 
@@ -2585,6 +2585,8 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         None,
         "a row scrolled away drops it"
     );
+    // `z a` unfolds the hunk, whose first line takes its header's row, and the frame then
+    // draws no text of its own there.
     redraw(&mut host, Some(shown));
     host.update(|model| {
         model.press_text(TextPress {
@@ -2593,7 +2595,14 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
             ..text_press(row, at("only"))
         });
     });
-    assert!(redraw(&mut host, Some("")));
+    host.dispatch(Action::ToggleFold);
+    lay_out(&mut host);
+    assert!(host.model().rows.rows[row].is_code(), "the hunk unfolded");
+    assert!(
+        host.model().selection.is_some(),
+        "until the next frame, whose text drops it"
+    );
+    assert!(redraw(&mut host, None));
     assert_eq!(
         host.model().selected_text(),
         None,
@@ -2699,29 +2708,39 @@ fn a_press_below_the_last_tree_row_does_nothing() {
     assert_eq!(host.model().selection, None);
 }
 
-/// Over the panes, copying takes only a selection in the overview open over them: a tree
-/// selection hidden under the overview or the cheat sheet copies nothing, and the overview's
-/// own copies.
+/// While an overlay is open, copying takes only a selection in it, whichever overlay it is: a
+/// tree selection hidden under it copies nothing, and the overlay's own copies; once it
+/// closes, its selection copies nothing either.
 #[test]
 fn an_overlay_copies_only_its_own_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let tree = drawn_tree(host.model());
-    host.update(|model| model.show_text(Pane::Tree, from_top(tree)));
-    host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0, 1)));
-    host.update(|model| model.drag_text(Pane::Tree, TextPos { row: 0, col: 3 }));
-    host.dispatch(Action::ToggleHelp);
-    host.dispatch(Action::Copy);
-    host.dispatch(Action::ToggleHelp);
-    host.dispatch(Action::ToggleOverview);
-    host.dispatch(Action::Copy);
-    assert!(host.copied.is_empty(), "{:?}", host.copied);
-    assert!(host.model().status.starts_with("Nothing is selected"));
+    for (open, close) in [
+        (Action::ToggleHelp, Action::CloseOverlay),
+        (Action::ToggleOverview, Action::CloseOverlay),
+        (Action::FindFiles, Action::PickerClose),
+        (Action::OpenSettings, Action::SettingsClose),
+    ] {
+        host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+        host.update(|model| model.press_text(around_press(Pane::Tree, 0, 0, 1)));
+        host.update(|model| model.drag_text(Pane::Tree, TextPos { row: 0, col: 3 }));
+        host.dispatch(open);
+        assert!(host.model().overlay.is_some(), "{open:?}");
+        host.dispatch(Action::Copy);
+        assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
+        assert!(host.model().status.starts_with("Nothing is selected"));
 
-    let overview = vec!["#128 Split ledger helpers".to_owned()];
-    host.update(|model| model.show_text(Pane::Overview, from_top(overview)));
-    select_around(&mut host, Pane::Overview, 0, 5, 10);
-    assert_eq!(host.copied, ["Split".to_owned()]);
+        let overlay = vec!["#128 Split ledger helpers".to_owned()];
+        host.update(|model| model.show_text(Pane::Overlay, from_top(overlay)));
+        select_around(&mut host, Pane::Overlay, 0, 5, 10);
+        assert_eq!(host.copied, ["Split".to_owned()], "{open:?}");
+        host.copied.clear();
+        host.dispatch(close);
+        assert_eq!(host.model().overlay, None, "{close:?}");
+        host.dispatch(Action::Copy);
+        assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
+    }
 }
 
 /// With `[tui.mouse] navigate` off, a press in the tree selects its text and nothing else: no
