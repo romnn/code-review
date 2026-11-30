@@ -13,6 +13,9 @@
 #   expect <regex>    fail unless the previous answer matches the extended regex
 #   exited            wait for the app to quit by itself, as after `key q`, and fail if it does
 #                     not within a minute; `launch` starts the next one
+#   gui <command>     run the command only in review-gui, and `tui <command>` only in
+#                     review-tui, for a command whose arguments differ between them, such as
+#                     `resize`, which counts pixels in review-gui and cells in review-tui
 #   anything else     a QA command for the app (see crates/review-gui/src/app/qa.rs and
 #                     crates/review-tui/src/qa.rs); the runner waits for its one-line answer and
 #                     fails on `error: ...`
@@ -182,6 +185,12 @@ fi
 answer=""
 while IFS= read -r line || [[ -n $line ]]; do
     [[ -z ${line// /} || $line == \#* ]] && continue
+    case $line in
+        gui\ * | tui\ *)
+            [[ ${line%% *} == "$front_end" ]] || continue
+            line=${line#* }
+            ;;
+    esac
     echo "> $line"
     case $line in
         include-missing\ *)

@@ -1,65 +1,52 @@
-# code-review
+<h1 align="center">code-review</h1>
 
-[<img alt="build status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/build.yaml?branch=main&label=build">](https://github.com/romnn/code-review/actions/workflows/build.yaml)
-[<img alt="test status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/test.yaml?branch=main&label=test">](https://github.com/romnn/code-review/actions/workflows/test.yaml)
+<p align="center">Review large diffs and pull requests, hunk by hunk.</p>
 
-A fast, native tool for reviewing **large, often AI-written diffs and GitHub pull requests**. It
-remembers what you have reviewed down to the hunk, across pushes and force-pushes, and keeps
-reformatting and moved code from drowning the real edits.
+<p align="center">
+  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> ·
+  <a href="#what-it-shows">What it shows</a> ·
+  <a href="#commands-for-scripts-and-agents">Commands</a> · <a href="docs/guide.md">Guide</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/romnn/code-review/actions/workflows/build.yaml"><img alt="build status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/build.yaml?branch=main&label=build"></a>
+  <a href="https://github.com/romnn/code-review/actions/workflows/test.yaml"><img alt="test status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/test.yaml?branch=main&label=test"></a>
+</p>
 
 <p align="center">
   <br>
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/hero-light.png">
-    <img width="90%" alt="cr reviewing a pull request: the file tree with review progress, an approved hunk with a note, a reformatted-only hunk approved automatically and a flagged hunk" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/hero.png">
+    <img width="90%" alt="cr reviewing a pull request: the file tree with review progress, an approved hunk with a note, a reformatted-only hunk approved automatically and folded, and a flagged hunk" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/hero.png">
   </picture>
   <br>
-  The terminal app (<code>cr</code>).
+  The terminal app, <code>cr</code>, on a pull request.
   <br><br>
 </p>
 
-- **Review state per hunk that survives pushes.** After a push, rebase or force-push, only new or
-  changed hunks are unreviewed, and changed ones show what changed since you last saw them.
-- **Reformatting is proven, not guessed.** Changes that only touch whitespace, indentation or line
-  wrapping are checked over tree-sitter syntax trees, folded away and approved automatically; real
-  edits inside reformatted code stay visible.
-- **Moves are detected**, within and across files, and shown as one line with their edits.
-- **Every common file type is highlighted**: about thirty languages with tree-sitter and Helix's
-  queries, everything else with bat's syntaxes, code fenced in Markdown included. Templates
-  (Helm charts, Go templates, Jinja, ERB, EJS and Twig) highlight their text as the file they
-  produce, such as `values.yaml.gotmpl` as YAML.
-- **Flag and annotate hunks**, then export them as Markdown or JSON to hand back to Claude or
-  Codex. Agents can drive the `cr` CLI directly.
-- **Never pretends.** When identity, equivalence or a move is ambiguous, the code is reopened or
-  shown in full: the tool never makes you believe you reviewed code you did not.
-
-One engine, three front ends: a terminal app, a desktop app and a CLI, sharing the same keys,
-configuration and review state.
+A terminal app and CLI for reviewing **large, often AI-written diffs and GitHub pull requests**.
+It remembers what you have reviewed down to the hunk, across pushes and force-pushes, and keeps
+reformatting and moved code from drowning the real edits. When identity, equivalence or a move is
+ambiguous, it shows the code in full: it never makes you believe you reviewed code you did not.
+Every common file type is highlighted, templates such as `values.yaml.gotmpl` as the file they
+produce.
 
 ## Install
 
+Pick one:
+
 ```bash
+# With Homebrew, on macOS and Linux
 brew install --cask romnn/tap/code-review
-```
 
-This installs `cr` on macOS and Linux. Prebuilt binaries for macOS, Linux and Windows are on the
-[releases page](https://github.com/romnn/code-review/releases).
-
-From source:
-
-```bash
+# From source, which fetches its grammars and compiles it
 cargo install --locked --git https://github.com/romnn/code-review review-cli
 ```
 
-The build fetches the tree-sitter grammars and Helix queries it highlights with from upstream, at
-the commits Helix pins, and the prebuilt [pdfium](https://github.com/bblanchon/pdfium-binaries)
-it reads changed PDFs with, so it needs `git`, a C and C++ compiler, and network. To build
-offline, set `PDFIUM_LIB_DIR` to the directory holding that pdfium release's library for the
-target (`lib/`, `bin/` on Windows), or build without PDF support with `--no-default-features`.
-
-The desktop app, `review-gui`, is not released yet. Build it from source with
-`cargo install --locked --git https://github.com/romnn/code-review review-gui`; on Linux it needs
-Wayland, a Vulkan driver, `libxkbcommon` and `fontconfig`.
+Prebuilt binaries for macOS, Linux and Windows are on the
+[releases page](https://github.com/romnn/code-review/releases). A build from source needs `git`, a
+C and C++ compiler, and network; the [guide](docs/guide.md#building-from-source) says how to build
+offline.
 
 ## Quick start
 
@@ -76,141 +63,170 @@ cr --demo       # a built-in demo review to try it out
 A review of uncommitted work follows the working tree as it changes, as lazygit does: an edit
 shows within a second, keeping your place, and only what you mark is recorded.
 
-`review-gui` takes the same arguments. Press `?` for every key. The essentials:
+## What it shows
 
-| Key | Action |
-|---|---|
-| `j` / `k` | Next / previous file; in the diff, next / previous hunk |
-| `]` / `[` | Next / previous hunk to review |
-| `n` / `N` | Next / previous file, from the files or the diff |
-| `Ctrl+D` / `Ctrl+U`, `s` or `a` | Scroll half a page; scroll mode, where `j` / `k` scroll a line |
-| `0`, `Tab` | Focus the diff, switch between files and code |
-| `Space` | Approve or unapprove the hunk, file or folder |
-| `!` | Flag as needing review |
-| `u` | Back to unreviewed |
-| `gA` | In the checkout's review, approve every hunk its commits hold; `O` then hides the files left fully approved |
-| `=` | The whole file, with vim motions and `gd` to go to definition |
-| `y`, right click | Copy the text selected with the mouse anywhere, as shown; a double click copies a word of the code, or elsewhere a whole value such as a path, a branch or a name, and folds a folder; `Y` copies the hunk's unit ID |
-| `/`, `Ctrl+P`, `Ctrl+G` | Find in the diff, find a file, search file contents |
-| `O` | Show only the files that still need review |
-| `f`, `v` | The whole file around its changes, or each hunk apart |
-| `w` | Wrap long lines, or cut them and pan sideways |
-| `o` | On a changed image, tint the pixels that changed |
-| `}`, `{`, `P` | On a changed PDF, the next or previous page, and its pages side by side (in `cr`, hide or show the rendered page) |
-| `\|`, `S` | Side by side or unified, next diff style |
-| `T` | Settings: themes, diff styles, density, layout |
-| `i` | Pull request overview |
-| `q` | Quit |
+### Reformatting, proven and approved for you
 
-## The terminal app
-
-`cr` runs anywhere a terminal does, over SSH included, as a single binary. A changed PDF shows
-the extracted text of one page pair at a time, compared exactly and in order, under a page
-navigator that `}` and `{` step through. In kitty, Ghostty and WezTerm, and in tmux with
-`allow-passthrough` in kitty and Ghostty, a changed image shows its two versions side by side,
-as in the desktop app, and so does a PDF's page pair, which `P` hides.
-The Linux release is a static binary built without PDF support, where a PDF is a binary file.
-The `[tui.mouse]` table of `~/.config/code-review/config.toml` says what the mouse may do in
-`cr`, each part on unless set off: `select`, `navigate` and `scroll`, or `enabled = false` for
-none, which leaves the mouse to the terminal. The desktop app always has the whole mouse.
+Changes that only touch whitespace, indentation or line wrapping are checked over tree-sitter
+syntax trees, folded away and approved automatically; real edits inside reformatted code stay
+visible.
 
 <p align="center">
-  <br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/reformatted-light.png">
+    <img width="90%" alt="cr on a hunk that only rewraps a struct literal: marked reformatted only and auto-approved, its old one-line form dimmed above its new lines" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/reformatted.png">
+  </picture>
+</p>
+
+### Moved code, shown with its edits
+
+Moves are detected within and across files and shown as one line with their edits. `Enter`
+follows a move to where the code came from.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move-light.png">
+    <img width="90%" alt="cr on a new file whose function was moved from another file: one line names where it came from, and the one line edited on the way shows as removed and added with the changed characters marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move.png">
+  </picture>
+</p>
+
+### Review state that survives a force-push
+
+After a push, rebase or force-push, only new or changed hunks need review again. A hunk you
+approved that changed since shows what changed, and keeps its note.
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/revision-2-light.png">
-    <img width="90%" alt="cr after a force-push: a hunk changed since it was reviewed, with the interdiff and the note carried over" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/revision-2.png">
+    <img width="90%" alt="cr after a force-push: an approved hunk changed since revision 1, its 250 replaced by 300, with the note written on revision 1 carried over" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/revision-2.png">
   </picture>
-  <br>
-  The terminal app (<code>cr</code>) after a force-push.
-  <br><br>
 </p>
 
-## The desktop app
+### Flags and notes to hand back to an agent
 
-`review-gui` is a native gpui app with smooth scrolling, mouse selection and a settings panel.
+`!` flags a hunk as needing review and `cr note` writes a note on it. `cr export` hands the flagged
+and annotated hunks to Claude or Codex as Markdown or JSON.
 
 <p align="center">
-  <br>
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/side-by-side-light.png">
-    <img width="90%" alt="review-gui showing a diff side by side" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/side-by-side.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/flagged-light.png">
+    <img width="90%" alt="cr on a Python file marked flagged in the files: the flagged hunk adds a line, and its note asks to convert cents once" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/flagged.png">
   </picture>
-  <br>
-  The desktop app (<code>review-gui</code>) showing a diff side by side.
-  <br><br>
 </p>
 
-A changed image shows its base and head side by side, and `o` tints the pixels that changed.
-Dragging the edge under them sets their height, which the configuration file's `[layout]`
-remembers. A changed PDF shows the diff of its pages' extracted text, its changed words marked,
-under a page navigator that `}` and `{` step through. `P` or **View pages** reads the whole PDF
-as a document: both versions' pages side by side, scrolled together, each pair marked with what
-changed, `+` and `-` to zoom, `0` to fit the width, `o` to tint the changed pixels and `Esc`
-back to the text. Both are one unit to approve.
+`cr export` on that review prints, among others:
+
+```text
+3. **flagged** `tools/stats.py:27-27` (u1-0261@82631783)
+   `+print(f"max: {max(cents, default=0) / 100:.2f}")`
+   - Divide by 100 once, in load()?
+4. **accepted** `src/engine.rs:8-8` (u1-0243@82631783)
+   `+pub const LIMIT: u32 = 250;`
+   - Why 250? The batch size was tuned for 100.
+```
+
+### Side by side or unified
+
+`|` puts the base beside the head, and back.
 
 <p align="center">
-  <br>
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/image-compare-light.png">
-    <img width="90%" alt="review-gui comparing a changed PNG chart: base and head side by side, the bar that grew tinted magenta over the head, and the count of changed pixels under them" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/image-compare.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/side-by-side-light.png">
+    <img width="90%" alt="cr showing a Go file side by side: two timeouts raised and a constant added, the changed numbers marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/side-by-side.png">
   </picture>
-  <br>
-  A changed image, its changed pixels tinted.
-  <br><br>
 </p>
 
+### Themes and diff styles, previewed as you pick
+
+`T` opens the settings, which redraw the diff in each theme and diff style as you move to it.
+
 <p align="center">
-  <br>
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare-light.png">
-    <img width="90%" alt="review-gui on a changed PDF: the page navigator on page 2, and the changed sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-compare.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/settings-light.png">
+    <img width="90%" alt="cr's settings beside a Go diff: the themes with their colors, the cursor on the next theme and the diff drawn in it, then the diff styles" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/settings.png">
   </picture>
-  <br>
-  A changed PDF's text on its changed page pair.
-  <br><br>
 </p>
 
+### Every key on one sheet
+
+`?` lists every key, which `[keys]` in the configuration file rebinds. The essentials:
+<kbd>]</kbd> and <kbd>[</kbd> go to the next and previous hunk to review, <kbd>Space</kbd>
+approves, <kbd>!</kbd> flags, <kbd>Tab</kbd> switches between the files and the code, and
+<kbd>q</kbd> quits. The [guide](docs/guide.md#keys) lists them all too.
+
 <p align="center">
-  <br>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/help-light.png">
+    <img width="90%" alt="cr's keys sheet over the review: the keys for the files, the diff, reviewing, searching, the whole file and pickers in three columns" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/help.png">
+  </picture>
+</p>
+
+### Images and PDFs
+
+A changed PDF compares the text of each page pair, its changed words marked, page by page with
+`}` and `{`:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-compare-light.png">
+    <img width="90%" alt="cr on a changed PDF: the page navigator on page 2 of both versions, text changed, and the page's sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-compare.png">
+  </picture>
+</p>
+
+A changed image, and a PDF's page pair, show side by side, `o` tinting the pixels that changed, in
+a terminal with the kitty graphics protocol (kitty, Ghostty, WezTerm, or tmux with
+`allow-passthrough`).
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer-light.png">
-    <img width="90%" alt="review-gui's page viewer on a changed PDF: base and head pages side by side in rows, each labelled with its page number and what changed, the changed sentence's pixels tinted magenta" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer.png">
+    <img width="70%" alt="review-gui's page viewer on a changed PDF: base and head pages side by side in rows, each labelled with its page number and what changed, the changed sentence's pixels tinted magenta" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/pdf-viewer.png">
   </picture>
   <br>
-  The same PDF read side by side in the page viewer.
-  <br><br>
+  <code>P</code> reads a whole PDF, both versions side by side (native GUI only).
 </p>
+
+<details>
+<summary><b>Preview: a native desktop app</b></summary>
+
+<br>
+
+`review-gui` reviews the same way, with the same keys, configuration and review state, and
+scrolls and takes the mouse as a native app does. Here it shows a whole file with `=` and finds a
+name in it with `/`, as both apps do.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/buffer-find-light.png">
+    <img width="90%" alt="review-gui showing a whole Rust file read-only, every match of balance highlighted and the current one selected, match 11 of 12" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/gui/buffer-find.png">
+  </picture>
+</p>
+
+It adds the full PDF page viewer shown above. It is not released yet:
+[build it from source](docs/guide.md#building-from-source), then run `review-gui` with the
+arguments `cr` takes.
+
+</details>
 
 ## Commands for scripts and agents
 
-`cr`'s commands drive the same reviews from scripts and agents, with `--json` output. They act
-on this checkout's review, or on the one `--review <key>` names, such as the key `cr open 128`
-prints. `cr show` prints unit IDs with the review's tag, and marks take them back as printed, so
-an ID from one review never marks another's:
+Every command takes `--json`:
 
 ```bash
-cr open              # record what this checkout holds
-cr status            # counts per file and in total
-cr show              # render the changes, step by step: u1-0003@3fa2b1c0, ...
-cr mark u1-0003@3fa2b1c0 accepted   # seen, accepted, flagged or unseen
+cr open                              # record what this checkout holds
+cr status                            # counts per file and in total
+cr show                              # the changes, with their unit IDs
+cr mark u1-0003@3fa2b1c0 accepted    # or seen, flagged, unseen
 cr note u1-0003@3fa2b1c0 "Why 250?"
-cr mark --file src --revision 1@3fa2b1c0 seen   # every unit below src in the revision shown
-cr mark --committed accepted   # every unit the checkout's commits hold, as gA does
-cr export            # flagged, accepted and annotated units, for an agent
-cr drop <key>        # remove a review you are done with, also once its checkout is gone
+cr export                            # flagged, accepted and annotated units, for an agent
 ```
+
+The [guide](docs/guide.md#commands) has the rest: reviews by key, marking whole folders or
+everything committed, and dropping a review.
 
 ## License
 
-The engine (`review-core`) is licensed under either of
-[Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. The
-shared app model (`review-ui`), the apps and `cr`, which contains the terminal app, are licensed
-under [GPL-3.0-or-later](crates/review-ui/LICENSE).
-
-Syntax highlighting embeds third-party definitions under their own licenses: tree-sitter
-grammars, the tree-sitter queries of [Helix](https://github.com/helix-editor/helix) (MPL-2.0),
-embedded unmodified at the commit `crates/review-languages/languages.toml` names, Jinja queries
-derived from the Jinja grammar's (Apache-2.0), and the syntaxes the
-[bat](https://github.com/sharkdp/bat) project curates. Their notices are collected in
-[THIRD-PARTY-SYNTAXES](THIRD-PARTY-SYNTAXES), which release archives ship next to `cr`. The macOS
-and Windows releases embed pdfium, whose notices are in [THIRD-PARTY-PDFIUM](THIRD-PARTY-PDFIUM).
+The engine, `review-core`, is [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+The shared app model, `review-ui`, the apps and `cr` are
+[GPL-3.0-or-later](crates/review-ui/LICENSE). The syntaxes and pdfium they embed keep their own
+licenses, which the [guide](docs/guide.md#third-party-licenses) lists.

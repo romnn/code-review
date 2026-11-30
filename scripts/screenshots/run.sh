@@ -54,7 +54,7 @@ STYLES=(plain bold soft)
 # enough for the demo's tree.
 TUI_SIZE=150x44
 # review-gui's window in logical pixels, shot at twice its pixels for sharp text.
-GUI_SIZE=1600x1000
+GUI_SIZE=1200x750
 GUI_SCALE=2
 
 # The fonts the terminal shots are drawn in, as `<url> <sha256>`.
@@ -141,17 +141,30 @@ prepare_fonts() {
 # the screen's first cell, which is the theme's panel color.
 render_tui() {
     local ansi=$1 png=$2
+    local red green blue
+    IFS=';' read -r _ _ red green blue < <(head -n 1 "$ansi" |
+        grep -oE '48;2;[0-9]+;[0-9]+;[0-9]+' | head -n 1)
     local background
-    background=$(head -n 1 "$ansi" | grep -oE '48;2;[0-9]+;[0-9]+;[0-9]+' | head -n 1 | {
-        IFS=';' read -r _ _ red green blue
-        printf '#%02x%02x%02x' "$red" "$green" "$blue"
-    })
+    background=$(printf '#%02x%02x%02x' "$red" "$green" "$blue")
     local svg="${png%.png}.svg"
-    # freeze's window settings match micromux's screenshots. freeze reads its input from
-    # standard input when that is not a terminal, and would wait forever.
+    # freeze's window settings match micromux's screenshots. Its shadow is black and only shows
+    # where the rounded corners cut the window, which reads as a gray halo on a light page, so a
+    # light window gets a margin for the shadow to go all round it, at a quarter of its strength.
+    local light=false
+    local -a margin=()
+    if ((red * 299 + green * 587 + blue * 114 > 128000)); then
+        light=true
+        margin=(--margin 20)
+    fi
+    # freeze reads its input from standard input when that is not a terminal, and would wait
+    # forever.
     freeze --language text --font.family "JetBrains Mono NL" --font.size 14 \
-        --background "$background" --window --shadow.blur 20 --border.radius 8 --padding 20 \
-        --output "$svg" "$ansi" </dev/null >/dev/null
+        --background "$background" --window --shadow.blur 20 "${margin[@]}" --border.radius 8 \
+        --padding 20 --output "$svg" "$ansi" </dev/null >/dev/null
+    if $light; then
+        local quarter='<feComponentTransfer><feFuncA type="linear" slope="0.25"/></feComponentTransfer>'
+        sed -i "s|<feOffset |$quarter<feOffset |" "$svg"
+    fi
     local warnings
     warnings=$(resvg --skip-system-fonts \
         --use-font-file "$work/fonts/JetBrainsMonoNL-Regular.ttf" \
@@ -185,7 +198,9 @@ compress() {
 }
 
 # Writes the configuration `$1` with the theme `$2`, the diff style `$3`, and the approved hunks
-# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show.
+# and layout `$4` and `$5`, in the hunks view, whose headers the scenes show, and the comfortable
+# density, which in review-tui sets each gap of unchanged lines apart with a blank row on both
+# sides.
 write_config() {
     mkdir -p "$(dirname "$1")"
     cat >"$1" <<EOF
@@ -195,6 +210,7 @@ name = "$2"
 
 [diff]
 style = "$3"
+density = "comfortable"
 approved = "$4"
 layout = "$5"
 view = "hunks"
