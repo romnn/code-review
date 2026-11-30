@@ -12,7 +12,7 @@
 # The hero: the files with their progress, a diff with an approved hunk and its note, a
 # reformatted-only hunk approved automatically and folded, and a hunk flagged for follow-up.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 120x44
+tui resize 150x44
 file src/engine.rs
 key 0
 key !
