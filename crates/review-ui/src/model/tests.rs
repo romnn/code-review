@@ -22,7 +22,7 @@ use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::rows::Presentation;
 use crate::scroll;
-use crate::text::{Column, Pane, TextPos};
+use crate::text::{Column, Pane, TextPos, Value};
 
 /// The code cells a line has room for in the fixed window, across the diff and in the buffer.
 const CODE_ROOM: f64 = 40.0;
@@ -2313,7 +2313,11 @@ fn drawn_tree(model: &Model) -> Vec<String> {
 
 /// `rows` as a front end hands them over, drawn from the top of their pane.
 fn from_top(rows: Vec<String>) -> DrawnText {
-    DrawnText { first: 0, rows }
+    DrawnText {
+        first: 0,
+        rows,
+        values: Vec::new(),
+    }
 }
 
 /// A press at byte `col` of row `row` of `pane`, around the lists.
@@ -2481,6 +2485,100 @@ fn a_double_click_copies_the_value_under_it() {
     host.update(|model| model.show_text(Pane::Overlay, from_top(overview)));
     click_times(&mut host, &around_press(Pane::Overlay, 0, 1), 2);
     assert_eq!(host.copied.last().unwrap(), "#128");
+}
+
+/// The tree's rows as [`drawn_tree`] draws them, each name declared as the value it stands
+/// for, as a front end declares it.
+fn tree_text(model: &Model) -> DrawnText {
+    let palette = crate::paint::Palette::of(model);
+    let rows = drawn_tree(model);
+    let values = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(position, text)| {
+            let row = crate::paint::files::tree_row(model, &palette, position)?;
+            Some(Value {
+                row: position,
+                bytes: text.len() - row.name.text.len()..text.len(),
+                whole: row.whole_name,
+            })
+        })
+        .collect();
+    DrawnText {
+        first: 0,
+        rows,
+        values,
+    }
+}
+
+/// A double click on a tree name copies it whole, spaces included and the change's letter
+/// left out, and one on the header's path copies the full path though the header shows its
+/// folders shortened; a drag over all of the path copies it whole too, and a drag over part
+/// of it copies the part shown. review-tui's `a_name_and_a_shortened_path_copy_whole` checks
+/// the same from its screen.
+#[test]
+fn a_double_click_copies_a_name_or_a_shortened_path_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "crates/review-ui/src/model/select.rs";
+    let review = review_of(
+        dir.path(),
+        &[] as &[(&str, &str)],
+        &[
+            ("docs/release notes.md", "notes\n"),
+            (path, "fn copy() {}\n"),
+        ],
+    );
+    let mut host = Host::open(review);
+
+    // The tree
+    let tree = tree_text(host.model());
+    let row = tree
+        .rows
+        .iter()
+        .position(|row| row.ends_with(" release notes.md"))
+        .unwrap();
+    let notes = tree.rows[row].len() - "notes.md".len();
+    host.update(|model| model.show_text(Pane::Tree, tree));
+    click_times(&mut host, &around_press(Pane::Tree, row, notes), 2);
+    assert_eq!(host.copied.last().unwrap(), "release notes.md");
+
+    // The header, drawn too narrow for the path whole
+    host.update(|model| model.show_file(path));
+    host.settle();
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    let room = crate::paint::Room {
+        budget: 30.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let file = crate::paint::header::file_header(model, &palette, room, 1.0).unwrap();
+    assert_eq!(
+        file.dir.text, "crates/r/s/model/",
+        "the folders show shortened"
+    );
+    let header = format!("A  {}{}  +1", file.dir.text, file.name.text);
+    let shown = 3..header.len() - "  +1".len();
+    let drawn = DrawnText {
+        first: 0,
+        rows: vec![header.clone()],
+        values: vec![Value {
+            row: 0,
+            bytes: shown.clone(),
+            whole: file.path,
+        }],
+    };
+    host.update(|model| model.show_text(Pane::Header, drawn));
+    click_times(
+        &mut host,
+        &around_press(Pane::Header, 0, shown.start + 9),
+        2,
+    );
+    assert_eq!(host.copied.last().unwrap(), path);
+    select_around(&mut host, Pane::Header, 0, shown.start, shown.end);
+    assert_eq!(host.copied.last().unwrap(), path);
+    select_around(&mut host, Pane::Header, 0, shown.start + 11, shown.end);
+    assert_eq!(host.copied.last().unwrap(), "model/select.rs");
 }
 
 /// In a folder's diff, a double click on the row naming a file copies its path whole, and one
@@ -2706,6 +2804,7 @@ fn a_press_below_the_last_tree_row_does_nothing() {
     let drawn = DrawnText {
         first: 2,
         rows: tree[2..6].to_vec(),
+        values: Vec::new(),
     };
     host.update(|model| model.show_text(Pane::Tree, drawn));
     let (cursor, shown) = (

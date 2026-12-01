@@ -1145,6 +1145,11 @@ mod tests {
     /// images it uploads where every drawing test would see them.
     fn demo(dir: &std::path::Path) -> (App, Receiver<Message>) {
         let review = prepare(&DemoPaths::under(dir), &fixture_dir(), DemoRequest::Fresh).unwrap();
+        app_over(review)
+    }
+
+    /// The app over `review`, as [`demo`] opens it.
+    fn app_over(review: review_core::Review) -> (App, Receiver<Message>) {
         let history = review.history().unwrap();
         let settings = launch::settings(
             Configured {
@@ -1671,6 +1676,138 @@ mod tests {
         );
         let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
         assert!(copied.is_some_and(|text| !text.contains('\n')));
+    }
+
+    /// The app over a review of a branch that adds `files`, paths and contents, in a new
+    /// repository under `dir`, as [`demo`] opens it.
+    fn scratch(dir: &std::path::Path, files: &[(&str, &str)]) -> (App, Receiver<Message>) {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/gitconfig"),
+                )
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "--quiet", "-b", "feature"]);
+        for (path, content) in files {
+            let full = repo.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, content).unwrap();
+        }
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "-m", "head"]);
+        let review = review_core::Review::open(
+            &dir.join("data"),
+            review_core::Repo::discover(&repo).unwrap(),
+            review_core::ReviewTarget::Range {
+                base: "main".to_owned(),
+                head: "feature".to_owned(),
+            },
+        )
+        .unwrap();
+        review.refresh().unwrap();
+        app_over(review)
+    }
+
+    /// A double click on a tree name copies it whole, its space included and the change's
+    /// letter left out, though the narrow files pane cuts it in its middle, and one on the
+    /// header's path copies the full path though a narrow screen shows its folders shortened;
+    /// a drag over all of the path copies it whole too, and a drag over part of it copies the
+    /// part shown.
+    #[test]
+    fn a_name_and_a_shortened_path_copy_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let path = "crates/review-ui/src/model/select.rs";
+        let (mut app, receiver) = scratch(
+            dir.path(),
+            &[
+                ("docs/release notes.md", "notes\n"),
+                (path, "fn copy() {}\n"),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+
+        // The tree
+        let tree = panes.sidebar.unwrap().tree;
+        let y = (tree.top()..tree.bottom())
+            .find(|&y| screen(&terminal)[usize::from(y)].contains(" relea…es.md"))
+            .unwrap();
+        let x = cell_of(&terminal, y, "relea…es.md");
+        assert_eq!(
+            double_click(&mut app, x + 1, y).as_deref(),
+            Some("release notes.md")
+        );
+        settle(&mut app, &receiver, &mut terminal);
+
+        // The header, too narrow for the path whole
+        app.update(|model| model.show_file(path));
+        settle(&mut app, &receiver, &mut terminal);
+        let y = panes.header.y;
+        let shown = "crates/r/s/model/select.rs";
+        let header = screen(&terminal).swap_remove(usize::from(y));
+        assert!(header.contains(shown), "{header:?}");
+        let x = cell_of(&terminal, y, shown);
+        assert_eq!(double_click(&mut app, x + 9, y).as_deref(), Some(path));
+        let end = x + u16::try_from(shown.len()).unwrap();
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            drag_and_copy(&mut app, (x + 11, y), (end, y)).as_deref(),
+            Some("model/select.rs")
+        );
+    }
+
+    /// In a folder's diff, a double click on the row naming a file copies its path whole, its
+    /// space included, and so does a drag over all of it, while a drag over part of it copies
+    /// the part shown.
+    #[test]
+    fn a_spaced_path_in_a_folder_s_diff_copies_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let path = "docs/release notes.md";
+        let (mut app, receiver) = scratch(
+            dir.path(),
+            &[(path, "notes\n"), ("docs/guide.md", "guide\n")],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file(path));
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().folder(), Some("docs"));
+
+        let list = app.panes.unwrap().list;
+        let (x, y) = find_cell(&terminal, list.y, path);
+        assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(path));
+        let end = x + u16::try_from(path.len()).unwrap();
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
+            Some("release notes.md")
+        );
     }
 
     /// A press that arrives after the tree scrolled, before a frame shows the scroll, lands on

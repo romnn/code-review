@@ -236,7 +236,8 @@ fn tree_row(painter: &mut Painter<'_>, row: &TreeRow, x: u16, y: u16, cells: u16
     let name = review_ui::paint::display::ellipsize_middle(&row.name.text, usize::from(room));
     let mut brush = Brush::piece(&row.name, bg);
     brush.crossed = row.deleted;
-    painter.text(at, y, room, &name, brush);
+    let cells = painter.text(at, y, room, &name, brush);
+    painter.stands_for(at, y, cells, &row.whole_name);
     painter.piece(glyph_at, y, COLUMN, &row.glyph, bg);
 }
 

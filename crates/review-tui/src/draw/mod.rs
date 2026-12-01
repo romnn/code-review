@@ -241,7 +241,15 @@ fn around(
             painter.behind(Rect::new(x, y, width, 1), palette.selection_tint(model));
         }
     }
-    (pane, DrawnText { first, rows })
+    let values = painter.take_values(area, first);
+    (
+        pane,
+        DrawnText {
+            first,
+            rows,
+            values,
+        },
+    )
 }
 
 /// The hairline between the files and the diff.

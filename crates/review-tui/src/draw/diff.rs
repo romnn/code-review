@@ -20,7 +20,7 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
-use review_ui::text::{Column, Pane};
+use review_ui::text::{Column, Pane, Value};
 
 use super::files::meter_bar;
 use super::painter::{Brush, Painter, ellipsize_end, ellipsize_start, width, wrap};
@@ -61,7 +61,7 @@ pub fn draw(
             area: list,
             text_offset,
         };
-        let text = draw_row(painter, model, palette, row, at, background);
+        let note = draw_row(painter, model, palette, row, at, background);
         // By row, from the first on screen: a wrapped line's screen rows are one row.
         let Some(piece) = model.rows.screen.get(index) else {
             continue;
@@ -73,8 +73,9 @@ pub fn draw(
         if drawn.rows.len() <= slot {
             drawn.rows.resize(slot + 1, String::new());
         }
-        if let (Some(text), Some(shown)) = (text, drawn.rows.get_mut(slot)) {
-            *shown = text;
+        if let (Some(note), Some(shown)) = (note, drawn.rows.get_mut(slot)) {
+            *shown = note.text;
+            drawn.values.extend(note.values);
         }
     }
     if let Some(card) = header::diff_state(model, palette) {
@@ -101,6 +102,14 @@ struct RowAt {
     text_offset: usize,
 }
 
+/// The text one of the tool's own rows draws, and the stretches of it that stand for a value.
+struct NoteText {
+    /// The text.
+    text: String,
+    /// The stretches that stand for a value, such as a file's path in a folder's diff.
+    values: Vec<Value>,
+}
+
 /// Diff row `row` at `at`, on the list's `background`; returns the text it draws when it is
 /// one of the tool's own rows, with its selected part on the selection's color.
 fn draw_row(
@@ -110,7 +119,7 @@ fn draw_row(
     row: &Row,
     at: RowAt,
     background: Rgba,
-) -> Option<String> {
+) -> Option<NoteText> {
     let frame = code::frame(model, at.index);
     match &row.body {
         Body::Code(cell) => code_row(painter, model, palette, row, cell, frame, at, background),
@@ -128,6 +137,8 @@ fn draw_row(
                 selection.pane == Pane::Diff && start.row == end.row
             });
             let shown_row = model.rows.screen.get(at.index).map(|piece| piece.row);
+            let values =
+                painter.take_values(Rect::new(x, at.y, cells, 1), shown_row.unwrap_or_default());
             if let Some(selection) = selected
                 && let Some(row) = shown_row
                 && let Some(bytes) = selection.range_in_row(row, text.len())
@@ -140,7 +151,7 @@ fn draw_row(
                     palette.selection_tint(model),
                 );
             }
-            return Some(text);
+            return Some(NoteText { text, values });
         }
     }
     None
@@ -431,7 +442,8 @@ fn annotation_row(
         } => {
             let bg = over(background, *band);
             painter.fill(row, bg);
-            painter.piece(area.x + 1, y, right.saturating_sub(area.x + 1), path, bg);
+            let cells = painter.piece(area.x + 1, y, right.saturating_sub(area.x + 1), path, bg);
+            painter.stands_for(area.x + 1, y, cells, &path.text);
         }
         Annotation::Gap { label, rule } => {
             frame_bar(painter, palette, frame, area.x, y, background);
@@ -692,6 +704,7 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
         kind,
         dir,
         name,
+        path,
         scope,
         details,
         lines,
@@ -735,12 +748,14 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
     let room = left_end.saturating_sub(at);
     let name_width = width(&name.text).min(room);
     let dir_room = room - name_width;
+    let path_at = at;
     if dir_room > 0 && !dir.text.is_empty() {
         let shown = ellipsize_start(&dir.text, dir_room);
         at += painter.text(at, y, dir_room, &shown, Brush::piece(&dir, surface));
     }
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
+    painter.stands_for(path_at, y, at - path_at, &path);
     if let Some(scope) = &scope
         && at < left_end
     {

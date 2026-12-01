@@ -211,6 +211,9 @@ pub struct TreeRow {
     /// The name, colored by review state; a folder's is a little quieter and, as in lazygit,
     /// has no trailing `/`.
     pub name: Piece,
+    /// The name whole, which `name` stands for even where it shows shortened, as a folder
+    /// chain's; a front end declares it, so a double click on the name copies it.
+    pub whole_name: String,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,
     /// The row's background: the cursor's while the tree has the keys, a fainter one on the
@@ -270,6 +273,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
             tree_name(node, model.settings.shorten_chains),
             if directory { folder_color } else { name_color },
         ),
+        whole_name: node.name.clone(),
         glyph: Piece::new(progress_glyph(progress), name_color),
         background,
     })

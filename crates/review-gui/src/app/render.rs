@@ -327,9 +327,13 @@ impl ReviewApp {
         match shown {
             Annotation::Spacer => base,
             // A file's path, flush with the file header's path above the diff.
-            Annotation::File { path, background } => base
-                .bg(to_gpui(background))
-                .child(self.note_piece(at, path).px(px(GRID * 3.0))),
+            Annotation::File { path, background } => {
+                let whole = path.text.clone();
+                base.bg(to_gpui(background)).child(
+                    self.value_piece(Pane::Diff, at, ink::shown_text(path), &whole)
+                        .px(px(GRID * 3.0)),
+                )
+            }
             Annotation::Gap { label, rule } => base
                 .cursor_pointer()
                 .child(frame_bar(frame, colors))
@@ -679,13 +683,14 @@ impl ReviewApp {
                             ),
                         )
                         .child(
-                            self.around_piece(
+                            self.value_piece(
                                 Pane::Tree,
                                 position,
                                 Piece {
                                     text: name,
                                     ..row.name
                                 },
+                                &row.whole_name,
                             )
                             .flex_1()
                             .min_w_0()
@@ -771,6 +776,7 @@ impl ReviewApp {
             gap,
         };
         let piece = |piece| self.around_piece(Pane::Header, 0, piece);
+        let path_piece = |piece, path| self.value_piece(Pane::Header, 0, piece, path);
         let line = h_flex()
             .h(px(self.sizes().bar()))
             .flex_none()
@@ -790,13 +796,13 @@ impl ReviewApp {
                 h_flex()
                     .min_w_0()
                     .child(
-                        piece(ink::shown_text(file.dir))
+                        path_piece(ink::shown_text(file.dir), &file.path)
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis_start(),
                     )
                     .child(
-                        piece(ink::shown_text(file.name))
+                        path_piece(ink::shown_text(file.name), &file.path)
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),
@@ -1029,7 +1035,12 @@ impl ReviewApp {
             .child(
                 h_flex()
                     .min_w_0()
-                    .child(piece(header.title).flex_shrink_0().max_w_full().truncate())
+                    .child(
+                        self.value_piece(Pane::Header, 0, header.title.clone(), &header.title.text)
+                            .flex_shrink_0()
+                            .max_w_full()
+                            .truncate(),
+                    )
                     .children(header.scope.map(|scope| piece(scope).min_w_0().truncate())),
             )
             .child(piece(header.origin).flex_1().min_w_0().truncate())

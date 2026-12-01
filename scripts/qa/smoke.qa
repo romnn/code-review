@@ -662,7 +662,8 @@ expect "hunk_badges":\["Changed"\]
 shot 09-revision-2
 
 # In a folder's diff, a double click on the header naming the folder copies the folder, and
-# one on the row naming a file copies its path whole, as in the tree.
+# one on the row naming a file copies its path whole, as in the tree; a drag over all of the
+# path copies it, and a drag over part of it copies the part shown.
 launch --demo
 file native/bridge.cpp
 key h
@@ -677,6 +678,14 @@ expect ^"native/bridge\.cpp"$
 state
 expect "status":"Copied 1 line\."
 shot 19-folder-path-copied
+drag 298 81 490 81
+key ctrl-c
+clipboard
+expect ^"native/bridge\.cpp"$
+drag 364 81 490 81
+key ctrl-c
+clipboard
+expect ^"bridge\.cpp"$
 
 # A click on a tree row shows that file, and a double click opens its diff and copies its name.
 click 75 180
@@ -690,6 +699,31 @@ expect "selected":"native/ffi\.c"
 expect "mode":"Diff"
 clipboard
 expect ^"ffi\.c"$
+
+# In a narrow window, a double click on a tree name cut in its middle copies the name whole,
+# and one on the header's path copies the full path, though the header shows only its end;
+# so does a drag over all of the path, while a drag over part of it copies the part shown.
+launch --demo
+resize 700x500
+# The tree's top, where LedgerBridge.java shows cut, whatever the tree scrolled to before.
+key g g
+click 90 209 2
+clipboard
+expect ^"LedgerBridge\.java"$
+file deploy/chart/templates/deployment.yaml
+shot 20-narrow-path
+click 250 50 2
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 214 50 444 50
+key ctrl-c
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 294 50 444 50
+key ctrl-c
+clipboard
+expect ^"deployment\.yaml"$
+resize 1600x1000
 
 # Moving on while a mark is saved opens the next file at once, at its first hunk that needs the
 # reviewer, and the mark landing keeps it there.

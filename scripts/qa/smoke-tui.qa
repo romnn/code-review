@@ -587,7 +587,8 @@ expect "selected":"src/engine.rs"
 expect "hunk":2,"hunks"
 
 # In a folder's diff, a double click on the header naming the folder copies the folder, and
-# one on the row naming a file copies its path whole, as in the tree.
+# one on the row naming a file copies its path whole, as in the tree; a drag over all of the
+# path copies it, and a drag over part of it copies the part shown.
 launch --demo
 file native/bridge.cpp
 key h
@@ -601,6 +602,37 @@ clipboard
 expect ^"native/bridge\.cpp"$
 state
 expect "status":"Copied 1 line\."
+drag 33 1 50 1
+key ctrl-c
+clipboard
+expect ^"native/bridge\.cpp"$
+drag 40 1 50 1
+key ctrl-c
+clipboard
+expect ^"bridge\.cpp"$
+
+# On a narrow screen, a double click on a tree name cut in its middle copies the name whole,
+# and one on the header's path copies the full path, though the header shows only its end;
+# so does a drag over all of the path, while a drag over part of it copies the part shown.
+launch --demo
+resize 80x20
+file deploy/chart/templates/deployment.yaml
+shot 33-narrow-path
+click 11 4 2
+clipboard
+expect ^"deployment\.yaml"$
+click 29 0 2
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 25 0 50 0
+key ctrl-c
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 35 0 50 0
+key ctrl-c
+clipboard
+expect ^"deployment\.yaml"$
+resize 160x50
 
 # The density comes from the configuration.
 launch --demo --config scripts/qa/compact.toml

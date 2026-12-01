@@ -12,7 +12,7 @@ use super::settings::Choice;
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
-use crate::text::{self, Column, Pane, Selection, TextPos};
+use crate::text::{self, Column, Pane, Selection, TextPos, Value};
 
 /// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
 const FLASH: Duration = Duration::from_millis(180);
@@ -95,6 +95,9 @@ pub struct DrawnText {
     pub first: usize,
     /// The rows as drawn, without the blank ones after them.
     pub rows: Vec<String>,
+    /// The stretches of `rows` that stand for a value, which a double click or a selection
+    /// over all of one copies whole.
+    pub values: Vec<Value>,
 }
 
 impl DrawnText {
@@ -411,7 +414,10 @@ impl Model {
             .filter(|selection| !selection.is_empty())?;
         let (start, end) = selection.ordered();
         let multi = start.row != end.row;
-        Some(selection.text(|row| {
+        let values = self
+            .drawn(selection.pane)
+            .map_or(&[][..], |drawn| &drawn.values);
+        Some(selection.text(values, |row| {
             if multi
                 && selection.pane == Pane::Diff
                 && self.rows.rows.get(row).is_some_and(|row| !row.is_code())
@@ -579,8 +585,9 @@ impl Model {
     fn select_clicked(&mut self, pane: Pane, column: Column, pos: TextPos, clicks: usize) {
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
         // A double click takes the word of the code it is on, and anywhere else the value
-        // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
-        // triple click takes the line.
+        // whole: the one a stretch of the row stands for, or else the run of non-space text, a
+        // path or a branch not split at `/`, and nothing past the end or on spaces; a triple
+        // click takes the line.
         let code = match pane {
             Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
             Pane::Source => true,
@@ -588,9 +595,16 @@ impl Model {
                 false
             }
         };
-        let range = match clicks {
-            2 if code => text::word_at(line, pos.col),
-            2 => text::value_at(line, pos.col),
+        let value = self.drawn(pane).and_then(|drawn| {
+            drawn
+                .values
+                .iter()
+                .find(|value| value.row == pos.row && value.bytes.contains(&pos.col))
+        });
+        let range = match (clicks, value) {
+            (2, _) if code => text::word_at(line, pos.col),
+            (2, Some(value)) => value.bytes.clone(),
+            (2, None) => text::value_at(line, pos.col),
             _ => 0..line.len(),
         };
         self.selecting.selection = Some(Selection {
@@ -711,8 +725,8 @@ impl Model {
     /// does; without it, selecting copies nothing. A press that ends where it began, over the
     /// target it went down on while that target still shows, is a click: where the mouse may
     /// navigate, it acts on its target as [`Self::click`] says, and otherwise a double click
-    /// selects and copies a word of code or, on any other row, the run of non-space text at
-    /// its caret, and a triple click selects the line.
+    /// selects and copies a word of code or, on any other row, the value at its caret, and a
+    /// triple click selects the line.
     pub fn release_text(&mut self, pointer: Pointer, target: Option<&Clickable>) {
         match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Dragging { pane }
@@ -856,7 +870,7 @@ mod tests {
             head: TextPos { row: 0, col: 9 },
         };
         let line = |_| Some((row_text(&row, Column::Whole)?, deleted(&row, Column::Whole)));
-        assert_eq!(selection.text(line), "n(20)");
+        assert_eq!(selection.text(&[], line), "n(20)");
     }
 
     /// A selection down the left half of a replacement copies the base's lines: padding where
@@ -886,7 +900,7 @@ mod tests {
             Some((row_text(row, Column::Left)?, deleted(row, Column::Left)))
         };
         assert_eq!(
-            selection.text(line),
+            selection.text(&[], line),
             indoc! {"
                 old
 
@@ -897,7 +911,7 @@ mod tests {
             Some((row_text(row, Column::Right)?, deleted(row, Column::Right)))
         };
         assert_eq!(
-            selection.text(right),
+            selection.text(&[], right),
             indoc! {"
                 new
                 more

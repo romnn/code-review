@@ -131,9 +131,11 @@ impl Selection {
     }
 
     /// The selected text, one line per row, where `line` gives a row's text and the stretches of
-    /// it that are no code to copy, such as an edited line's deleted text.
+    /// it that are no code to copy, such as an edited line's deleted text, and where of `values`
+    /// each one selected whole copies as the value it stands for.
     pub fn text<'a>(
         &self,
+        values: &[Value],
         line: impl Fn(usize) -> Option<(&'a str, &'a [Range<usize>])>,
     ) -> String {
         let (start, end) = self.ordered();
@@ -152,20 +154,55 @@ impl Selection {
             } else {
                 text.len()
             };
-            let mut copied = String::new();
-            let mut at = from;
-            for skip in skipped
+            // What copies in place of the text: nothing for the part of a skipped stretch that
+            // is selected, and a value for its stretch selected whole.
+            let mut swaps: Vec<(Range<usize>, &str)> = skipped
                 .iter()
                 .filter(|skip| skip.end > from && skip.start < to)
-            {
-                copied.push_str(text.get(at..skip.start.max(at)).unwrap_or_default());
-                at = skip.end.max(at);
+                .map(|skip| (skip.start.max(from)..skip.end.min(to), ""))
+                .chain(
+                    values
+                        .iter()
+                        .filter(|value| {
+                            value.row == row
+                                && from <= value.bytes.start
+                                && value.bytes.end <= to
+                                && !value.bytes.is_empty()
+                        })
+                        .map(|value| (value.bytes.clone(), value.whole.as_str())),
+                )
+                .collect();
+            swaps.sort_by_key(|(bytes, _)| bytes.start);
+            let mut copied = String::new();
+            let mut at = from;
+            for (bytes, swapped) in swaps {
+                if bytes.start < at {
+                    continue;
+                }
+                copied.push_str(text.get(at..bytes.start).unwrap_or_default());
+                copied.push_str(swapped);
+                at = bytes.end;
             }
-            copied.push_str(text.get(at.min(to)..to.max(from)).unwrap_or_default());
+            copied.push_str(text.get(at.min(to)..to).unwrap_or_default());
             lines.push(copied);
         }
         lines.join("\n")
     }
+}
+
+/// A stretch of a row of a pane's text that stands for a value it shows: a tree row's name or
+/// the header's path, which may show shortened and may hold spaces.
+///
+/// A double click on the stretch selects all of it, and a selection over all of it copies the
+/// value whole; a selection over part of it copies the part as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    /// The row it is on.
+    pub row: usize,
+    /// Its bytes in the row's text.
+    pub bytes: Range<usize>,
+    /// The value it stands for.
+    pub whole: String,
 }
 
 /// Whether `ch` belongs to a word.
@@ -278,7 +315,7 @@ mod tests {
         assert_eq!(selection.range_in_row(2, 13), Some(0..5));
         assert_eq!(selection.range_in_row(3, 4), None);
         assert_eq!(
-            selection.text(|row| rows.get(row).map(|text| (*text, &[][..]))),
+            selection.text(&[], |row| rows.get(row).map(|text| (*text, &[][..]))),
             indoc! {"
                 beta
                 gamma
@@ -286,8 +323,52 @@ mod tests {
         );
         assert_eq!(
             Selection::caret(Pane::Diff, Column::Whole, pos(1, 2))
-                .text(|row| rows.get(row).map(|text| (*text, &[][..]))),
+                .text(&[], |row| rows.get(row).map(|text| (*text, &[][..]))),
             ""
+        );
+    }
+
+    /// A stretch that stands for a value copies as the value once selected whole, on any row of
+    /// the selection, and as shown when selected in part.
+    #[test]
+    fn a_value_selected_whole_copies_whole() {
+        let rows = ["M  c/r/main.rs  +1", "  release notes.md ✓"];
+        let values = [
+            Value {
+                row: 0,
+                bytes: 3..14,
+                whole: "crates/review/main.rs".to_owned(),
+            },
+            Value {
+                row: 1,
+                bytes: 2..18,
+                whole: "release notes.md".to_owned(),
+            },
+        ];
+        let line = |row: usize| rows.get(row).map(|text| (*text, &[][..]));
+        let select = |anchor, head| Selection {
+            pane: Pane::Header,
+            column: Column::Whole,
+            anchor,
+            head,
+        };
+        assert_eq!(
+            select(pos(0, 0), pos(0, 18)).text(&values, line),
+            "M  crates/review/main.rs  +1"
+        );
+        assert_eq!(
+            select(pos(0, 3), pos(0, 14)).text(&values, line),
+            "crates/review/main.rs"
+        );
+        assert_eq!(
+            select(pos(0, 5), pos(0, 14)).text(&values, line),
+            "r/main.rs"
+        );
+        assert_eq!(
+            select(pos(0, 12), pos(1, 22)).text(&values, line),
+            indoc! {"
+                rs  +1
+                  release notes.md ✓"}
         );
     }
 

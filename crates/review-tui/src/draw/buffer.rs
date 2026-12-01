@@ -95,8 +95,14 @@ fn header_row(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area:
     painter.piece(cursor_at, y, cursor_width, &header.cursor, surface);
     let end = cursor_at.saturating_sub(HEADER_GAP);
     let mut x = area.x + 1;
+    // The title is the file's path, which copies whole however short it shows.
+    let title = &header.title;
+    let room = end.saturating_sub(x);
+    let shown = ellipsize_end(&title.text, room);
+    let cells = painter.text(x, y, room, &shown, Brush::piece(title, surface));
+    painter.stands_for(x, y, cells, &title.text);
+    x += cells;
     let pieces = [
-        (Some(&header.title), 0),
         (header.scope.as_ref(), 0),
         (Some(&header.origin), HEADER_GAP),
     ];
