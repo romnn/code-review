@@ -126,7 +126,7 @@ pub struct DisplayLine {
 
 /// What one cell of a terminal draws: a cluster in the first of the cells it covers, or one
 /// character of a placeholder or a tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glyph<'a> {
     /// The text to draw.
     pub text: &'a str,
@@ -134,6 +134,9 @@ pub struct Glyph<'a> {
     pub cell: usize,
     /// The cells it covers, at least one.
     pub cells: usize,
+    /// The bytes of the source line it shows: a cluster's, or the character's a placeholder
+    /// or a tab stands for, which each cell of them shows.
+    pub bytes: Range<usize>,
 }
 
 impl DisplayLine {
@@ -202,6 +205,7 @@ impl DisplayLine {
                         } else {
                             next.cell - part.cell
                         },
+                        bytes: part.byte..next.byte,
                     }
                 })
             })

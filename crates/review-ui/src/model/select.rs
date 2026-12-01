@@ -55,8 +55,8 @@ enum Gesture {
         /// In the tree, the node it went down on, which a double click acts on only while it
         /// is still under the pointer.
         tree: Option<TreeHit>,
-        /// The column it put a caret in and the character it went down on, where a double or
-        /// triple click selects once it is a click.
+        /// The column and place where it put a caret, where a double or triple click selects
+        /// once it is a click.
         caret: Option<(Column, TextPos)>,
     },
     /// The pointer went away from where the button went down in `pane`: until the button
@@ -224,12 +224,8 @@ pub struct TextPress {
     pub pane: Pane,
     /// The column of the pane the selection reads from.
     pub column: Column,
-    /// Where in the pane's text the press is, as a selection it starts or extends takes it.
+    /// Where in the pane's text the press is.
     pub pos: TextPos,
-    /// The start of the character the press is on, which a click acts on, as a double click
-    /// takes its word: `pos`, but where `pos` lies past that character, as on the last cell of
-    /// a terminal's row.
-    pub on: TextPos,
     /// The screen row pressed, which is `pos.row` but in the diff, whose rows can take
     /// several screen rows each, and past the last row in the blank space below it.
     pub screen: usize,
@@ -548,18 +544,15 @@ impl Model {
 
     /// A press on text: ends a copy's flash; where the mouse may navigate, acts on what it
     /// lands on, as [`Self::navigate_press`] says; where it may select, puts a caret there,
-    /// which a drag extends, while a double or triple click selects from the character it is on
-    /// once it is a click, as [`Self::release_text`] says.
-    /// Only clicks count towards a double click: presses that end where they began, on the same
-    /// target, soon after one another.
-    /// A press that extends a selection, as Shift does, only selects, as a drag does, and never
-    /// clicks.
+    /// which a drag extends and which a double or triple click selects from once it is a click,
+    /// as [`Self::release_text`] says. Only clicks count towards a double click: presses that
+    /// end where they began, on the same target, soon after one another. A press that extends
+    /// a selection, as Shift does, only selects, as a drag does, and never clicks.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
             column,
             pos,
-            on,
             screen,
             extend,
             target,
@@ -612,7 +605,7 @@ impl Model {
                 caret: None,
             }
         };
-        if self.settings.mouse.navigate && self.navigate_press(pane, on, screen, clicks, opens) {
+        if self.settings.mouse.navigate && self.navigate_press(pane, pos, screen, clicks, opens) {
             return;
         }
         if !self.settings.mouse.select {
@@ -626,7 +619,7 @@ impl Model {
             _ => Selection::caret(pane, column, pos),
         });
         if let Gesture::Pressed { caret, .. } = &mut self.selecting.gesture {
-            *caret = Some((column, on));
+            *caret = Some((column, pos));
         }
     }
 
@@ -753,6 +746,23 @@ impl Model {
             && selection.pane == pane
         {
             selection.head = pos;
+        }
+    }
+
+    /// Moves the start of the selection a drag is making to `anchor` in the pane pressed, once
+    /// the press is a drag.
+    ///
+    /// A drag over a terminal's cells selects the character of the cell it began on whichever
+    /// way it goes, so where the selection starts, before that character or after it, turns
+    /// with the drag.
+    pub fn anchor_drag(&mut self, anchor: TextPos) {
+        let Gesture::Dragging { pane } = self.selecting.gesture else {
+            return;
+        };
+        if let Some(selection) = &mut self.selecting.selection
+            && selection.pane == pane
+        {
+            selection.anchor = anchor;
         }
     }
 
