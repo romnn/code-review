@@ -456,7 +456,7 @@ impl App {
 
     /// The mouse over `overlay`: the wheel scrolls it, a press acts on a picker's or the
     /// settings' entries as review-gui's does, its text selecting as the panes' does, and a
-    /// right click copies the selection.
+    /// right click on the selection copies it.
     fn overlay_mouse(
         &mut self,
         overlay: Overlay,
@@ -482,7 +482,11 @@ impl App {
                 self.update(|model| model.release_text(pointer(position), target.as_ref()));
             }
             MouseEventKind::Up(MouseButton::Right) => {
-                self.update(Model::right_click);
+                if let Some(area) = panes.around(Pane::Overlay)
+                    && area.contains(position)
+                {
+                    self.right_click_around(Pane::Overlay, area, position);
+                }
             }
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
                 self.update(Model::cancel_press);
@@ -528,7 +532,7 @@ impl App {
     /// The mouse over the files, the diff and the buffer: the wheel scrolls the list under it
     /// and pans the code of the diff and the buffer sideways, or with Shift; a press acts as
     /// review-gui's does on what is under it, a drag selects text or moves the divider, and a
-    /// right click copies the selection.
+    /// right click on the selection copies it.
     fn main_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position) {
         let list = self.list_at(panes, position);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
@@ -566,10 +570,8 @@ impl App {
                     model.release_text(pointer(position), None);
                 });
             }
-            // A right click copies the selection, as `y` does, and leaves it as it is.
-            MouseEventKind::Up(MouseButton::Right) => {
-                self.update(Model::right_click);
-            }
+            // A right click on the selection copies it, as `y` does, and leaves it as it is.
+            MouseEventKind::Up(MouseButton::Right) => self.right_click_at(panes, position),
             // The button came up somewhere the terminal did not report: the press ends.
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
                 self.update(Model::cancel_press);
@@ -631,6 +633,40 @@ impl App {
         self.model().mode == Mode::Buffer && self.model().buffer.is_some()
     }
 
+    /// The pane of the list: the buffer while it shows, and otherwise the diff.
+    fn list_pane(&self) -> Pane {
+        if self.buffer_shown() {
+            Pane::Source
+        } else {
+            Pane::Diff
+        }
+    }
+
+    /// A right click at `position`, handed to the model with the text under it: in a pane
+    /// around the lists, the diff or the buffer.
+    fn right_click_at(&mut self, panes: &Panes, position: Position) {
+        if let Some((pane, area)) = around_at(panes, position) {
+            self.right_click_around(pane, area, position);
+            return;
+        }
+        if !panes.list.contains(position) {
+            return;
+        }
+        let pane = self.list_pane();
+        let column = self.column_at(panes, pane, position.x);
+        if let Some((pos, _)) = self.text_pos(panes, pane, column, position) {
+            self.update(|model| model.right_click(pane, column, pos));
+        }
+    }
+
+    /// A right click at `position` on `pane`, drawn in `area`, on the text the last frame drew
+    /// there.
+    fn right_click_around(&mut self, pane: Pane, area: Rect, position: Position) {
+        if let Some((pos, _)) = self.around_pos(pane, area, position) {
+            self.update(|model| model.right_click(pane, Column::Whole, pos));
+        }
+    }
+
     /// Counts a press on the divider at `position` as a quick series of presses on the same
     /// cell, and returns which press of the series it is; the model counts clicks on text.
     fn count_press(&mut self, position: Position) -> usize {
@@ -667,22 +703,14 @@ impl App {
             }
             return;
         }
-        let around = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
-        if let Some((pane, area)) = around.into_iter().find_map(|pane| {
-            let area = panes.around(pane)?;
-            area.contains(position).then_some((pane, area))
-        }) {
+        if let Some((pane, area)) = around_at(panes, position) {
             self.press_around(pane, area, position, shift);
             return;
         }
         if !panes.list.contains(position) {
             return;
         }
-        let pane = if self.buffer_shown() {
-            Pane::Source
-        } else {
-            Pane::Diff
-        };
+        let pane = self.list_pane();
         // A shift-press extends a selection in its own column; anything else starts in the
         // column under the pointer.
         let column = match self.model().selection() {
@@ -1092,7 +1120,6 @@ impl App {
     }
 }
 
-/// The rows a turn of the wheel scrolls, down when positive; `None` for anything but the
 /// The pointer at the cell `position`, now.
 fn pointer(position: Position) -> Pointer {
     Pointer {
@@ -1102,6 +1129,17 @@ fn pointer(position: Position) -> Pointer {
     }
 }
 
+/// The pane around the lists at `position`, and where it is drawn.
+fn around_at(panes: &Panes, position: Position) -> Option<(Pane, Rect)> {
+    [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
+        .into_iter()
+        .find_map(|pane| {
+            let area = panes.around(pane)?;
+            area.contains(position).then_some((pane, area))
+        })
+}
+
+/// The rows a turn of the wheel scrolls, down when positive; `None` for anything but the
 /// wheel turned up or down.
 fn wheel_rows(kind: MouseEventKind) -> Option<i32> {
     match kind {
@@ -1584,7 +1622,21 @@ mod tests {
                 .any(|out| matches!(out, Outgoing::Copy(_) | Outgoing::CopyPrimary(_))),
             "selecting alone copies nothing"
         );
-        // A right click copies the five characters shown from the pan on, as `y` does.
+        // A right click past the selection copies nothing; on it, it copies the five
+        // characters shown from the pan on, as `y` does.
+        mouse_at(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Right),
+            code_at + 9,
+            y,
+        );
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(
+            !app.take_outgoing()
+                .iter()
+                .any(|out| matches!(out, Outgoing::Copy(_))),
+            "a right click off the selection copies nothing"
+        );
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Right), code_at, y);
         settle(&mut app, &receiver, &mut terminal);
         assert!(

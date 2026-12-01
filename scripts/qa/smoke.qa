@@ -390,11 +390,22 @@ key escape
 state
 expect "selection":null
 
-# A right click copies the selection as `y` does and keeps it; on the title bar it opens the
-# window menu and copies nothing, and with nothing selected it does nothing.
+# A right click on the selection copies it as `y` does and keeps it; off it, on another line,
+# on the title bar, which opens the window menu, or in the find field, it copies nothing and
+# says nothing, as with nothing selected. The title's double click above copied "ledger".
 drag 517 143 599 143
 state
 expect "selected_text":"balances"
+click 550 233 right
+clipboard
+expect ^"ledger"$
+state
+expect "status":"Copied 1 line\."
+click 300 18 right
+state
+expect "window_events":\{"menu":1,"move":1,"zoom":1\}
+clipboard
+expect ^"ledger"$
 click 550 143 right
 clipboard
 expect ^"balances"$
@@ -402,18 +413,19 @@ state
 expect "status":"Copied 1 line\."
 expect "selected_text":"balances"
 drag 464 143 505 143
-click 300 18 right
-state
-expect "selected_text":"self"
-expect "window_events":\{"menu":1,"move":1,"zoom":1\}
+key /
+key l e d
+click 50 927 right
 clipboard
 expect ^"balances"$
+key escape
 key escape
 click 550 143 right
 clipboard
 expect ^"balances"$
 state
 expect "selection":null
+expect "status":"Match 1 of 1"
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.

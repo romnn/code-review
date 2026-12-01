@@ -2130,28 +2130,49 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.copied.len(), 1);
 }
 
-/// A right click copies the selection as `y` does, flash and status included, unless the mouse
-/// may not select; with nothing selected, or only a caret, it does nothing, not even say so.
+/// A right click on the selection copies it as `y` does, flash and status included, unless the
+/// mouse may not select; anywhere else, past its end, on another row, in another column or
+/// pane, on a caret or with nothing selected, it does nothing, not even say so.
 #[test]
-fn a_right_click_copies_only_a_selection() {
+fn a_right_click_copies_only_on_the_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let (row, line) = engine_line(&mut host);
-    let status = host.model().status.clone();
-    host.update(Model::right_click);
+    let on = TextPos { row, col: 2 };
+    host.update(|model| model.set_status("before"));
+    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
     assert!(host.copied.is_empty() && host.primary.is_empty());
-    assert_eq!(host.model().status, status);
+    assert_eq!(host.model().status, "before");
 
     host.update(|model| model.press_text(text_press(row, 0)));
     host.update(|model| drag_to(model, TextPos { row, col: 4 }));
     host.update(release);
-    host.update(Model::right_click);
+    let elsewhere = [
+        (Pane::Diff, Column::Whole, TextPos { row, col: 6 }),
+        (
+            Pane::Diff,
+            Column::Whole,
+            TextPos {
+                row: row + 1,
+                col: 2,
+            },
+        ),
+        (Pane::Diff, Column::Left, on),
+        (Pane::Tree, Column::Whole, on),
+    ];
+    for (pane, column, pos) in elsewhere {
+        host.update(|model| model.right_click(pane, column, pos));
+        assert!(host.copied.is_empty(), "{pane:?} {column:?} {pos:?}");
+    }
+    assert_eq!(host.model().status, "before");
+
+    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
     assert_eq!(host.copied, [line[..4].to_owned()]);
     assert_eq!(host.primary, [line[..4].to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
     assert!(host.model().flash_ends().is_some(), "the copy flashes");
     host.update(|model| model.settings.mouse.select = false);
-    host.update(Model::right_click);
+    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
     assert_eq!(
         host.copied.len(),
         1,
@@ -2162,7 +2183,7 @@ fn a_right_click_copies_only_a_selection() {
     host.update(|model| model.press_text(text_press(row, 2)));
     host.update(release);
     host.update(|model| model.set_status("before"));
-    host.update(Model::right_click);
+    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
     assert_eq!(host.copied.len(), 1);
     assert_eq!(host.model().status, "before");
 }

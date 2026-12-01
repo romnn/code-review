@@ -404,14 +404,7 @@ impl ReviewApp {
             Some(selection) if event.modifiers.shift && selection.pane == pane => selection.column,
             _ => self.column_at(pane, event.position.x),
         };
-        // Around the lists, a press lands only on a row the last frame placed.
-        let found = match list_of(pane) {
-            Some(_) => self.text_pos(pane, column, event.position),
-            None => self
-                .around_pos(pane, event.position, false)
-                .map(|pos| (pos, pos.row)),
-        };
-        let Some((pos, screen)) = found else {
+        let Some((pos, screen)) = self.pressed_pos(pane, column, event.position) else {
             return;
         };
         let press = TextPress {
@@ -432,6 +425,44 @@ impl ReviewApp {
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
         cx.listener(move |this, event, window, cx| this.mouse_down(pane, None, event, window, cx))
+    }
+
+    /// A right click on `pane`, handed to the model at the text under the pointer.
+    pub(super) fn right_click(
+        &mut self,
+        pane: Pane,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let column = self.column_at(pane, event.position.x);
+        if let Some((pos, _)) = self.pressed_pos(pane, column, event.position) {
+            self.update_model(window, cx, |model| model.right_click(pane, column, pos));
+        }
+    }
+
+    /// What a right click on `pane` does.
+    pub(super) fn right_click_on(
+        pane: Pane,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |this, event, window, cx| this.right_click(pane, event, window, cx))
+    }
+
+    /// The place in `pane`'s text in `column` that a press at `position` lands on, and the
+    /// screen row it is on; around the lists, only on a row the last frame placed.
+    fn pressed_pos(
+        &self,
+        pane: Pane,
+        column: Column,
+        position: Point<Pixels>,
+    ) -> Option<(TextPos, usize)> {
+        match list_of(pane) {
+            Some(_) => self.text_pos(pane, column, position),
+            None => self
+                .around_pos(pane, position, false)
+                .map(|pos| (pos, pos.row)),
+        }
     }
 
     /// `element`, an overlay's row a click acts on as `target`: a press on it starts the press
@@ -458,23 +489,11 @@ impl ReviewApp {
     }
 
     /// `owner`, an element over the whole window that keeps the pointer from the window's own
-    /// handlers under it, made to follow a press over it to the release itself and to copy on
-    /// a right click.
+    /// handlers under it, made to follow a press over it to the release itself.
     pub(super) fn follows_drags(owner: Div, cx: &mut Context<Self>) -> Div {
         owner
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
-    }
-
-    /// A right click copies the selection, as [`Model::right_click`] says.
-    pub(super) fn right_click(
-        &mut self,
-        _: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.update_model(window, cx, Model::right_click);
     }
 
     /// Drags an edge, or extends a drag selection, scrolling when the mouse leaves the pane.

@@ -197,9 +197,7 @@ pub fn title_bar(
                 window.zoom_window();
             }
         })
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-            // The window menu, not a copy of the selection.
-            cx.stop_propagation();
+        .on_mouse_down(MouseButton::Right, move |event, window, _| {
             menu.note("menu");
             window.show_window_menu(event.position);
         })

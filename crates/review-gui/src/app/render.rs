@@ -592,6 +592,7 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Files, cx))
                     .children([files_line, hunks_line].into_iter().enumerate().map(
                         |(row, line)| {
                             progress_line(line, |piece| self.around_piece(Pane::Files, row, piece))
@@ -609,6 +610,7 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Files, cx))
                     .child(self.around_row(Pane::Files, 2))
                     .child(
                         self.around_piece(Pane::Files, 2, filter.query)
@@ -624,6 +626,7 @@ impl ReviewApp {
                     .flex_1()
                     .min_h_0()
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Tree, cx))
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Tree, cx))
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Tree))
                     .child(
                         uniform_list(
@@ -782,6 +785,7 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
+            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Header, cx))
             .child(self.around_row(Pane::Header, 0));
         let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
             return line.child(piece(Piece::new(header::no_file(self), colors.faint)));
@@ -859,6 +863,7 @@ impl ReviewApp {
                     this.mouse_down(Pane::Diff, None, event, window, cx);
                 }),
             )
+            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Diff, cx))
             .child(scroll::wheel_layer(cx.entity().downgrade(), List::Diff))
             .child(list)
             .child(ruler(code::ruler(self, &colors)))
@@ -909,6 +914,7 @@ impl ReviewApp {
                             this.mouse_down(Pane::Source, None, event, window, cx);
                         }),
                     )
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Source, cx))
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Buffer))
                     .child(list)
                     .child(Scrollbar::vertical(&self.lists.buffer_bar).mode(ScrollbarMode::Always))
@@ -1029,6 +1035,7 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
+            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Header, cx))
             .child(self.around_row(Pane::Header, 0))
             .child(
                 h_flex()
@@ -1127,6 +1134,7 @@ impl ReviewApp {
             .flex_none()
             .text_size(px(small))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Bars, cx))
+            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Bars, cx))
             .child(
                 h_flex()
                     .h(px(self.sizes().strip()))
@@ -1631,7 +1639,6 @@ impl Render for ReviewApp {
             .capture_key_down(cx.listener(Self::key_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .size_full()
             .bg(to_gpui(colors.background))
             .text_color(to_gpui(colors.text))
@@ -1673,6 +1680,7 @@ impl Render for ReviewApp {
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Overlay, cx))
                     .child(overlay)
             }))
             .children(self.render_picker(cx).map(|picker| {
@@ -1687,6 +1695,7 @@ impl Render for ReviewApp {
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Overlay, cx))
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
