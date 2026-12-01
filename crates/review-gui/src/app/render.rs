@@ -1021,6 +1021,7 @@ impl ReviewApp {
                                 if cut { code_cell.round() } else { 0.0 },
                                 behind,
                                 code_cell,
+                                Rc::clone(&regions),
                                 move |_, _| clips,
                             ))
                             .into_any_element(),

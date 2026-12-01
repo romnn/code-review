@@ -195,16 +195,15 @@ pub struct CodeCell {
 /// painted, and the marks a clip marker that hides them stands on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changes {
-    /// The length of the shown text, which the ranges below count bytes of.
-    len: usize,
-    /// The changed words, or on an edited line the tokens it inserted.
+    /// The changed words, or on an edited line the tokens it inserted, by bytes of the shown
+    /// text.
     words: Vec<Range<usize>>,
-    /// An edited line's deleted text.
+    /// An edited line's deleted text, likewise.
     deleted: Vec<Range<usize>>,
-    /// The mark of a changed word.
-    word_mark: Hsla,
-    /// The mark of deleted text.
-    deleted_mark: Hsla,
+    /// The mark of a changed word, while the row shows one.
+    word_mark: Option<Hsla>,
+    /// The mark of deleted text, while the row shows some.
+    deleted_mark: Option<Hsla>,
     /// The color of `…` on a mark.
     ink: Hsla,
     /// The color of the quiet `…`.
@@ -242,14 +241,15 @@ impl ClipMark {
 }
 
 impl Changes {
-    /// The changes of `cell` within its bytes `shown`, the changed words marked `word_mark`
-    /// and deleted text `deleted_mark`, with markers in `palette`'s colors.
+    /// The changes of `cell` within its bytes `shown`, the changed words on the mark
+    /// `word_mark` gives and deleted text on `deleted_mark`'s, each asked only when the row
+    /// shows such text, with markers in `palette`'s colors.
     #[must_use]
     pub fn new(
         cell: &Cell,
         shown: &Range<usize>,
-        word_mark: Hsla,
-        deleted_mark: Hsla,
+        word_mark: impl FnOnce() -> Hsla,
+        deleted_mark: impl FnOnce() -> Hsla,
         palette: &Palette,
     ) -> Self {
         let within = |ranges: &[Range<usize>]| -> Vec<Range<usize>> {
@@ -261,55 +261,57 @@ impl Changes {
                 })
                 .collect()
         };
+        let (words, deleted) = (within(&cell.highlights), within(&cell.deleted));
         Self {
-            len: shown.len(),
-            words: within(&cell.highlights),
-            deleted: within(&cell.deleted),
-            word_mark,
-            deleted_mark,
+            word_mark: (!words.is_empty()).then(word_mark),
+            deleted_mark: (!deleted.is_empty()).then(deleted_mark),
+            words,
+            deleted,
             ink: palette.text,
             quiet: palette.dim,
         }
     }
 
-    /// The clip markers of the row when a front end drew only the bytes `drawn` of its shown
-    /// text whole, having kept the last cell free for the right marker where the text is cut
-    /// there.
+    /// The clip markers of the row when a front end cut off the bytes `left` of its shown
+    /// text past the left edge and `right` past the right one, having kept the last cell free
+    /// for the right marker where it cut any; each a list of ranges, as shaping can show text
+    /// in another order than its bytes'.
     ///
     /// Text cut off on the right is marked there, and text cut off on the left is marked there
     /// when it holds a change, since panning moves every line alike. A marker that hides a
     /// change stands on the mark of the change nearest to it, so a cut never hides a change
     /// without saying so; a right marker that hides only unchanged text stays quiet.
     #[must_use]
-    pub fn clips(&self, drawn: Range<usize>) -> Clips {
-        let marks = [
-            (&self.words, self.word_mark),
-            (&self.deleted, self.deleted_mark),
-        ];
+    pub fn clips(&self, left: &[Range<usize>], right: &[Range<usize>]) -> Clips {
+        let changes = || {
+            let words = self
+                .word_mark
+                .map(|mark| self.words.iter().map(move |range| (range, mark)));
+            let deleted = self
+                .deleted_mark
+                .map(|mark| self.deleted.iter().map(move |range| (range, mark)));
+            words
+                .into_iter()
+                .flatten()
+                .chain(deleted.into_iter().flatten())
+        };
+        let hides = |cut: &[Range<usize>], change: &Range<usize>| {
+            cut.iter()
+                .any(|hidden| hidden.start < change.end && change.start < hidden.end)
+        };
         let marker = |mark: Option<Hsla>| ClipMark {
             color: if mark.is_some() { self.ink } else { self.quiet },
             mark,
         };
-        let right = (drawn.end < self.len).then(|| {
-            let nearest = marks
-                .iter()
-                .filter_map(|(ranges, mark)| {
-                    let hidden = ranges.iter().find(|range| range.end > drawn.end)?;
-                    Some((hidden.start, *mark))
-                })
-                .min_by_key(|(start, _)| *start);
+        let right = right.iter().any(|hidden| !hidden.is_empty()).then(|| {
+            let nearest = changes()
+                .filter(|(change, _)| hides(right, change))
+                .min_by_key(|(change, _)| change.start);
             marker(nearest.map(|(_, mark)| mark))
         });
-        let left = marks
-            .iter()
-            .filter_map(|(ranges, mark)| {
-                let hidden = ranges
-                    .iter()
-                    .rev()
-                    .find(|range| range.start < drawn.start)?;
-                Some((hidden.end, *mark))
-            })
-            .max_by_key(|(end, _)| *end)
+        let left = changes()
+            .filter(|(change, _)| hides(left, change))
+            .max_by_key(|(change, _)| change.end)
             .map(|(_, mark)| marker(Some(mark)));
         Clips { left, right }
     }
@@ -420,8 +422,8 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     let changes = Changes::new(
         cell,
         &shown,
-        word_mark(cell, palette, approved, &ink),
-        deleted_mark(palette, approved, &ink),
+        || word_mark(cell, palette, approved, &ink),
+        || deleted_mark(palette, approved, &ink),
         palette,
     );
     CodeCell {

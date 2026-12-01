@@ -320,9 +320,12 @@ fn code_cell(
     // a marker and a marker never covers part of a wide glyph.
     let cut = line.width() > skip + usize::from(text_room);
     let room = text_room - u16::from(cut);
-    let clips = parts
-        .changes
-        .clips(line.whole(skip..skip + usize::from(room)));
+    let drawn = line.whole(skip..skip + usize::from(room));
+    let (cut_left, cut_right) = (0..drawn.start, drawn.end..text.len());
+    let clips = parts.changes.clips(
+        std::slice::from_ref(&cut_left),
+        std::slice::from_ref(&cut_right),
+    );
     let lead = u16::from(clips.left.is_some()).min(room);
     let (code_at, room, skip) = (text_at + lead, room - lead, skip + usize::from(lead));
     let taken = painter.layered(code_at, y, room, skip, text, &parts.layers, ink);
@@ -909,7 +912,7 @@ mod tests {
             text_color: None,
             blank: None,
             selected: Vec::new(),
-            changes: code::Changes::new(&cell, &shown, mark, mark, &palette),
+            changes: code::Changes::new(&cell, &shown, || mark, || mark, &palette),
             shown,
         };
         let room = 5;

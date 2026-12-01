@@ -2001,6 +2001,14 @@ fn painted_on(line: &crate::paint::code::CodeCell, byte: usize) -> Option<crate:
         .and_then(|run| run.style.background)
 }
 
+/// The clip markers of `line` when a front end drew only its bytes `drawn`.
+fn drawn(line: &crate::paint::code::CodeCell, drawn: std::ops::Range<usize>) -> Clips {
+    let len = line.shown.len();
+    let (left, right) = (0..drawn.start, drawn.end..len);
+    line.changes
+        .clips(std::slice::from_ref(&left), std::slice::from_ref(&right))
+}
+
 /// The clip marker that hides a change marked `mark`.
 fn hiding(palette: &crate::paint::Palette, mark: Option<crate::color::Hsla>) -> ClipMark {
     ClipMark {
@@ -2025,7 +2033,7 @@ fn a_cut_line_says_when_it_hides_a_change() {
     let (edited, _) = painted_line(model, Column::Whole, "    pub fn legacy_flushreconcile(");
     let len = edited.shown.len();
     assert_eq!(
-        edited.changes.clips(0..10),
+        drawn(&edited, 0..10),
         Clips {
             left: None,
             right: Some(hiding(&palette, painted_on(&edited, 11))),
@@ -2033,7 +2041,7 @@ fn a_cut_line_says_when_it_hides_a_change() {
         "the marker stands on the deleted name's mark, the nearest change past the cut"
     );
     assert_eq!(
-        edited.changes.clips(35..len),
+        drawn(&edited, 35..len),
         Clips {
             left: Some(hiding(&palette, painted_on(&edited, 23))),
             right: None,
@@ -2046,7 +2054,7 @@ fn a_cut_line_says_when_it_hides_a_change() {
     let changed_end = words.last().unwrap().end;
     assert!(changed_end + 2 <= len, "unchanged code ends the line");
     assert_eq!(
-        added.changes.clips(0..changed_end),
+        drawn(&added, 0..changed_end),
         Clips {
             left: None,
             right: Some(ClipMark::quiet(&palette)),
@@ -2054,7 +2062,7 @@ fn a_cut_line_says_when_it_hides_a_change() {
         "a cut that hides only unchanged code keeps the quiet marker"
     );
     assert_eq!(
-        added.changes.clips(4..len),
+        drawn(&added, 4..len),
         Clips::default(),
         "panned past only unchanged code, no marker shows"
     );
@@ -2081,7 +2089,7 @@ fn a_cut_says_so_without_token_emphasis() {
         None,
         "the word shows no mark"
     );
-    let right = removed.changes.clips(0..word.start).right.unwrap();
+    let right = drawn(&removed, 0..word.start).right.unwrap();
     assert_eq!(right.color, palette.text);
     assert!(
         right
@@ -2106,7 +2114,7 @@ fn both_halves_of_a_cut_pair_say_so() {
     ] {
         let (half, _) = painted_line(model, column, start);
         assert_eq!(
-            half.changes.clips(0..10).right,
+            drawn(&half, 0..10).right,
             Some(hiding(&palette, painted_on(&half, 11))),
             "the {column:?} half stands on its changed name's mark"
         );

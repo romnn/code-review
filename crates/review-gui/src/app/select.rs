@@ -689,9 +689,9 @@ struct Char {
 #[derive(Debug, PartialEq)]
 pub(super) struct Laid {
     /// Its bytes in the piece's text.
-    pub bytes: Range<usize>,
+    bytes: Range<usize>,
     /// Where it was laid out.
-    pub bounds: Bounds<Pixels>,
+    bounds: Bounds<Pixels>,
 }
 
 /// A piece of a row as [`shown_text`] reads it: its text, its characters where they were laid
@@ -996,6 +996,65 @@ pub(super) fn selected_code(
         },
     );
     div().child(keep.absolute().inset_0()).child(styled)
+}
+
+/// How far a glyph's edge may lie past an edge of its room and still count as within it, as
+/// glyph edges land on fractions of a pixel.
+pub(super) const SLACK: Pixels = px(0.5);
+
+/// The bytes of a line's shown text cut off past each edge of its room.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct CutOff {
+    /// Past the left edge.
+    pub left: Vec<Range<usize>>,
+    /// Past the right edge, or under the right marker.
+    pub right: Vec<Range<usize>>,
+}
+
+/// The bytes of the characters `laid` that do not show whole in `room`, glyph by glyph, as
+/// shaping can show text right to left in another order than its bytes': past its left edge,
+/// and past its right edge, which moves `marker` pixels in where any of them runs past it.
+pub(super) fn cut_off(laid: &[Laid], room: Bounds<Pixels>, marker: Pixels) -> CutOff {
+    let cut = laid
+        .iter()
+        .any(|char| char.bounds.right() > room.right() + SLACK);
+    let right = if cut {
+        room.right() - marker
+    } else {
+        room.right()
+    };
+    let mut cut_off = CutOff::default();
+    for char in laid {
+        let side = if char.bounds.left() < room.left() - SLACK {
+            &mut cut_off.left
+        } else if char.bounds.right() > right + SLACK {
+            &mut cut_off.right
+        } else {
+            continue;
+        };
+        match side.last_mut() {
+            Some(last) if last.end == char.bytes.start => last.end = char.bytes.end,
+            _ => side.push(char.bytes.clone()),
+        }
+    }
+    cut_off
+}
+
+/// Takes the cell `at` a clip marker covers out of `regions`, each region it overlaps cut back
+/// to its side of the marker, so a right click on the marker copies nothing.
+pub(super) fn uncover(regions: &SelectedRegions, at: Bounds<Pixels>) {
+    regions.borrow_mut().retain_mut(|(bounds, _)| {
+        if !bounds.intersects(&at) {
+            return true;
+        }
+        let (left, right) = if bounds.left() < at.left() {
+            (bounds.left(), at.left())
+        } else {
+            (at.right(), bounds.right())
+        };
+        *bounds = Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
+        left < right
+    });
 }
 
 /// Paints the bytes `bytes` of `layout` on `color`, line by line where it wraps.
@@ -1309,6 +1368,34 @@ mod tests {
         let shown = row(&[(text.to_owned(), laid, area)], Some(area));
         assert_eq!(shown.text, text);
         assert_eq!(shown.col_at(point(px(33.0), px(10.0))), 2, "on א");
+    }
+
+    /// Text right to left is cut off glyph by glyph where it shows, not as a run of its bytes:
+    /// panned past `ב` with `א` still showing, `ב` is cut off on the left but `א` is not, and a
+    /// right edge through the run cuts off `א` while `ב` shows.
+    #[test]
+    fn text_right_to_left_is_cut_off_where_it_shows() {
+        // `a`, the space, `ב`, `א`, the space and `b`, ten pixels each from the left.
+        let laid = laid_out(
+            point(px(0.0), px(0.0)),
+            px(20.0),
+            &[shaped_as("a אב b", &[0, 1, 4, 2, 6, 7], &[])],
+        );
+        assert_eq!(
+            cut_off(&laid, clip(25.0, 0.0, 100.0, 20.0), px(10.0)),
+            CutOff {
+                left: vec![0..2, 4..6],
+                right: Vec::new(),
+            }
+        );
+        // Cut on the right, which moves the edge in by the marker's ten pixels.
+        assert_eq!(
+            cut_off(&laid, clip(0.0, 0.0, 45.0, 20.0), px(10.0)),
+            CutOff {
+                left: Vec::new(),
+                right: vec![2..4, 6..8],
+            }
+        );
     }
 
     /// A character shaped as several glyphs, as a combining mark can be, is one character.

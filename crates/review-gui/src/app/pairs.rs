@@ -15,9 +15,12 @@
 //! how far it can go.
 
 use gpui::prelude::*;
+use std::ops::Range;
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Bounds, Div, Pixels, TextAlign, TextRun, Window, canvas, div, fill,
-    pattern_slash, point, px,
+    pattern_slash, point, px, size,
 };
 use gpui_component::h_flex;
 use review_ui::color::Hsla;
@@ -29,6 +32,7 @@ use review_ui::text::{Column, Pane};
 
 use super::measure::DIVIDER;
 use super::render::frame_bar;
+use super::select::{CutOff, SLACK, SelectedRegions, cut_off};
 use super::{PaintedLine, ReviewApp};
 use crate::color::to_gpui;
 
@@ -51,12 +55,14 @@ impl ReviewApp {
         let room = div().relative().flex_1().min_w_0().h_full();
         let content = content.h_full().ml(px(-self.text_offset_px()));
         let code_cell = self.sizes().code_cell();
+        let regions = Rc::clone(&self.selected_regions);
         before_markers(
             room,
             content,
             0.0,
             background,
             code_cell,
+            regions,
             move |room, marker| measured_clips(&changes, &painted, room, marker),
         )
     }
@@ -80,9 +86,16 @@ impl ReviewApp {
         let kept = if pan.cut { code_cell.round() } else { 0.0 };
         let room = div().relative().flex_1().min_w_0().h_full();
         let content = content.h_full().ml(px(-shift));
-        before_markers(room, content, kept, background, code_cell, move |_, _| {
-            clips
-        })
+        let regions = Rc::clone(&self.selected_regions);
+        before_markers(
+            room,
+            content,
+            kept,
+            background,
+            code_cell,
+            regions,
+            move |_, _| clips,
+        )
     }
 
     /// `content`, the text of one of the tool's own rows that never runs past its room, such as
@@ -183,13 +196,15 @@ pub(super) fn line_background(colors: &Palette, layers: &[Option<Hsla>]) -> Hsla
 /// edges, on the line's opaque `background` or the mark of the change they hide.
 ///
 /// A marker decided before layout keeps its cell clear of the content, so the text under it
-/// never counts as shown; one decided from the laid out text covers it.
+/// never counts as shown; one decided from the laid out text covers it, and takes its cell out
+/// of the selected `regions`, so a right click on it copies nothing.
 pub(super) fn before_markers(
     room: Div,
     content: impl IntoElement,
     kept: f32,
     background: Hsla,
     code_cell: f32,
+    regions: SelectedRegions,
     clips: impl FnOnce(Bounds<Pixels>, Pixels) -> Clips + 'static,
 ) -> Div {
     let width = px(code_cell.round());
@@ -197,10 +212,11 @@ pub(super) fn before_markers(
         |_, _, _| {},
         move |room, (), window, cx| {
             let Clips { left, right } = clips(room, width);
-            let size = gpui::size(width, room.size.height);
+            let size = size(width, room.size.height);
             for (marker, left) in [(left, room.left()), (right, room.right() - width)] {
                 if let Some(marker) = marker {
                     let at = Bounds::new(point(left, room.top()), size);
+                    super::select::uncover(&regions, at);
                     paint_marker(window, cx, at, marker, background);
                 }
             }
@@ -223,41 +239,34 @@ pub(super) fn before_markers(
 
 /// The clip markers of a line of code with `changes` that gpui laid out as `painted` in
 /// `room`, keeping `marker` pixels at the right edge for its marker where it runs past: the
-/// bytes it drew whole decide them, measured on its glyphs where they show, since a code font
-/// need not give every character the same width.
+/// glyphs it drew whole decide them, measured where they show, since a code font need not give
+/// every character the same width.
 fn measured_clips(
     changes: &Changes,
     painted: &PaintedLine,
     room: Bounds<Pixels>,
     marker: Pixels,
 ) -> Clips {
-    // Glyph edges land on fractions of a pixel.
-    let slack = px(0.5);
     let layout = &painted.layout;
-    let laid = super::select::laid_out(
-        layout.bounds().origin,
-        layout.line_height(),
-        &layout.line_layouts(),
-    );
-    let cut = laid
-        .last()
-        .is_some_and(|last| last.bounds.right() > room.right() + slack);
-    let right = if cut {
-        room.right() - marker
-    } else {
-        room.right()
-    } + slack;
-    let start = laid
-        .iter()
-        .find(|char| char.bounds.left() >= room.left() - slack)
-        .map_or(layout.len(), |char| char.bytes.start);
-    let end = laid
-        .iter()
-        .take_while(|char| char.bounds.right() <= right)
-        .last()
-        .map_or(0, |char| char.bytes.end);
+    let origin = layout.bounds().origin;
+    let lines = layout.line_layouts();
+    // Only a line that runs past an edge is measured glyph by glyph.
+    let width = lines
+        .first()
+        .map_or(px(0.0), |line| line.unwrapped_layout.width);
+    if origin.x >= room.left() - SLACK && origin.x + width <= room.right() + SLACK {
+        return Clips::default();
+    }
+    let laid = super::select::laid_out(origin, layout.line_height(), &lines);
+    let CutOff { left, right } = cut_off(&laid, room, marker);
     let line = &painted.line;
-    changes.clips(line.byte_at_shown(start)..line.byte_at_shown(end.max(start)))
+    let bytes = |shown: Vec<Range<usize>>| -> Vec<Range<usize>> {
+        shown
+            .into_iter()
+            .map(|range| line.byte_at_shown(range.start)..line.byte_at_shown(range.end))
+            .collect()
+    };
+    changes.clips(&bytes(left), &bytes(right))
 }
 
 /// Paints `marker` over the cell `at`, on the opaque `background` or the mark it stands on.
