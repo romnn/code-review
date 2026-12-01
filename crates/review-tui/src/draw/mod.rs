@@ -19,7 +19,7 @@ use review_ui::line_edit::LineEdit;
 use review_ui::model::{Clickable, DrawnRow, DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
-use review_ui::text::{Pane, Value};
+use review_ui::text::{Column, Pane, Value};
 
 use review_ui::paint::images::ComparisonPaint;
 
@@ -41,7 +41,7 @@ mod trust;
 
 pub(crate) use files::fit_cells;
 
-pub use painter::{Brush, Painter};
+pub use painter::{Brush, Painted, Painter};
 
 /// `color` as the opaque color it shows over black, for the colors that are the bottom layer.
 #[must_use]
@@ -120,6 +120,8 @@ pub struct Scene<'a> {
     pub sheet: &'a mut SheetScroll,
     /// What the frame draws that a click acts on, and where, which it fills.
     pub clickables: &'a mut Vec<(Rect, Clickable)>,
+    /// The text the frame paints as selected, where a right click copies, which it sets.
+    pub selected: &'a mut Option<Painted>,
     /// A changed image's comparison, which [`Panes::comparison`] places.
     pub comparison: Option<&'a ComparisonPaint>,
     /// Its images, once they are prepared.
@@ -142,11 +144,15 @@ pub fn frame(
         editor,
         sheet,
         clickables,
+        selected,
         comparison,
         images,
     } = scene;
     let palette = Palette::of(model);
     let mut painter = Painter::new(buffer, colors);
+    if let Some(selection) = model.selection() {
+        painter.track(selection);
+    }
     let background = opaque(palette.background);
     painter.fill(panes.area, background);
     let tree = panes
@@ -219,7 +225,7 @@ pub fn frame(
         overlay,
         &[],
     ));
-    painter.finish();
+    *selected = painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
@@ -275,7 +281,9 @@ fn around(
                 .x
                 .saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
             let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
-            painter.behind(Rect::new(x, y, width, 1), palette.selection_tint(model));
+            let cells = Rect::new(x, y, width, 1);
+            painter.behind(cells, palette.selection_tint(model));
+            painter.select(cells, Column::Whole);
         }
     }
     (pane, DrawnText { first, rows })

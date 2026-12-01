@@ -136,10 +136,9 @@ fn draw_row(
                 let cells = DisplayLine::new(&text).cells(bytes);
                 let from = x.saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
                 let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
-                painter.behind(
-                    Rect::new(from, at.y, width, 1),
-                    palette.selection_tint(model),
-                );
+                let cells = Rect::new(from, at.y, width, 1);
+                painter.behind(cells, palette.selection_tint(model));
+                painter.select(cells, Column::Whole);
             }
             // A file's path in a folder's diff shows nothing else.
             let value = match &shown {
@@ -241,6 +240,7 @@ fn code_row(
             width: area.right().saturating_sub(lead),
             skip: at.text_offset,
             bg,
+            column: Column::Whole,
         },
     );
 }
@@ -257,6 +257,8 @@ struct CellAt {
     skip: usize,
     /// The line's opaque background.
     bg: Rgba,
+    /// The column the line is in.
+    column: Column,
 }
 
 /// A line of code's gutter, sign and code at `at`.
@@ -273,6 +275,7 @@ fn code_cell(
         width: room,
         skip,
         bg,
+        column,
     } = at;
     let right = x.saturating_add(room);
     // The number ends a cell before the gutter's edge, where the change bar goes; a number too
@@ -312,7 +315,11 @@ fn code_cell(
     };
     let text = cell.text.get(parts.shown.clone()).unwrap_or_default();
     let taken = painter.layered(text_at, y, text_room, skip, text, &parts.layers, ink);
-    let cells = DisplayLine::new(text).width();
+    let line = DisplayLine::new(text);
+    for bytes in &parts.selected {
+        painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), column);
+    }
+    let cells = line.width();
     if let Some(blank) = &parts.blank {
         let blank_at = text_at + taken;
         if blank_at < right && cells >= skip {
@@ -405,6 +412,7 @@ fn pair_row(
                 width: cells,
                 skip: at.text_offset,
                 bg,
+                column,
             },
         );
     }

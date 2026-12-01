@@ -36,10 +36,10 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
 use review_ui::paint::{Palette, bars};
 use review_ui::rows::Body;
-use review_ui::text::{Column, Pane, TextPos};
+use review_ui::text::{Column, Pane, SelectedText, TextPos};
 
 use crate::color::Colors;
-use crate::draw::{self, Scene, SheetScroll, first_row};
+use crate::draw::{self, Painted, Scene, SheetScroll, first_row};
 use crate::graphics::{Graphics, Uploads};
 use crate::images::{self, CellSize, Images, Prepared};
 use crate::keys::{self, Focus};
@@ -157,6 +157,8 @@ pub struct App {
     panes: Option<Panes>,
     /// What the last frame drew that a click acts on, and where.
     clickables: Vec<(Rect, Clickable)>,
+    /// The text the last frame painted as selected, where a right click copies.
+    selected: Option<Painted>,
     press: Option<Press>,
     /// Where the cheat sheet or the overview is scrolled.
     sheet: SheetScroll,
@@ -197,6 +199,7 @@ impl App {
             colors,
             panes: None,
             clickables: Vec::new(),
+            selected: None,
             press: None,
             sheet: SheetScroll::default(),
             sheet_of: None,
@@ -456,7 +459,7 @@ impl App {
 
     /// The mouse over `overlay`: the wheel scrolls it, a press acts on a picker's or the
     /// settings' entries as review-gui's does, its text selecting as the panes' does, and a
-    /// right click copies the selection.
+    /// right click on the selection copies it.
     fn overlay_mouse(
         &mut self,
         overlay: Overlay,
@@ -481,9 +484,7 @@ impl App {
                 let target = self.clickable_at(position);
                 self.update(|model| model.release_text(pointer(position), target.as_ref()));
             }
-            MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
-                self.dispatch(Action::Copy);
-            }
+            MouseEventKind::Up(MouseButton::Right) => self.right_click(position),
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
                 self.update(Model::cancel_press);
             }
@@ -528,7 +529,7 @@ impl App {
     /// The mouse over the files, the diff and the buffer: the wheel scrolls the list under it
     /// and pans the code of the diff and the buffer sideways, or with Shift; a press acts as
     /// review-gui's does on what is under it, a drag selects text or moves the divider, and a
-    /// right click copies the selection.
+    /// right click on the selection copies it.
     fn main_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position) {
         let list = self.list_at(panes, position);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
@@ -566,10 +567,8 @@ impl App {
                     model.release_text(pointer(position), None);
                 });
             }
-            // A right click copies the selection, as `y` does, and leaves it as it is.
-            MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
-                self.dispatch(Action::Copy);
-            }
+            // A right click on the selection copies it, as `y` does, and leaves it as it is.
+            MouseEventKind::Up(MouseButton::Right) => self.right_click(position),
             // The button came up somewhere the terminal did not report: the press ends.
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
                 self.update(Model::cancel_press);
@@ -629,6 +628,19 @@ impl App {
     /// Whether the file buffer shows rather than the diff.
     fn buffer_shown(&self) -> bool {
         self.model().mode == Mode::Buffer && self.model().buffer.is_some()
+    }
+
+    /// A right click at `position`, handed to the model with the text the last frame painted
+    /// as selected there, if any.
+    fn right_click(&mut self, position: Position) {
+        let on = self.selected.as_ref().and_then(|painted| {
+            let &(_, column) = painted.cells.iter().find(|(at, _)| *at == position)?;
+            Some(SelectedText {
+                selection: painted.selection,
+                column,
+            })
+        });
+        self.update(|model| model.right_click(on));
     }
 
     /// Counts a press on the divider at `position` as a quick series of presses on the same
@@ -1029,6 +1041,7 @@ impl App {
             colors,
             images,
             clickables,
+            selected,
             ..
         } = self;
         let model = driver.model();
@@ -1042,6 +1055,7 @@ impl App {
                 editor,
                 sheet,
                 clickables,
+                selected,
                 comparison: comparison.as_ref(),
                 images: images.drawn(),
             };
@@ -1092,7 +1106,6 @@ impl App {
     }
 }
 
-/// The rows a turn of the wheel scrolls, down when positive; `None` for anything but the
 /// The pointer at the cell `position`, now.
 fn pointer(position: Position) -> Pointer {
     Pointer {
@@ -1102,6 +1115,7 @@ fn pointer(position: Position) -> Pointer {
     }
 }
 
+/// The rows a turn of the wheel scrolls, down when positive; `None` for anything but the
 /// wheel turned up or down.
 fn wheel_rows(kind: MouseEventKind) -> Option<i32> {
     match kind {
@@ -1584,7 +1598,21 @@ mod tests {
                 .any(|out| matches!(out, Outgoing::Copy(_) | Outgoing::CopyPrimary(_))),
             "selecting alone copies nothing"
         );
-        // A right click copies the five characters shown from the pan on, as `y` does.
+        // A right click past the selection copies nothing; on it, it copies the five
+        // characters shown from the pan on, as `y` does.
+        mouse_at(
+            &mut app,
+            MouseEventKind::Up(MouseButton::Right),
+            code_at + 9,
+            y,
+        );
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(
+            !app.take_outgoing()
+                .iter()
+                .any(|out| matches!(out, Outgoing::Copy(_))),
+            "a right click off the selection copies nothing"
+        );
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Right), code_at, y);
         settle(&mut app, &receiver, &mut terminal);
         assert!(
@@ -1595,18 +1623,282 @@ mod tests {
         );
     }
 
-    /// Drags `from` → `to` on one screen row `y` with the left button, then copies with a
-    /// right click, and returns what was copied.
+    /// Drags `from` → `to` on one screen row `y` with the left button, then copies with `y`,
+    /// and returns what was copied.
     fn drag_and_copy(app: &mut App, from: (u16, u16), to: (u16, u16)) -> Option<String> {
         let _ = app.take_outgoing();
         mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
         mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
         mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
-        mouse_at(app, MouseEventKind::Up(MouseButton::Right), to.0, to.1);
+        app.dispatch(Action::Copy);
         app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
             _ => None,
         })
+    }
+
+    /// Selects with a drag from `from` to `to`, then draws the frames after it.
+    fn select_cells(
+        app: &mut App,
+        receiver: &Receiver<Message>,
+        terminal: &mut Terminal<TestBackend>,
+        from: (u16, u16),
+        to: (u16, u16),
+    ) {
+        mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
+        mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
+        mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        settle(app, receiver, terminal);
+    }
+
+    /// What a right click on the cell `x`, `y` copies.
+    fn right_copy(app: &mut App, x: u16, y: u16) -> Option<String> {
+        let _ = app.take_outgoing();
+        mouse_at(app, MouseEventKind::Up(MouseButton::Right), x, y);
+        app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Where `text` starts on screen row `y` of `terminal` the last time it shows there, in
+    /// cells.
+    fn last_cell_of(terminal: &Terminal<TestBackend>, y: u16, text: &str) -> u16 {
+        let row = screen(terminal).swap_remove(usize::from(y));
+        let at = row.rfind(text).unwrap();
+        u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap()
+    }
+
+    /// A right click copies on the first and the last selected character, exactly what `y`
+    /// copies, keeping the selection, and copies nothing and says nothing on the characters
+    /// beside the selection, on the blanks past a selected line's end or under the last row,
+    /// in the gap between two of the bar's labels, or on a caret; nor once another selection
+    /// replaced the one the frame painted, nor with selecting off.
+    #[test]
+    fn a_right_click_copies_only_on_text_painted_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        app.dispatch(Action::FocusDiff);
+        settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
+        let word = x + 5;
+        select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 8, y));
+        let status = app.model().status.clone();
+        for miss in [word - 1, word + 8] {
+            assert_eq!(right_copy(&mut app, miss, y), None, "beside it, at {miss}");
+        }
+        assert_eq!(app.model().status, status, "a miss says nothing");
+        app.dispatch(Action::Copy);
+        let by_y = app.take_outgoing();
+        for hit in [word, word + 7] {
+            assert_eq!(right_copy(&mut app, hit, y).as_deref(), Some("balances"));
+        }
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Right), word, y);
+        assert_eq!(app.take_outgoing(), by_y, "as `y` copies");
+        assert!(app.model().selection().is_some(), "the selection stays");
+
+        // Through the end of the line, and through the end of the last row.
+        let end = x + 20;
+        select_cells(&mut app, &receiver, &mut terminal, (word, y), (end, y));
+        assert_eq!(
+            right_copy(&mut app, end + 2, y),
+            None,
+            "past the line's end"
+        );
+        let area = app.panes.unwrap().list;
+        let rows = screen(&terminal);
+        let last = (area.top()..area.bottom())
+            .rev()
+            .find(|&y| {
+                rows[usize::from(y)]
+                    .chars()
+                    .skip(usize::from(area.x))
+                    .any(|ch| !ch.is_whitespace())
+            })
+            .unwrap();
+        assert!(last + 2 < area.bottom(), "blank rows under the last");
+        let (brace, _) = find_cell(&terminal, last, "}");
+        select_cells(
+            &mut app,
+            &receiver,
+            &mut terminal,
+            (brace, last),
+            (brace + 4, last + 2),
+        );
+        assert_eq!(right_copy(&mut app, brace, last).as_deref(), Some("}"));
+        assert_eq!(
+            right_copy(&mut app, brace, last + 1),
+            None,
+            "under the last row"
+        );
+
+        // The bar's labels stand a blank apart, which is no text.
+        let (space, bar) = find_cell(&terminal, 0, "Space approve");
+        select_cells(
+            &mut app,
+            &receiver,
+            &mut terminal,
+            (space, bar),
+            (space + 13, bar),
+        );
+        assert_eq!(right_copy(&mut app, space + 5, bar), None, "the gap");
+        assert_eq!(
+            right_copy(&mut app, space + 12, bar).as_deref(),
+            Some("Space approve")
+        );
+
+        // A caret paints nothing; a frame painted before the selection changed, or selecting
+        // off, copies nothing.
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), word, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), word, y);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(right_copy(&mut app, word, y), None, "a caret");
+        select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 8, y));
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 4, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 4, y);
+        assert_eq!(right_copy(&mut app, word, y), None, "a stale frame");
+        select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 8, y));
+        app.update(|model| model.settings.mouse.select = false);
+        assert_eq!(right_copy(&mut app, word, y), None, "selecting off");
+    }
+
+    /// Side by side, a right click copies a half's selection only from that half, never from
+    /// the same text in the other one, and never from the clip marker over a cut line; and a
+    /// wide glyph's both cells and a wrapped line's later screen row copy.
+    #[test]
+    fn a_right_click_copies_each_half_wide_and_wrapped_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        app.dispatch(Action::FocusDiff);
+        app.dispatch(Action::ToggleLayout);
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().side_by_side());
+        let (left, y) = find_cell(&terminal, 0, "self.balances.iter()");
+        let right = last_cell_of(&terminal, y, "self.balances.iter()");
+        assert!(right > left + 40, "both halves show it");
+        for (from, other) in [(left + 5, right + 5), (right + 5, left + 5)] {
+            select_cells(&mut app, &receiver, &mut terminal, (from, y), (from + 8, y));
+            assert_eq!(right_copy(&mut app, from, y).as_deref(), Some("balances"));
+            assert_eq!(right_copy(&mut app, other, y), None, "the other half");
+        }
+        let (iterator, cut) = find_cell(&terminal, 0, "Iterator<Item");
+        let marker = cell_of(&terminal, cut, "…");
+        select_cells(
+            &mut app,
+            &receiver,
+            &mut terminal,
+            (iterator, cut),
+            (marker + 1, cut),
+        );
+        assert_eq!(right_copy(&mut app, marker, cut), None, "the clip marker");
+        assert!(right_copy(&mut app, marker - 1, cut).is_some());
+
+        let long = "word ".repeat(60);
+        let (mut app, receiver) = scratch(
+            dir.path().join("wide").as_path(),
+            &[(
+                "wide.txt",
+                &indoc::formatdoc! {"
+                    名前 is a name
+                    {long}
+                "},
+            )],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("wide.txt"));
+        app.dispatch(Action::FocusDiff);
+        app.dispatch(Action::ToggleWrap);
+        settle(&mut app, &receiver, &mut terminal);
+        // The screen's cells read a wide glyph's second cell as a blank of its own.
+        let (name, at) = find_cell(&terminal, 0, "名");
+        select_cells(
+            &mut app,
+            &receiver,
+            &mut terminal,
+            (name, at),
+            (name + 4, at),
+        );
+        for cell in name..name + 4 {
+            assert_eq!(
+                right_copy(&mut app, cell, at).as_deref(),
+                Some("名前"),
+                "{cell}"
+            );
+        }
+        let (first, wrapped) = find_cell(&terminal, 0, "word word");
+        let next = wrapped + 1;
+        assert!(
+            screen(&terminal)[usize::from(next)].contains("word"),
+            "the line wraps"
+        );
+        let (word, _) = find_cell(&terminal, next, "word");
+        select_cells(
+            &mut app,
+            &receiver,
+            &mut terminal,
+            (word, next),
+            (word + 4, next),
+        );
+        assert_eq!(right_copy(&mut app, word, next).as_deref(), Some("word"));
+        assert_eq!(right_copy(&mut app, first, wrapped), None, "the row above");
+    }
+
+    /// While an overlay is open, a right click copies its own selected text, in the cheat
+    /// sheet, a picker and the settings, and never the panes' selection, whether the overlay
+    /// covers it or it shows beside the settings.
+    #[test]
+    fn a_right_click_in_an_overlay_copies_only_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        app.dispatch(Action::FocusDiff);
+        settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
+        let word = x + 5;
+        let cases = [
+            (Action::ToggleHelp, "next file", Action::CloseOverlay),
+            (Action::FindFiles, "android/Main.kt", Action::PickerClose),
+            (Action::OpenSettings, "Tokyo Night", Action::SettingsClose),
+        ];
+        for (open, text, close) in cases {
+            select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 8, y));
+            app.dispatch(open);
+            if open == Action::FindFiles {
+                // The list takes the keys, so the query keeps none of them.
+                press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            }
+            settle(&mut app, &receiver, &mut terminal);
+            assert_eq!(right_copy(&mut app, word, y), None, "{open:?}: the panes'");
+            let (at, row) = find_cell(&terminal, 0, text);
+            let cells = u16::try_from(DisplayLine::new(text).width()).unwrap();
+            select_cells(
+                &mut app,
+                &receiver,
+                &mut terminal,
+                (at, row),
+                (at + cells, row),
+            );
+            assert_eq!(
+                right_copy(&mut app, at, row).as_deref(),
+                Some(text),
+                "{open:?}"
+            );
+            app.dispatch(close);
+            settle(&mut app, &receiver, &mut terminal);
+        }
     }
 
     /// Where `text` starts on screen row `y` of `terminal`, in cells.

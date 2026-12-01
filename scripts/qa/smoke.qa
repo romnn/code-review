@@ -390,6 +390,55 @@ key escape
 state
 expect "selection":null
 
+# A right click copies the selection only on text the frame painted selected, as `y` does,
+# keeping it: on its first and last characters, never on the one beside it, the blank past the
+# line's end, another line, the title bar, which opens the window menu, or the find field, and
+# a miss says nothing. The title's double click above copied "ledger".
+drag 517 143 599 143
+state
+expect "selected_text":"balances"
+click 604 143 right
+click 550 233 right
+click 300 18 right
+clipboard
+expect ^"ledger"$
+state
+expect "status":"Copied 1 line\."
+expect "window_events":\{"menu":1,"move":1,"zoom":1\}
+click 521 143 right
+clipboard
+expect ^"balances"$
+state
+expect "selected_text":"balances"
+drag 517 143 720 143
+state
+expect "selected_text":"balances\.iter\(\)"
+click 800 143 right
+clipboard
+expect ^"balances"$
+click 667 143 right
+clipboard
+expect ^"balances\.iter\(\)"$
+key /
+key l e d
+drag 464 143 505 143
+state
+expect "selected_text":"self"
+expect "find":\{"target":"Diff","query":"led"
+click 50 927 right
+clipboard
+expect ^"balances\.iter\(\)"$
+state
+expect "selected_text":"self"
+key escape
+key escape
+click 485 143 right
+clipboard
+expect ^"balances\.iter\(\)"$
+state
+expect "selection":null
+expect "status":"Match 1 of 1"
+
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.
 hit 282 500

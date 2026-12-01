@@ -22,7 +22,7 @@ use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::rows::Presentation;
 use crate::scroll;
-use crate::text::{Column, Pane, TextPos, Value};
+use crate::text::{Column, Pane, SelectedText, TextPos, Value};
 
 /// The code cells a line has room for in the fixed window, across the diff and in the buffer.
 const CODE_ROOM: f64 = 40.0;
@@ -2130,6 +2130,106 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.copied.len(), 1);
 }
 
+/// A right click on text the frame painted as selected copies exactly what `y` copies, flash
+/// and status included, and keeps the selection; a selected row across the width counts for a
+/// selection in either half. It does nothing at all, not even say so, on nothing selected, for
+/// a column the selection leaves out, for a frame painted before the selection changed, for a
+/// caret, for the panes' selection under an open overlay, or with selecting off.
+#[test]
+fn a_right_click_copies_only_on_painted_selected_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    host.update(|model| model.set_status("before"));
+    host.update(|model| model.right_click(None));
+
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
+    let painted = host.model().selection().unwrap();
+    let on = |column| {
+        Some(SelectedText {
+            selection: painted,
+            column,
+        })
+    };
+    host.update(|model| model.right_click(None));
+    host.update(|model| model.right_click(on(Column::Left)));
+    assert!(host.copied.is_empty() && host.primary.is_empty());
+    assert_eq!(host.model().status, "before");
+
+    host.dispatch(Action::Copy);
+    let by_y = std::mem::take(&mut host.copied);
+    host.primary.clear();
+    host.update(|model| model.set_status("before"));
+    host.update(|model| model.right_click(on(Column::Whole)));
+    assert_eq!(host.copied, by_y);
+    assert_eq!(host.primary, by_y);
+    assert_eq!(host.model().status, "Copied 1 line.");
+    assert!(host.model().flash_ends().is_some(), "the copy flashes");
+    assert_eq!(
+        host.model().selection(),
+        Some(painted),
+        "the selection stays"
+    );
+
+    host.update(|model| model.settings.mouse.select = false);
+    host.update(|model| model.right_click(on(Column::Whole)));
+    host.update(|model| model.settings.mouse.select = true);
+    host.dispatch(Action::ToggleHelp);
+    host.update(|model| model.right_click(on(Column::Whole)));
+    host.dispatch(Action::CloseOverlay);
+    assert_eq!(
+        host.copied.len(),
+        1,
+        "with selecting off or under an overlay, nothing"
+    );
+
+    // A selection in the left half copies from its row across the width, and from its own
+    // half, but never from the other half's line.
+    host.update(|model| {
+        model.press_text(TextPress {
+            column: Column::Left,
+            ..text_press(row, 0)
+        });
+    });
+    host.update(|model| drag_to(model, TextPos { row, col: 3 }));
+    host.update(release);
+    let left = host.model().selection().unwrap();
+    for (column, copies) in [
+        (Column::Right, false),
+        (Column::Whole, true),
+        (Column::Left, true),
+    ] {
+        host.copied.clear();
+        host.update(|model| {
+            model.right_click(Some(SelectedText {
+                selection: left,
+                column,
+            }));
+        });
+        assert_eq!(!host.copied.is_empty(), copies, "{column:?}");
+    }
+
+    // The frame that painted the first selection is stale once another shows, and a caret
+    // paints nothing to click.
+    host.copied.clear();
+    host.primary.clear();
+    host.update(|model| model.right_click(on(Column::Whole)));
+    host.update(|model| model.press_text(text_press(row, 2)));
+    host.update(release);
+    let caret = host.model().selection().unwrap();
+    host.update(|model| model.set_status("before"));
+    host.update(|model| {
+        model.right_click(Some(SelectedText {
+            selection: caret,
+            column: Column::Whole,
+        }));
+    });
+    assert!(host.copied.is_empty() && host.primary.is_empty());
+    assert_eq!(host.model().status, "before");
+}
+
 /// A copy flashes what it copied in the flash's tint, and keeps the model busy so a front end
 /// draws the frame that ends it; the first frame after the flash's time paints the selection
 /// again. A copy that copies nothing flashes nothing.
@@ -2208,7 +2308,8 @@ fn a_fold_ends_the_flash_of_a_copy() {
 }
 
 /// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
-/// flash under the cursor's block; the block is back once the flash ends.
+/// flash under the cursor's block; the block is back once the flash ends. A right click finds
+/// the character selected only while it shows so, never under the block.
 #[test]
 fn a_copy_under_the_buffers_cursor_flashes() {
     let dir = tempfile::tempdir().unwrap();
@@ -2229,20 +2330,30 @@ fn a_copy_under_the_buffers_cursor_flashes() {
     host.update(|model| model.press_text(press));
     host.update(|model| drag_to(model, TextPos { row: 0, col: 1 }));
     host.update(release);
-    host.dispatch(Action::Copy);
     let palette = crate::paint::Palette::of(host.model());
-    let first = |model: &Model| {
+    let line = |model: &Model| {
         let lines = crate::paint::code::BufferLines::of(model, palette).unwrap();
-        let runs = crate::paint::merge(1, &lines.line(0).unwrap().layers);
+        lines.line(0).unwrap()
+    };
+    let first = |model: &Model| {
+        let runs = crate::paint::merge(1, &line(model).layers);
         runs.first().unwrap().style.background
     };
+    assert!(line(host.model()).selected.is_empty(), "under the block");
+    host.dispatch(Action::Copy);
 
     // The copied character shows the flash, not the cursor's block.
     assert_eq!(first(host.model()), Some(palette.copied));
+    let character = 0..1;
+    assert_eq!(line(host.model()).selected, [character]);
     let ends = host.model().flash_ends().unwrap();
     host.update(|model| model.layout(fixed_window(), ends));
     // Then the cursor's block again.
     assert_eq!(first(host.model()), Some(palette.text));
+    assert!(
+        line(host.model()).selected.is_empty(),
+        "under the block again"
+    );
 }
 
 /// With `[tui.mouse] copy_on_select`, ending a drag copies what it selected, as `y` does.
