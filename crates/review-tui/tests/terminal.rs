@@ -4,13 +4,19 @@
 
 use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::os::fd::AsFd as _;
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use color_eyre::eyre;
+use color_eyre::eyre::{self, OptionExt as _};
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout};
+use nix::sys::termios::{LocalFlags, tcgetattr};
 use parking_lot::Mutex;
 
 /// How long the app gets for what a test waits on, however loaded the machine.
@@ -65,12 +71,22 @@ const INLINE: &[u8] = b"\x1b]1337;File=inline=1;";
 /// a shell runs it.
 struct Session {
     app: Child,
-    /// The terminal's side of the pseudo-terminal, which types what a test sends.
-    terminal: File,
+    /// The terminal's side of the pseudo-terminal, which types what a test sends; `None` once
+    /// the terminal went away.
+    terminal: Option<File>,
     /// Everything the app wrote so far.
     written: Arc<Mutex<Vec<u8>>>,
     /// Says when the app's side of the terminal closed, so all it wrote is in `written`.
     closed: Receiver<()>,
+    /// Has the thread that reads what the app wrote close its copy of the terminal's side.
+    hung_up: Arc<AtomicBool>,
+}
+
+/// Where the app writes in place of the terminal.
+#[derive(Default)]
+struct Outputs {
+    stdout: Option<Stdio>,
+    stderr: Option<Stdio>,
 }
 
 /// How the app ended, with everything it wrote.
@@ -83,6 +99,17 @@ impl Session {
     /// Starts the app with `args` in `cwd`, with its data, settings and log under `dir`, none
     /// of the user's git configuration, and the variables `env` on top.
     fn start(dir: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> eyre::Result<Self> {
+        Self::start_with(dir, cwd, args, env, Outputs::default())
+    }
+
+    /// [`Session::start`] with standard output or error going where `outputs` says.
+    fn start_with(
+        dir: &Path,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        outputs: Outputs,
+    ) -> eyre::Result<Self> {
         let size = nix::pty::Winsize {
             ws_row: 50,
             ws_col: 160,
@@ -90,41 +117,54 @@ impl Session {
             ws_ypixel: 1000,
         };
         let pty = nix::pty::openpty(&size, None)?;
-        let terminal = File::from(pty.master);
+        // `openpty` leaves the terminal's side to be inherited, which would keep it open in the
+        // app after a hang-up; its copy closes on exec.
+        let terminal = File::from(pty.master).try_clone()?;
         let app_side = File::from(pty.slave);
         // util-linux's `setsid` makes the pseudo-terminal, the app's standard input, its
         // controlling terminal before it runs the app in its place.
-        let app = Command::new("setsid")
+        let mut command = Command::new("setsid");
+        command
             .arg("--ctty")
             .arg(env!("CARGO_BIN_EXE_review-tui"))
             .args(args)
-            .current_dir(cwd)
+            .current_dir(cwd);
+        let app = isolate(&mut command, dir)
             .env("TERM", "xterm-256color")
-            .env("CODE_REVIEW_CONFIG", dir.join("config.toml"))
-            .env("CODE_REVIEW_DEMO_DIR", dir.join("demo"))
-            .env("CR_DATA_DIR", dir.join("data"))
-            .env("XDG_STATE_HOME", dir.join("state"))
-            .env("GIT_CONFIG_GLOBAL", GIT_CONFIG)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CEILING_DIRECTORIES", dir)
             // Not inside the tmux the tests may run in, unless a test says so.
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .env_remove("TERM_PROGRAM")
             .envs(env.iter().copied())
             .stdin(app_side.try_clone()?)
-            .stdout(app_side.try_clone()?)
-            .stderr(app_side)
+            .stdout(match outputs.stdout {
+                Some(stdout) => stdout,
+                None => app_side.try_clone()?.into(),
+            })
+            .stderr(outputs.stderr.unwrap_or_else(|| app_side.into()))
             .spawn()?;
         let written: Arc<Mutex<Vec<u8>>> = Arc::default();
         let (close, closed) = mpsc::channel();
+        let hung_up = Arc::new(AtomicBool::new(false));
         let mut reader = terminal.try_clone()?;
         std::thread::spawn({
             let written = Arc::clone(&written);
+            let hung_up = Arc::clone(&hung_up);
             move || {
                 let mut chunk = [0; 4096];
-                // Reading fails once the app is gone, and with it every copy of its side.
-                while let Ok(read @ 1..) = reader.read(&mut chunk) {
+                // A blocked read would keep this copy of the terminal's side open after a
+                // hang-up, so the thread waits for output only briefly at a time.
+                while !hung_up.load(Ordering::SeqCst) {
+                    let mut fds = [PollFd::new(reader.as_fd(), PollFlags::POLLIN)];
+                    match nix::poll::poll(&mut fds, PollTimeout::from(50_u8)) {
+                        Ok(0) | Err(Errno::EINTR) => continue,
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                    // Reading fails once the app is gone, and with it every copy of its side.
+                    let Ok(read @ 1..) = reader.read(&mut chunk) else {
+                        break;
+                    };
                     written
                         .lock()
                         .extend_from_slice(chunk.get(..read).unwrap_or_default());
@@ -135,9 +175,10 @@ impl Session {
         });
         Ok(Self {
             app,
-            terminal,
+            terminal: Some(terminal),
             written,
             closed,
+            hung_up,
         })
     }
 
@@ -153,7 +194,31 @@ impl Session {
 
     /// Sends `bytes` to the app, as the terminal does what is typed and its answers.
     fn send(&mut self, bytes: &[u8]) -> eyre::Result<()> {
-        Ok(self.terminal.write_all(bytes)?)
+        let terminal = self
+            .terminal
+            .as_mut()
+            .ok_or_eyre("the terminal went away")?;
+        Ok(terminal.write_all(bytes)?)
+    }
+
+    /// Closes every copy of the terminal's side, as when a terminal goes away: the app's side
+    /// hangs up.
+    fn hang_up(&mut self) {
+        self.terminal = None;
+        self.hung_up.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the terminal's line discipline is in raw mode, as the app leaves it while it
+    /// runs.
+    fn raw(&self) -> eyre::Result<bool> {
+        let terminal = self
+            .terminal
+            .as_ref()
+            .ok_or_eyre("the terminal went away")?;
+        let modes = tcgetattr(terminal)?;
+        Ok(!modes
+            .local_flags
+            .contains(LocalFlags::ICANON | LocalFlags::ECHO))
     }
 
     /// Waits for the app to end.
@@ -182,6 +247,19 @@ impl Drop for Session {
             self.app.wait().ok();
         }
     }
+}
+
+/// Gives `command` the app's environment: its data, settings and log under `dir`, and none of
+/// the user's git configuration.
+fn isolate<'command>(command: &'command mut Command, dir: &Path) -> &'command mut Command {
+    command
+        .env("CODE_REVIEW_CONFIG", dir.join("config.toml"))
+        .env("CODE_REVIEW_DEMO_DIR", dir.join("demo"))
+        .env("CR_DATA_DIR", dir.join("data"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("GIT_CONFIG_GLOBAL", GIT_CONFIG)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", dir)
 }
 
 /// Whether `haystack` holds `needle`.
@@ -635,4 +713,145 @@ fn another_tmux_client_gets_the_images_afresh() -> eyre::Result<()> {
     assert_eq!(count(&written, TMUX_TRANSMIT), 4);
     assert_eq!(asks(&written), None, "the app asked the terminal");
     only_read(dir.path())
+}
+
+/// The lock file of the demo's review under `dir`, which every save of a mark takes.
+fn review_lock(dir: &Path) -> eyre::Result<PathBuf> {
+    let review = std::fs::read_dir(dir.join("demo/data/reviews"))?
+        .next()
+        .ok_or_eyre("the demo has no review")??;
+    Ok(review.path().join("review.lock"))
+}
+
+/// The app's QA answer to `state` on the demo under `dir`, opened again.
+fn reopened_state(dir: &Path) -> eyre::Result<String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_review-tui"));
+    let mut app = isolate(&mut command, dir)
+        .args(["--qa", "--demo-revision", "1"])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // Dropped once written, which ends the app's input.
+    app.stdin
+        .take()
+        .ok_or_eyre("the app has no input")?
+        .write_all(b"state\nquit\n")?;
+    let output = app.wait_with_output()?;
+    eyre::ensure!(output.status.success(), "{}", output.status);
+    let answers = String::from_utf8(output.stdout)?;
+    answers
+        .lines()
+        .next()
+        .map(str::to_owned)
+        .ok_or_eyre("the app never answered")
+}
+
+/// The terminal going away, as when its tmux server is killed, ends the app as a quit does: an
+/// approval still waiting for the review's lock is saved first, and the app exits successfully,
+/// neither aborting nor killed by a signal.
+#[test]
+fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[])?;
+    // The demo opens on .github/workflows/ci.yaml, whose four hunks Space approves; another
+    // process holds the review's lock meanwhile, so the approval waits to be saved.
+    session.wait_for("15/297")?;
+    let lock = File::open(review_lock(dir.path())?)?;
+    lock.lock()?;
+    session.send(b" ")?;
+    session.wait_for("units).")?;
+    session.hang_up();
+
+    // The app notices that its terminal is gone, and waits for the approval.
+    let log = dir.path().join("state/code-review/review-tui.log");
+    let deadline = Instant::now() + DEADLINE;
+    while !std::fs::read_to_string(&log)
+        .is_ok_and(|log| log.contains("quitting") || log.contains("cannot be drawn to"))
+    {
+        eyre::ensure!(Instant::now() < deadline, "the app never began to quit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        session.app.try_wait()?.is_none(),
+        "the app ended before the approval was saved"
+    );
+    drop(lock);
+    let Ended { status, .. } = session.end()?;
+    assert_eq!(status.code(), Some(0), "{status}");
+
+    // The review opens again with the four hunks approved.
+    let state = reopened_state(dir.path())?;
+    assert!(
+        state.contains(r#""progress":{"files":[7,59],"hunks":[19,297]"#),
+        "{state}"
+    );
+    Ok(())
+}
+
+/// Standard output going away while the terminal stays, as when the program that read it
+/// ended, ends the app as a quit does, and the terminal is out of raw mode again.
+#[test]
+fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut output, app_output) = std::io::pipe()?;
+    let mut session = Session::start_with(
+        dir.path(),
+        dir.path(),
+        &["--demo"],
+        &[],
+        Outputs {
+            stdout: Some(app_output.into()),
+            stderr: None,
+        },
+    )?;
+    // Standard output is read until the review shows, then closed.
+    let (shown, showing) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut read, mut chunk) = (Vec::new(), [0; 4096]);
+        while let Ok(count @ 1..) = output.read(&mut chunk) {
+            read.extend_from_slice(chunk.get(..count).unwrap_or_default());
+            if contains(&read, b"15/297") {
+                break;
+            }
+        }
+        drop(output);
+        // Nobody may wait for this any more.
+        shown.send(()).ok();
+    });
+    showing.recv_timeout(DEADLINE)?;
+    assert!(session.raw()?, "the app never took the terminal over");
+
+    // The next frame finds standard output gone.
+    session.send(b"j")?;
+    let Ended { status, .. } = session.end()?;
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    Ok(())
+}
+
+/// A panic while standard error is gone, so that its report cannot be printed, still ends the
+/// app with a panic's status rather than an abort, and gives the terminal back.
+#[test]
+fn a_panic_with_standard_error_gone_does_not_abort() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (errors, app_errors) = std::io::pipe()?;
+    drop(errors);
+    let mut session = Session::start_with(
+        dir.path(),
+        dir.path(),
+        &["--demo", "--panic-after-first-frame"],
+        &[],
+        Outputs {
+            stdout: None,
+            stderr: Some(app_errors.into()),
+        },
+    )?;
+    let Ended { status, .. } = session.end()?;
+    assert_eq!(status.signal(), None, "{status}");
+    assert_eq!(status.code(), Some(101), "{status}");
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    Ok(())
 }

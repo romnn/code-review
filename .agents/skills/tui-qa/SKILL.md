@@ -71,8 +71,6 @@ tmux -L qa-tui kill-server                            # always, before you repor
 - `timeout --foreground` bounds the app: a background process group cannot take the terminal.
 - After it quits, check that `#{alternate_on}` is 0 and that the shell's `stty` settings are
   restored, also after `ctrl-z` and `fg` and after a `kill` from another shell.
-- `scripts/qa/hangup-tui.sh` closes the terminal under the app, as a killed tmux server or a
-  dropped ssh connection does, and checks that it exits with status 0 and its marks saved.
 - Diagnostics go to `$XDG_STATE_HOME/code-review/review-tui.log` and are printed again on exit.
 
 ## Regression script

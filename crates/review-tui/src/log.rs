@@ -6,9 +6,9 @@
 //! holds the main loop; only the code that runs after the main loop waits for it.
 //!
 //! Standard error may be the terminal that went away, so printing on it never panics, as
-//! `eprintln!` does: a panic there, which the panic hook's own report repeats, would abort.
+//! `eprintln!` would.
 
-use std::io::{self, Write};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -109,18 +109,15 @@ impl Log {
 
     /// Prints the lines kept so far on standard error, once, and why any could not be
     /// appended to the log file.
+    ///
+    /// It stops at the first line standard error refuses; the log file has them all.
     pub fn replay(&self) {
-        self.replay_to(&mut io::stderr());
-    }
-
-    /// [`Log::replay`] on `out`, which stops at the first line `out` refuses; the log file has
-    /// them all.
-    fn replay_to(&self, out: &mut impl Write) {
         // Taken out first, so no lock is held while standard error blocks.
         let held = std::mem::take(&mut *self.held.lock());
         let failed = std::mem::take(&mut *self.failed.lock());
+        let mut stderr = io::stderr().lock();
         for line in held.into_iter().chain(failed) {
-            if writeln!(out, "{line}").is_err() {
+            if writeln!(stderr, "{line}").is_err() {
                 break;
             }
         }
@@ -178,30 +175,6 @@ mod tests {
         );
         assert_eq!(log.held.lock().len(), 2);
         log.replay();
-        assert!(log.held.lock().is_empty());
-    }
-
-    /// Replaying on a standard error that went away with the terminal neither panics nor
-    /// keeps the lines for a second try.
-    #[test]
-    fn replaying_on_a_lost_terminal_does_not_panic() {
-        /// Standard error on a hung-up terminal.
-        struct HungUp;
-
-        impl Write for HungUp {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::other("the terminal hung up"))
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let log = Log::held(None);
-        log.write("SIGHUP received; quitting");
-        log.write("the terminal cannot be drawn to: Input/output error (os error 5)");
-        log.replay_to(&mut HungUp);
         assert!(log.held.lock().is_empty());
     }
 
