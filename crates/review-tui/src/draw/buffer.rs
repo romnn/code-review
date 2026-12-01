@@ -9,13 +9,12 @@ use ratatui::layout::Rect;
 use review_ui::frame::List;
 use review_ui::model::Model;
 use review_ui::model::buffer::Marker;
-use review_ui::paint::code::BufferLines;
+use review_ui::paint::code::{self, BufferLines};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header;
 use review_ui::paint::{Ink, Palette};
 use review_ui::text::Column;
 
-use super::diff::clip_mark;
 use super::painter::{Brush, Painter, ellipsize_end, width};
 use super::{ValueCells, first_row, opaque};
 use crate::color::over;
@@ -71,13 +70,24 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
             foreground: palette.text,
             background: bg,
         };
-        painter.layered(code_at, y, room, skip, content, &line.layers, ink);
         let shown = DisplayLine::new(content);
+        // The last cell stays free for the clip marker where the line runs past its room, so
+        // it never covers part of a wide glyph.
+        let pan = review_ui::scroll::rows(skip);
+        let cut = room > 0 && code::clipped(shown.width(), pan, f64::from(room));
+        let text_room = room - u16::from(cut);
+        painter.layered(code_at, y, text_room, skip, content, &line.layers, ink);
         for bytes in line.selected {
-            painter.select_line(code_at, y, room, skip, &shown, bytes, Column::Whole);
+            painter.select_line(code_at, y, text_room, skip, &shown, bytes, Column::Whole);
         }
-        let cells = shown.width();
-        clip_mark(painter, palette, cells, skip, code_at, room, y, bg);
+        if cut {
+            painter.symbol(
+                code_at + text_room,
+                y,
+                code::CLIP,
+                Brush::new(palette.dim, bg),
+            );
+        }
     }
 }
 

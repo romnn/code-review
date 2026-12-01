@@ -143,8 +143,8 @@ pub(super) struct CellParts {
     pub painted_background: Option<review_ui::color::Hsla>,
     /// The text color, for changed lines in a style without syntax colors.
     pub text_color: Option<Hsla>,
-    /// The cells the text takes: the line's, or the piece of it a wrapped row shows.
-    pub cells: usize,
+    /// The changes the line shows, which decide its clip markers.
+    pub changes: code::Changes,
 }
 
 /// A line's number in its file, with the change bar along the gutter's edge when there is one,
@@ -239,7 +239,6 @@ impl ReviewApp {
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
         let (styled, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
-        let cells = line.width();
         let layout = super::PaintedLine {
             layout: styled.layout().clone(),
             line: Rc::clone(&line),
@@ -270,7 +269,7 @@ impl ReviewApp {
             background: painted.background.map(to_gpui),
             painted_background: painted.background,
             text_color: painted.text_color.map(to_gpui),
-            cells,
+            changes: painted.changes,
         };
         (parts, layout)
     }
@@ -286,6 +285,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> Div {
         let (parts, layout) = self.code_cell(index, file, cell, Column::Whole, colors);
+        let painted = layout.clone();
         self.painted
             .borrow_mut()
             .insert((Pane::Diff, Column::Whole, index), layout);
@@ -294,7 +294,6 @@ impl ReviewApp {
             colors,
             &[parts.painted_background.or(frame.band(colors))],
         );
-        let marker = self.diff_clip_marker(parts.cells, Column::Whole, behind, colors);
         // Exactly the list's width, however long the line: the code pans inside it, and the
         // clip marker sits at the list's right edge rather than past the line's end.
         h_flex()
@@ -306,7 +305,12 @@ impl ReviewApp {
             .child(frame_bar(frame, colors))
             .child(parts.gutter)
             .child(parts.sign)
-            .child(self.shifted(h_flex().child(parts.text).children(parts.blank), marker))
+            .child(self.shifted(
+                h_flex().child(parts.text).children(parts.blank),
+                painted,
+                parts.changes,
+                behind,
+            ))
     }
 
     /// One of our own rows: a hunk header, a gap, a note, a move or a description, on the
@@ -976,12 +980,13 @@ impl ReviewApp {
                         selection,
                         &regions,
                     );
-                    let marker = room
-                        .filter(|&room| code::clipped(display_width(content), pan, room))
-                        .map(|_| {
-                            let behind = super::pairs::line_background(&colors, &[line.background]);
-                            super::pairs::clip_marker(code_cell, behind, &colors)
-                        });
+                    let cut =
+                        room.is_some_and(|room| code::clipped(display_width(content), pan, room));
+                    let clips = code::Clips {
+                        left: None,
+                        right: cut.then(|| code::ClipMark::quiet(&colors)),
+                    };
+                    let behind = super::pairs::line_background(&colors, &[line.background]);
                     Some(
                         // Exactly the list's width, as a diff's code row is.
                         h_flex()
@@ -1010,11 +1015,14 @@ impl ReviewApp {
                                     .text_color(to_gpui(line.number.color))
                                     .child(line.number.text),
                             )
-                            .child(super::pairs::before_marker(
+                            .child(super::pairs::before_markers(
                                 div().relative().flex_1().min_w_0().h_full(),
                                 h_flex().ml(px(-offset)).child(styled),
-                                marker,
+                                if cut { code_cell.round() } else { 0.0 },
+                                behind,
                                 code_cell,
+                                Rc::clone(&regions),
+                                move |_, _| clips,
                             ))
                             .into_any_element(),
                     )

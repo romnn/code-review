@@ -20,6 +20,7 @@ use super::*;
 use crate::config::HunkPosition;
 use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
+use crate::paint::code::{ClipMark, Clips};
 use crate::rows::Presentation;
 use crate::scroll;
 use crate::text::{Column, Pane, SelectedText, TextPos, Value};
@@ -1950,6 +1951,173 @@ fn marked_words_stay_readable() {
                 );
             }
         }
+    }
+}
+
+/// The demo's `src/engine.rs` in the whole-file view, its diff focused and laid out.
+fn engine_diff(dir: &Path) -> Host {
+    let mut host = Host::open_with(demo(dir), whole_file());
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host
+}
+
+/// The line in `column` whose text starts with `start`, painted, and its changed words.
+fn painted_line(
+    model: &Model,
+    column: Column,
+    start: &str,
+) -> (crate::paint::code::CodeCell, Vec<std::ops::Range<usize>>) {
+    use crate::paint::code::{At, code_cell};
+    let side = usize::from(column == Column::Right);
+    let (index, row, cell) = model
+        .rows
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(index, row)| {
+            let cell = match column {
+                Column::Whole => row.cells().next(),
+                Column::Left | Column::Right => row.sides()[side],
+            }?;
+            cell.text.starts_with(start).then_some((index, row, cell))
+        })
+        .unwrap();
+    let at = At {
+        row: index,
+        file: row.file,
+        column,
+    };
+    let painted = code_cell(model, &crate::paint::Palette::of(model), at, cell);
+    (painted, cell.highlights.clone())
+}
+
+/// What the text at byte `byte` of `line` is painted on, by its runs.
+fn painted_on(line: &crate::paint::code::CodeCell, byte: usize) -> Option<crate::color::Hsla> {
+    crate::paint::merge(line.shown.len(), &line.layers)
+        .into_iter()
+        .find(|run| run.range.contains(&byte))
+        .and_then(|run| run.style.background)
+}
+
+/// The clip markers of `line` when a front end drew only its bytes `drawn`.
+fn drawn(line: &crate::paint::code::CodeCell, drawn: std::ops::Range<usize>) -> Clips {
+    let len = line.shown.len();
+    let (left, right) = (0..drawn.start, drawn.end..len);
+    line.changes
+        .clips(std::slice::from_ref(&left), std::slice::from_ref(&right))
+}
+
+/// The clip marker that hides a change marked `mark`.
+fn hiding(palette: &crate::paint::Palette, mark: Option<crate::color::Hsla>) -> ClipMark {
+    ClipMark {
+        color: palette.text,
+        mark,
+    }
+}
+
+/// A line of code cut off at its room's edge never hides a change silently, whatever bytes a
+/// front end drew of it: the clip marker over the last cell stands on the mark of the change
+/// nearest past the cut, and while the code is panned past a change, a marker over the first
+/// cell does too. A cut that hides only unchanged code keeps the quiet marker, and panning past
+/// only unchanged code shows none on the left.
+#[test]
+fn a_cut_line_says_when_it_hides_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = engine_diff(dir.path());
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    // `legacy_flush` changed in place into `reconcile(&self, expected: …) -> Vec<String>`: its
+    // deleted name at bytes 11 to 23, the inserted tokens from 23 on, all past a cut at 10.
+    let (edited, _) = painted_line(model, Column::Whole, "    pub fn legacy_flushreconcile(");
+    let len = edited.shown.len();
+    assert_eq!(
+        drawn(&edited, 0..10),
+        Clips {
+            left: None,
+            right: Some(hiding(&palette, painted_on(&edited, 11))),
+        },
+        "the marker stands on the deleted name's mark, the nearest change past the cut"
+    );
+    assert_eq!(
+        drawn(&edited, 35..len),
+        Clips {
+            left: Some(hiding(&palette, painted_on(&edited, 23))),
+            right: None,
+        },
+        "panned past `reconcile`, the left marker stands on its mark"
+    );
+    // An added line whose changed words all show when the cut takes its last two bytes.
+    let (added, words) = painted_line(model, Column::Whole, "            .map(|(account, _)|");
+    let len = added.shown.len();
+    let changed_end = words.last().unwrap().end;
+    assert!(changed_end + 2 <= len, "unchanged code ends the line");
+    assert_eq!(
+        drawn(&added, 0..changed_end),
+        Clips {
+            left: None,
+            right: Some(ClipMark::quiet(&palette)),
+        },
+        "a cut that hides only unchanged code keeps the quiet marker"
+    );
+    assert_eq!(
+        drawn(&added, 4..len),
+        Clips::default(),
+        "panned past only unchanged code, no marker shows"
+    );
+}
+
+/// The changes a clip marker looks for come from the diff, not from how they are painted:
+/// with token emphasis off, a removed line's changed words show no mark, and a cut that hides
+/// them still stands on one.
+#[test]
+fn a_cut_says_so_without_token_emphasis() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = engine_diff(dir.path());
+    host.update(|model| model.settings.appearance.applied.token_emphasis = false);
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    let (removed, words) = painted_line(
+        model,
+        Column::Whole,
+        "        for (account, cents) in &self",
+    );
+    let word = words.last().unwrap().clone();
+    assert_eq!(
+        painted_on(&removed, word.start),
+        None,
+        "the word shows no mark"
+    );
+    let right = drawn(&removed, 0..word.start).right.unwrap();
+    assert_eq!(right.color, palette.text);
+    assert!(
+        right
+            .mark
+            .is_some_and(|mark| Some(mark) != removed.background),
+        "the marker stands on a mark"
+    );
+}
+
+/// Side by side, each half of a row is cut and marked on its own, on its own change's mark.
+#[test]
+fn both_halves_of_a_cut_pair_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = engine_diff(dir.path());
+    host.dispatch(Action::ToggleLayout);
+    lay_out(&mut host);
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    for (column, start) in [
+        (Column::Left, "    pub fn legacy_flush("),
+        (Column::Right, "    pub fn reconcile("),
+    ] {
+        let (half, _) = painted_line(model, column, start);
+        assert_eq!(
+            drawn(&half, 0..10).right,
+            Some(hiding(&palette, painted_on(&half, 11))),
+            "the {column:?} half stands on its changed name's mark"
+        );
     }
 }
 
