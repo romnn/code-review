@@ -103,7 +103,7 @@ impl ReviewApp {
     /// press on it starts a selection rather than moving the window, and a double click
     /// copies a value rather than maximizing it.
     pub(super) fn render_title(&self, cx: &mut Context<Self>) -> Div {
-        self.around_text(Pane::Title, 0, StyledText::new(self.title()))
+        self.around_text(Pane::Title, 0, StyledText::new(self.title()), None)
             .min_w_0()
             .truncate()
             .on_mouse_down(

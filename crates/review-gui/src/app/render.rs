@@ -329,7 +329,7 @@ impl ReviewApp {
             // A file's path, flush with the file header's path above the diff.
             Annotation::File { path, background } => {
                 let whole = path.text.clone();
-                let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), &whole);
+                let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), Some(&whole));
                 base.bg(to_gpui(background)).child(path.px(px(GRID * 3.0)))
             }
             Annotation::Gap { label, rule } => base
@@ -688,7 +688,7 @@ impl ReviewApp {
                                     text: name,
                                     ..row.name
                                 },
-                                &row.whole_name,
+                                Some(&row.whole_name),
                             )
                             .flex_1()
                             .min_w_0()
@@ -774,7 +774,7 @@ impl ReviewApp {
             gap,
         };
         let piece = |piece| self.around_piece(Pane::Header, 0, piece);
-        let path = |piece, whole: &str| self.value_piece(Pane::Header, 0, piece, whole);
+        let path = |piece, whole| self.value_piece(Pane::Header, 0, piece, Some(whole));
         let line = h_flex()
             .h(px(self.sizes().bar()))
             .flex_none()
@@ -1034,10 +1034,15 @@ impl ReviewApp {
                 h_flex()
                     .min_w_0()
                     .child(
-                        self.value_piece(Pane::Header, 0, header.title.clone(), &header.title.text)
-                            .flex_shrink_0()
-                            .max_w_full()
-                            .truncate(),
+                        self.value_piece(
+                            Pane::Header,
+                            0,
+                            header.title.clone(),
+                            Some(&header.title.text),
+                        )
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .truncate(),
                     )
                     .children(header.scope.map(|scope| piece(scope).min_w_0().truncate())),
             )

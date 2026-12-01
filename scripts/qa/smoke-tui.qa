@@ -613,8 +613,8 @@ expect ^"native/bridge\.cpp"$
 
 # On a narrow screen, a double click on a tree name cut in its middle copies the name whole,
 # and one on the header's path copies the full path, though the header shows only its end; a
-# drag over part of the path copies the part shown, and one over all of it the full path. A
-# double click on a change's letter copies the name beside it, and one on a folder's arrow
+# drag over part of the path copies the part shown, and one over all of it the full path.
+# A double click on a change's letter copies the name beside it, and one on a folder's arrow
 # copies the folder's name as it folds it.
 launch --demo
 resize 80x20

@@ -2422,29 +2422,30 @@ fn text_around_the_lists_copies_as_handed_over() {
     assert_eq!(host.copied.last().unwrap(), &tree[..2].join("\n"));
 }
 
-/// A double click on a folder folds it and copies its name, wherever on its row, where a
-/// single press only puts the cursor on it; a double click on a file copies its name whole,
-/// as shown.
+/// A double click on a tree row copies the row's name from the tree, wherever on the row and
+/// though none of the name shows: on a folder, which it folds once it is a double click, and on
+/// a file, where a single press only puts the cursor.
 #[test]
-fn a_double_click_folds_a_folder_and_copies_its_name() {
+fn a_double_click_on_a_tree_row_copies_its_name() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let folder = folder_at(host.model(), "src");
-    let mut tree = from_top(drawn_tree(host.model()));
-    // As a front end hands it over, the row's name is the value it shows.
-    let row = &mut tree.rows[folder];
-    row.value = Some(Value {
-        bytes: row.text.len() - "src".len()..row.text.len(),
-        whole: "src".to_owned(),
-    });
-    host.update(|model| model.show_text(Pane::Tree, tree));
+    let mut tree = drawn_tree(host.model());
+    let file = tree
+        .iter()
+        .position(|row| row.ends_with(" ci.yaml"))
+        .unwrap();
+    // A pane too narrow for any of the name.
+    let shown = tree[file].len() - " ci.yaml".len();
+    tree[file].truncate(shown);
+    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
     host.update(|model| model.press_text(around_press(Pane::Tree, folder, 2)));
     assert!(
         host.model().tree_collapsed.is_empty(),
         "a press does not fold"
     );
     assert_eq!(host.model().tree_node().unwrap().path, "src");
-    // On the folder's arrow.
+    // On the folder's arrow
     click_times(&mut host, &around_press(Pane::Tree, folder, 2), 2);
     assert!(
         host.model().tree_collapsed.contains("src"),
@@ -2452,17 +2453,40 @@ fn a_double_click_folds_a_folder_and_copies_its_name() {
     );
     assert_eq!(host.copied, ["src".to_owned()]);
 
-    let tree = drawn_tree(host.model());
-    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
-    let file = tree
-        .iter()
-        .position(|row| row.ends_with(" ci.yaml"))
-        .unwrap();
-    let name = tree[file].len() - "ci.yaml".len();
-    click_times(&mut host, &around_press(Pane::Tree, file, name + 1), 2);
+    // On the file's change letter, all that shows of its row
+    host.update(|model| model.tree_fold_all(false));
+    let file_press = around_press(Pane::Tree, file, tree[file].len() - 1);
+    click_times(&mut host, &file_press, 2);
     assert_eq!(host.copied, ["src".to_owned(), "ci.yaml".to_owned()]);
     assert_eq!(host.primary, ["src".to_owned(), "ci.yaml".to_owned()]);
     assert_eq!(host.model().status, "Copied 1 line.");
+}
+
+/// A second press on a tree row that turns into a drag is no double click: it copies nothing
+/// and selects from where it went down.
+#[test]
+fn a_second_press_dragged_on_a_tree_row_copies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = settings();
+    settings.mouse.copy_on_select = false;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+    let row = tree
+        .iter()
+        .position(|row| row.ends_with(" engine.rs"))
+        .unwrap();
+    let press = around_press(Pane::Tree, row, tree[row].len() - 4);
+    click_times(&mut host, &press, 1);
+    host.update(|model| model.press_text(press.clone()));
+    let end = TextPos {
+        row,
+        col: tree[row].len(),
+    };
+    host.update(|model| drag_to(model, end));
+    host.update(release);
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+    assert_eq!(host.model().selected_text().as_deref(), Some("e.rs"));
 }
 
 /// A double click outside the code selects and copies the run of non-space text under it, so
@@ -2687,9 +2711,9 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     );
 }
 
-/// A double click selects and copies only text it is on: past the end of a tree name, on the
-/// spaces of a bar, and on an annotation of the diff, which has no byte under the pointer, it
-/// selects nothing, so even with `copy_on_select` its release copies nothing.
+/// A double click selects and copies only text it is on: on the spaces of a bar, and on an
+/// annotation of the diff, which has no byte under the pointer, it selects nothing, so even
+/// with `copy_on_select` its release copies nothing.
 #[test]
 fn a_double_click_off_text_copies_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -2700,14 +2724,6 @@ fn a_double_click_off_text_copies_nothing() {
         click_times(host, &press, 2);
         assert_eq!(host.model().selected_text(), None, "{press:?}");
     };
-
-    let tree = drawn_tree(host.model());
-    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
-    let file = tree
-        .iter()
-        .position(|row| row.ends_with(" ci.yaml"))
-        .unwrap();
-    double_click(&mut host, around_press(Pane::Tree, file, tree[file].len()));
 
     let bars = vec!["feat/select-copy  Revision 2 of 3".to_owned()];
     host.update(|model| model.show_text(Pane::Bars, from_top(bars)));

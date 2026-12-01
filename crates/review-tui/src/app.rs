@@ -719,17 +719,8 @@ impl App {
         let Some(pane) = self.model().pressed_pane() else {
             return;
         };
-        // No cell lies past the screen's last column, so a drag into it reaches past its glyph.
-        let reach = if position.x + 1 >= panes.area.right() {
-            Position {
-                x: panes.area.right(),
-                ..position
-            }
-        } else {
-            position
-        };
         if let Some(area) = panes.around(pane) {
-            let pos = self.around_pos(pane, area, reach).map(|(pos, _)| pos);
+            let pos = self.around_pos(pane, area, position).map(|(pos, _)| pos);
             self.update(|model| model.drag_text(pointer(position), pos));
             return;
         }
@@ -752,7 +743,7 @@ impl App {
             .selection()
             .map_or(Column::Whole, |selection| selection.column);
         let pos = self
-            .text_pos(panes, pane, column, reach)
+            .text_pos(panes, pane, column, position)
             .map(|(pos, _)| pos);
         self.update(|model| model.drag_text(pointer(position), pos));
     }
@@ -1734,11 +1725,11 @@ mod tests {
     }
 
     /// A double click on a value that shows shortened copies it whole, and so does a drag over
-    /// all of it, even where the screen's edge cuts it, while a drag over part of it copies the
-    /// part shown: a file's path in a folder's diff, spaces included, and the header's path,
-    /// whose folders a narrow screen shortens. A double click anywhere on a tree row copies its
-    /// name whole, cut in its middle or not, and on a folder's arrow copies the folder's name
-    /// as it folds it.
+    /// all of it, while a drag over part of it copies the part shown: a file's path in a
+    /// folder's diff, spaces included, and the header's path, whose folders a narrow screen
+    /// shortens.
+    /// A double click anywhere on a tree row copies its name whole, cut in its middle or not,
+    /// and on a folder's arrow copies the folder's name as it folds it.
     #[test]
     fn values_copy_whole_however_short_they_show() {
         let dir = tempfile::tempdir().unwrap();
@@ -1773,16 +1764,6 @@ mod tests {
             drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
             Some(notes)
         );
-        // Cut at the screen's right edge, where no cell lies past the last it shows
-        terminal.backend_mut().resize(28, 20);
-        settle(&mut app, &receiver, &mut terminal);
-        let (x, y) = find_cell(&terminal, 1, "docs/release notes.");
-        assert_eq!(
-            drag_and_copy(&mut app, (x, y), (27, y)).as_deref(),
-            Some(notes)
-        );
-        terminal.backend_mut().resize(80, 20);
-        settle(&mut app, &receiver, &mut terminal);
 
         // The tree, on a name, on the change's letter before it, and on a folder's arrow
         let tree = panes.sidebar.unwrap().tree;

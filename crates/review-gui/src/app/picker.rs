@@ -183,7 +183,7 @@ impl ReviewApp {
                         progress,
                     } => row
                         .child(
-                            self.around_text(Pane::Overlay, line, ink::shown_styled(path))
+                            self.around_text(Pane::Overlay, line, ink::shown_styled(path), None)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -216,7 +216,7 @@ impl ReviewApp {
                                 .truncate(),
                         )
                         .child(
-                            self.around_text(Pane::Overlay, line, ink::shown_styled(text))
+                            self.around_text(Pane::Overlay, line, ink::shown_styled(text), None)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -273,7 +273,7 @@ impl ReviewApp {
                             .px(px(GRID * 2.0)),
                     )
                     .child(
-                        self.around_text(Pane::Overlay, row, ink::shown_styled(line.text))
+                        self.around_text(Pane::Overlay, row, ink::shown_styled(line.text), None)
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()

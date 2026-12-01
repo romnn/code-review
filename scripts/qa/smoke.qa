@@ -702,8 +702,9 @@ expect ^"ffi\.c"$
 
 # In a narrow window, a double click on a tree name cut in its middle copies the name whole,
 # and one on the header's path copies the full path, though the header shows only its end; a
-# drag over part of the path copies the part shown, and one over all of it the full path. A
-# double click on a change's letter copies the name beside it, and one on a folder's arrow
+# drag over part of the path, across the join of its folder and its name, copies the part
+# shown, with no space at the join, and one over all of it the full path.
+# A double click on a change's letter copies the name beside it, and one on a folder's arrow
 # copies the folder's name as it folds it.
 launch --demo
 resize 700x500
@@ -717,10 +718,10 @@ shot 20-narrow-path
 click 250 50 2
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
-drag 294 50 444 50
+drag 240 50 444 50
 key ctrl-c
 clipboard
-expect ^"deployment\.yaml"$
+expect ^"lates/deployment\.yaml"$
 drag 214 50 444 50
 key ctrl-c
 clipboard

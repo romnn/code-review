@@ -50,6 +50,8 @@ enum Gesture {
         at: Pointer,
         /// Which click of a quick series it makes once it comes up.
         clicks: usize,
+        /// The screen row it went down on: in the tree, the row a double click acts on.
+        screen: usize,
         /// The column and place where it put a caret, where a double or triple click selects
         /// once it is a click.
         caret: Option<(Column, TextPos)>,
@@ -518,8 +520,6 @@ impl Model {
     /// as [`Self::release_text`] says. Only clicks count towards a double click: presses that
     /// end where they began, on the same target, soon after one another. A press that extends
     /// a selection, as Shift does, only selects, as a drag does, and never clicks.
-    /// The second press of a double click on a tree row selects and copies the row's name as
-    /// it goes down.
     pub fn press_text(&mut self, press: TextPress) {
         let TextPress {
             pane,
@@ -571,19 +571,14 @@ impl Model {
                 target,
                 at: pointer,
                 clicks,
+                screen,
                 caret: None,
             }
         };
-        // A double click on a tree row copies its name at once, before acting on the row
-        // changes it, as folding a folder turns its arrow.
-        let names = pane == Pane::Tree && clicks == 2 && self.settings.mouse.select;
-        if names {
-            self.select_clicked(pane, column, pos, clicks);
-        }
         if self.settings.mouse.navigate && self.navigate_press(pane, pos, screen, clicks, opens) {
             return;
         }
-        if !self.settings.mouse.select || names {
+        if !self.settings.mouse.select {
             return;
         }
         self.selecting.selection = Some(match self.selecting.selection {
@@ -602,10 +597,10 @@ impl Model {
     /// and copies what a double click takes.
     fn select_clicked(&mut self, pane: Pane, column: Column, pos: TextPos, clicks: usize) {
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
-        // A double click takes the word of the code it is on, the name of a tree row anywhere
-        // on the row, a value drawn shortened whole, such as the header's path, and anywhere
-        // else the run of non-space text, a path or a branch not split at `/`, and nothing past
-        // the end or on spaces; a triple click takes the line.
+        // A double click takes the word of the code it is on, a value drawn shortened whole,
+        // such as the header's path, and anywhere else the run of non-space text, a path or a
+        // branch not split at `/`, and nothing past the end or on spaces; a triple click takes
+        // the line.
         let code = match pane {
             Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
             Pane::Source => true,
@@ -616,7 +611,7 @@ impl Model {
         let value = self
             .drawn_row(pane, pos.row)
             .and_then(|drawn| drawn.value.as_ref())
-            .filter(|value| pane == Pane::Tree || value.bytes.contains(&pos.col))
+            .filter(|value| value.bytes.contains(&pos.col))
             .map(|value| value.bytes.clone());
         let range = match (clicks, value) {
             (2, _) if code => text::word_at(line, pos.col),
@@ -648,9 +643,10 @@ impl Model {
 
     /// What a press where the mouse may navigate does besides selecting: on the diff it selects
     /// the hunk or expands the gap it is on, on the buffer it moves the cursor there, and on
-    /// the tree it acts on the row, a double click folding a folder. A double click on what a
-    /// double click `opens`, a picker's entry, opens it once the button comes up, and selects
-    /// nothing. Returns whether that is all the press does, selecting nothing.
+    /// the tree its first click acts on the row.
+    /// A double click on what a double click `opens`, a picker's entry, opens it once the
+    /// button comes up, and selects nothing.
+    /// Returns whether that is all the press does, selecting nothing.
     fn navigate_press(
         &mut self,
         pane: Pane,
@@ -684,7 +680,10 @@ impl Model {
                 let Some(&index) = self.visible_tree().get(screen) else {
                     return true;
                 };
-                self.click_tree_row(screen, index, clicks);
+                // A double click acts once it is one, as the button comes up.
+                if clicks == 1 {
+                    self.click_tree_row(screen, index, clicks);
+                }
             }
             Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {}
         }
@@ -735,6 +734,7 @@ impl Model {
     /// navigate, it acts on its target as [`Self::click`] says, and otherwise a double click
     /// selects and copies a word of code or, on any other row, the value at its caret, and a
     /// triple click selects the line.
+    /// A double click on a tree row acts as [`Self::double_click_tree`] says.
     pub fn release_text(&mut self, pointer: Pointer, target: Option<&Clickable>) {
         match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Dragging { pane }
@@ -750,6 +750,7 @@ impl Model {
                 target: pressed,
                 at,
                 clicks,
+                screen,
                 caret,
             } if self.stays(at, pointer)
                 && pressed.as_ref() == target
@@ -765,11 +766,26 @@ impl Model {
                 let acted = pressed.as_ref().is_some_and(|pressed| {
                     self.settings.mouse.navigate && self.click(pressed, clicks)
                 });
-                if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
+                if pane == Pane::Tree && clicks == 2 {
+                    self.double_click_tree(screen);
+                } else if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
                     self.select_clicked(pane, column, pos, clicks);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A double click on tree row `screen`: where the mouse may navigate, it acts on the row,
+    /// folding a folder or opening a file's diff, and where it may select, it copies the row's
+    /// name whole, however short the row shows it.
+    fn double_click_tree(&mut self, screen: usize) {
+        let Some(&index) = self.visible_tree().get(screen) else {
+            return;
+        };
+        self.click_tree_row(screen, index, 2);
+        if let Some(node) = self.tree.get(index).filter(|_| self.settings.mouse.select) {
+            self.copy_text(node.name.clone());
         }
     }
 

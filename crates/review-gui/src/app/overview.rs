@@ -24,7 +24,7 @@ fn render_markdown(
     app: &ReviewApp,
     row: &dyn Fn() -> usize,
 ) -> gpui::Div {
-    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::styled(text));
+    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::styled(text), None);
     v_flex()
         .gap(px(GRID * 2.0))
         .children(blocks.into_iter().map(|block| {
@@ -74,7 +74,12 @@ fn render_markdown(
                         lines
                             .into_iter()
                             .map(|line| {
-                                app.around_text(Pane::Overlay, row(), gpui::StyledText::new(line))
+                                app.around_text(
+                                    Pane::Overlay,
+                                    row(),
+                                    gpui::StyledText::new(line),
+                                    None,
+                                )
                             })
                             .collect::<Vec<_>>(),
                     )
