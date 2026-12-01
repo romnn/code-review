@@ -28,7 +28,7 @@ use std::backtrace::{Backtrace, BacktraceStatus};
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{
@@ -73,6 +73,10 @@ static TITLE: AtomicBool = AtomicBool::new(false);
 /// Whether standard output, where the terminal is drawn, went away: a write to it failed, so
 /// nothing more is written there.
 static GONE: AtomicBool = AtomicBool::new(false);
+
+/// How long a write waits, in all, for a terminal that cannot take it just then, so a terminal
+/// that never drains cannot hold the app, its teardown included.
+const BUSY_DEADLINE: Duration = Duration::from_secs(1);
 
 /// xterm's control sequences that save the window title on its stack and restore it.
 const PUSH_TITLE: &str = "\x1b[22;0t";
@@ -119,7 +123,8 @@ fn take_over(stdout: &mut Output) -> io::Result<()> {
     stdout.flush()
 }
 
-/// Standard output, which marks it [`GONE`] when a write to it fails.
+/// Standard output, which marks it [`GONE`] when a write to it fails because the terminal
+/// behind it went away, and tries a write the terminal cannot take just then again.
 struct Output;
 
 impl Output {
@@ -128,9 +133,9 @@ impl Output {
         !GONE.load(Ordering::SeqCst)
     }
 
-    /// Marks standard output gone after `err`, unless the write is only to be tried again.
+    /// Marks standard output gone when `err` says so.
     fn failed(err: &io::Error) {
-        if err.kind() != io::ErrorKind::Interrupted {
+        if gone(err) {
             GONE.store(true, Ordering::SeqCst);
         }
     }
@@ -138,11 +143,53 @@ impl Output {
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        io::stdout().write(bytes).inspect_err(Self::failed)
+        retried(|| io::stdout().write(bytes)).inspect_err(Self::failed)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        io::stdout().flush().inspect_err(Self::failed)
+        retried(|| io::stdout().flush()).inspect_err(Self::failed)
+    }
+}
+
+/// Whether the write that failed with `err` found the terminal gone for good: hung up, closed,
+/// or no longer a device.
+fn gone(err: &io::Error) -> bool {
+    let device_gone = cfg_select! {
+        unix => {
+            rustix::io::Errno::from_io_error(err).is_some_and(|errno| {
+                [
+                    rustix::io::Errno::IO,
+                    rustix::io::Errno::NXIO,
+                    rustix::io::Errno::BADF,
+                ]
+                .contains(&errno)
+            })
+        }
+        _ => { false }
+    };
+    err.kind() == io::ErrorKind::BrokenPipe || device_gone
+}
+
+/// Whether the write that failed with `err` may succeed when tried again: it was interrupted,
+/// or the terminal could not take more just then.
+fn transient(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
+}
+
+/// Runs `write` until it does not fail [`transient`]ly, or for [`BUSY_DEADLINE`], and returns
+/// how its last try went.
+fn retried<T>(mut write: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + BUSY_DEADLINE;
+    loop {
+        match write() {
+            Err(err) if transient(&err) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tried => return tried,
+        }
     }
 }
 
@@ -594,6 +641,65 @@ fn panic_on_purpose() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a terminal that hung up, closed or stopped being a device counts as gone; one that
+    /// cannot take a write just then is tried again, and any other failure is neither.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_terminal_that_went_away_is_gone() {
+        use rustix::io::Errno;
+
+        let os = |errno: Errno| io::Error::from_raw_os_error(errno.raw_os_error());
+        for err in [
+            io::Error::from(io::ErrorKind::BrokenPipe),
+            os(Errno::IO),
+            os(Errno::NXIO),
+            os(Errno::BADF),
+        ] {
+            assert!(gone(&err), "{err}");
+            assert!(!transient(&err), "{err}");
+        }
+        for err in [
+            io::Error::from(io::ErrorKind::WouldBlock),
+            io::Error::from(io::ErrorKind::Interrupted),
+            os(Errno::AGAIN),
+            os(Errno::INTR),
+        ] {
+            assert!(!gone(&err), "{err}");
+            assert!(transient(&err), "{err}");
+        }
+        let full = os(Errno::NOSPC);
+        assert!(!gone(&full) && !transient(&full), "{full}");
+    }
+
+    /// A write the terminal cannot take just then is tried again until it goes through, and
+    /// one that keeps failing so gives up once the deadline passes.
+    #[test]
+    fn busy_writes_are_tried_again_for_a_while() {
+        let mut tries = 0;
+        let written = retried(|| {
+            tries += 1;
+            if tries < 3 {
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(written.unwrap(), 3);
+
+        let started = Instant::now();
+        let busy = retried(|| Err::<(), _>(io::Error::from(io::ErrorKind::WouldBlock)));
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= BUSY_DEADLINE);
+
+        let mut tries = 0;
+        let hung_up = retried(|| {
+            tries += 1;
+            Err::<(), _>(io::Error::from(io::ErrorKind::BrokenPipe))
+        });
+        assert!(hung_up.is_err());
+        assert_eq!(tries, 1, "a terminal that went away is not tried again");
+    }
 
     /// A title from the review cannot carry control sequences to the terminal.
     #[test]

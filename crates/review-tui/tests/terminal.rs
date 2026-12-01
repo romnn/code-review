@@ -18,6 +18,8 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout};
 use nix::sys::termios::{LocalFlags, tcgetattr};
 use parking_lot::Mutex;
+use review_core::demo::DemoPaths;
+use review_core::{Counts, Repo, Review, ReviewTarget};
 
 /// How long the app gets for what a test waits on, however loaded the machine.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -723,29 +725,23 @@ fn review_lock(dir: &Path) -> eyre::Result<PathBuf> {
     Ok(review.path().join("review.lock"))
 }
 
-/// The app's QA answer to `state` on the demo under `dir`, opened again.
-fn reopened_state(dir: &Path) -> eyre::Result<String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_review-tui"));
-    let mut app = isolate(&mut command, dir)
-        .args(["--qa", "--demo-revision", "1"])
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // Dropped once written, which ends the app's input.
-    app.stdin
-        .take()
-        .ok_or_eyre("the app has no input")?
-        .write_all(b"state\nquit\n")?;
-    let output = app.wait_with_output()?;
-    eyre::ensure!(output.status.success(), "{}", output.status);
-    let answers = String::from_utf8(output.stdout)?;
-    answers
-        .lines()
-        .next()
-        .map(str::to_owned)
-        .ok_or_eyre("the app never answered")
+/// The counts the demo's review under `dir` records for `path`, read through the engine.
+fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
+    let demo = DemoPaths::under(&dir.join("demo"));
+    let target = ReviewTarget::Range {
+        base: "main".to_owned(),
+        head: "feature".to_owned(),
+    };
+    let review = Review::open(&demo.data, Repo::discover(&demo.repo)?, target)?;
+    let history = review.history()?;
+    let file = history
+        .current_view()?
+        .status()
+        .files
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or_eyre("the review has no such file")?;
+    Ok(file.counts)
 }
 
 /// The terminal going away, as when its tmux server is killed, ends the app as a quit does: an
@@ -782,12 +778,9 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     let Ended { status, .. } = session.end()?;
     assert_eq!(status.code(), Some(0), "{status}");
 
-    // The review opens again with the four hunks approved.
-    let state = reopened_state(dir.path())?;
-    assert!(
-        state.contains(r#""progress":{"files":[7,59],"hunks":[19,297]"#),
-        "{state}"
-    );
+    // The review records the four hunks approved.
+    let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
+    assert_eq!((counts.approved(), counts.units), (4, 4), "{counts:?}");
     Ok(())
 }
 
@@ -807,7 +800,8 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
             stderr: None,
         },
     )?;
-    // Standard output is read until the review shows, then closed.
+    // Standard output is read until the review shows, and handed back open, so the app keeps
+    // the terminal until the test has seen it in raw mode.
     let (shown, showing) = mpsc::channel();
     std::thread::spawn(move || {
         let (mut read, mut chunk) = (Vec::new(), [0; 4096]);
@@ -817,14 +811,14 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
                 break;
             }
         }
-        drop(output);
         // Nobody may wait for this any more.
-        shown.send(()).ok();
+        shown.send(output).ok();
     });
-    showing.recv_timeout(DEADLINE)?;
+    let output = showing.recv_timeout(DEADLINE)?;
     assert!(session.raw()?, "the app never took the terminal over");
 
-    // The next frame finds standard output gone.
+    // Closed, standard output fails the next frame.
+    drop(output);
     session.send(b"j")?;
     let Ended { status, .. } = session.end()?;
     assert_eq!(status.code(), Some(0), "{status}");
