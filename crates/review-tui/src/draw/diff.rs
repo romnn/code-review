@@ -21,7 +21,7 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
-use review_ui::text::{Column, Pane, Value};
+use review_ui::text::{Column, Pane, SelectedText, Value};
 use review_ui::theme;
 
 use super::files::meter_bar;
@@ -136,9 +136,14 @@ fn draw_row(
                 let cells = DisplayLine::new(&text).cells(bytes);
                 let from = x.saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
                 let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
-                painter.behind(
-                    Rect::new(from, at.y, width, 1),
-                    palette.selection_tint(model),
+                let cells = Rect::new(from, at.y, width, 1);
+                painter.behind(cells, palette.selection_tint(model));
+                painter.select(
+                    cells,
+                    SelectedText {
+                        selection,
+                        column: Column::Whole,
+                    },
                 );
             }
             // A file's path in a folder's diff shows nothing else.
@@ -241,6 +246,10 @@ fn code_row(
             width: area.right().saturating_sub(lead),
             skip: at.text_offset,
             bg,
+            selected: model.selection().map(|selection| SelectedText {
+                selection,
+                column: Column::Whole,
+            }),
         },
     );
 }
@@ -257,6 +266,8 @@ struct CellAt {
     skip: usize,
     /// The line's opaque background.
     bg: Rgba,
+    /// The selection its selected text shows, with the column the line is in.
+    selected: Option<SelectedText>,
 }
 
 /// A line of code's gutter, sign and code at `at`.
@@ -273,6 +284,7 @@ fn code_cell(
         width: room,
         skip,
         bg,
+        selected,
     } = at;
     let right = x.saturating_add(room);
     // The number ends a cell before the gutter's edge, where the change bar goes; a number too
@@ -312,7 +324,13 @@ fn code_cell(
     };
     let text = cell.text.get(parts.shown.clone()).unwrap_or_default();
     let taken = painter.layered(text_at, y, text_room, skip, text, &parts.layers, ink);
-    let cells = DisplayLine::new(text).width();
+    let line = DisplayLine::new(text);
+    if let Some(selected) = selected {
+        for bytes in &parts.selected {
+            painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), selected);
+        }
+    }
+    let cells = line.width();
     if let Some(blank) = &parts.blank {
         let blank_at = text_at + taken;
         if blank_at < right && cells >= skip {
@@ -405,6 +423,9 @@ fn pair_row(
                 width: cells,
                 skip: at.text_offset,
                 bg,
+                selected: model
+                    .selection()
+                    .map(|selection| SelectedText { selection, column }),
             },
         );
     }

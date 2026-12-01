@@ -14,8 +14,10 @@
 //! The model keeps the offset in code cells ([`review_ui::frame::TextPan`]); the window measures
 //! how far it can go.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, div, pattern_slash, px};
+use gpui::{AnyElement, Div, canvas, div, pattern_slash, px};
 use gpui_component::h_flex;
 use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::paint::Palette;
@@ -27,6 +29,7 @@ use review_ui::text::{Column, Pane};
 use super::ReviewApp;
 use super::measure::{DIVIDER, FRAME};
 use super::render::frame_bar;
+use super::select::SelectedRegions;
 use crate::color::to_gpui;
 
 impl ReviewApp {
@@ -70,7 +73,7 @@ impl ReviewApp {
         };
         let offset = self.code_offset();
         code::clipped(cells, offset, f64::from(room) / f64::from(code_cell))
-            .then(|| clip_marker(code_cell, background, colors))
+            .then(|| clip_marker(code_cell, background, colors, &self.selected_regions))
     }
 
     /// `content`, the text of one of the tool's own rows, in the room up to the list's right
@@ -85,7 +88,9 @@ impl ReviewApp {
     ) -> Div {
         let code_cell = self.sizes().code_cell();
         let shift = super::scroll::narrow(pan.shift * f64::from(code_cell));
-        let marker = pan.cut.then(|| clip_marker(code_cell, background, colors));
+        let marker = pan
+            .cut
+            .then(|| clip_marker(code_cell, background, colors, &self.selected_regions));
         div()
             .relative()
             .flex_1()
@@ -203,13 +208,20 @@ pub(super) fn line_background(
 }
 
 /// The clip marker over the last cell of a line of code, code cells `code_cell` pixels wide,
-/// on the line's opaque `background`.
+/// on the line's opaque `background`; the selected text it covers is no longer in `selected`.
 pub(super) fn clip_marker(
     code_cell: f32,
     background: review_ui::color::Hsla,
     colors: &Palette,
+    selected: &SelectedRegions,
 ) -> Div {
     let marker = code::clip_marker(colors);
+    let selected = Rc::clone(selected);
+    // Painted after the line it covers.
+    let covers = canvas(
+        |_, _, _| {},
+        move |marker, (), _, _| super::select::uncover(&selected, marker),
+    );
     div()
         .absolute()
         .top_0()
@@ -221,5 +233,6 @@ pub(super) fn clip_marker(
         .justify_center()
         .bg(to_gpui(background))
         .text_color(to_gpui(marker.color))
+        .child(covers.absolute().inset_0())
         .child(marker.text)
 }

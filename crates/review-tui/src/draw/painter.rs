@@ -9,11 +9,12 @@
 use std::ops::Range;
 
 use ratatui::buffer::{Buffer, CellWidth as _};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
+use review_ui::text::SelectedText;
 
 use crate::color::{Colors, over};
 
@@ -72,16 +73,59 @@ impl Brush {
     }
 }
 
+/// What the frame last wrote into a cell, so a right click finds the text the selection
+/// painted: never a blank, padding or a gap between pieces, only text as it was written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Mark {
+    /// A blank, as a fill or a glyph cut by an edge leaves.
+    Blank,
+    /// Text.
+    Text,
+    /// Text painted as selected.
+    Selected(SelectedText),
+}
+
 /// Writes into a frame's cells in the terminal's colors.
 pub struct Painter<'a> {
     buffer: &'a mut Buffer,
     colors: Colors,
+    /// What each cell of the buffer holds, row by row.
+    marks: Vec<Mark>,
 }
 
 impl<'a> Painter<'a> {
     /// A painter of `buffer` in `colors`.
     pub fn new(buffer: &'a mut Buffer, colors: Colors) -> Self {
-        Self { buffer, colors }
+        let cells = usize::from(buffer.area.width) * usize::from(buffer.area.height);
+        Self {
+            buffer,
+            colors,
+            marks: vec![Mark::Blank; cells],
+        }
+    }
+
+    /// What the cell at `x`, `y` holds, within the buffer.
+    fn mark_mut(&mut self, x: u16, y: u16) -> Option<&mut Mark> {
+        let area = self.buffer.area;
+        if !area.contains(Position::new(x, y)) {
+            return None;
+        }
+        let index = usize::from(y - area.y) * usize::from(area.width) + usize::from(x - area.x);
+        self.marks.get_mut(index)
+    }
+
+    /// Marks the text written in `area` as painted selected by `selected`, its blanks left out.
+    pub fn select(&mut self, area: Rect, selected: SelectedText) {
+        let area = area.intersection(self.buffer.area);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(mark) = self.mark_mut(x, y)
+                    && *mark == Mark::Text
+                {
+                    *mark = Mark::Selected(selected);
+                }
+            }
+        }
     }
 
     /// The terminal's style of `brush`, in 24-bit colors until [`Self::finish`].
@@ -146,10 +190,47 @@ impl<'a> Painter<'a> {
         text
     }
 
-    /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn.
-    pub fn finish(self) {
+    /// Marks the bytes `bytes` of `line` as painted selected by `selected`, where
+    /// [`Self::line`] wrote the line's cells from `skip` on at `x` on row `y`, at most `width`
+    /// of them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the line went, which part of it shows, and what of it is selected, none a concept of its own"
+    )]
+    pub fn select_line(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        line: &DisplayLine,
+        bytes: Range<usize>,
+        selected: SelectedText,
+    ) {
+        let cells = line.cells(bytes);
+        let start = cells.start.max(skip);
+        let end = cells.end.min(skip + usize::from(width));
+        if start < end
+            && let (Some(from), Ok(cells)) = (column(x, start - skip), u16::try_from(end - start))
+        {
+            self.select(Rect::new(from, y, cells, 1), selected);
+        }
+    }
+
+    /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn,
+    /// and returns the cells of text painted as selected, where a right click copies.
+    pub fn finish(self) -> Vec<(Position, SelectedText)> {
+        let area = self.buffer.area;
+        let selected = (area.top()..area.bottom())
+            .flat_map(|y| (area.left()..area.right()).map(move |x| Position::new(x, y)))
+            .zip(&self.marks)
+            .filter_map(|(at, mark)| match mark {
+                Mark::Selected(selected) => Some((at, *selected)),
+                Mark::Blank | Mark::Text => None,
+            })
+            .collect();
         if self.colors == Colors::TrueColor {
-            return;
+            return selected;
         }
         let colors = self.colors;
         let terminal = |color: Color| match color {
@@ -163,6 +244,7 @@ impl<'a> Painter<'a> {
             cell.bg = terminal(cell.bg);
             cell.underline_color = terminal(cell.underline_color);
         }
+        selected
     }
 
     /// Fills `area` with blanks on `bg`.
@@ -182,6 +264,9 @@ impl<'a> Painter<'a> {
                     cell.reset();
                     cell.set_symbol(" ").set_style(style);
                 }
+                if let Some(mark) = self.mark_mut(x, y) {
+                    *mark = Mark::Blank;
+                }
             }
         }
     }
@@ -192,6 +277,9 @@ impl<'a> Painter<'a> {
         if let Some(cell) = self.buffer.cell_mut((x, y)) {
             cell.reset();
             cell.set_symbol(symbol).set_style(style);
+        }
+        if let Some(mark) = self.mark_mut(x, y) {
+            *mark = Mark::Text;
         }
     }
 
@@ -247,6 +335,9 @@ impl<'a> Painter<'a> {
                     target.set_symbol(glyph.text);
                 }
                 target.set_style(style);
+                if let Some(mark) = self.mark_mut(column, y) {
+                    *mark = if whole { Mark::Text } else { Mark::Blank };
+                }
             }
         }
         // The cells taken, within the width.
@@ -274,6 +365,7 @@ impl<'a> Painter<'a> {
         let mut painter = Painter::new(&mut scratch, self.colors);
         painter.fill(area, bg);
         draw(&mut painter, room);
+        let marks = painter.marks;
         for offset in 0..width {
             let (Some(from), Some(column)) =
                 (scratch.cell((skip + offset, 0)), x.checked_add(offset))
@@ -284,8 +376,17 @@ impl<'a> Painter<'a> {
                 continue;
             };
             *target = from.clone();
-            if from.cell_width() > width - offset {
+            let cut = from.cell_width() > width - offset;
+            if cut {
                 target.set_symbol(" ");
+            }
+            let mark = marks
+                .get(usize::from(skip + offset))
+                .copied()
+                .filter(|_| !cut)
+                .unwrap_or(Mark::Blank);
+            if let Some(slot) = self.mark_mut(column, y) {
+                *slot = mark;
             }
         }
     }

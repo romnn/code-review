@@ -60,6 +60,17 @@ pub enum Column {
     Right,
 }
 
+/// Text a frame painted as selected, where a right click copies the selection: the selection
+/// that painted it, and the column of the row it is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedText {
+    /// The selection the frame painted.
+    pub selection: Selection,
+    /// The column of the row the text is on: a half for a pair's line, and the whole width for
+    /// a row across it.
+    pub column: Column,
+}
+
 /// A selection: fixed at `anchor`, extended to `head` by dragging or shift-clicking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection {

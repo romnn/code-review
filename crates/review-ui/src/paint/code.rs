@@ -184,6 +184,9 @@ pub struct CodeCell {
     /// their start: all of it, a piece of a wrapped line, or nothing on a side whose line ended
     /// on an earlier screen row.
     pub shown: Range<usize>,
+    /// The bytes painted as selected, as [`Self::layers`] count them, where a right click
+    /// copies the selection.
+    pub selected: Vec<Range<usize>>,
 }
 
 /// How the diff style inks a line of code.
@@ -261,14 +264,8 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
             &cell.deleted,
         ));
     }
-    if let Some(range) = model
-        .selection()
-        .filter(|selection| selection.pane == Pane::Diff && selection.covers(at.column))
-        .and_then(|selection| selection.range_in_row(line, cell.content_len))
-    {
-        let selected = selection_layer(&layers, range, model.flashes(), palette);
-        layers.push(around_deleted(selected, &cell.deleted));
-    }
+    let selected = selected_layer(model, palette, cell, line, at.column, &layers);
+    layers.push(selected.clone());
     let blank = (first
         && cell.text.is_empty()
         && matches!(
@@ -306,8 +303,35 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         background: ink.background,
         text_color: ink.text_color,
         blank,
+        selected: within(selected, &shown)
+            .into_iter()
+            .map(|run| run.range)
+            .collect(),
         shown,
     }
+}
+
+/// The selection's runs over line `line`, of `cell` in `column`, as they show over `layers`,
+/// leaving its deleted text out; none where the selection takes nothing of it.
+fn selected_layer(
+    model: &Model,
+    palette: &Palette,
+    cell: &Cell,
+    line: usize,
+    column: Column,
+    layers: &[Layer],
+) -> Layer {
+    model
+        .selection()
+        .filter(|selection| selection.pane == Pane::Diff && selection.covers(column))
+        .and_then(|selection| selection.range_in_row(line, cell.content_len))
+        .map(|range| {
+            around_deleted(
+                selection_layer(layers, range, model.flashes(), palette),
+                &cell.deleted,
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// The runs of `layer` within the bytes `shown`, moved to start where `shown` starts.
@@ -867,6 +891,8 @@ pub struct BufferLine {
     pub layers: Vec<Layer>,
     /// The cursor line's background.
     pub background: Option<Hsla>,
+    /// The bytes painted as selected, where a right click copies the selection.
+    pub selected: Option<Range<usize>>,
 }
 
 impl BufferLines {
@@ -936,7 +962,9 @@ impl BufferLines {
             // A flash shows all it copied, the cursor's character too, as a one-character copy
             // would otherwise show nothing.
             let flashed = self.flashes
-                && selected.is_some_and(|range| range.start <= col && end <= range.end);
+                && selected
+                    .as_ref()
+                    .is_some_and(|range| range.start <= col && end <= range.end);
             if end > col && !flashed {
                 layers.push(vec![Run {
                     range: col..end,
@@ -956,6 +984,7 @@ impl BufferLines {
             marker: self.markers.get(index).copied().flatten(),
             layers,
             background: on_cursor.then_some(palette.raised),
+            selected,
         })
     }
 }

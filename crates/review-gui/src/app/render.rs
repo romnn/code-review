@@ -14,7 +14,7 @@ use std::time::{Instant, SystemTime};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior, MouseButton,
-    Stateful, StyledText, Window, canvas, div, px, relative, uniform_list,
+    Stateful, Window, canvas, div, px, relative, uniform_list,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
@@ -31,7 +31,7 @@ use review_ui::paint::files::{self, ProgressLine};
 use review_ui::paint::header::{self, METER_BAR_CELLS, Meter, StateCard};
 use review_ui::paint::{self, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Note, Row};
-use review_ui::text::{Column, Pane};
+use review_ui::text::{Column, Pane, SelectedText};
 
 use super::measure::FRAME;
 use super::{LaidOut, ReviewApp, ink, measure, scroll};
@@ -133,8 +133,8 @@ pub(super) struct CellParts {
     pub gutter: Div,
     /// The `+`, `−` or blank sign.
     pub sign: Div,
-    /// The code with its highlights.
-    pub text: StyledText,
+    /// The code with its highlights, kept where it paints selected.
+    pub text: Div,
     /// The quiet `⏎` that stands for a blank changed line, so it never reads as an empty bar.
     pub blank: Option<Div>,
     /// The line's background, for changed lines in a style with line backgrounds.
@@ -238,12 +238,22 @@ impl ReviewApp {
             cell,
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
-        let (text, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
+        let (styled, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
         let cells = line.width();
         let layout = super::PaintedLine {
-            layout: text.layout().clone(),
-            line,
+            layout: styled.layout().clone(),
+            line: Rc::clone(&line),
         };
+        let selected = self
+            .selection()
+            .map(|selection| SelectedText { selection, column });
+        let text = super::select::selected_code(
+            styled,
+            &line,
+            &painted.selected,
+            selected,
+            &self.selected_regions,
+        );
         let blank = painted
             .blank
             .map(|blank| div().text_color(to_gpui(blank.color)).child(blank.text));
@@ -592,7 +602,6 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Files, cx))
                     .children([files_line, hunks_line].into_iter().enumerate().map(
                         |(row, line)| {
                             progress_line(line, |piece| self.around_piece(Pane::Files, row, piece))
@@ -610,7 +619,6 @@ impl ReviewApp {
                     .border_b_1()
                     .border_color(to_gpui(colors.hairline))
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Files, cx))
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Files, cx))
                     .child(self.around_row(Pane::Files, 2))
                     .child(
                         self.around_piece(Pane::Files, 2, filter.query)
@@ -626,7 +634,6 @@ impl ReviewApp {
                     .flex_1()
                     .min_h_0()
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Tree, cx))
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Tree, cx))
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Tree))
                     .child(
                         uniform_list(
@@ -785,7 +792,6 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
-            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Header, cx))
             .child(self.around_row(Pane::Header, 0));
         let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
             return line.child(piece(Piece::new(header::no_file(self), colors.faint)));
@@ -863,7 +869,6 @@ impl ReviewApp {
                     this.mouse_down(Pane::Diff, None, event, window, cx);
                 }),
             )
-            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Diff, cx))
             .child(scroll::wheel_layer(cx.entity().downgrade(), List::Diff))
             .child(list)
             .child(ruler(code::ruler(self, &colors)))
@@ -914,7 +919,6 @@ impl ReviewApp {
                             this.mouse_down(Pane::Source, None, event, window, cx);
                         }),
                     )
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Source, cx))
                     .child(scroll::wheel_layer(cx.entity().downgrade(), List::Buffer))
                     .child(list)
                     .child(Scrollbar::vertical(&self.lists.buffer_bar).mode(ScrollbarMode::Always))
@@ -934,6 +938,11 @@ impl ReviewApp {
         let row_height = self.sizes().row_height();
         let text = Arc::clone(lines.text());
         let painted = Rc::clone(&self.painted);
+        let regions = Rc::clone(&self.selected_regions);
+        let selection = self.selection().map(|selection| SelectedText {
+            selection,
+            column: Column::Whole,
+        });
         // The line numbers' column holds the last line's number, four digits at least, and a
         // cell of room.
         let code_cell = self.sizes().code_cell();
@@ -957,14 +966,18 @@ impl ReviewApp {
                         (Pane::Source, Column::Whole, index),
                         super::PaintedLine {
                             layout: styled.layout().clone(),
-                            line: shown,
+                            line: Rc::clone(&shown),
                         },
+                    );
+                    let selected = line.selected.clone().into_iter().collect::<Vec<_>>();
+                    let styled = super::select::selected_code(
+                        styled, &shown, &selected, selection, &regions,
                     );
                     let marker = room
                         .filter(|&room| code::clipped(display_width(content), pan, room))
                         .map(|_| {
                             let behind = super::pairs::line_background(&colors, &[line.background]);
-                            super::pairs::clip_marker(code_cell, behind, &colors)
+                            super::pairs::clip_marker(code_cell, behind, &colors, &regions)
                         });
                     Some(
                         // Exactly the list's width, as a diff's code row is.
@@ -1035,7 +1048,6 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
-            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Header, cx))
             .child(self.around_row(Pane::Header, 0))
             .child(
                 h_flex()
@@ -1134,7 +1146,6 @@ impl ReviewApp {
             .flex_none()
             .text_size(px(small))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Bars, cx))
-            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Bars, cx))
             .child(
                 h_flex()
                     .h(px(self.sizes().strip()))
@@ -1566,6 +1577,7 @@ impl Render for ReviewApp {
         }
         self.painted.borrow_mut().clear();
         self.around.borrow_mut().clear();
+        self.selected_regions.borrow_mut().clear();
         self.regions.begin_frame();
         let running = self.lay_out_frame(window, cx);
         if running || matches!(self.phase, Phase::Loading) || bars::flashing(self, Instant::now()) {
@@ -1639,6 +1651,7 @@ impl Render for ReviewApp {
             .capture_key_down(cx.listener(Self::key_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .size_full()
             .bg(to_gpui(colors.background))
             .text_color(to_gpui(colors.text))
@@ -1680,7 +1693,6 @@ impl Render for ReviewApp {
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Overlay, cx))
                     .child(overlay)
             }))
             .children(self.render_picker(cx).map(|picker| {
@@ -1695,7 +1707,6 @@ impl Render for ReviewApp {
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
-                    .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Overlay, cx))
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))

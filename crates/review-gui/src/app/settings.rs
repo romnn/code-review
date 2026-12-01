@@ -104,7 +104,6 @@ impl ReviewApp {
                     this.mouse_down(Pane::Overlay, None, event, window, cx);
                 }),
             )
-            .on_mouse_down(MouseButton::Right, Self::right_click_on(Pane::Overlay, cx))
             .child(self.render_settings_title(panel, &colors))
             .child(
                 search.capture_any_mouse_down(cx.listener(|this, _, window, cx| {

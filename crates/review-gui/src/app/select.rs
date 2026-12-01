@@ -2,6 +2,7 @@
 //! panes around them for the model's selection, and dragging the divider between the files and
 //! the diff and the edge under the comparison.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,13 +19,18 @@ use review_ui::model::{
     Clickable, DrawnRow, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of,
 };
 use review_ui::paint::Piece;
+use review_ui::paint::display::DisplayLine;
 use review_ui::rows::Body;
-use review_ui::text::{Column, Pane, TextPos, Value};
+use review_ui::text::{Column, Pane, SelectedText, TextPos, Value};
 
 use crate::color::to_gpui;
 
 use super::measure::{DIVIDER, FRAME};
 use super::{ReviewApp, scroll};
+
+/// The text the last frame painted as selected, where a right click copies, each piece of it
+/// where it shows.
+pub(super) type SelectedRegions = Rc<RefCell<Vec<(Bounds<Pixels>, SelectedText)>>>;
 
 /// An edge the mouse drags to resize a pane.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,6 +224,7 @@ impl ReviewApp {
             selection.pane == pane && (pane != Pane::Diff || start.row == end.row)
         });
         let color = to_gpui(self.palette().selection_tint(self));
+        let regions = Rc::clone(&self.selected_regions);
         // Kept once gpui places the text, with the part of the window it shows in, so a row
         // of a list measured without being drawn is never kept; the selected part paints over
         // the piece's background, under its text.
@@ -247,8 +254,20 @@ impl ReviewApp {
                 ) else {
                     return;
                 };
-                if let Some(selected) = shown.layout_range(index, bytes) {
+                if let Some(selected) = shown.layout_range(index, bytes.clone()) {
                     paint_selected(window, layout, selected, color);
+                }
+                // The title bar's right click opens the window menu.
+                if pane != Pane::Title {
+                    let painted = SelectedText {
+                        selection,
+                        column: Column::Whole,
+                    };
+                    regions.borrow_mut().extend(
+                        shown
+                            .bounds_of(index, bytes)
+                            .map(|bounds| (bounds, painted)),
+                    );
                 }
             },
         );
@@ -404,7 +423,14 @@ impl ReviewApp {
             Some(selection) if event.modifiers.shift && selection.pane == pane => selection.column,
             _ => self.column_at(pane, event.position.x),
         };
-        let Some((pos, screen)) = self.pressed_pos(pane, column, event.position) else {
+        // Around the lists, a press lands only on a row the last frame placed.
+        let found = match list_of(pane) {
+            Some(_) => self.text_pos(pane, column, event.position),
+            None => self
+                .around_pos(pane, event.position, false)
+                .map(|pos| (pos, pos.row)),
+        };
+        let Some((pos, screen)) = found else {
             return;
         };
         let press = TextPress {
@@ -425,44 +451,6 @@ impl ReviewApp {
         cx: &mut Context<Self>,
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
         cx.listener(move |this, event, window, cx| this.mouse_down(pane, None, event, window, cx))
-    }
-
-    /// A right click on `pane`, handed to the model at the text under the pointer.
-    pub(super) fn right_click(
-        &mut self,
-        pane: Pane,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let column = self.column_at(pane, event.position.x);
-        if let Some((pos, _)) = self.pressed_pos(pane, column, event.position) {
-            self.update_model(window, cx, |model| model.right_click(pane, column, pos));
-        }
-    }
-
-    /// What a right click on `pane` does.
-    pub(super) fn right_click_on(
-        pane: Pane,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
-        cx.listener(move |this, event, window, cx| this.right_click(pane, event, window, cx))
-    }
-
-    /// The place in `pane`'s text in `column` that a press at `position` lands on, and the
-    /// screen row it is on; around the lists, only on a row the last frame placed.
-    fn pressed_pos(
-        &self,
-        pane: Pane,
-        column: Column,
-        position: Point<Pixels>,
-    ) -> Option<(TextPos, usize)> {
-        match list_of(pane) {
-            Some(_) => self.text_pos(pane, column, position),
-            None => self
-                .around_pos(pane, position, false)
-                .map(|pos| (pos, pos.row)),
-        }
     }
 
     /// `element`, an overlay's row a click acts on as `target`: a press on it starts the press
@@ -494,6 +482,24 @@ impl ReviewApp {
         owner
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+    }
+
+    /// A right click, handed to the model with the text the last frame painted as selected
+    /// under the pointer, if any.
+    pub(super) fn right_click(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self
+            .selected_regions
+            .borrow()
+            .iter()
+            .find(|(bounds, _)| bounds.contains(&event.position))
+            .map(|&(_, painted)| painted);
+        self.update_model(window, cx, |model| model.right_click(on));
     }
 
     /// Drags an edge, or extends a drag selection, scrolling when the mouse leaves the pane.
@@ -800,12 +806,26 @@ impl AroundRow {
 
     /// The bytes of piece `piece`'s text that show the row's bytes `bytes`.
     fn layout_range(&self, piece: usize, bytes: Range<usize>) -> Option<Range<usize>> {
-        let mut shown = self.chars.iter().filter(|char| {
-            char.piece == piece && bytes.start < char.bytes.end && char.bytes.start < bytes.end
-        });
+        let mut shown = self.chars_of(piece, bytes);
         let first = shown.next()?;
         let last = shown.next_back().unwrap_or(first);
         Some(first.in_piece.start..last.in_piece.end)
+    }
+
+    /// Where the characters of piece `piece` that show the row's bytes `bytes` show.
+    fn bounds_of(&self, piece: usize, bytes: Range<usize>) -> impl Iterator<Item = Bounds<Pixels>> {
+        self.chars_of(piece, bytes).map(|char| char.bounds)
+    }
+
+    /// The characters of piece `piece` that show the row's bytes `bytes`, in order.
+    fn chars_of(
+        &self,
+        piece: usize,
+        bytes: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = &Char> {
+        self.chars.iter().filter(move |char| {
+            char.piece == piece && bytes.start < char.bytes.end && char.bytes.start < bytes.end
+        })
     }
 }
 
@@ -929,6 +949,60 @@ fn pointer(position: Point<Pixels>) -> Pointer {
         y: f32::from(position.y),
         time: Instant::now(),
     }
+}
+
+/// `styled`, a line of code that `line` shows, keeping in `regions` where the frame paints its
+/// bytes `selected` as selected by `painted`, within what shows of it.
+pub(super) fn selected_code(
+    styled: StyledText,
+    line: &DisplayLine,
+    selected: &[Range<usize>],
+    painted: Option<SelectedText>,
+    regions: &SelectedRegions,
+) -> Div {
+    let Some(painted) = painted.filter(|_| !selected.is_empty()) else {
+        return div().child(styled);
+    };
+    let layout = styled.layout().clone();
+    let shown: Vec<Range<usize>> = selected
+        .iter()
+        .map(|bytes| line.shown(bytes.clone()))
+        .collect();
+    let regions = Rc::clone(regions);
+    // Painted once gpui laid the line out, within the part of the window it shows in.
+    let keep = canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let clip = window.content_mask().bounds;
+            let height = layout.line_height();
+            let mut regions = regions.borrow_mut();
+            for bytes in &shown {
+                let (Some(start), Some(end)) = (
+                    layout.position_for_index(bytes.start),
+                    layout.position_for_index(bytes.end),
+                ) else {
+                    continue;
+                };
+                let bounds =
+                    Bounds::from_corners(start, point(end.x, start.y + height)).intersect(&clip);
+                if !bounds.is_empty() {
+                    regions.push((bounds, painted));
+                }
+            }
+        },
+    );
+    div().child(keep.absolute().inset_0()).child(styled)
+}
+
+/// Leaves out of `regions` the selected text under `cover`, a clip marker painted over it.
+pub(super) fn uncover(regions: &SelectedRegions, cover: Bounds<Pixels>) {
+    regions.borrow_mut().retain_mut(|(bounds, _)| {
+        if !bounds.intersects(&cover) {
+            return true;
+        }
+        bounds.size.width = (cover.left() - bounds.left()).max(px(0.0));
+        bounds.size.width > px(0.0)
+    });
 }
 
 /// Paints the bytes `bytes` of `layout` on `color`, line by line where it wraps.
@@ -1065,6 +1139,47 @@ mod tests {
         let shown = row(&pieces, None);
         assert_eq!(shown.layout_range(1, 2..5), Some(0..3));
         assert_eq!(shown.layout_range(0, 2..5), None);
+    }
+
+    /// The text a right click copies on is where the selected characters show, never the
+    /// gap between two pieces nor what a piece's clip leaves out; a clip marker painted over
+    /// some of it leaves that part out, and the rest stays.
+    #[test]
+    fn selected_text_shows_where_its_characters_do() {
+        let window = clip(0.0, 0.0, 1000.0, 100.0);
+        let pieces = [
+            piece("Space", 0.0, 0.0, window),
+            piece("approve", 80.0, 0.0, clip(0.0, 0.0, 120.0, 100.0)),
+        ];
+        let shown = row(&pieces, None);
+        assert_eq!(shown.text, "Space appr");
+        let all = 0..shown.text.len();
+        let bounds: Vec<_> = (0..2)
+            .flat_map(|piece| shown.bounds_of(piece, all.clone()))
+            .collect();
+        assert_eq!(bounds.len(), 9, "five and the four that show whole");
+        let at = |x: f32| point(px(x), px(5.0));
+        let hit = |x: f32| bounds.iter().any(|bounds| bounds.contains(&at(x)));
+        assert!(hit(5.0) && hit(45.0) && hit(85.0) && hit(115.0));
+        assert!(!hit(65.0), "the gap");
+        assert!(!hit(125.0), "past the clip");
+
+        let painted = SelectedText {
+            selection: Selection::caret(Pane::Bars, Column::Whole, TextPos { row: 0, col: 0 }),
+            column: Column::Whole,
+        };
+        let regions: SelectedRegions = Rc::default();
+        regions.borrow_mut().extend([
+            (clip(0.0, 0.0, 100.0, 20.0), painted),
+            (clip(95.0, 0.0, 100.0, 20.0), painted),
+            (clip(0.0, 20.0, 100.0, 40.0), painted),
+        ]);
+        uncover(&regions, clip(90.0, 0.0, 100.0, 20.0));
+        let left: Vec<_> = regions.borrow().iter().map(|&(bounds, _)| bounds).collect();
+        assert_eq!(
+            left,
+            [clip(0.0, 0.0, 90.0, 20.0), clip(0.0, 20.0, 100.0, 40.0)]
+        );
     }
 
     /// A path that shows in two pieces, its folder cut at its start and its name, reads as one

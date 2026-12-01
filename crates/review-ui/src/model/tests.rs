@@ -22,7 +22,7 @@ use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::rows::Presentation;
 use crate::scroll;
-use crate::text::{Column, Pane, TextPos, Value};
+use crate::text::{Column, Pane, SelectedText, TextPos, Value};
 
 /// The code cells a line has room for in the fixed window, across the diff and in the buffer.
 const CODE_ROOM: f64 = 40.0;
@@ -2130,61 +2130,103 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.copied.len(), 1);
 }
 
-/// A right click on the selection copies it as `y` does, flash and status included, unless the
-/// mouse may not select; anywhere else, past its end, on another row, in another column or
-/// pane, on a caret or with nothing selected, it does nothing, not even say so.
+/// A right click on text the frame painted as selected copies exactly what `y` copies, flash
+/// and status included, and keeps the selection; a selected row across the width counts for a
+/// selection in either half. It does nothing at all, not even say so, on nothing selected, for
+/// a column the selection leaves out, for a frame painted before the selection changed, for a
+/// caret, for the panes' selection under an open overlay, or with selecting off.
 #[test]
-fn a_right_click_copies_only_on_the_selection() {
+fn a_right_click_copies_only_on_painted_selected_text() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
-    let (row, line) = engine_line(&mut host);
-    let on = TextPos { row, col: 2 };
+    let (row, _) = engine_line(&mut host);
     host.update(|model| model.set_status("before"));
-    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
-    assert!(host.copied.is_empty() && host.primary.is_empty());
-    assert_eq!(host.model().status, "before");
+    host.update(|model| model.right_click(None));
 
     host.update(|model| model.press_text(text_press(row, 0)));
     host.update(|model| drag_to(model, TextPos { row, col: 4 }));
     host.update(release);
-    let elsewhere = [
-        (Pane::Diff, Column::Whole, TextPos { row, col: 6 }),
-        (
-            Pane::Diff,
-            Column::Whole,
-            TextPos {
-                row: row + 1,
-                col: 2,
-            },
-        ),
-        (Pane::Diff, Column::Left, on),
-        (Pane::Tree, Column::Whole, on),
-    ];
-    for (pane, column, pos) in elsewhere {
-        host.update(|model| model.right_click(pane, column, pos));
-        assert!(host.copied.is_empty(), "{pane:?} {column:?} {pos:?}");
-    }
+    let painted = host.model().selection().unwrap();
+    let on = |column| {
+        Some(SelectedText {
+            selection: painted,
+            column,
+        })
+    };
+    host.update(|model| model.right_click(None));
+    host.update(|model| model.right_click(on(Column::Left)));
+    assert!(host.copied.is_empty() && host.primary.is_empty());
     assert_eq!(host.model().status, "before");
 
-    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
-    assert_eq!(host.copied, [line[..4].to_owned()]);
-    assert_eq!(host.primary, [line[..4].to_owned()]);
+    host.dispatch(Action::Copy);
+    let by_y = std::mem::take(&mut host.copied);
+    host.primary.clear();
+    host.update(|model| model.set_status("before"));
+    host.update(|model| model.right_click(on(Column::Whole)));
+    assert_eq!(host.copied, by_y);
+    assert_eq!(host.primary, by_y);
     assert_eq!(host.model().status, "Copied 1 line.");
     assert!(host.model().flash_ends().is_some(), "the copy flashes");
+    assert_eq!(
+        host.model().selection(),
+        Some(painted),
+        "the selection stays"
+    );
+
     host.update(|model| model.settings.mouse.select = false);
-    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
+    host.update(|model| model.right_click(on(Column::Whole)));
+    host.update(|model| model.settings.mouse.select = true);
+    host.dispatch(Action::ToggleHelp);
+    host.update(|model| model.right_click(on(Column::Whole)));
+    host.dispatch(Action::CloseOverlay);
     assert_eq!(
         host.copied.len(),
         1,
-        "with selecting off, it copies nothing"
+        "with selecting off or under an overlay, nothing"
     );
-    host.update(|model| model.settings.mouse.select = true);
 
+    // A selection in the left half copies from its row across the width, and from its own
+    // half, but never from the other half's line.
+    host.update(|model| {
+        model.press_text(TextPress {
+            column: Column::Left,
+            ..text_press(row, 0)
+        });
+    });
+    host.update(|model| drag_to(model, TextPos { row, col: 3 }));
+    host.update(release);
+    let left = host.model().selection().unwrap();
+    for (column, copies) in [
+        (Column::Right, false),
+        (Column::Whole, true),
+        (Column::Left, true),
+    ] {
+        host.copied.clear();
+        host.update(|model| {
+            model.right_click(Some(SelectedText {
+                selection: left,
+                column,
+            }));
+        });
+        assert_eq!(!host.copied.is_empty(), copies, "{column:?}");
+    }
+
+    // The frame that painted the first selection is stale once another shows, and a caret
+    // paints nothing to click.
+    host.copied.clear();
+    host.primary.clear();
+    host.update(|model| model.right_click(on(Column::Whole)));
     host.update(|model| model.press_text(text_press(row, 2)));
     host.update(release);
+    let caret = host.model().selection().unwrap();
     host.update(|model| model.set_status("before"));
-    host.update(|model| model.right_click(Pane::Diff, Column::Whole, on));
-    assert_eq!(host.copied.len(), 1);
+    host.update(|model| {
+        model.right_click(Some(SelectedText {
+            selection: caret,
+            column: Column::Whole,
+        }));
+    });
+    assert!(host.copied.is_empty() && host.primary.is_empty());
     assert_eq!(host.model().status, "before");
 }
 

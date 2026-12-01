@@ -10,7 +10,7 @@ use super::settings::Choice;
 use super::{Action, Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
-use crate::text::{self, Column, Line, Pane, Selection, TextPos, Value};
+use crate::text::{self, Column, Line, Pane, SelectedText, Selection, TextPos, Value};
 
 /// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
 const FLASH: Duration = Duration::from_millis(180);
@@ -490,17 +490,18 @@ impl Model {
         }
     }
 
-    /// A right click on `pos` of `column` in `pane`: on the selection, where the mouse may
-    /// select, it copies as `y` does; anywhere else it does nothing.
-    pub fn right_click(&mut self, pane: Pane, column: Column, pos: TextPos) {
-        let on_selection = self.selecting.selection.is_some_and(|selection| {
-            let (start, end) = selection.ordered();
-            selection.pane == pane
-                && selection.column == column
-                && !selection.is_empty()
-                && (start..=end).contains(&pos)
-        });
-        if self.settings.mouse.select && on_selection {
+    /// A right click, on text the last frame painted as selected or on nothing of it: on that
+    /// text, while its selection is still the one that shows and the mouse may select, it
+    /// copies as `y` does; otherwise it does nothing.
+    pub fn right_click(&mut self, on: Option<SelectedText>) {
+        let Some(SelectedText { selection, column }) = on else {
+            return;
+        };
+        let current = self.selecting.selection == Some(selection)
+            && !selection.is_empty()
+            && selection.covers(column)
+            && (selection.pane == Pane::Overlay) == self.overlay.is_some();
+        if self.settings.mouse.select && current {
             self.dispatch(Action::Copy);
         }
     }
