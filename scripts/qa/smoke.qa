@@ -105,8 +105,19 @@ key |
 state
 expect "layout":"unified"
 
-# Approving a whole file from the tree, as lazygit stages one.
+# Esc drops a selection wherever the keys are: with them in the files, a drag over the
+# header's path selects it, and Esc drops it before it clears anything else.
 key escape
+drag 322 50 440 50
+state
+expect "selection":\{"pane":"Header"
+expect "mode":"Tree"
+key escape
+state
+expect "selection":null
+expect "mode":"Tree"
+
+# Approving a whole file from the tree, as lazygit stages one.
 key space
 state
 expect "path":"src/engine.rs","kind":"File","change":"M","progress":"Done"

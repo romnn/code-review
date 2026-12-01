@@ -122,6 +122,17 @@ expect "selection":null
 expect "mode":"Diff"
 key escape
 
+# Esc drops a selection wherever the keys are: with them in the files, a drag over the
+# header's path selects it, and Esc drops it before it clears anything else.
+drag 37 0 49 0
+state
+expect "selection":\{"pane":"Header"
+expect "mode":"Tree"
+key escape
+state
+expect "selection":null
+expect "mode":"Tree"
+
 # A paste is text for a field, never keys: a pasted space in the files does not approve.
 paste " "
 state

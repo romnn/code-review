@@ -307,9 +307,6 @@ impl Model {
         if self.find.take().is_some() {
             return;
         }
-        if self.dismiss_selection() {
-            return;
-        }
         if self
             .buffer
             .as_ref()

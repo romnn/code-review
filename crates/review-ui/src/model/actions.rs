@@ -273,6 +273,10 @@ impl Model {
             return;
         }
         self.end_pages_glide();
+        // A selection goes before Esc's step back, wherever the panes have the keys.
+        if self.dismiss_selection(action) {
+            return;
+        }
         match action {
             Action::TreeDown => self.tree_move(1),
             Action::TreeUp => self.tree_move(-1),

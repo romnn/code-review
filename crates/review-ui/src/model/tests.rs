@@ -3282,6 +3282,77 @@ fn esc_in_the_buffer_ends_a_held_double_click() {
     assert_eq!(host.model().selection(), None);
 }
 
+/// Selects the first bytes of the diff's row `row` with a drag.
+fn select_in_diff(host: &mut Host, row: usize) {
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
+    assert!(
+        host.model()
+            .selection()
+            .is_some_and(|selection| !selection.is_empty())
+    );
+}
+
+/// Esc with the keys in the files drops a selection in the diff first, as Esc in the diff does,
+/// so a copy then copies nothing; only the next Esc clears the filter.
+#[test]
+fn esc_in_the_files_drops_a_selection_in_the_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    // With `[tui.mouse] navigate` off, a drag in the diff leaves the keys in the files.
+    let mut settings = settings();
+    settings.mouse.navigate = false;
+    let mut host = Host::open_with(demo(dir.path()), settings);
+    let (row, _) = engine_line(&mut host);
+    host.dispatch(Action::FocusTree);
+    filter_tree(&mut host, "engine");
+    lay_out(&mut host);
+    select_in_diff(&mut host, row);
+    assert_eq!(host.model().area(), crate::keymap::Area::Tree);
+
+    // The first Esc drops the selection and nothing else.
+    host.dispatch(Action::ClearFilter);
+    assert_eq!(host.model().selection(), None);
+    assert!(host.model().filter.is_some(), "the filter stays");
+    host.copied.clear();
+    host.dispatch(Action::Copy);
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+
+    // The next clears the filter.
+    host.dispatch(Action::ClearFilter);
+    assert!(host.model().filter.is_none());
+}
+
+/// An overlay and the find bar keep their own Esc over a selection in the diff: it closes
+/// them and leaves the selection, which the diff's Esc then drops.
+#[test]
+fn an_overlay_and_the_find_bar_close_over_a_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, _) = engine_line(&mut host);
+    lay_out(&mut host);
+    select_in_diff(&mut host, row);
+    let selection = host.model().selection();
+
+    // The cheat sheet's Esc closes it.
+    host.dispatch(Action::ToggleHelp);
+    host.dispatch(Action::CloseOverlay);
+    assert_eq!(host.model().overlay, None);
+    assert_eq!(host.model().selection(), selection);
+
+    // The find bar's Esc closes it.
+    host.dispatch(Action::OpenFind);
+    assert_eq!(host.model().area(), crate::keymap::Area::Find);
+    host.dispatch(Action::CloseFind);
+    assert_eq!(host.model().area(), crate::keymap::Area::Diff);
+    assert_eq!(host.model().selection(), selection);
+
+    // The diff's Esc drops the selection and keeps the keys.
+    host.dispatch(Action::FocusTree);
+    assert_eq!(host.model().selection(), None);
+    assert_eq!(host.model().area(), crate::keymap::Area::Diff);
+}
+
 /// The picker's entry slot `slot` among the results it shows now.
 fn picker_entry(host: &Host, slot: usize) -> Clickable {
     let picker = host.model().picker.as_ref().unwrap();
