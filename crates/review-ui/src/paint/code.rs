@@ -5,6 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::display::{DisplayLine, display_width};
 use super::palette::HunkTone;
 use super::{Layer, Palette, Piece, Run, Style, merge};
 use crate::color::Hsla;
@@ -187,6 +188,91 @@ pub struct CodeCell {
     /// The bytes painted as selected, as [`Self::layers`] count them, where a right click
     /// copies the selection.
     pub selected: Vec<Range<usize>>,
+    /// The cells the shown text takes.
+    pub cells: usize,
+    /// The changed text the screen row shows, in order, which a clip marker that hides it
+    /// stands on the mark of.
+    changed: Vec<Changed>,
+}
+
+/// Changed text on a screen row: a changed word, an edited line's deleted text, or a move's
+/// edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Changed {
+    /// The cells it takes, from the first cell the screen row shows.
+    cells: Range<usize>,
+    /// The mark behind it.
+    mark: Hsla,
+}
+
+/// The clip markers over a line of code cut off at its room's edges.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clips {
+    /// Over the first cell shown, while the code moved left hides changed text.
+    pub left: Option<ClipMark>,
+    /// Over the last cell, while the line runs past its room's right edge.
+    pub right: Option<ClipMark>,
+}
+
+/// A clip marker over a line of code: `…`, on the mark of the changed text it hides, or quiet
+/// on the line's own background when it hides only unchanged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipMark {
+    /// The `…`.
+    pub piece: Piece,
+    /// The mark it stands on in place of the line's background.
+    pub mark: Option<Hsla>,
+}
+
+impl ClipMark {
+    /// The quiet marker of a cut that hides only unchanged text.
+    #[must_use]
+    pub fn quiet(palette: &Palette) -> Self {
+        Self {
+            piece: clip_marker(palette),
+            mark: None,
+        }
+    }
+
+    /// The marker of a cut that hides changed text marked `mark`.
+    fn hiding(mark: Hsla, palette: &Palette) -> Self {
+        Self {
+            piece: Piece::new("…", palette.text),
+            mark: Some(mark),
+        }
+    }
+}
+
+impl CodeCell {
+    /// The clip markers of the line in a room `room` cells wide, its code moved `offset` cells
+    /// left.
+    ///
+    /// A line that runs past the right edge is marked there, and a line whose moved code hides
+    /// changed text past the left edge is marked there too. A marker that hides changed text
+    /// stands on the mark of the changed text nearest to it, so a cut never hides a change
+    /// without saying so; one at the right edge that hides only unchanged code stays quiet.
+    #[must_use]
+    pub fn clips(&self, offset: f64, room: f64, palette: &Palette) -> Clips {
+        let float = crate::scroll::rows;
+        // The right marker covers the last cell of the room too.
+        let edge = offset + room - 1.0;
+        let right = clipped(self.cells, offset, room).then(|| {
+            self.changed
+                .iter()
+                .find(|text| float(text.cells.end) > edge)
+                .map_or_else(
+                    || ClipMark::quiet(palette),
+                    |text| ClipMark::hiding(text.mark, palette),
+                )
+        });
+        let left = self
+            .changed
+            .iter()
+            .rev()
+            .find(|text| float(text.cells.start) < offset)
+            .map(|text| ClipMark::hiding(text.mark, palette));
+        Clips { left, right }
+    }
 }
 
 /// How the diff style inks a line of code.
@@ -257,6 +343,8 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         mark,
         &bounds,
     ));
+    // The layers above the syntax colors so far mark changed text.
+    let marking = 1..layers.len();
     if let Some(find) = model.search_of(Mode::Diff) {
         let current = find.current.and_then(|current| find.matches.get(current));
         layers.push(around_deleted(
@@ -268,13 +356,6 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     layers.push(selected_layer(
         model, palette, cell, line, at.column, &layers,
     ));
-    let blank = (first
-        && cell.text.is_empty()
-        && matches!(
-            cell.kind,
-            RowKind::Removed | RowKind::Added | RowKind::Edited
-        ))
-    .then(|| Piece::new("⏎", palette.faint));
     let (number, sign) = match &shown {
         _ if first => (
             gutter(cell, at.column, frame.selected(), palette),
@@ -304,6 +385,8 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         .flatten()
         .map(|run| run.range.clone())
         .collect();
+    let text = cell.text.get(shown.clone()).unwrap_or_default();
+    let changed = changed_text(text, layers.get(marking).unwrap_or_default());
     CodeCell {
         number,
         bar: ink.bar,
@@ -311,10 +394,44 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         layers,
         background: ink.background,
         text_color: ink.text_color,
-        blank,
+        blank: blank(first, cell, palette),
         selected,
         shown,
+        cells: display_width(text),
+        changed,
     }
+}
+
+/// The quiet `⏎` that stands for a blank changed line on its `first` screen row, so it never
+/// reads as an empty bar.
+fn blank(first: bool, cell: &Cell, palette: &Palette) -> Option<Piece> {
+    (first
+        && cell.text.is_empty()
+        && matches!(
+            cell.kind,
+            RowKind::Removed | RowKind::Added | RowKind::Edited
+        ))
+    .then(|| Piece::new("⏎", palette.faint))
+}
+
+/// The changed text that `marking`, layers of marks over the shown `text`, mark, in order.
+fn changed_text(text: &str, marking: &[Layer]) -> Vec<Changed> {
+    if marking.iter().all(Vec::is_empty) {
+        return Vec::new();
+    }
+    let line = DisplayLine::new(text);
+    let mut changed: Vec<Changed> = marking
+        .iter()
+        .flatten()
+        .filter_map(|run| {
+            Some(Changed {
+                cells: line.cells(run.range.clone()),
+                mark: run.style.background?,
+            })
+        })
+        .collect();
+    changed.sort_by_key(|text| text.cells.start);
+    changed
 }
 
 /// The selection's runs over line `line`, of `cell` in `column`, as they show over `layers`,

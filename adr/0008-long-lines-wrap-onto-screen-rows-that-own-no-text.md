@@ -33,6 +33,16 @@ own, a resize would change what they mean.
   piece shows only its background.
 - **Wrapped code never pans;** the tool's own rows, such as a long note or a symlink's target,
   still pan as far as they run past their room.
+- **A cut never hides a change silently.** A line cut at its room's right edge ends in a quiet
+  `…`; when the cut hides changed text (a changed word, an edited line's deleted text, a move's
+  edit), the `…` stands on the mark of the nearest changed text it hides, in the text color, as
+  a changed word does. While the code is panned past changed text, a `…` on its mark covers the
+  line's first cell too; panning past only unchanged code shows none, since the reviewer moved
+  every line at once. Each half of a pair decides on its own. `CodeCell::clips` decides, and
+  both front ends draw what it says. A line that is changed whole, an added or removed line
+  without changed words, keeps the quiet `…`, since its color already says all of it changed.
+  Showing the hidden text instead, by panning or wrapping on its own, would move the code the
+  reviewer reads; a marker keeps the grid still and says where to look.
 
 ## Consequences
 
@@ -49,5 +59,5 @@ own, a resize would change what they mean.
 - `crates/review-ui/src/paint/display.rs` (`DisplayLine::wrap`)
 - `crates/review-ui/src/model/layout.rs` (`wrap_room`, `follow_wrap`, `code_offset`)
 - `crates/review-ui/src/model/select.rs` (`diff_pos`, `diff_shown`)
-- `crates/review-ui/src/paint/code.rs` (`code_cell`)
+- `crates/review-ui/src/paint/code.rs` (`code_cell`, `CodeCell::clips`)
 - PLAN.md, "Views"

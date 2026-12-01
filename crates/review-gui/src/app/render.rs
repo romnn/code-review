@@ -143,8 +143,8 @@ pub(super) struct CellParts {
     pub painted_background: Option<review_ui::color::Hsla>,
     /// The text color, for changed lines in a style without syntax colors.
     pub text_color: Option<Hsla>,
-    /// The cells the text takes: the line's, or the piece of it a wrapped row shows.
-    pub cells: usize,
+    /// The clip markers over the code's edges.
+    pub clips: code::Clips,
 }
 
 /// A line's number in its file, with the change bar along the gutter's edge when there is one,
@@ -239,7 +239,10 @@ impl ReviewApp {
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
         let (styled, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
-        let cells = line.width();
+        let clips = self
+            .code_room(column)
+            .map(|room| painted.clips(self.code_offset(), room, colors))
+            .unwrap_or_default();
         let layout = super::PaintedLine {
             layout: styled.layout().clone(),
             line: Rc::clone(&line),
@@ -270,7 +273,7 @@ impl ReviewApp {
             background: painted.background.map(to_gpui),
             painted_background: painted.background,
             text_color: painted.text_color.map(to_gpui),
-            cells,
+            clips,
         };
         (parts, layout)
     }
@@ -294,7 +297,6 @@ impl ReviewApp {
             colors,
             &[parts.painted_background.or(frame.band(colors))],
         );
-        let marker = self.diff_clip_marker(parts.cells, Column::Whole, behind, colors);
         // Exactly the list's width, however long the line: the code pans inside it, and the
         // clip marker sits at the list's right edge rather than past the line's end.
         h_flex()
@@ -306,7 +308,11 @@ impl ReviewApp {
             .child(frame_bar(frame, colors))
             .child(parts.gutter)
             .child(parts.sign)
-            .child(self.shifted(h_flex().child(parts.text).children(parts.blank), marker))
+            .child(self.shifted(
+                h_flex().child(parts.text).children(parts.blank),
+                parts.clips,
+                behind,
+            ))
     }
 
     /// One of our own rows: a hunk header, a gap, a note, a move or a description, on the
@@ -976,12 +982,13 @@ impl ReviewApp {
                         selection,
                         &regions,
                     );
-                    let marker = room
-                        .filter(|&room| code::clipped(display_width(content), pan, room))
-                        .map(|_| {
-                            let behind = super::pairs::line_background(&colors, &[line.background]);
-                            super::pairs::clip_marker(code_cell, behind, &colors)
-                        });
+                    let clips = code::Clips {
+                        left: None,
+                        right: room
+                            .filter(|&room| code::clipped(display_width(content), pan, room))
+                            .map(|_| code::ClipMark::quiet(&colors)),
+                    };
+                    let behind = super::pairs::line_background(&colors, &[line.background]);
                     Some(
                         // Exactly the list's width, as a diff's code row is.
                         h_flex()
@@ -1010,10 +1017,11 @@ impl ReviewApp {
                                     .text_color(to_gpui(line.number.color))
                                     .child(line.number.text),
                             )
-                            .child(super::pairs::before_marker(
+                            .child(super::pairs::before_markers(
                                 div().relative().flex_1().min_w_0().h_full(),
                                 h_flex().ml(px(-offset)).child(styled),
-                                marker,
+                                clips,
+                                behind,
                                 code_cell,
                             ))
                             .into_any_element(),

@@ -16,7 +16,7 @@ use review_ui::model::DrawnRow;
 use review_ui::model::DrawnText;
 use review_ui::model::Model;
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope, TAG_GAP_CELLS};
-use review_ui::paint::code::{self, At, CodeCell, Frame};
+use review_ui::paint::code::{self, At, ClipMark, CodeCell, Frame};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
@@ -319,14 +319,21 @@ fn code_cell(
     for bytes in &parts.selected {
         painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), column);
     }
-    let cells = line.width();
     if let Some(blank) = &parts.blank {
         let blank_at = text_at + taken;
-        if blank_at < right && cells >= skip {
+        if blank_at < right && parts.cells >= skip {
             painter.piece(blank_at, y, right - blank_at, blank, bg);
         }
     }
-    clip_mark(painter, palette, cells, skip, text_at, text_room, y, bg);
+    let clips = parts.clips(review_ui::scroll::rows(skip), f64::from(text_room), palette);
+    for (marker, at) in [
+        (clips.left, text_at),
+        (clips.right, text_at + text_room - 1),
+    ] {
+        if let Some(ClipMark { piece, mark }) = marker {
+            painter.piece(at, y, 1, &piece, mark.map_or(bg, |mark| over(bg, mark)));
+        }
+    }
 }
 
 /// The clip marker over the last cell of a line of code `cells` wide, moved `skip` cells left

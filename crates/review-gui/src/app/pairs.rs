@@ -18,9 +18,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Div, div, pattern_slash, px};
 use gpui_component::h_flex;
 use gpui_component::scroll::ScrollbarHandle as _;
-use review_ui::paint::Palette;
+use review_ui::color::Hsla;
 use review_ui::paint::annotation::NotePan;
-use review_ui::paint::code::{self, Frame};
+use review_ui::paint::code::{ClipMark, Clips, Frame};
+use review_ui::paint::{Palette, Piece};
 use review_ui::rows::{Cell, Pair};
 use review_ui::text::{Column, Pane};
 
@@ -36,25 +37,19 @@ impl ReviewApp {
     }
 
     /// `content`, the code of a full-width row, clipped to the room it has and moved by the
-    /// diff's text offset, with `marker` over its right edge when the line runs past it.
-    pub(super) fn shifted(&self, content: Div, marker: Option<Div>) -> Div {
+    /// diff's text offset, with the clip markers of `clips` over its edges on the line's opaque
+    /// `background`.
+    pub(super) fn shifted(&self, content: Div, clips: Clips, background: Hsla) -> Div {
         let room = div().relative().flex_1().min_w_0().h_full();
         let content = content.h_full().ml(px(-self.text_offset_px()));
-        before_marker(room, content, marker, self.sizes().code_cell())
+        before_markers(room, content, clips, background, self.sizes().code_cell())
     }
 
-    /// The marker over the right edge of a line of code `cells` wide, in `column` of the diff,
-    /// when it runs past its room; on the line's opaque `background`.
-    pub(super) fn diff_clip_marker(
-        &self,
-        cells: usize,
-        column: Column,
-        background: review_ui::color::Hsla,
-        colors: &Palette,
-    ) -> Option<Div> {
+    /// The room code has in `column` of the diff, in code cells; none before the list's first
+    /// layout, when there is no room to measure.
+    pub(super) fn code_room(&self, column: Column) -> Option<f64> {
         let code_cell = self.sizes().code_cell();
         let list_width = f32::from(self.lists.handles.diff.viewport_bounds().size.width);
-        // Before the list's first layout there is no room to measure.
         if list_width <= 0.0 {
             return None;
         }
@@ -63,9 +58,7 @@ impl ReviewApp {
             Column::Whole => list_width - FRAME - columns,
             Column::Left | Column::Right => (list_width - FRAME - DIVIDER) / 2.0 - columns,
         };
-        let offset = self.code_offset();
-        code::clipped(cells, offset, f64::from(room) / f64::from(code_cell))
-            .then(|| clip_marker(code_cell, background, colors))
+        Some(f64::from(room) / f64::from(code_cell))
     }
 
     /// `content`, the text of one of the tool's own rows, in the room up to the list's right
@@ -75,14 +68,23 @@ impl ReviewApp {
         &self,
         content: Div,
         pan: NotePan,
-        background: review_ui::color::Hsla,
+        background: Hsla,
         colors: &Palette,
     ) -> Div {
         let code_cell = self.sizes().code_cell();
         let shift = super::scroll::narrow(pan.shift * f64::from(code_cell));
-        let marker = pan.cut.then(|| clip_marker(code_cell, background, colors));
+        let clips = Clips {
+            left: None,
+            right: pan.cut.then(|| ClipMark::quiet(colors)),
+        };
         let room = div().relative().flex_1().min_w_0().h_full();
-        before_marker(room, content.h_full().ml(px(-shift)), marker, code_cell)
+        before_markers(
+            room,
+            content.h_full().ml(px(-shift)),
+            clips,
+            background,
+            code_cell,
+        )
     }
 
     /// `content`, the text of one of the tool's own rows that never runs past its room, such as
@@ -151,18 +153,18 @@ impl ReviewApp {
             .insert((Pane::Diff, column, index), layout);
         // The half's own background lies over the row's band.
         let behind = line_background(colors, &[frame.band(colors), parts.painted_background]);
-        let marker = self.diff_clip_marker(parts.cells, column, behind, colors);
         base.when_some(parts.background, gpui::Styled::bg)
             .when_some(parts.text_color, gpui::Styled::text_color)
             .child(parts.gutter)
             .child(parts.sign)
-            .child(before_marker(
+            .child(before_markers(
                 div().relative().flex_1().min_w_0().h_full(),
                 h_flex()
                     .ml(px(-self.text_offset_px()))
                     .child(parts.text)
                     .children(parts.blank),
-                marker,
+                parts.clips,
+                behind,
                 self.sizes().code_cell(),
             ))
     }
@@ -170,10 +172,7 @@ impl ReviewApp {
 
 /// The opaque color behind a line of code: `layers` (such as its hunk's band and its own
 /// background) laid on the editor background in order, as gpui blends them.
-pub(super) fn line_background(
-    colors: &Palette,
-    layers: &[Option<review_ui::color::Hsla>],
-) -> review_ui::color::Hsla {
+pub(super) fn line_background(colors: &Palette, layers: &[Option<Hsla>]) -> Hsla {
     layers
         .iter()
         .flatten()
@@ -183,19 +182,27 @@ pub(super) fn line_background(
         .into()
 }
 
-/// `content` in `room`, centered across its height and clipped short of the cell the clip
-/// `marker` covers while it shows, code cells being `code_cell` pixels wide, so the text under
-/// the marker never counts as shown; with `marker` over the room's right edge.
-pub(super) fn before_marker(
+/// `content` in `room`, centered across its height and clipped short of the cell the right
+/// clip marker covers while it shows, code cells being `code_cell` pixels wide, so the text
+/// under the marker never counts as shown; with the markers of `clips` over the room's edges,
+/// on the line's opaque `background` or the mark of the changed text they hide.
+pub(super) fn before_markers(
     room: Div,
     content: impl IntoElement,
-    marker: Option<Div>,
+    clips: Clips,
+    background: Hsla,
     code_cell: f32,
 ) -> Div {
-    let covered = if marker.is_some() {
+    let covered = if clips.right.is_some() {
         code_cell.round()
     } else {
         0.0
+    };
+    let marker = |marker: ClipMark| {
+        let background = marker.mark.map_or(background, |mark| {
+            review_ui::paint::composite(background.to_rgb(), mark).into()
+        });
+        clip_marker(code_cell, marker.piece, background)
     };
     room.child(
         div()
@@ -209,27 +216,22 @@ pub(super) fn before_marker(
             .items_center()
             .child(content),
     )
-    .children(marker)
+    .children(clips.left.map(|left| marker(left).left_0()))
+    .children(clips.right.map(|right| marker(right).right_0()))
 }
 
-/// The clip marker over the last cell of a line of code, code cells `code_cell` pixels wide,
-/// on the line's opaque `background`.
-pub(super) fn clip_marker(
-    code_cell: f32,
-    background: review_ui::color::Hsla,
-    colors: &Palette,
-) -> Div {
-    let marker = code::clip_marker(colors);
+/// Clip marker `piece` over a cell at the edge of a line of code, code cells `code_cell` pixels
+/// wide, on the opaque `background`; its caller puts it at the left or the right edge.
+pub(super) fn clip_marker(code_cell: f32, piece: Piece, background: Hsla) -> Div {
     div()
         .absolute()
         .top_0()
         .bottom_0()
-        .right_0()
         .w(px(code_cell.round()))
         .flex()
         .items_center()
         .justify_center()
         .bg(to_gpui(background))
-        .text_color(to_gpui(marker.color))
-        .child(marker.text)
+        .text_color(to_gpui(piece.color))
+        .child(piece.text)
 }

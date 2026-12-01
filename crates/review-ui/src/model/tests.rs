@@ -1953,6 +1953,119 @@ fn marked_words_stay_readable() {
     }
 }
 
+/// A line of code cut off at its room's edge never hides a change silently: the clip marker
+/// over the last cell stands on the mark of the changed text nearest past the cut, and while
+/// the code is panned past changed text, a marker over the first cell does too, across the
+/// width and in a half of a side-by-side row. A cut that hides only unchanged code keeps the
+/// quiet marker, and panning past only unchanged code shows none on the left.
+#[test]
+fn a_cut_line_says_when_it_hides_a_change() {
+    use crate::paint::code::{At, ClipMark, Clips, CodeCell, code_cell};
+    use crate::paint::{Palette, merge};
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    // The line in `column` whose text starts with `start`, painted.
+    let painted = |model: &Model, column: Column, start: &str| -> CodeCell {
+        let side = usize::from(column == Column::Right);
+        let (index, row, cell) = model
+            .rows
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| {
+                let cell = match column {
+                    Column::Whole => row.cells().next(),
+                    Column::Left | Column::Right => row.sides()[side],
+                }?;
+                cell.text.starts_with(start).then_some((index, row, cell))
+            })
+            .unwrap();
+        let at = At {
+            row: index,
+            file: row.file,
+            column,
+        };
+        code_cell(model, &Palette::of(model), at, cell)
+    };
+    // What the changed text at byte `byte` of `line` is painted on.
+    let mark_at = |line: &CodeCell, byte: usize| {
+        merge(line.shown.len(), &line.layers)
+            .into_iter()
+            .find(|run| run.range.contains(&byte))
+            .and_then(|run| run.style.background)
+            .unwrap()
+    };
+    let model = host.model();
+    let palette = Palette::of(model);
+    let quiet = ClipMark::quiet(&palette);
+    let hiding = |mark| ClipMark {
+        piece: crate::paint::Piece::new("…", palette.text),
+        mark: Some(mark),
+    };
+    // `legacy_flush` changed in place into `reconcile(&self, expected: …) -> Vec<String>`: its
+    // deleted name at bytes 11 to 23, the inserted tokens from 23 on, all past a cut at 10.
+    let edited = painted(model, Column::Whole, "    pub fn legacy_flushreconcile(");
+    assert_eq!(
+        edited.clips(0.0, 10.0, &palette),
+        Clips {
+            left: None,
+            right: Some(hiding(mark_at(&edited, 11))),
+        },
+        "the marker stands on the deleted name's mark, the nearest change past the cut"
+    );
+    assert_eq!(
+        edited.clips(35.0, 60.0, &palette),
+        Clips {
+            left: Some(hiding(mark_at(&edited, 23))),
+            right: None,
+        },
+        "panned past `reconcile`, the left marker stands on its mark"
+    );
+    // An added line whose changed words end before its last two cells, which a cut and its
+    // marker can take alone.
+    let start = "            .map(|(account, _)|";
+    let added = painted(model, Column::Whole, start);
+    let changed_end = model
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| row.cells().next())
+        .find(|cell| cell.text.starts_with(start))
+        .and_then(|cell| cell.highlights.last())
+        .unwrap()
+        .end;
+    assert!(
+        changed_end + 2 <= added.cells,
+        "unchanged code ends the line"
+    );
+    assert_eq!(
+        added.clips(0.0, scroll::rows(changed_end + 1), &palette),
+        Clips {
+            left: None,
+            right: Some(quiet.clone()),
+        },
+        "a cut that hides only unchanged code keeps the quiet marker"
+    );
+    assert_eq!(
+        added.clips(4.0, scroll::rows(added.cells), &palette),
+        Clips::default(),
+        "panned past only unchanged code, no marker shows"
+    );
+    // Side by side, each half is cut and marked on its own.
+    host.dispatch(Action::ToggleLayout);
+    lay_out(&mut host);
+    let model = host.model();
+    let head = painted(model, Column::Right, "    pub fn reconcile(");
+    assert_eq!(
+        head.clips(0.0, 10.0, &palette).right,
+        Some(hiding(mark_at(&head, 11))),
+        "the head's half stands on `reconcile`'s mark"
+    );
+}
+
 /// The file view shows moved code at both ends of a move, in the move's color: the moved lines
 /// where they left, under their note, signed removed, and where they arrived the lines the move
 /// kept, signed added, with its edits still removed and added in red and green.
