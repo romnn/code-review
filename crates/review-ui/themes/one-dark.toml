@@ -16,28 +16,37 @@ accent = "#61afef"
 selection = "#3e4451"
 find = "#5c6370"
 error = "#e06c75"
-note = "#e5c07b"
+# One Dark's yellow, #e5c07b, made clearer so it reads yellow rather than khaki.
+note = "#edbe59"
 
 [review]
 open = "#abb2bf"
-done = "#98c379"
-flagged = "#e06c75"
-changed = "#d19a66"
+done = "#71ca5d"
+flagged = "#e9504d"
+# One Dark's orange, #d19a66, made more vivid so it reads as orange, not tan.
+changed = "#e79551"
 
 [kind]
-added = "#98c379"
-modified = "#61afef"
-deleted = "#e06c75"
-renamed = "#56b6c2"
+# A clear, saturated green so the A reads at the tree's size; the palette's is muted there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #54a2e2, is a steel blue there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #e06c75, reads pink or dim there.
+deleted = "#e9504d"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#44e7ef"
 moved = "#c678dd"
 type = "#d19a66"
 quiet = "#5c6370"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash of One Dark red.
+removed_line = "#5e2b2e"
+# A dark green wash of One Dark green.
+added_line = "#27492a"
 quiet_line = "#3e4451"
-removed_text = "#e06c75"
+# One Dark's red, a touch lighter for 4.5:1 as text.
+removed_text = "#e36f78"
 added_text = "#98c379"
 removed_sign = "#e06c75"
 added_sign = "#98c379"

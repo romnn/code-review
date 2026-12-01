@@ -22,6 +22,7 @@ use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
 use review_ui::text::{Column, Pane, Value};
+use review_ui::theme;
 
 use super::files::meter_bar;
 use super::painter::{Brush, Painter, ellipsize_end, ellipsize_start, width, wrap};
@@ -373,9 +374,11 @@ fn pair_row(
         (pair.right.as_ref(), Column::Right, right_at, right),
     ] {
         let Some(cell) = cell else {
-            // A side without a line is hatched.
+            // A side without a line is hatched, halfway between the hairline and the row, so
+            // the hatching recedes behind the code.
             let hatch = "╱".repeat(usize::from(cells));
-            painter.text(x, at.y, cells, &hatch, Brush::new(palette.hairline, row_bg));
+            let color = theme::mix(palette.hairline, row_bg.into(), 0.5);
+            painter.text(x, at.y, cells, &hatch, Brush::new(color, row_bg));
             continue;
         };
         let parts = code::code_cell(

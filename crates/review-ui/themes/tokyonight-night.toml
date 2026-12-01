@@ -16,26 +16,33 @@ accent = "#7aa2f7"
 selection = "#33467c"
 find = "#3d59a1"
 error = "#f7768e"
-note = "#e0af68"
+# Built: a yellow at the palette accents lightness and chroma; its own, #e0af68, is amber.
+note = "#dcbb50"
 
 [review]
 open = "#c0caf5"
-done = "#9ece6a"
-flagged = "#f7768e"
+done = "#71ca5d"
+flagged = "#db4b4b"
 changed = "#ff9e64"
 
 [kind]
-added = "#9ece6a"
-modified = "#7aa2f7"
-deleted = "#f7768e"
-renamed = "#7dcfff"
+# A clear, saturated green so the A reads at the tree's size; the palette's, #9ece6a, is pale there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #7aa2f7, is periwinkle there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #f7768e, reads pink or dim there.
+deleted = "#db4b4b"
+# A clear, saturated cyan, lighter than the blue, so the three letters stand apart.
+renamed = "#44e7ef"
 moved = "#bb9af7"
 type = "#ff9e64"
 quiet = "#565f89"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash in the theme cool cast.
+removed_line = "#4b1e28"
+# A dark green wash in the theme cool cast.
+added_line = "#1c3a22"
 quiet_line = "#292e42"
 removed_text = "#f7768e"
 added_text = "#9ece6a"

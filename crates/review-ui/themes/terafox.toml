@@ -16,31 +16,41 @@ accent = "#5a93aa"
 selection = "#425e5e"
 find = "#d78b6c"
 error = "#e85c51"
-note = "#fda47f"
+# A yellow in the palette's light: terafox's own yellow, #fda47f, is peach.
+note = "#e9c85e"
 
 [review]
 open = "#e6eaea"
-done = "#7aa4a1"
-flagged = "#e85c51"
-changed = "#ad5c7c"
+done = "#71ca5d"
+flagged = "#e9504d"
+# Terafox's orange.
+changed = "#ff8349"
 
 [kind]
-added = "#7aa4a1"
-modified = "#5a93aa"
-deleted = "#e85c51"
-renamed = "#a1cdd8"
-moved = "#ad5c7c"
+# A clear, saturated green so the A reads at the tree's size; the palette's is muted there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #5f8eb7, is a steel blue there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #e85c51, reads pink or dim there.
+deleted = "#e9504d"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#44e7ef"
+# Terafox's magenta turned from pink toward purple.
+moved = "#9564a5"
 type = "#ff8349"
 quiet = "#587b7b"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash of terafox red.
+removed_line = "#57221d"
+# A dark green wash of the green above.
+added_line = "#1c4125"
 quiet_line = "#1d3337"
 removed_text = "#e85c51"
-added_text = "#7aa4a1"
+added_text = "#75b683"
 removed_sign = "#eb746b"
-added_sign = "#8eb2af"
+# The green above, lighter, as the theme's bright green is.
+added_sign = "#87c293"
 
 [syntax]
 keyword = "#ad5c7c"

@@ -16,32 +16,43 @@ accent = "#268bd2"
 selection = "#eee8d5"
 find = "#e7d59f"
 error = "#dc322f"
-note = "#b58900"
+# Solarized yellow, #b58900, the deepest yellow at 3:1 on the panel.
+note = "#a67f00"
 
 [review]
 open = "#586e75"
-done = "#859900"
+done = "#3b9103"
 flagged = "#dc322f"
-changed = "#cb4b16"
+# A clear orange: Solarized orange, #cb4b16, sits too close to its red beside a flag.
+changed = "#bd5d00"
 
 [kind]
-added = "#859900"
-modified = "#268bd2"
+# A warm, saturated green: Solarized green, #859900, reads olive at a letter's size.
+added = "#3b9103"
+# Solarized blue, #268bd2, deepened so the M stands apart from the green and the cyan.
+modified = "#005bb3"
 deleted = "#dc322f"
-renamed = "#2aa198"
-moved = "#6c71c4"
+# A teal-cyan at 3:1, lighter than the blue: Solarized cyan, #2aa198, reads close to its green.
+renamed = "#079390"
+# Solarized violet turned from periwinkle toward purple.
+moved = "#7e6abe"
 type = "#cb4b16"
 quiet = "#93a1a1"
 
-# The base blended a fifth of the way to red and green, as nightfox's light themes derive theirs.
 [diff]
-removed_line = "#f6cfbf"
-added_line = "#e5e3b6"
+# A red wash: the base blended a fifth of the way to red, as nightfox's light themes derive
+# theirs, was peach.
+removed_line = "#f7ccc6"
+# A calm green wash in the cream's warmth: the same blend toward green was olive.
+added_line = "#d5e4c5"
 quiet_line = "#eee8d5"
-removed_text = "#dc322f"
-added_text = "#859900"
+# Solarized red, a touch darker for 4.5:1 as text.
+removed_text = "#d72c2b"
+# Solarized green, #859900, turned from olive toward green and darkened to 4.5:1 as text.
+added_text = "#4b7e00"
 removed_sign = "#dc322f"
-added_sign = "#859900"
+# Solarized green, #859900, turned from olive toward green.
+added_sign = "#50840a"
 
 [syntax]
 keyword = "#859900"

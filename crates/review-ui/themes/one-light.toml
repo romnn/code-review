@@ -16,30 +16,38 @@ accent = "#4078f2"
 selection = "#e5e5e6"
 find = "#cdced0"
 error = "#e45649"
-note = "#cb7701"
+# One Light's yellow, #c18401, the deepest yellow at 3:1 on the band.
+note = "#ae8400"
 
 [review]
 open = "#383a42"
-done = "#50a14f"
+# One Light's green, a step darker for 3:1 on the panel.
+done = "#4a9b4a"
 flagged = "#e45649"
-changed = "#b76b01"
+# A clear orange, apart from the red of a flag: One Light own, #b76b01, reads as brown.
+changed = "#c46a00"
 
 [kind]
-added = "#50a14f"
+added = "#4a9b4a"
 modified = "#4078f2"
 deleted = "#e45649"
-renamed = "#0184bc"
+# A clear cyan, darker than the green and the blue so the three letters stand apart.
+renamed = "#007a7e"
 moved = "#a626a4"
-type = "#b76b01"
+# The orange of changed: One Light own, #b76b01, reads as brown.
+type = "#c46a00"
 quiet = "#a0a1a7"
 
 # The base blended a fifth of the way to red and green, as nightfox's light themes derive theirs.
 [diff]
 removed_line = "#f6d9d7"
-added_line = "#d8e8d8"
+# A calm green wash, a touch warmer and greener than the theme's gray-green blend.
+added_line = "#d6e7d2"
 quiet_line = "#e5e5e6"
-removed_text = "#e45649"
-added_text = "#50a14f"
+# One Light's red, darkened to 4.5:1 for text.
+removed_text = "#ce4136"
+# One Light's green, darkened to 4.5:1 for text.
+added_text = "#318332"
 removed_sign = "#e45649"
 added_sign = "#50a14f"
 

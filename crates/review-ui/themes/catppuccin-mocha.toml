@@ -15,26 +15,33 @@ accent = "#89b4fa"
 selection = "#45475a"
 find = "#585b70"
 error = "#f38ba8"
-note = "#f9e2af"
+# Mocha's yellow, #f9e2af, given the chroma of a clear yellow rather than a pale cream.
+note = "#ffdf78"
 
 [review]
 open = "#cdd6f4"
-done = "#a6e3a1"
-flagged = "#f38ba8"
+done = "#89ec8d"
+flagged = "#f66b71"
 changed = "#fab387"
 
 [kind]
-added = "#a6e3a1"
-modified = "#89b4fa"
-deleted = "#f38ba8"
-renamed = "#89dceb"
+# A clear, saturated green so the A reads at the tree's size; the palette's, #a6e3a1, is muted there.
+added = "#89ec8d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #89b4fa, is a steel blue there.
+modified = "#6a9cfb"
+# A clear red for the D and a flag; the palette's, #f38ba8, reads pink or dim there.
+deleted = "#f66b71"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#3aced6"
 moved = "#cba6f7"
 type = "#fab387"
 quiet = "#6c7086"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash of Mocha red.
+removed_line = "#542330"
+# A dark green wash of Mocha green.
+added_line = "#204122"
 quiet_line = "#313244"
 removed_text = "#f38ba8"
 added_text = "#a6e3a1"

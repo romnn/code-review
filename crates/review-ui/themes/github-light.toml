@@ -1,5 +1,5 @@
 # GitHub Light, from primer/primitives' light theme as github-vscode-theme ships it (MIT,
-# Copyright (c) 2018 GitHub Inc.), with its diff line backgrounds and prettylights syntax colors.
+# Copyright (c) 2018 GitHub Inc.), with its prettylights syntax colors.
 name = "github-light"
 title = "GitHub Light"
 
@@ -16,19 +16,22 @@ accent = "#0969da"
 selection = "#ddf4ff"
 find = "#fae17d"
 error = "#d1242f"
-note = "#9a6700"
+# Primer's yellow 4, #bf8700, the deepest yellow at 3:1 on the panel.
+note = "#b38900"
 
 [review]
 open = "#1f2328"
-done = "#1a7f37"
+done = "#157c34"
 flagged = "#d1242f"
 changed = "#bc4c00"
 
 [kind]
-added = "#1a7f37"
-modified = "#9a6700"
+# Primer's green, a touch darker so it stands apart from the blue at a letter's size.
+added = "#157c34"
+modified = "#0969da"
 deleted = "#d1242f"
-renamed = "#0969da"
+# A clear cyan, lighter than the green and the blue so the three letters stand apart. Primer has no cyan.
+renamed = "#3e979a"
 moved = "#8250df"
 type = "#bc4c00"
 quiet = "#6e7781"

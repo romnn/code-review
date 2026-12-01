@@ -237,21 +237,17 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     };
     let cursor = model.tree_cursor.min(visible.len().saturating_sub(1));
     let on_cursor = position == cursor && tree_focused(model);
-    // As lazygit colors staged files, a done file is green whole, so what is done and what
-    // still needs the reviewer (bright, red when flagged) tell apart at a glance.
-    let done = progress == Progress::Done;
+    // As lazygit colors staged files, a done file's name is green, so what is done and what
+    // still needs the reviewer (bright, red when flagged) tell apart at a glance; its letter
+    // keeps its change kind's color alone, so a reviewed, moved or reformatted `M` never reads
+    // as anything but an `M`.
     let name_color = palette.progress(progress);
     let folder_color = name_color.alpha(0.8);
     let marker = match (&node.change, directory) {
         (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
-        (Some(change), false) => Piece::new(
-            change.kind.letter().to_string(),
-            if done {
-                name_color
-            } else {
-                palette.tone(change.tone())
-            },
-        ),
+        (Some(change), false) => {
+            Piece::new(change.kind.letter().to_string(), palette.kind(change.kind))
+        }
         (None, false) => Piece::new(" ", palette.faint),
     };
     let background = if on_cursor {

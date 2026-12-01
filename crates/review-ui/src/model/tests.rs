@@ -1806,9 +1806,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
         let faded = (*kind == rows::RowKind::Removed).then_some(palette.faint);
         assert_eq!(cell.text_color, faded);
     }
-    let soft = |line: crate::color::Hsla| {
-        crate::theme::mix(line, palette.background, crate::look::MUTED_SHARE)
-    };
+    let soft = |line: crate::color::Hsla| palette.soften(line);
     let line = |kind: rows::RowKind| match kind {
         rows::RowKind::Removed => Some(palette.removed_line),
         rows::RowKind::Added => Some(palette.added_line),
@@ -1859,7 +1857,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
 /// steps from the background its line is drawn on, the softer one too.
 #[test]
 fn marked_words_stay_readable() {
-    use crate::paint::code::{At, MARK_SHARE, code_cell};
+    use crate::paint::code::{At, code_cell};
     use crate::paint::{Ink, Palette, composite, flatten};
     use crate::theme::contrast;
     let dir = tempfile::tempdir().unwrap();
@@ -1905,15 +1903,15 @@ fn marked_words_stay_readable() {
                     };
                     let flat = flatten(painted.shown.len(), &painted.layers, ink);
                     // A removed or added line's mark steps from the background the line is
-                    // drawn on, the muted one of a hunk not selected, toward its sign.
-                    let sign = match cell.kind {
-                        rows::RowKind::Removed => Some(palette.removed_sign),
-                        rows::RowKind::Added => Some(palette.added_sign),
+                    // drawn on, the muted one of a hunk not selected, toward its own hue.
+                    let hue = match cell.kind {
+                        rows::RowKind::Removed => Some(palette.removed_line),
+                        rows::RowKind::Added => Some(palette.added_line),
                         _ => None,
                     };
-                    let stepped = sign.map(|sign| {
+                    let stepped = hue.map(|hue| {
                         let line = painted.background.unwrap_or(palette.background);
-                        composite(editor, crate::theme::mix(line, sign, MARK_SHARE))
+                        composite(editor, palette.mark(line, hue))
                     });
                     for word in &cell.highlights {
                         for stretch in flat.iter().filter(|stretch| {
@@ -2297,6 +2295,35 @@ fn without_navigate_a_press_only_selects() {
     assert_eq!(host.model().tree_cursor, cursor, "the click moved nothing");
     host.dispatch(Action::NextFile);
     assert_ne!(host.model().tree_cursor, cursor, "the keys still move");
+}
+
+/// A file's change letter takes its change kind's color alone: a reviewed modified file's `M`
+/// stays the modified color while its name turns the done green, and a moved or a
+/// formatting-only file's letter is its kind's color too, never the move's or the quiet gray.
+#[test]
+fn change_letters_take_their_kind_color() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(demo(dir.path()));
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    let rows: Vec<_> = (0..model.visible_tree().len())
+        .filter_map(|position| crate::paint::files::tree_row(model, &palette, position))
+        .collect();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|row| row.name.text == name)
+            .unwrap_or_else(|| panic!("the demo's {name} shows"))
+    };
+    let reviewed = row("lib.rs");
+    assert_eq!(reviewed.marker.text, "M");
+    assert_eq!(
+        reviewed.name.color, palette.accepted,
+        "its name shows it reviewed"
+    );
+    assert_eq!(reviewed.marker.color, palette.kind_modified);
+    // `hash.rs` is moved and `parser.rs` reformatted only.
+    assert_eq!(row("hash.rs").marker.color, palette.kind_added);
+    assert_eq!(row("parser.rs").marker.color, palette.kind_modified);
 }
 
 /// The tree's rows as a front end draws them from the top: the indent, the marker and the name.

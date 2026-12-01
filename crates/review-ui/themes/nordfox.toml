@@ -16,28 +16,37 @@ accent = "#81a1c1"
 selection = "#4f6074"
 find = "#d9b263"
 error = "#bf616a"
-note = "#ebcb8b"
+# Nordfox's yellow, #ebcb8b, made clearer so it reads yellow rather than khaki.
+note = "#f7c863"
 
 [review]
 open = "#cdcecf"
-done = "#a3be8c"
-flagged = "#bf616a"
-changed = "#b48ead"
+done = "#71ca5d"
+flagged = "#e9504d"
+# Nordfox's orange, #c9826b, turned from terracotta toward orange.
+changed = "#da8757"
 
 [kind]
-added = "#a3be8c"
-modified = "#81a1c1"
-deleted = "#bf616a"
-renamed = "#88c0d0"
+# A clear, saturated green so the A reads at the tree's size; the palette's is muted there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #7b9bbb, is a steel blue there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #bf616a, reads pink or dim there.
+deleted = "#e9504d"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#44e7ef"
 moved = "#b48ead"
 type = "#c9826b"
 quiet = "#7e8188"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A red wash of nordfox red, as soft as Nord.
+removed_line = "#66383c"
+# A green wash of nordfox green, as soft as Nord.
+added_line = "#315439"
 quiet_line = "#39404f"
-removed_text = "#bf616a"
+# Nordfox's red, lighter for 4.5:1 as text.
+removed_text = "#e18088"
 added_text = "#a3be8c"
 removed_sign = "#d06f79"
 added_sign = "#b1d196"

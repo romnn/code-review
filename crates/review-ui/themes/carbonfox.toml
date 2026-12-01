@@ -22,25 +22,30 @@ note = "#f1c21b"
 [review]
 open = "#f2f4f8"
 done = "#25be6a"
-flagged = "#ee5396"
-changed = "#be95ff"
+# Carbon's red 50: carbonfox's own red is Carbon's magenta 50, a pink.
+flagged = "#fa4d56"
+# Carbon's orange 40: carbonfox's palette has no orange of its own.
+changed = "#ff832b"
 
 [kind]
 added = "#25be6a"
 modified = "#78a9ff"
-deleted = "#ee5396"
-renamed = "#33b1ff"
+deleted = "#fa4d56"
+# Carbonfox's clear cyan (Carbon's teal 30); its cyan, #33b1ff, is the blue of modified.
+renamed = "#3ddbd9"
 moved = "#be95ff"
-type = "#3ddbd9"
+# Carbon's teal 40, a cyan apart from renamed's lighter teal 30.
+type = "#08bdba"
 quiet = "#7b7c7e"
 
 [diff]
 removed_line = "#5f1519"
 added_line = "#14471f"
 quiet_line = "#252525"
-removed_text = "#ee5396"
+removed_text = "#fa4d56"
 added_text = "#25be6a"
-removed_sign = "#f16da6"
+# Carbon's red 40, the lighter red, as the theme's sign is its red's bright shade.
+removed_sign = "#ff8389"
 added_sign = "#46c880"
 
 [syntax]
