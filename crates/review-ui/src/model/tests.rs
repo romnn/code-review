@@ -2130,6 +2130,43 @@ fn selections_reach_the_clipboards() {
     assert_eq!(host.copied.len(), 1);
 }
 
+/// A right click copies the selection as `y` does, flash and status included, unless the mouse
+/// may not select; with nothing selected, or only a caret, it does nothing, not even say so.
+#[test]
+fn a_right_click_copies_only_a_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let (row, line) = engine_line(&mut host);
+    let status = host.model().status.clone();
+    host.update(Model::right_click);
+    assert!(host.copied.is_empty() && host.primary.is_empty());
+    assert_eq!(host.model().status, status);
+
+    host.update(|model| model.press_text(text_press(row, 0)));
+    host.update(|model| drag_to(model, TextPos { row, col: 4 }));
+    host.update(release);
+    host.update(Model::right_click);
+    assert_eq!(host.copied, [line[..4].to_owned()]);
+    assert_eq!(host.primary, [line[..4].to_owned()]);
+    assert_eq!(host.model().status, "Copied 1 line.");
+    assert!(host.model().flash_ends().is_some(), "the copy flashes");
+    host.update(|model| model.settings.mouse.select = false);
+    host.update(Model::right_click);
+    assert_eq!(
+        host.copied.len(),
+        1,
+        "with selecting off, it copies nothing"
+    );
+    host.update(|model| model.settings.mouse.select = true);
+
+    host.update(|model| model.press_text(text_press(row, 2)));
+    host.update(release);
+    host.update(|model| model.set_status("before"));
+    host.update(Model::right_click);
+    assert_eq!(host.copied.len(), 1);
+    assert_eq!(host.model().status, "before");
+}
+
 /// A copy flashes what it copied in the flash's tint, and keeps the model busy so a front end
 /// draws the frame that ends it; the first frame after the flash's time paints the selection
 /// again. A copy that copies nothing flashes nothing.

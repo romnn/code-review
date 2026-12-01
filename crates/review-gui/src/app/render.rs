@@ -1631,6 +1631,7 @@ impl Render for ReviewApp {
             .capture_key_down(cx.listener(Self::key_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .size_full()
             .bg(to_gpui(colors.background))
             .text_color(to_gpui(colors.text))

@@ -481,8 +481,8 @@ impl App {
                 let target = self.clickable_at(position);
                 self.update(|model| model.release_text(pointer(position), target.as_ref()));
             }
-            MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
-                self.dispatch(Action::Copy);
+            MouseEventKind::Up(MouseButton::Right) => {
+                self.update(Model::right_click);
             }
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
                 self.update(Model::cancel_press);
@@ -567,8 +567,8 @@ impl App {
                 });
             }
             // A right click copies the selection, as `y` does, and leaves it as it is.
-            MouseEventKind::Up(MouseButton::Right) if self.model().settings.mouse.select => {
-                self.dispatch(Action::Copy);
+            MouseEventKind::Up(MouseButton::Right) => {
+                self.update(Model::right_click);
             }
             // The button came up somewhere the terminal did not report: the press ends.
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {

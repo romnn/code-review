@@ -467,27 +467,45 @@ impl Model {
         }))
     }
 
+    /// Copies the selected text to the clipboard and the primary selection, as
+    /// [`Self::copy_shown`] says, and says so when nothing is selected.
+    pub(super) fn copy(&mut self) {
+        if !self.copy_shown() {
+            self.set_status("Nothing is selected; drag over text to select it.");
+        }
+    }
+
+    /// A right click, which copies the selection as `y` does where the mouse may select, and
+    /// otherwise, or while nothing is selected, does nothing.
+    pub fn right_click(&mut self) {
+        if self.settings.mouse.select {
+            self.copy_shown();
+        }
+    }
+
     /// Copies the selected text to the clipboard and the primary selection, while it shows:
     /// while an overlay is open, only a selection in it, and otherwise only one in the panes.
-    pub(super) fn copy(&mut self) {
+    ///
+    /// Returns whether such a selection was there to copy.
+    fn copy_shown(&mut self) -> bool {
         let visible = self
             .selecting
             .selection
             .is_some_and(|selection| (selection.pane == Pane::Overlay) == self.overlay.is_some());
-        match self.selected_text().filter(|_| visible) {
+        let Some(text) = self.selected_text().filter(|_| visible) else {
+            return false;
+        };
+        if text.is_empty() {
             // So the clipboard keeps what it held.
-            Some(text) if text.is_empty() => {
-                self.set_status("Nothing to copy: struck-out text is never copied.");
-            }
-            Some(text) => {
-                self.copy_text(text);
-                self.selecting.copied = self.selecting.selection.map(|selection| Copied {
-                    selection,
-                    at: Instant::now(),
-                });
-            }
-            None => self.set_status("Nothing is selected; drag over text to select it."),
+            self.set_status("Nothing to copy: struck-out text is never copied.");
+        } else {
+            self.copy_text(text);
+            self.selecting.copied = self.selecting.selection.map(|selection| Copied {
+                selection,
+                at: Instant::now(),
+            });
         }
+        true
     }
 
     /// Copies `text`, as a copy of a selection does, such as what is selected in a front end's

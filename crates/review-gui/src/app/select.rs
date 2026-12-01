@@ -458,11 +458,23 @@ impl ReviewApp {
     }
 
     /// `owner`, an element over the whole window that keeps the pointer from the window's own
-    /// handlers under it, made to follow a press over it to the release itself.
+    /// handlers under it, made to follow a press over it to the release itself and to copy on
+    /// a right click.
     pub(super) fn follows_drags(owner: Div, cx: &mut Context<Self>) -> Div {
         owner
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+    }
+
+    /// A right click copies the selection, as [`Model::right_click`] says.
+    pub(super) fn right_click(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_model(window, cx, Model::right_click);
     }
 
     /// Drags an edge, or extends a drag selection, scrolling when the mouse leaves the pane.
