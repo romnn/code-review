@@ -3414,7 +3414,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -5353,7 +5353,7 @@ dependencies = [
 [[package]]
 name = "pdfium-embed"
 version = "0.1.2"
-source = "git+https://github.com/romnn/pdfium-embed?rev=1cc7d39cdc429b048b4e2564f189dae2acc135b8#1cc7d39cdc429b048b4e2564f189dae2acc135b8"
+source = "git+https://github.com/romnn/pdfium-embed?rev=586f89909273008d08241f40c955ed6acfadedd6#586f89909273008d08241f40c955ed6acfadedd6"
 dependencies = [
  "eyre",
  "flate2",
@@ -5380,7 +5380,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "image",
- "itertools 0.11.0",
+ "itertools 0.13.0",
  "js-sys",
  "libloading",
  "log",
@@ -5891,7 +5891,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -7150,7 +7150,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -9332,7 +9332,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
