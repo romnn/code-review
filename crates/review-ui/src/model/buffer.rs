@@ -303,11 +303,9 @@ impl Model {
 
     /// Esc in the buffer: closes the find results, then returns from a definition, then goes
     /// back to the diff.
+    /// Dispatch drops a selection between the find results and the rest.
     pub(super) fn buffer_dismiss(&mut self) {
         if self.find.take().is_some() {
-            return;
-        }
-        if self.dismiss_selection() {
             return;
         }
         if self

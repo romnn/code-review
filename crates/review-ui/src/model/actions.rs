@@ -273,6 +273,18 @@ impl Model {
             return;
         }
         self.end_pages_glide();
+        // Esc in the files, the diff or the buffer drops a selection before it steps back, the
+        // buffer's only once its find results are closed.
+        // An overlay, the find bar, the picker and the page viewer, whose Esc is also its
+        // button's, keep their own Esc.
+        let drops_selection_first = match action {
+            Action::ClearFilter | Action::FocusTree => true,
+            Action::Dismiss => self.find.is_none(),
+            _ => false,
+        };
+        if drops_selection_first && self.dismiss_selection() {
+            return;
+        }
         match action {
             Action::TreeDown => self.tree_move(1),
             Action::TreeUp => self.tree_move(-1),
