@@ -538,7 +538,10 @@ expect "layout":"unified"
 
 # Ctrl+P finds a file by a fuzzy match of its path; Enter opens it in the diff.
 key ctrl-p
-key e n g
+key e n
+# A press on the picker leaves the keys with its query, though gpui focuses the picker on it.
+click 700 400 right
+key g
 state
 expect "overlay":"Picker"
 expect "area":"Picker"
@@ -748,6 +751,22 @@ expect "selected":"native/ffi\.c"
 expect "mode":"Diff"
 clipboard
 expect ^"ffi\.c"$
+# The keys go where a click gives them, whatever gpui focused on the press: a click on the
+# row of its folder gives the tree the keys, so `j` moves its cursor down from the folder, and
+# a click on the diff gives the diff the keys, so Escape hands them back to the tree.
+click 75 124
+state
+expect "mode":"Tree","area":"Tree"
+expect "folder":"native"
+key j
+state
+expect "selected":"native/bridge\.cpp","shown":"native/bridge\.cpp","folder":null
+click 600 400
+state
+expect "mode":"Diff","area":"Diff"
+key escape
+state
+expect "mode":"Tree","area":"Tree"
 
 # In a narrow window, a double click on a tree name cut in its middle copies the name whole,
 # and one on the header's path copies the full path, though the header shows only its end; a

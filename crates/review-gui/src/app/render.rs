@@ -1708,7 +1708,8 @@ impl Render for ReviewApp {
             }))
             .children(self.render_settings(window, cx))
             .child(Self::relayout_check(cx))
-            .child(Self::around_check(cx));
+            .child(Self::around_check(cx))
+            .child(Self::focus_follower(cx));
         window_border().child(content)
     }
 }
