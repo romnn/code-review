@@ -12,6 +12,7 @@
 use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
+use review_ui::model::DrawnRow;
 use review_ui::model::DrawnText;
 use review_ui::model::Model;
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope, TAG_GAP_CELLS};
@@ -20,11 +21,11 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
-use review_ui::text::{Column, Pane};
+use review_ui::text::{Column, Pane, Value};
 
 use super::files::meter_bar;
 use super::painter::{Brush, Painter, ellipsize_end, ellipsize_start, width, wrap};
-use super::{first_row, opaque};
+use super::{ValueCells, first_row, opaque};
 use crate::color::over;
 use crate::measure::{DIVIDER, FRAME, GUTTER, Panes, SIGN, halves};
 
@@ -34,7 +35,7 @@ const HEADER_GAP: u16 = 2;
 /// The cells of the rule before a gap's label.
 const GAP_LEAD: u16 = 3;
 
-/// The diff pane: the file header over the rows, or the card of a state without rows.
+/// The diff's rows under [`file_header`], or the card of a state without rows.
 ///
 /// Returns the text drawn on each of the tool's own rows, by row, for the model's selection.
 pub fn draw(
@@ -43,7 +44,6 @@ pub fn draw(
     palette: &Palette,
     panes: &Panes,
 ) -> DrawnText {
-    file_header(painter, model, palette, panes.header);
     let list = panes.list;
     let background = opaque(palette.background);
     painter.fill(list, background);
@@ -71,7 +71,7 @@ pub fn draw(
         }
         let slot = piece.row.saturating_sub(drawn.first);
         if drawn.rows.len() <= slot {
-            drawn.rows.resize(slot + 1, String::new());
+            drawn.rows.resize(slot + 1, DrawnRow::default());
         }
         if let (Some(text), Some(shown)) = (text, drawn.rows.get_mut(slot)) {
             *shown = text;
@@ -110,7 +110,7 @@ fn draw_row(
     row: &Row,
     at: RowAt,
     background: Rgba,
-) -> Option<String> {
+) -> Option<DrawnRow> {
     let frame = code::frame(model, at.index);
     match &row.body {
         Body::Code(cell) => code_row(painter, model, palette, row, cell, frame, at, background),
@@ -140,7 +140,15 @@ fn draw_row(
                     palette.selection_tint(model),
                 );
             }
-            return Some(text);
+            // A file's path in a folder's diff shows nothing else.
+            let value = match &shown {
+                Annotation::File { path, .. } => Some(Value {
+                    bytes: 0..text.len(),
+                    whole: path.text.clone(),
+                }),
+                _ => None,
+            };
+            return Some(DrawnRow { text, value });
         }
     }
     None
@@ -663,9 +671,15 @@ fn hunk_header(
 
 /// The selected file's header: its change kind, its path with the directory cut first, its
 /// details, then its line counts and its progress meter at the right edge when they fit.
-fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Rect) {
+/// Returns where the path shows.
+pub fn file_header(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    area: Rect,
+) -> Option<ValueCells> {
     if area.height == 0 {
-        return;
+        return None;
     }
     let budget = area.width.saturating_sub(2);
     let file = header::file_header(
@@ -685,13 +699,14 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
         painter.fill(area, surface);
         let no_file = header::no_file(model);
         painter.text(x, y, budget, no_file, Brush::new(palette.faint, surface));
-        return;
+        return None;
     };
     painter.fill(area, surface);
     let FileHeader {
         kind,
         dir,
         name,
+        path: whole,
         scope,
         details,
         lines,
@@ -735,12 +750,14 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
     let room = left_end.saturating_sub(at);
     let name_width = width(&name.text).min(room);
     let dir_room = room - name_width;
+    let path_at = at;
     if dir_room > 0 && !dir.text.is_empty() {
         let shown = ellipsize_start(&dir.text, dir_room);
         at += painter.text(at, y, dir_room, &shown, Brush::piece(&dir, surface));
     }
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
+    let cells = path_at..at;
     if let Some(scope) = &scope
         && at < left_end
     {
@@ -759,6 +776,7 @@ fn file_header(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area
             Brush::piece(&details, surface),
         );
     }
+    Some(ValueCells { y, cells, whole })
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

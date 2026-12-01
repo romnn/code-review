@@ -96,6 +96,10 @@ pub struct FileHeader {
     pub dir: Piece,
     /// The file name, in bold.
     pub name: Piece,
+    /// The path whole, which `dir` and `name` stand for together even where the directory
+    /// shows shortened; a front end hands it over with the row, so a double click on the path
+    /// copies it.
+    pub path: String,
     /// In the file view, which has no hunk headers, the scopes around the selected hunk and
     /// what kind of change it is, after ` › `, as the buffer's header names the scopes around
     /// its cursor; it truncates from its start, so the innermost scope stays.
@@ -235,6 +239,7 @@ pub fn file_header(
         }),
         dir: Piece::new(dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
+        path: section.path.clone(),
         scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
         details: Piece::new(details.join(" · "), palette.faint),
         lines: lines.map(|lines| Piece::new(lines, palette.faint)),
@@ -306,6 +311,7 @@ fn folder_header(
     let counts_room = gap + text(&added) + gap + text(&removed);
     let show_meter = lead + meter_room <= budget;
     let show_counts = show_meter && lead + meter_room + counts_room <= budget;
+    let path = format!("{dir}{name}");
     let mut dir = dir.to_owned();
     let right =
         if show_meter { meter_room } else { 0.0 } + if show_counts { counts_room } else { 0.0 };
@@ -316,6 +322,7 @@ fn folder_header(
         kind: None,
         dir: Piece::new(dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
+        path,
         scope: None,
         details: Piece::new(crate::model::plural(sections.len(), "file"), palette.faint),
         lines: None,

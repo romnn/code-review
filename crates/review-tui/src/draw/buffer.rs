@@ -16,16 +16,15 @@ use review_ui::paint::{Ink, Palette};
 
 use super::diff::clip_mark;
 use super::painter::{Brush, Painter, ellipsize_end, width};
-use super::{first_row, opaque};
+use super::{ValueCells, first_row, opaque};
 use crate::color::over;
 use crate::measure::{MARKER, Panes, buffer_numbers};
 
 /// The cells between the parts of the header.
 const HEADER_GAP: u16 = 2;
 
-/// The buffer's pane: its header over its lines.
+/// The buffer's lines, under [`header_row`].
 pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: &Panes) {
-    header_row(painter, model, palette, panes.header);
     let list = panes.list;
     let background = opaque(palette.background);
     painter.fill(list, background);
@@ -79,15 +78,19 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
 
 /// The header: the file and the scopes around the cursor, where the text comes from, and the
 /// cursor's line and column at the right edge; the scopes and the origin make way first.
-fn header_row(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Rect) {
+/// Returns where the file's path shows.
+pub fn header_row(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    area: Rect,
+) -> Option<ValueCells> {
     if area.height == 0 {
-        return;
+        return None;
     }
     let surface = opaque(palette.surface);
     painter.fill(area, surface);
-    let Some(header) = header::buffer_header(model, palette) else {
-        return;
-    };
+    let header = header::buffer_header(model, palette)?;
     let y = area.y;
     let right = area.right().saturating_sub(1);
     let cursor_width = width(&header.cursor.text);
@@ -100,6 +103,7 @@ fn header_row(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area:
         (header.scope.as_ref(), 0),
         (Some(&header.origin), HEADER_GAP),
     ];
+    let mut path = None;
     for (piece, gap) in pieces {
         let Some(piece) = piece else {
             continue;
@@ -107,9 +111,17 @@ fn header_row(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area:
         x += gap;
         let room = end.saturating_sub(x);
         if room == 0 {
-            return;
+            break;
         }
         let shown = ellipsize_end(&piece.text, room);
-        x += painter.text(x, y, room, &shown, Brush::piece(piece, surface));
+        let cells = painter.text(x, y, room, &shown, Brush::piece(piece, surface));
+        // The title, drawn first, is the file's path.
+        path.get_or_insert_with(|| ValueCells {
+            y,
+            cells: x..x + cells,
+            whole: piece.text.clone(),
+        });
+        x += cells;
     }
+    path
 }

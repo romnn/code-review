@@ -130,16 +130,17 @@ impl Selection {
         (from < to || (row != end.row && from == to)).then_some(from..to)
     }
 
-    /// The selected text, one line per row, where `line` gives a row's text and the stretches of
-    /// it that are no code to copy, such as an edited line's deleted text.
-    pub fn text<'a>(
-        &self,
-        line: impl Fn(usize) -> Option<(&'a str, &'a [Range<usize>])>,
-    ) -> String {
+    /// The selected text, one line per row, where `line` gives a row's [`Line`].
+    pub fn text<'a>(&self, line: impl Fn(usize) -> Option<Line<'a>>) -> String {
         let (start, end) = self.ordered();
         let mut lines = Vec::new();
         for row in start.row..=end.row {
-            let Some((text, skipped)) = line(row) else {
+            let Some(Line {
+                text,
+                skipped,
+                value,
+            }) = line(row)
+            else {
                 continue;
             };
             let from = if row == start.row {
@@ -152,6 +153,16 @@ impl Selection {
             } else {
                 text.len()
             };
+            if let Some(Value { bytes, whole }) = value
+                && from <= bytes.start
+                && bytes.end <= to
+                && !bytes.is_empty()
+            {
+                let before = text.get(from..bytes.start).unwrap_or_default();
+                let after = text.get(bytes.end..to).unwrap_or_default();
+                lines.push(format!("{before}{whole}{after}"));
+                continue;
+            }
             let mut copied = String::new();
             let mut at = from;
             for skip in skipped
@@ -166,6 +177,31 @@ impl Selection {
         }
         lines.join("\n")
     }
+}
+
+/// A row's text as a selection copies it.
+#[derive(Debug, Clone, Copy)]
+pub struct Line<'a> {
+    /// The text.
+    pub text: &'a str,
+    /// The stretches of it that are no code to copy, such as an edited line's deleted text.
+    pub skipped: &'a [Range<usize>],
+    /// The value it shows, which copies whole once its stretch is selected whole.
+    pub value: Option<&'a Value>,
+}
+
+/// A value a stretch of a drawn row shows, perhaps shortened or cut: a tree row's name, or a
+/// file's path in the header or a folder's diff.
+///
+/// A double click on it, or anywhere on a tree row, selects the stretch, and a selection over
+/// all of the stretch copies the value whole; a selection over part of it copies the part
+/// shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    /// The stretch's bytes in the row's text.
+    pub bytes: Range<usize>,
+    /// The value.
+    pub whole: String,
 }
 
 /// Whether `ch` belongs to a word.
@@ -277,17 +313,68 @@ mod tests {
         assert_eq!(selection.range_in_row(1, 5), Some(0..5));
         assert_eq!(selection.range_in_row(2, 13), Some(0..5));
         assert_eq!(selection.range_in_row(3, 4), None);
+        let line = |row: usize| {
+            rows.get(row).map(|text| Line {
+                text,
+                skipped: &[],
+                value: None,
+            })
+        };
         assert_eq!(
-            selection.text(|row| rows.get(row).map(|text| (*text, &[][..]))),
+            selection.text(line),
             indoc! {"
                 beta
                 gamma
                 delta"}
         );
         assert_eq!(
-            Selection::caret(Pane::Diff, Column::Whole, pos(1, 2))
-                .text(|row| rows.get(row).map(|text| (*text, &[][..]))),
+            Selection::caret(Pane::Diff, Column::Whole, pos(1, 2)).text(line),
             ""
+        );
+    }
+
+    /// A stretch that shows a value copies as the value once selected whole, on any row of the
+    /// selection, with the text around it as shown, and as shown when selected in part.
+    #[test]
+    fn a_value_selected_whole_copies_whole() {
+        let rows = [
+            (
+                "M  c/r/main.rs  +1",
+                Value {
+                    bytes: 3..14,
+                    whole: "crates/review/main.rs".to_owned(),
+                },
+            ),
+            (
+                "  relea…es.md ✓",
+                Value {
+                    bytes: 2..15,
+                    whole: "release notes.md".to_owned(),
+                },
+            ),
+        ];
+        let line = |row: usize| {
+            rows.get(row).map(|(text, value)| Line {
+                text,
+                skipped: &[],
+                value: Some(value),
+            })
+        };
+        let select = |anchor, head| Selection {
+            pane: Pane::Header,
+            column: Column::Whole,
+            anchor,
+            head,
+        };
+        assert_eq!(
+            select(pos(0, 0), pos(0, 18)).text(line),
+            "M  crates/review/main.rs  +1"
+        );
+        assert_eq!(
+            select(pos(0, 12), pos(1, 19)).text(line),
+            indoc! {"
+                rs  +1
+                  release notes.md ✓"}
         );
     }
 

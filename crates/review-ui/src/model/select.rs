@@ -5,14 +5,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use review_core::tree::NodeKind;
-
 use super::picker::{Picker, Results};
 use super::settings::Choice;
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
-use crate::text::{self, Column, Pane, Selection, TextPos};
+use crate::text::{self, Column, Line, Pane, Selection, TextPos, Value};
 
 /// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
 const FLASH: Duration = Duration::from_millis(180);
@@ -52,6 +50,11 @@ enum Gesture {
         at: Pointer,
         /// Which click of a quick series it makes once it comes up.
         clicks: usize,
+        /// The screen row it went down on: in the tree, the row a double click acts on.
+        screen: usize,
+        /// In the tree, the node it went down on, which a double click acts on only while it
+        /// is still under the pointer.
+        tree: Option<TreeHit>,
         /// The column and place where it put a caret, where a double or triple click selects
         /// once it is a click.
         caret: Option<(Column, TextPos)>,
@@ -66,6 +69,15 @@ enum Gesture {
         at: Pointer,
         clicks: usize,
     },
+}
+
+/// A tree node under the pointer, with the tree scrolled to `scroll`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TreeHit {
+    /// The node, by index into the model's tree.
+    node: usize,
+    /// How far the tree is scrolled.
+    scroll: f64,
 }
 
 /// Where and when the pointer is, in the front end's units: cells on a terminal, logical
@@ -94,12 +106,22 @@ pub struct DrawnText {
     /// The row the first of `rows` is.
     pub first: usize,
     /// The rows as drawn, without the blank ones after them.
-    pub rows: Vec<String>,
+    pub rows: Vec<DrawnRow>,
+}
+
+/// A row of text a frame drew.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrawnRow {
+    /// The text as drawn.
+    pub text: String,
+    /// The value a stretch of it shows: a tree row's name, or a file's path in the header or a
+    /// folder's diff, whole however short it shows.
+    pub value: Option<Value>,
 }
 
 impl DrawnText {
     /// Rows `start` to `end`, both included, while all of them were drawn.
-    fn rows(&self, start: usize, end: usize) -> Option<&[String]> {
+    fn rows(&self, start: usize, end: usize) -> Option<&[DrawnRow]> {
         self.rows
             .get(start.checked_sub(self.first)?..=end.checked_sub(self.first)?)
     }
@@ -221,13 +243,7 @@ impl Model {
     /// on the diff's own rows and around the lists, the row as drawn.
     #[must_use]
     pub fn copyable(&self, pane: Pane, column: Column, row: usize) -> Option<&str> {
-        let drawn = |pane: Pane| {
-            let drawn = self.selecting.drawn.get(&pane)?;
-            drawn
-                .rows
-                .get(row.checked_sub(drawn.first)?)
-                .map(String::as_str)
-        };
+        let drawn = |pane: Pane| Some(self.drawn_row(pane, row)?.text.as_str());
         match pane {
             Pane::Diff => match self.rows.rows.get(row)? {
                 // As the last frame drew it, which can differ from the note, as a hunk
@@ -311,11 +327,18 @@ impl Model {
         self.selecting.drawn.get(&pane)
     }
 
+    /// Row `row` of the text the last frame drew in `pane`.
+    fn drawn_row(&self, pane: Pane, row: usize) -> Option<&DrawnRow> {
+        let drawn = self.selecting.drawn.get(&pane)?;
+        drawn.rows.get(row.checked_sub(drawn.first)?)
+    }
+
     /// Takes in the text a frame drew in `pane`, one of the panes around the lists, or the
     /// text of the diff's own rows; a selection of that text is dropped once the rows it
-    /// covers changed, or are no longer drawn, as when the diff pans or scrolls. A selection of
-    /// code is of the diff's rows instead, and is dropped when they change. Returns whether it
-    /// dropped one, which the frame drawn showed.
+    /// covers changed, values included, or are no longer drawn, as when the diff pans or
+    /// scrolls.
+    /// A selection of code is of the diff's rows instead, and is dropped when they change.
+    /// Returns whether it dropped one, which the frame drawn showed.
     pub fn show_text(&mut self, pane: Pane, drawn: DrawnText) -> bool {
         let before = self.selecting.drawn.insert(pane, drawn);
         let Some(selection) = self
@@ -333,7 +356,7 @@ impl Model {
         // row that drew such text before is checked against it even when the row is code now,
         // as when unfolding a hunk puts its first line where its header was.
         let of_note = start.row == end.row
-            && was.is_some_and(|rows| rows.iter().any(|text| !text.is_empty()));
+            && was.is_some_and(|rows| rows.iter().any(|row| !row.text.is_empty()));
         let of_code =
             start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
         if pane == Pane::Diff && of_code && !of_note {
@@ -419,6 +442,9 @@ impl Model {
                 return None;
             }
             let text = self.copyable(selection.pane, selection.column, row)?;
+            let value = self
+                .drawn_row(selection.pane, row)
+                .and_then(|drawn| drawn.value.as_ref());
             let skipped = match selection.pane {
                 Pane::Diff => self
                     .rows
@@ -433,7 +459,11 @@ impl Model {
                 | Pane::Title
                 | Pane::Overlay => &[],
             };
-            Some((text, skipped))
+            Some(Line {
+                text,
+                skipped,
+                value,
+            })
         }))
     }
 
@@ -545,6 +575,7 @@ impl Model {
                 .is_some_and(|selection| selection.pane == pane);
         let clicks = if extends { 1 } else { clicks };
         let opens = matches!(target, Some(Clickable::PickerEntry { .. }));
+        let tree = self.tree_hit(screen).filter(|_| pane == Pane::Tree);
         self.selecting.gesture = if extends {
             Gesture::Dragging { pane }
         } else {
@@ -553,6 +584,8 @@ impl Model {
                 target,
                 at: pointer,
                 clicks,
+                screen,
+                tree,
                 caret: None,
             }
         };
@@ -578,9 +611,10 @@ impl Model {
     /// and copies what a double click takes.
     fn select_clicked(&mut self, pane: Pane, column: Column, pos: TextPos, clicks: usize) {
         let line = self.copyable(pane, column, pos.row).unwrap_or_default();
-        // A double click takes the word of the code it is on, and anywhere else the value
-        // whole, a path or a branch not split at `/`, and nothing past the end or on spaces; a
-        // triple click takes the line.
+        // A double click takes the word of the code it is on, a value drawn shortened whole,
+        // such as the header's path, and anywhere else the run of non-space text, a path or a
+        // branch not split at `/`, and nothing past the end or on spaces; a triple click takes
+        // the line.
         let code = match pane {
             Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
             Pane::Source => true,
@@ -588,9 +622,15 @@ impl Model {
                 false
             }
         };
-        let range = match clicks {
-            2 if code => text::word_at(line, pos.col),
-            2 => text::value_at(line, pos.col),
+        let value = self
+            .drawn_row(pane, pos.row)
+            .and_then(|drawn| drawn.value.as_ref())
+            .filter(|value| value.bytes.contains(&pos.col))
+            .map(|value| value.bytes.clone());
+        let range = match (clicks, value) {
+            (2, _) if code => text::word_at(line, pos.col),
+            (2, Some(bytes)) => bytes,
+            (2, None) => text::value_at(line, pos.col),
             _ => 0..line.len(),
         };
         self.selecting.selection = Some(Selection {
@@ -617,9 +657,10 @@ impl Model {
 
     /// What a press where the mouse may navigate does besides selecting: on the diff it selects
     /// the hunk or expands the gap it is on, on the buffer it moves the cursor there, and on
-    /// the tree it acts on the row, a double click folding a folder. A double click on what a
-    /// double click `opens`, a picker's entry, opens it once the button comes up, and selects
-    /// nothing. Returns whether that is all the press does, selecting nothing.
+    /// the tree its first click acts on the row.
+    /// A double click on what a double click `opens`, a picker's entry, opens it once the
+    /// button comes up, and selects nothing.
+    /// Returns whether that is all the press does, selecting nothing.
     fn navigate_press(
         &mut self,
         pane: Pane,
@@ -653,15 +694,9 @@ impl Model {
                 let Some(&index) = self.visible_tree().get(screen) else {
                     return true;
                 };
-                self.click_tree_row(screen, index, clicks);
-                // A double click on a folder folds it, changing the rows under it, and
-                // selects nothing.
-                let folder = self
-                    .tree
-                    .get(index)
-                    .is_some_and(|node| node.kind == NodeKind::Directory);
-                if folder && clicks == 2 {
-                    return true;
+                // A double click acts once it is one, as the button comes up.
+                if clicks == 1 {
+                    self.click_tree_row(screen, index, clicks);
                 }
             }
             Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {}
@@ -711,8 +746,9 @@ impl Model {
     /// does; without it, selecting copies nothing. A press that ends where it began, over the
     /// target it went down on while that target still shows, is a click: where the mouse may
     /// navigate, it acts on its target as [`Self::click`] says, and otherwise a double click
-    /// selects and copies a word of code or, on any other row, the run of non-space text at
-    /// its caret, and a triple click selects the line.
+    /// selects and copies a word of code or, on any other row, the value at its caret, and a
+    /// triple click selects the line.
+    /// A double click on a tree row acts as [`Self::double_click_tree`] says.
     pub fn release_text(&mut self, pointer: Pointer, target: Option<&Clickable>) {
         match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Dragging { pane }
@@ -728,6 +764,8 @@ impl Model {
                 target: pressed,
                 at,
                 clicks,
+                screen,
+                tree,
                 caret,
             } if self.stays(at, pointer)
                 && pressed.as_ref() == target
@@ -743,12 +781,42 @@ impl Model {
                 let acted = pressed.as_ref().is_some_and(|pressed| {
                     self.settings.mouse.navigate && self.click(pressed, clicks)
                 });
-                if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
+                if pane == Pane::Tree && clicks == 2 {
+                    // Only on the node it went down on, which a scroll since moves away.
+                    if tree.is_some() && tree == self.tree_hit(screen) {
+                        self.double_click_tree(screen);
+                    }
+                } else if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
                     self.select_clicked(pane, column, pos, clicks);
                 }
             }
             _ => {}
         }
+    }
+
+    /// A double click on tree row `screen`: where the mouse may navigate, it acts on the row,
+    /// folding a folder or opening a file's diff, and where it may select, it copies the row's
+    /// name whole, however short the row shows it.
+    fn double_click_tree(&mut self, screen: usize) {
+        let Some(&index) = self.visible_tree().get(screen) else {
+            return;
+        };
+        // Copied first, so a notice the row's action gives, as a fold while a filter narrows
+        // the tree does, stays.
+        if let Some(node) = self.tree.get(index).filter(|_| self.settings.mouse.select) {
+            self.copy_text(node.name.clone());
+        }
+        self.click_tree_row(screen, index, 2);
+    }
+
+    /// The tree node at screen row `screen` of the tree, as it is scrolled now.
+    fn tree_hit(&self, screen: usize) -> Option<TreeHit> {
+        Some(TreeHit {
+            node: *self.visible_tree().get(screen)?,
+            scroll: self
+                .list_scroll(List::Tree)
+                .map_or(0.0, crate::frame::ListScroll::offset),
+        })
     }
 
     /// Whether the pointer at `now` is still where it was `at`: within half a cell of text.
@@ -836,6 +904,15 @@ mod tests {
         }
     }
 
+    /// The line of `row` in `column` as copying reads it.
+    fn line_of(row: &Row, column: Column) -> Option<Line<'_>> {
+        Some(Line {
+            text: row_text(row, column)?,
+            skipped: deleted(row, column),
+            value: None,
+        })
+    }
+
     /// Copying an edited line takes its code, never the deleted text struck out in it.
     #[test]
     fn copying_an_edited_line_leaves_out_its_deleted_text() {
@@ -855,7 +932,7 @@ mod tests {
             anchor: TextPos { row: 0, col: 2 },
             head: TextPos { row: 0, col: 9 },
         };
-        let line = |_| Some((row_text(&row, Column::Whole)?, deleted(&row, Column::Whole)));
+        let line = |_| line_of(&row, Column::Whole);
         assert_eq!(selection.text(line), "n(20)");
     }
 
@@ -881,10 +958,7 @@ mod tests {
             anchor: TextPos { row: 0, col: 0 },
             head: TextPos { row: 3, col: 4 },
         };
-        let line = |index: usize| {
-            let row = rows.get(index)?;
-            Some((row_text(row, Column::Left)?, deleted(row, Column::Left)))
-        };
+        let line = |index: usize| line_of(rows.get(index)?, Column::Left);
         assert_eq!(
             selection.text(line),
             indoc! {"
@@ -892,10 +966,7 @@ mod tests {
 
                 same"}
         );
-        let right = |index: usize| {
-            let row = rows.get(index)?;
-            Some((row_text(row, Column::Right)?, deleted(row, Column::Right)))
-        };
+        let right = |index: usize| line_of(rows.get(index)?, Column::Right);
         assert_eq!(
             selection.text(right),
             indoc! {"

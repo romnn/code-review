@@ -1145,6 +1145,11 @@ mod tests {
     /// images it uploads where every drawing test would see them.
     fn demo(dir: &std::path::Path) -> (App, Receiver<Message>) {
         let review = prepare(&DemoPaths::under(dir), &fixture_dir(), DemoRequest::Fresh).unwrap();
+        app_over(review)
+    }
+
+    /// The app over `review`, as [`demo`] opens it.
+    fn app_over(review: review_core::Review) -> (App, Receiver<Message>) {
         let history = review.history().unwrap();
         let settings = launch::settings(
             Configured {
@@ -1671,6 +1676,126 @@ mod tests {
         );
         let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
         assert!(copied.is_some_and(|text| !text.contains('\n')));
+    }
+
+    /// The app over a review of a branch that adds `files`, paths and contents, in a new
+    /// repository under `dir`, as [`demo`] opens it.
+    fn scratch(dir: &std::path::Path, files: &[(&str, &str)]) -> (App, Receiver<Message>) {
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/gitconfig"),
+                )
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "--quiet", "-b", "feature"]);
+        for (path, content) in files {
+            let full = repo.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, content).unwrap();
+        }
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "-m", "head"]);
+        let review = review_core::Review::open(
+            &dir.join("data"),
+            review_core::Repo::discover(&repo).unwrap(),
+            review_core::ReviewTarget::Range {
+                base: "main".to_owned(),
+                head: "feature".to_owned(),
+            },
+        )
+        .unwrap();
+        review.refresh().unwrap();
+        app_over(review)
+    }
+
+    /// A double click on a value that shows shortened copies it whole, and so does a drag over
+    /// all of it, while a drag over part of it copies the part shown: a file's path in a
+    /// folder's diff, spaces included, and the header's path, whose folders a narrow screen
+    /// shortens.
+    /// A double click anywhere on a tree row copies its name whole, cut in its middle or not,
+    /// and on a folder's arrow copies the folder's name as it folds it.
+    #[test]
+    fn values_copy_whole_however_short_they_show() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let notes = "docs/release notes.md";
+        let path = "crates/review-ui/src/model/select.rs";
+        let (mut app, receiver) = scratch(
+            dir.path(),
+            &[
+                (notes, "notes\n"),
+                ("docs/guide.md", "guide\n"),
+                (path, "fn copy() {}\n"),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+
+        // A path in a folder's diff
+        app.update(|model| model.show_file(notes));
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().folder(), Some("docs"));
+        let (x, y) = find_cell(&terminal, panes.list.y, notes);
+        assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(notes));
+        let end = x + u16::try_from(notes.len()).unwrap();
+        assert_eq!(
+            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
+            Some("release notes.md")
+        );
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            Some(notes)
+        );
+
+        // The tree, on a name, on the change's letter before it, and on a folder's arrow
+        let tree = panes.sidebar.unwrap().tree;
+        let (x, y) = find_cell(&terminal, tree.y, "relea…es.md");
+        for x in [x + 1, x - 2] {
+            assert_eq!(
+                double_click(&mut app, x, y).as_deref(),
+                Some("release notes.md")
+            );
+            settle(&mut app, &receiver, &mut terminal);
+        }
+        let (x, y) = find_cell(&terminal, tree.y, "▼ docs");
+        assert_eq!(double_click(&mut app, x, y).as_deref(), Some("docs"));
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().tree_collapsed.contains("docs"));
+
+        // The header, too narrow for the path whole
+        app.update(|model| model.show_file(path));
+        settle(&mut app, &receiver, &mut terminal);
+        let shown = "crates/r/s/model/select.rs";
+        let (x, y) = find_cell(&terminal, panes.header.y, shown);
+        assert_eq!(y, panes.header.y);
+        assert_eq!(double_click(&mut app, x + 9, y).as_deref(), Some(path));
+        let end = x + u16::try_from(shown.len()).unwrap();
+        assert_eq!(
+            drag_and_copy(&mut app, (x + 11, y), (end, y)).as_deref(),
+            Some("model/select.rs")
+        );
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            Some(path)
+        );
     }
 
     /// A press that arrives after the tree scrolled, before a frame shows the scroll, lands on
