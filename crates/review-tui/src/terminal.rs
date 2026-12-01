@@ -19,6 +19,9 @@
 //! the terminal back and exits at once.
 //! A stop from outside, which Ctrl+Z cannot send in raw mode, stops the app as it is; when it
 //! continues, it takes the terminal again, which the shell may have changed, and redraws it.
+//!
+//! A terminal that cannot be written to any more, as after a hang-up, ends the session as a quit
+//! does, and is let go of: nothing is drawn on it or given back to it.
 
 use std::io::{self, Stdout, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -152,6 +155,14 @@ pub fn give_back() -> io::Result<()> {
     first
 }
 
+/// Lets go of the terminal, which went away, so nothing is given back to it: not on the way
+/// out, after a second signal, or in the panic hook.
+fn abandon() {
+    for taken in [&RAW, &SCREEN, &ENHANCED, &TITLE] {
+        taken.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Installs a panic hook that gives the terminal back and prints the kept diagnostics before
 /// the panic's report, then ends the process: a job thread's panic must not leave the review
 /// running on a terminal no longer set up for it.
@@ -203,11 +214,13 @@ pub struct Checks {
 /// frame while it opens; returns the phase the review was in when the reviewer quit, which is
 /// [`Phase::Failed`] for one that could not be opened.
 ///
+/// A terminal that can no longer be drawn to ends the session as a quit does, once the marks
+/// queued and in flight are saved or have failed, and is not given back.
+///
 /// # Errors
 ///
-/// Returns an error when the terminal cannot be taken over or drawn to; the terminal is given
-/// back either way, and a terminal that fails to draw ends the session only once the marks
-/// queued and in flight are saved or have failed.
+/// Returns an error when the terminal cannot be taken over, set up for the session or given
+/// back; one that is still there is given back either way.
 pub fn run(
     settings: Settings,
     opener: Opener,
@@ -275,7 +288,7 @@ fn read_tmux(
 /// The main loop: terminal input and signals on threads of their own, job completions and
 /// timers, and one frame after each batch; copies go to the clipboard commands through
 /// `copier`.
-/// Returns the phase the review was in when the reviewer quit.
+/// Returns the phase the review was in when the reviewer quit or the terminal went away.
 fn show(
     settings: Settings,
     opener: Opener,
@@ -316,11 +329,12 @@ fn show(
         log.clone(),
     );
     app.set_graphics(environment.graphics());
-    // The first failure to reach the terminal; once one fails, it gets no more frames.
-    let mut lost: Option<io::Error> = None;
+    // Whether the terminal went away, which the first failure to reach it says; it then gets
+    // nothing more.
+    let mut lost = false;
     let mut drawn = false;
     loop {
-        if lost.is_none() {
+        if !lost {
             // Before taking what goes out, so the title the opened review or a capture brings
             // goes with its frame.
             app.publish();
@@ -343,7 +357,8 @@ fn show(
             if let Err(err) = reached {
                 // The marks are saved before the session ends, which nobody sees any more.
                 log.write(&format!("the terminal cannot be drawn to: {err}"));
-                lost = Some(err);
+                lost = true;
+                abandon();
                 app.update(|model| model.quit(QuitKind::Unattended));
             }
         }
@@ -355,15 +370,14 @@ fn show(
         }
         drawn = true;
         // A loop that can no longer draw only drains the saves, so no frame wakes it.
-        let Some(batch) = next_batch(&receiver, app.wake_at(Instant::now(), lost.is_none())) else {
+        let Some(batch) = next_batch(&receiver, app.wake_at(Instant::now(), !lost)) else {
             break;
         };
         for message in batch {
             match message {
                 #[cfg(unix)]
                 Message::Signal(signal) => {
-                    let drawing = lost.is_none();
-                    signals::handle(signal, &mut app, &mut terminal, drawing, log);
+                    signals::handle(signal, &mut app, &mut terminal, !lost, log);
                 }
                 other => {
                     if let Message::Input(Event::FocusGained | Event::Resize(..)) = other {
@@ -379,13 +393,20 @@ fn show(
     #[cfg(unix)]
     signals.stop();
     // The terminal drops the images' data, which outlives the screen they were on.
-    if lost.is_none() {
+    if !lost {
         app.drop_images(true);
         if let Err(err) = send(terminal.backend_mut(), app.take_outgoing()) {
             log.write(&format!("the terminal cannot be drawn to: {err}"));
+            lost = true;
+            abandon();
         }
     }
-    lost.map_or_else(|| Ok(app.model().phase.clone()), Err)
+    if lost {
+        // Dropping ratatui's terminal would show the cursor and report the failure with
+        // `eprintln!`, which panics on the terminal that went away.
+        std::mem::forget(terminal);
+    }
+    Ok(app.model().phase.clone())
 }
 
 /// Draws one frame inside synchronized output; the trace tells the frames that show the review
