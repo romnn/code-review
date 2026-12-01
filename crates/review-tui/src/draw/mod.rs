@@ -12,14 +12,14 @@ use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Clickable, DrawnRow, DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
-use review_ui::text::{Column, Pane, SelectedText, Value};
+use review_ui::text::{Column, Pane, Value};
 
 use review_ui::paint::images::ComparisonPaint;
 
@@ -41,7 +41,7 @@ mod trust;
 
 pub(crate) use files::fit_cells;
 
-pub use painter::{Brush, Painter};
+pub use painter::{Brush, Painted, Painter};
 
 /// `color` as the opaque color it shows over black, for the colors that are the bottom layer.
 #[must_use]
@@ -120,9 +120,8 @@ pub struct Scene<'a> {
     pub sheet: &'a mut SheetScroll,
     /// What the frame draws that a click acts on, and where, which it fills.
     pub clickables: &'a mut Vec<(Rect, Clickable)>,
-    /// The cells of text the frame paints as selected, where a right click copies, which it
-    /// fills.
-    pub selected: &'a mut Vec<(Position, SelectedText)>,
+    /// The text the frame paints as selected, where a right click copies, which it sets.
+    pub selected: &'a mut Option<Painted>,
     /// A changed image's comparison, which [`Panes::comparison`] places.
     pub comparison: Option<&'a ComparisonPaint>,
     /// Its images, once they are prepared.
@@ -151,6 +150,9 @@ pub fn frame(
     } = scene;
     let palette = Palette::of(model);
     let mut painter = Painter::new(buffer, colors);
+    if let Some(selection) = model.selection() {
+        painter.track(selection);
+    }
     let background = opaque(palette.background);
     painter.fill(panes.area, background);
     let tree = panes
@@ -281,13 +283,7 @@ fn around(
             let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
             let cells = Rect::new(x, y, width, 1);
             painter.behind(cells, palette.selection_tint(model));
-            painter.select(
-                cells,
-                SelectedText {
-                    selection,
-                    column: Column::Whole,
-                },
-            );
+            painter.select(cells, Column::Whole);
         }
     }
     (pane, DrawnText { first, rows })

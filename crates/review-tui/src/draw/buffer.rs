@@ -13,7 +13,7 @@ use review_ui::paint::code::BufferLines;
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header;
 use review_ui::paint::{Ink, Palette};
-use review_ui::text::{Column, SelectedText};
+use review_ui::text::Column;
 
 use super::diff::clip_mark;
 use super::painter::{Brush, Painter, ellipsize_end, width};
@@ -73,12 +73,8 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
         };
         painter.layered(code_at, y, room, skip, content, &line.layers, ink);
         let shown = DisplayLine::new(content);
-        if let (Some(bytes), Some(selection)) = (line.selected, model.selection()) {
-            let selected = SelectedText {
-                selection,
-                column: Column::Whole,
-            };
-            painter.select_line(code_at, y, room, skip, &shown, bytes, selected);
+        for bytes in line.selected {
+            painter.select_line(code_at, y, room, skip, &shown, bytes, Column::Whole);
         }
         let cells = shown.width();
         clip_mark(painter, palette, cells, skip, code_at, room, y, bg);

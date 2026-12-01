@@ -14,7 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
-use review_ui::text::SelectedText;
+use review_ui::text::{Column, Selection};
 
 use crate::color::{Colors, over};
 
@@ -81,27 +81,46 @@ enum Mark {
     Blank,
     /// Text.
     Text,
-    /// Text painted as selected.
-    Selected(SelectedText),
+    /// Text painted as selected, on a row in this column.
+    Selected(Column),
+}
+
+/// The text a frame painted as selected, where a right click copies: the selection, and each
+/// of its cells with the column of its row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Painted {
+    /// The selection.
+    pub selection: Selection,
+    /// The cells.
+    pub cells: Vec<(Position, Column)>,
 }
 
 /// Writes into a frame's cells in the terminal's colors.
 pub struct Painter<'a> {
     buffer: &'a mut Buffer,
     colors: Colors,
-    /// What each cell of the buffer holds, row by row.
+    /// The selection the frame paints, once [`Self::track`] says so.
+    selection: Option<Selection>,
+    /// What each cell of the buffer holds, row by row, while a selection is tracked.
     marks: Vec<Mark>,
 }
 
 impl<'a> Painter<'a> {
     /// A painter of `buffer` in `colors`.
     pub fn new(buffer: &'a mut Buffer, colors: Colors) -> Self {
-        let cells = usize::from(buffer.area.width) * usize::from(buffer.area.height);
         Self {
             buffer,
             colors,
-            marks: vec![Mark::Blank; cells],
+            selection: None,
+            marks: Vec::new(),
         }
+    }
+
+    /// Keeps track from here on of the text `selection` paints, which [`Self::finish`] returns.
+    pub fn track(&mut self, selection: Selection) {
+        let cells = usize::from(self.buffer.area.width) * usize::from(self.buffer.area.height);
+        self.selection = Some(selection);
+        self.marks = vec![Mark::Blank; cells];
     }
 
     /// What the cell at `x`, `y` holds, within the buffer.
@@ -114,15 +133,16 @@ impl<'a> Painter<'a> {
         self.marks.get_mut(index)
     }
 
-    /// Marks the text written in `area` as painted selected by `selected`, its blanks left out.
-    pub fn select(&mut self, area: Rect, selected: SelectedText) {
+    /// Marks the text written in `area`, on a row in `column`, as painted selected, its blanks
+    /// left out.
+    pub fn select(&mut self, area: Rect, column: Column) {
         let area = area.intersection(self.buffer.area);
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 if let Some(mark) = self.mark_mut(x, y)
                     && *mark == Mark::Text
                 {
-                    *mark = Mark::Selected(selected);
+                    *mark = Mark::Selected(column);
                 }
             }
         }
@@ -190,7 +210,7 @@ impl<'a> Painter<'a> {
         text
     }
 
-    /// Marks the bytes `bytes` of `line` as painted selected by `selected`, where
+    /// Marks the bytes `bytes` of `line`, on a row in `column`, as painted selected, where
     /// [`Self::line`] wrote the line's cells from `skip` on at `x` on row `y`, at most `width`
     /// of them.
     #[expect(
@@ -205,7 +225,7 @@ impl<'a> Painter<'a> {
         skip: usize,
         line: &DisplayLine,
         bytes: Range<usize>,
-        selected: SelectedText,
+        painted_in: Column,
     ) {
         let cells = line.cells(bytes);
         let start = cells.start.max(skip);
@@ -213,24 +233,27 @@ impl<'a> Painter<'a> {
         if start < end
             && let (Some(from), Ok(cells)) = (column(x, start - skip), u16::try_from(end - start))
         {
-            self.select(Rect::new(from, y, cells, 1), selected);
+            self.select(Rect::new(from, y, cells, 1), painted_in);
         }
     }
 
     /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn,
-    /// and returns the cells of text painted as selected, where a right click copies.
-    pub fn finish(self) -> Vec<(Position, SelectedText)> {
+    /// and returns the text painted as selected, while a selection is tracked.
+    pub fn finish(self) -> Option<Painted> {
         let area = self.buffer.area;
-        let selected = (area.top()..area.bottom())
-            .flat_map(|y| (area.left()..area.right()).map(move |x| Position::new(x, y)))
-            .zip(&self.marks)
-            .filter_map(|(at, mark)| match mark {
-                Mark::Selected(selected) => Some((at, *selected)),
-                Mark::Blank | Mark::Text => None,
-            })
-            .collect();
+        let painted = self.selection.map(|selection| Painted {
+            selection,
+            cells: (area.top()..area.bottom())
+                .flat_map(|y| (area.left()..area.right()).map(move |x| Position::new(x, y)))
+                .zip(&self.marks)
+                .filter_map(|(at, mark)| match mark {
+                    Mark::Selected(column) => Some((at, *column)),
+                    Mark::Blank | Mark::Text => None,
+                })
+                .collect(),
+        });
         if self.colors == Colors::TrueColor {
-            return selected;
+            return painted;
         }
         let colors = self.colors;
         let terminal = |color: Color| match color {
@@ -244,7 +267,7 @@ impl<'a> Painter<'a> {
             cell.bg = terminal(cell.bg);
             cell.underline_color = terminal(cell.underline_color);
         }
-        selected
+        painted
     }
 
     /// Fills `area` with blanks on `bg`.
@@ -363,6 +386,9 @@ impl<'a> Painter<'a> {
         let area = Rect::new(0, 0, room, 1);
         let mut scratch = Buffer::empty(area);
         let mut painter = Painter::new(&mut scratch, self.colors);
+        if let Some(selection) = self.selection {
+            painter.track(selection);
+        }
         painter.fill(area, bg);
         draw(&mut painter, room);
         let marks = painter.marks;
@@ -380,10 +406,16 @@ impl<'a> Painter<'a> {
             if cut {
                 target.set_symbol(" ");
             }
+            // The second cell of a wide glyph whose first moved out of view is a blank.
+            let continued = offset == 0
+                && skip > 0
+                && scratch
+                    .cell((skip - 1, 0))
+                    .is_some_and(|cell| cell.cell_width() > 1);
             let mark = marks
                 .get(usize::from(skip + offset))
                 .copied()
-                .filter(|_| !cut)
+                .filter(|_| !cut && !continued)
                 .unwrap_or(Mark::Blank);
             if let Some(slot) = self.mark_mut(column, y) {
                 *slot = mark;
@@ -607,6 +639,7 @@ pub fn ellipsize_start(text: &str, cells: u16) -> String {
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer;
+    use review_ui::text::{Pane, TextPos};
 
     use super::*;
 
@@ -656,6 +689,25 @@ mod tests {
         let mut painter = Painter::new(&mut buffer, Colors::TrueColor);
         assert_eq!(painter.line(0, 0, 3, 0, &line, |_| brush), 3);
         assert_eq!(row(&buffer, 0), "漢  a");
+    }
+
+    /// Only text a frame writes counts as painted selected: never a fill, nor the second cell
+    /// of a wide glyph whose first moved past the left edge, and a later write over a cell, as
+    /// a clip marker's, takes its mark away.
+    #[test]
+    fn only_written_text_paints_selected() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let mut painter = Painter::new(&mut buffer, Colors::TrueColor);
+        let at = TextPos { row: 0, col: 0 };
+        painter.track(Selection::caret(Pane::Diff, Column::Whole, at));
+        let brush = Brush::new(white().into(), black());
+        painter.shifted(0, 0, 5, 1, black(), |painter, room| {
+            painter.text(0, 0, room, "漢ab", brush);
+        });
+        painter.select(Rect::new(0, 0, 6, 1), Column::Whole);
+        painter.symbol(2, 0, "…", brush);
+        let cells = painter.finish().unwrap().cells;
+        assert_eq!(cells, [(Position::new(1, 0), Column::Whole)]);
     }
 
     /// A cluster wider than its characters, such as a sign with an emoji presentation

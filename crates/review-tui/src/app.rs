@@ -39,7 +39,7 @@ use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, SelectedText, TextPos};
 
 use crate::color::Colors;
-use crate::draw::{self, Scene, SheetScroll, first_row};
+use crate::draw::{self, Painted, Scene, SheetScroll, first_row};
 use crate::graphics::{Graphics, Uploads};
 use crate::images::{self, CellSize, Images, Prepared};
 use crate::keys::{self, Focus};
@@ -157,8 +157,8 @@ pub struct App {
     panes: Option<Panes>,
     /// What the last frame drew that a click acts on, and where.
     clickables: Vec<(Rect, Clickable)>,
-    /// The cells of text the last frame painted as selected, where a right click copies.
-    selected: Vec<(Position, SelectedText)>,
+    /// The text the last frame painted as selected, where a right click copies.
+    selected: Option<Painted>,
     press: Option<Press>,
     /// Where the cheat sheet or the overview is scrolled.
     sheet: SheetScroll,
@@ -199,7 +199,7 @@ impl App {
             colors,
             panes: None,
             clickables: Vec::new(),
-            selected: Vec::new(),
+            selected: None,
             press: None,
             sheet: SheetScroll::default(),
             sheet_of: None,
@@ -630,23 +630,16 @@ impl App {
         self.model().mode == Mode::Buffer && self.model().buffer.is_some()
     }
 
-    /// The pane of the list: the buffer while it shows, and otherwise the diff.
-    fn list_pane(&self) -> Pane {
-        if self.buffer_shown() {
-            Pane::Source
-        } else {
-            Pane::Diff
-        }
-    }
-
     /// A right click at `position`, handed to the model with the text the last frame painted
     /// as selected there, if any.
     fn right_click(&mut self, position: Position) {
-        let on = self
-            .selected
-            .iter()
-            .find(|(at, _)| *at == position)
-            .map(|&(_, selected)| selected);
+        let on = self.selected.as_ref().and_then(|painted| {
+            let &(_, column) = painted.cells.iter().find(|(at, _)| *at == position)?;
+            Some(SelectedText {
+                selection: painted.selection,
+                column,
+            })
+        });
         self.update(|model| model.right_click(on));
     }
 
@@ -686,14 +679,22 @@ impl App {
             }
             return;
         }
-        if let Some((pane, area)) = around_at(panes, position) {
+        let around = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
+        if let Some((pane, area)) = around.into_iter().find_map(|pane| {
+            let area = panes.around(pane)?;
+            area.contains(position).then_some((pane, area))
+        }) {
             self.press_around(pane, area, position, shift);
             return;
         }
         if !panes.list.contains(position) {
             return;
         }
-        let pane = self.list_pane();
+        let pane = if self.buffer_shown() {
+            Pane::Source
+        } else {
+            Pane::Diff
+        };
         // A shift-press extends a selection in its own column; anything else starts in the
         // column under the pointer.
         let column = match self.model().selection() {
@@ -1112,16 +1113,6 @@ fn pointer(position: Position) -> Pointer {
         y: f32::from(position.y),
         time: Instant::now(),
     }
-}
-
-/// The pane around the lists at `position`, and where it is drawn.
-fn around_at(panes: &Panes, position: Position) -> Option<(Pane, Rect)> {
-    [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
-        .into_iter()
-        .find_map(|pane| {
-            let area = panes.around(pane)?;
-            area.contains(position).then_some((pane, area))
-        })
 }
 
 /// The rows a turn of the wheel scrolls, down when positive; `None` for anything but the
@@ -1632,22 +1623,14 @@ mod tests {
         );
     }
 
-    /// Drags `from` → `to` with the left button, draws the frame that shows the selection,
-    /// then copies with a right click on the first cell it paints selected, and returns what
-    /// was copied.
-    fn drag_and_copy(
-        app: &mut App,
-        terminal: &mut Terminal<TestBackend>,
-        from: (u16, u16),
-        to: (u16, u16),
-    ) -> Option<String> {
+    /// Drags `from` → `to` on one screen row `y` with the left button, then copies with `y`,
+    /// and returns what was copied.
+    fn drag_and_copy(app: &mut App, from: (u16, u16), to: (u16, u16)) -> Option<String> {
         let _ = app.take_outgoing();
         mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
         mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
         mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
-        app.render(terminal).unwrap();
-        let (x, y) = app.selected.first().map_or(from, |(at, _)| (at.x, at.y));
-        mouse_at(app, MouseEventKind::Up(MouseButton::Right), x, y);
+        app.dispatch(Action::Copy);
         app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
             _ => None,
@@ -1942,7 +1925,7 @@ mod tests {
 
         let y = panes.status.y + 1;
         let x = cell_of(&terminal, y, "rev 1");
-        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 5, y));
+        let copied = drag_and_copy(&mut app, (x, y), (x + 5, y));
         assert_eq!(copied.as_deref(), Some("rev 1"));
 
         let tree = panes.sidebar.unwrap().tree;
@@ -1950,13 +1933,13 @@ mod tests {
             .find(|&y| screen(&terminal)[usize::from(y)].contains(" engine.rs "))
             .unwrap();
         let x = cell_of(&terminal, y, "engine.rs");
-        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 9, y));
+        let copied = drag_and_copy(&mut app, (x, y), (x + 9, y));
         assert_eq!(copied.as_deref(), Some("engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
 
         let y = panes.header.y;
         let x = cell_of(&terminal, y, "src/engine.rs");
-        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 13, y));
+        let copied = drag_and_copy(&mut app, (x, y), (x + 13, y));
         assert_eq!(copied.as_deref(), Some("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(
@@ -1983,12 +1966,7 @@ mod tests {
             last + 2 < tree.bottom(),
             "the folded tree leaves blank rows"
         );
-        let copied = drag_and_copy(
-            &mut app,
-            &mut terminal,
-            (tree.x, last),
-            (tree.x + 4, tree.bottom() - 1),
-        );
+        let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
         assert!(copied.is_some_and(|text| !text.contains('\n')));
     }
 
@@ -2071,11 +2049,11 @@ mod tests {
         assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(notes));
         let end = x + u16::try_from(notes.len()).unwrap();
         assert_eq!(
-            drag_and_copy(&mut app, &mut terminal, (x + 5, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
             Some("release notes.md")
         );
         assert_eq!(
-            drag_and_copy(&mut app, &mut terminal, (x, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
             Some(notes)
         );
 
@@ -2103,11 +2081,11 @@ mod tests {
         assert_eq!(double_click(&mut app, x + 9, y).as_deref(), Some(path));
         let end = x + u16::try_from(shown.len()).unwrap();
         assert_eq!(
-            drag_and_copy(&mut app, &mut terminal, (x + 11, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, (x + 11, y), (end, y)).as_deref(),
             Some("model/select.rs")
         );
         assert_eq!(
-            drag_and_copy(&mut app, &mut terminal, (x, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
             Some(path)
         );
     }
@@ -2132,15 +2110,7 @@ mod tests {
 
         app.update(|model| model.scroll_list_by(List::Tree, 3.0));
         assert_eq!(first_row(app.model(), List::Tree), 3, "the tree scrolled");
-        let _ = app.take_outgoing();
-        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 20, y);
-        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 20, y);
-        app.dispatch(Action::Copy);
-        let copied = app.take_outgoing().into_iter().find_map(|out| match out {
-            Outgoing::Copy(text) => Some(text),
-            _ => None,
-        });
+        let copied = drag_and_copy(&mut app, (x, y), (x + 20, y));
         assert_eq!(copied, Some(name));
     }
 
@@ -2252,7 +2222,7 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let tree = app.panes.unwrap().sidebar.unwrap().tree;
         let (x, y) = find_cell(&terminal, tree.y, "ci.yaml");
-        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 2, y));
+        let copied = drag_and_copy(&mut app, (x, y), (x + 2, y));
         assert_eq!(copied.as_deref(), Some("ci"));
 
         app.dispatch(Action::ToggleHelp);

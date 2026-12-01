@@ -2308,7 +2308,8 @@ fn a_fold_ends_the_flash_of_a_copy() {
 }
 
 /// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
-/// flash under the cursor's block; the block is back once the flash ends.
+/// flash under the cursor's block; the block is back once the flash ends. A right click finds
+/// the character selected only while it shows so, never under the block.
 #[test]
 fn a_copy_under_the_buffers_cursor_flashes() {
     let dir = tempfile::tempdir().unwrap();
@@ -2329,20 +2330,30 @@ fn a_copy_under_the_buffers_cursor_flashes() {
     host.update(|model| model.press_text(press));
     host.update(|model| drag_to(model, TextPos { row: 0, col: 1 }));
     host.update(release);
-    host.dispatch(Action::Copy);
     let palette = crate::paint::Palette::of(host.model());
-    let first = |model: &Model| {
+    let line = |model: &Model| {
         let lines = crate::paint::code::BufferLines::of(model, palette).unwrap();
-        let runs = crate::paint::merge(1, &lines.line(0).unwrap().layers);
+        lines.line(0).unwrap()
+    };
+    let first = |model: &Model| {
+        let runs = crate::paint::merge(1, &line(model).layers);
         runs.first().unwrap().style.background
     };
+    assert!(line(host.model()).selected.is_empty(), "under the block");
+    host.dispatch(Action::Copy);
 
     // The copied character shows the flash, not the cursor's block.
     assert_eq!(first(host.model()), Some(palette.copied));
+    let character = 0..1;
+    assert_eq!(line(host.model()).selected, [character]);
     let ends = host.model().flash_ends().unwrap();
     host.update(|model| model.layout(fixed_window(), ends));
     // Then the cursor's block again.
     assert_eq!(first(host.model()), Some(palette.text));
+    assert!(
+        line(host.model()).selected.is_empty(),
+        "under the block again"
+    );
 }
 
 /// With `[tui.mouse] copy_on_select`, ending a drag copies what it selected, as `y` does.

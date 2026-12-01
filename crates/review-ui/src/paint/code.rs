@@ -264,8 +264,10 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
             &cell.deleted,
         ));
     }
-    let selected = selected_layer(model, palette, cell, line, at.column, &layers);
-    layers.push(selected.clone());
+    let selection = layers.len();
+    layers.push(selected_layer(
+        model, palette, cell, line, at.column, &layers,
+    ));
     let blank = (first
         && cell.text.is_empty()
         && matches!(
@@ -292,21 +294,25 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         }
     };
     let shown = shown.unwrap_or(cell.text.len()..cell.text.len());
+    let layers: Vec<Layer> = layers
+        .into_iter()
+        .map(|layer| within(layer, &shown))
+        .collect();
+    let selected = layers
+        .get(selection)
+        .into_iter()
+        .flatten()
+        .map(|run| run.range.clone())
+        .collect();
     CodeCell {
         number,
         bar: ink.bar,
         sign,
-        layers: layers
-            .into_iter()
-            .map(|layer| within(layer, &shown))
-            .collect(),
+        layers,
         background: ink.background,
         text_color: ink.text_color,
         blank,
-        selected: within(selected, &shown)
-            .into_iter()
-            .map(|run| run.range)
-            .collect(),
+        selected,
         shown,
     }
 }
@@ -891,8 +897,9 @@ pub struct BufferLine {
     pub layers: Vec<Layer>,
     /// The cursor line's background.
     pub background: Option<Hsla>,
-    /// The bytes painted as selected, where a right click copies the selection.
-    pub selected: Option<Range<usize>>,
+    /// The bytes painted as selected, where a right click copies the selection: the
+    /// selection's, but for the cursor's block over it.
+    pub selected: Vec<Range<usize>>,
 }
 
 impl BufferLines {
@@ -949,6 +956,7 @@ impl BufferLines {
         let selected = self
             .selection
             .and_then(|selection| selection.range_in_row(index, line.len()));
+        let mut painted: Vec<Range<usize>> = selected.clone().into_iter().collect();
         if let Some(range) = selected.clone() {
             layers.push(selection_layer(&layers, range, self.flashes, palette));
         }
@@ -970,6 +978,17 @@ impl BufferLines {
                     range: col..end,
                     style: Style::block(palette.text, palette.background),
                 }]);
+                // The cursor's block hides the selection under it.
+                painted = painted
+                    .into_iter()
+                    .flat_map(|range| {
+                        [
+                            range.start..range.end.min(col),
+                            range.start.max(end)..range.end,
+                        ]
+                    })
+                    .filter(|range| range.start < range.end)
+                    .collect();
             }
         }
         Some(BufferLine {
@@ -984,7 +1003,7 @@ impl BufferLines {
             marker: self.markers.get(index).copied().flatten(),
             layers,
             background: on_cursor.then_some(palette.raised),
-            selected,
+            selected: painted,
         })
     }
 }

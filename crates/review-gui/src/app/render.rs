@@ -969,15 +969,18 @@ impl ReviewApp {
                             line: Rc::clone(&shown),
                         },
                     );
-                    let selected = line.selected.clone().into_iter().collect::<Vec<_>>();
                     let styled = super::select::selected_code(
-                        styled, &shown, &selected, selection, &regions,
+                        styled,
+                        &shown,
+                        &line.selected,
+                        selection,
+                        &regions,
                     );
                     let marker = room
                         .filter(|&room| code::clipped(display_width(content), pan, room))
                         .map(|_| {
                             let behind = super::pairs::line_background(&colors, &[line.background]);
-                            super::pairs::clip_marker(code_cell, behind, &colors, &regions)
+                            super::pairs::clip_marker(code_cell, behind, &colors)
                         });
                     Some(
                         // Exactly the list's width, as a diff's code row is.
@@ -1007,18 +1010,12 @@ impl ReviewApp {
                                     .text_color(to_gpui(line.number.color))
                                     .child(line.number.text),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .flex()
-                                    .items_center()
-                                    .child(h_flex().ml(px(-offset)).child(styled))
-                                    .children(marker),
-                            )
+                            .child(super::pairs::before_marker(
+                                div().relative().flex_1().min_w_0().h_full(),
+                                h_flex().ml(px(-offset)).child(styled),
+                                marker,
+                                code_cell,
+                            ))
                             .into_any_element(),
                     )
                 })

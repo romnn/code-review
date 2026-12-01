@@ -21,7 +21,7 @@ use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
-use review_ui::text::{Column, Pane, SelectedText, Value};
+use review_ui::text::{Column, Pane, Value};
 use review_ui::theme;
 
 use super::files::meter_bar;
@@ -138,13 +138,7 @@ fn draw_row(
                 let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
                 let cells = Rect::new(from, at.y, width, 1);
                 painter.behind(cells, palette.selection_tint(model));
-                painter.select(
-                    cells,
-                    SelectedText {
-                        selection,
-                        column: Column::Whole,
-                    },
-                );
+                painter.select(cells, Column::Whole);
             }
             // A file's path in a folder's diff shows nothing else.
             let value = match &shown {
@@ -246,10 +240,7 @@ fn code_row(
             width: area.right().saturating_sub(lead),
             skip: at.text_offset,
             bg,
-            selected: model.selection().map(|selection| SelectedText {
-                selection,
-                column: Column::Whole,
-            }),
+            column: Column::Whole,
         },
     );
 }
@@ -266,8 +257,8 @@ struct CellAt {
     skip: usize,
     /// The line's opaque background.
     bg: Rgba,
-    /// The selection its selected text shows, with the column the line is in.
-    selected: Option<SelectedText>,
+    /// The column the line is in.
+    column: Column,
 }
 
 /// A line of code's gutter, sign and code at `at`.
@@ -284,7 +275,7 @@ fn code_cell(
         width: room,
         skip,
         bg,
-        selected,
+        column,
     } = at;
     let right = x.saturating_add(room);
     // The number ends a cell before the gutter's edge, where the change bar goes; a number too
@@ -325,10 +316,8 @@ fn code_cell(
     let text = cell.text.get(parts.shown.clone()).unwrap_or_default();
     let taken = painter.layered(text_at, y, text_room, skip, text, &parts.layers, ink);
     let line = DisplayLine::new(text);
-    if let Some(selected) = selected {
-        for bytes in &parts.selected {
-            painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), selected);
-        }
+    for bytes in &parts.selected {
+        painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), column);
     }
     let cells = line.width();
     if let Some(blank) = &parts.blank {
@@ -423,9 +412,7 @@ fn pair_row(
                 width: cells,
                 skip: at.text_offset,
                 bg,
-                selected: model
-                    .selection()
-                    .map(|selection| SelectedText { selection, column }),
+                column,
             },
         );
     }

@@ -994,17 +994,6 @@ pub(super) fn selected_code(
     div().child(keep.absolute().inset_0()).child(styled)
 }
 
-/// Leaves out of `regions` the selected text under `cover`, a clip marker painted over it.
-pub(super) fn uncover(regions: &SelectedRegions, cover: Bounds<Pixels>) {
-    regions.borrow_mut().retain_mut(|(bounds, _)| {
-        if !bounds.intersects(&cover) {
-            return true;
-        }
-        bounds.size.width = (cover.left() - bounds.left()).max(px(0.0));
-        bounds.size.width > px(0.0)
-    });
-}
-
 /// Paints the bytes `bytes` of `layout` on `color`, line by line where it wraps.
 fn paint_selected(window: &mut Window, layout: &TextLayout, bytes: Range<usize>, color: Hsla) {
     let (Some(start), Some(end)) = (
@@ -1142,8 +1131,7 @@ mod tests {
     }
 
     /// The text a right click copies on is where the selected characters show, never the
-    /// gap between two pieces nor what a piece's clip leaves out; a clip marker painted over
-    /// some of it leaves that part out, and the rest stays.
+    /// gap between two pieces nor what a piece's clip leaves out.
     #[test]
     fn selected_text_shows_where_its_characters_do() {
         let window = clip(0.0, 0.0, 1000.0, 100.0);
@@ -1163,23 +1151,6 @@ mod tests {
         assert!(hit(5.0) && hit(45.0) && hit(85.0) && hit(115.0));
         assert!(!hit(65.0), "the gap");
         assert!(!hit(125.0), "past the clip");
-
-        let painted = SelectedText {
-            selection: Selection::caret(Pane::Bars, Column::Whole, TextPos { row: 0, col: 0 }),
-            column: Column::Whole,
-        };
-        let regions: SelectedRegions = Rc::default();
-        regions.borrow_mut().extend([
-            (clip(0.0, 0.0, 100.0, 20.0), painted),
-            (clip(95.0, 0.0, 100.0, 20.0), painted),
-            (clip(0.0, 20.0, 100.0, 40.0), painted),
-        ]);
-        uncover(&regions, clip(90.0, 0.0, 100.0, 20.0));
-        let left: Vec<_> = regions.borrow().iter().map(|&(bounds, _)| bounds).collect();
-        assert_eq!(
-            left,
-            [clip(0.0, 0.0, 90.0, 20.0), clip(0.0, 20.0, 100.0, 40.0)]
-        );
     }
 
     /// A path that shows in two pieces, its folder cut at its start and its name, reads as one
