@@ -41,7 +41,7 @@ mod tests {
         gpui::Rgba { r, g, b, a }
     }
 
-    /// gpui's `mix` and `legible` as the theme computed them on gpui's colors before the port.
+    /// gpui's `mix` as the theme computed it on gpui's colors before the port.
     fn gpui_mix(from: gpui::Hsla, to: gpui::Hsla, share: f32) -> gpui::Hsla {
         let (from, to) = (from.to_rgb(), to.to_rgb());
         let channel = |a: f32, b: f32| a + (b - a) * share;
@@ -69,17 +69,6 @@ mod tests {
     fn gpui_contrast(one: gpui::Hsla, other: gpui::Hsla) -> f32 {
         let (one, other) = (gpui_luminance(one), gpui_luminance(other));
         (one.max(other) + 0.05) / (one.min(other) + 0.05)
-    }
-
-    fn gpui_legible(color: gpui::Hsla, background: gpui::Hsla, text: gpui::Hsla) -> gpui::Hsla {
-        let mut shown = color;
-        for step in 1..=4_u8 {
-            if gpui_contrast(shown, background) >= 3.0 {
-                break;
-            }
-            shown = gpui_mix(color, text, f32::from(step) / 4.0);
-        }
-        shown
     }
 
     /// Every color of every built-in theme, then a grid over sRGB, then HSLA corner cases:
@@ -222,18 +211,12 @@ mod tests {
         }
     }
 
-    /// The theme's `mix`, `contrast` and `legible` give gpui's bits for pairs of the spread.
+    /// The theme's `mix` and `contrast` give gpui's bits for pairs of the spread.
     #[test]
-    fn mixing_and_legibility_match_gpui() {
+    fn mixing_and_contrast_match_gpui() {
         let colors = spread();
         // Every color against a stride of the rest keeps the test fast but broad.
         let others: Vec<gpui::Hsla> = colors.iter().copied().step_by(29).collect();
-        let (themes, _) = theme::all(None);
-        let texts: Vec<gpui::Hsla> = themes
-            .iter()
-            .map(|theme| to_gpui(theme.ui.text))
-            .chain([gpui::rgb(0x00ff_ffff).into(), gpui::rgb(0).into()])
-            .collect();
         for &one in &colors {
             for &other in &others {
                 for share in [0.0, 0.25, 0.5, 0.6, 1.0] {
@@ -248,21 +231,6 @@ mod tests {
                     gpui_contrast(one, other).to_bits(),
                     "contrast {one:?} {other:?}"
                 );
-            }
-        }
-        for &color in &others {
-            for &background in &others {
-                for &text in &texts {
-                    assert_eq!(
-                        hsla_bits(to_gpui(theme::legible(
-                            from_gpui(color),
-                            from_gpui(background),
-                            from_gpui(text)
-                        ))),
-                        hsla_bits(gpui_legible(color, background, text)),
-                        "legible {color:?} on {background:?} toward {text:?}"
-                    );
-                }
             }
         }
     }

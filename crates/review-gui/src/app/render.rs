@@ -13,7 +13,7 @@ use std::time::{Instant, SystemTime};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior, MouseButton,
+    AnyElement, App, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior, MouseButton,
     Stateful, StyledText, Window, canvas, div, px, relative, uniform_list,
 };
 use gpui_component::input::Input;
@@ -1326,6 +1326,22 @@ impl ReviewApp {
     }
 }
 
+/// How strongly a scrollbar's thumb shows when the pointer is not on it.
+const THUMB_ALPHA: f32 = 0.45;
+
+/// gpui-component draws the scrollbars in its own theme's colors, dark whatever the review's
+/// theme, so their thumbs take the review theme's faint text color instead: light on a light
+/// theme as on a dark one, and quieter than any color that carries meaning.
+fn sync_scrollbars(colors: &Palette, cx: &mut App) {
+    let thumb = to_gpui(colors.faint.alpha(THUMB_ALPHA));
+    if gpui_component::Theme::global(cx).scrollbar_thumb == thumb {
+        return;
+    }
+    let theme = gpui_component::Theme::global_mut(cx);
+    theme.colors.scrollbar_thumb = thumb;
+    theme.colors.scrollbar_thumb_hover = to_gpui(colors.faint);
+}
+
 /// The bar along the left edge of a hunk's rows: across the frame in the selected hunk, a
 /// sliver of it in the others.
 pub(super) fn frame_bar(frame: Frame, colors: &Palette) -> Div {
@@ -1549,6 +1565,7 @@ impl Render for ReviewApp {
         }
         self.note_frame(window, cx);
         let colors = self.palette();
+        sync_scrollbars(&colors, cx);
         let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
         self.client_decorated = client_decorated;
         let sidebar_width = self.shown_sidebar_width(window);

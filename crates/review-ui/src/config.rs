@@ -503,7 +503,8 @@ pub enum Background {
     /// Nothing: the editor background, with removed and added lines told apart by their
     /// sign, their text color or the change bar.
     None,
-    /// The theme's line backgrounds mixed toward the editor background, as Zed draws them.
+    /// Quieter line backgrounds, faded about halfway toward the editor background, as Zed
+    /// draws them.
     Muted,
     /// The theme's saturated line backgrounds, as delta draws them.
     #[default]

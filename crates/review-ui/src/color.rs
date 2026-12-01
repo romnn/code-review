@@ -1,4 +1,5 @@
-//! Colors as themes store them: HSLA, with the sRGB conversions themes mix and measure in.
+//! Colors as themes store them: HSLA, with the sRGB conversions themes mix and measure in, and
+//! Oklab, the perceptual space the palette tints and lifts colors in.
 //!
 //! The types and conversions are ported from gpui-pre 0.3.9 (`src/color.rs`) and compute the
 //! same bits, so a front end that draws with gpui converts field by field without changing a
@@ -203,6 +204,110 @@ impl From<Rgba> for Hsla {
     }
 }
 
+/// A color in [Oklab], Björn Ottosson's perceptual space.
+///
+/// It has a lightness from 0 to 1 and two opponent axes, green to red and blue to yellow, so
+/// that equal distances look about equally different whatever the hue.
+///
+/// [Oklab]: https://bottosson.github.io/posts/oklab/
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Oklab {
+    /// Lightness.
+    pub l: f32,
+    /// Green (negative) to red (positive).
+    pub a: f32,
+    /// Blue (negative) to yellow (positive).
+    pub b: f32,
+}
+
+impl Oklab {
+    /// The opaque sRGB color, each channel clamped to the gamut.
+    #[must_use]
+    pub fn to_rgb(self) -> Rgba {
+        let l = self.l + 0.396_337_78 * self.a + 0.215_803_76 * self.b;
+        let m = self.l - 0.105_561_346 * self.a - 0.063_854_17 * self.b;
+        let s = self.l - 0.089_484_18 * self.a - 1.291_485_5 * self.b;
+        let (l, m, s) = (l.powi(3), m.powi(3), s.powi(3));
+        let encode = |linear: f32| {
+            let linear = linear.clamp(0.0, 1.0);
+            if linear <= 0.003_130_8 {
+                linear * 12.92
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        Rgba {
+            r: encode(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
+            g: encode(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
+            b: encode(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
+            a: 1.0,
+        }
+    }
+
+    /// The opaque sRGB color of this lightness and hue, with as much of this chroma as the
+    /// gamut holds: clamping the channels instead would turn the hue.
+    #[must_use]
+    pub fn fitted(self) -> Rgba {
+        let scaled = |share: f32| Self {
+            a: self.a * share,
+            b: self.b * share,
+            ..self
+        };
+        let fits = |share: f32| {
+            let (wanted, shown) = (scaled(share), Self::from(scaled(share).to_rgb()));
+            (wanted.l - shown.l).abs() + (wanted.a - shown.a).abs() + (wanted.b - shown.b).abs()
+                < 1e-3
+        };
+        if fits(1.0) {
+            return self.to_rgb();
+        }
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..16 {
+            let middle = f32::midpoint(low, high);
+            if fits(middle) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        scaled(low).to_rgb()
+    }
+
+    /// The chroma: how far the color is from the gray of its lightness.
+    #[must_use]
+    pub fn chroma(self) -> f32 {
+        self.a.hypot(self.b)
+    }
+}
+
+impl From<Rgba> for Oklab {
+    fn from(color: Rgba) -> Self {
+        let decode = |channel: f32| {
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let (red, green, blue) = (decode(color.r), decode(color.g), decode(color.b));
+        // The responses of the long, medium and short cones.
+        let long = (0.412_221_46 * red + 0.536_332_55 * green + 0.051_445_995 * blue).cbrt();
+        let medium = (0.211_903_5 * red + 0.680_699_5 * green + 0.107_396_96 * blue).cbrt();
+        let short = (0.088_302_46 * red + 0.281_718_85 * green + 0.629_978_7 * blue).cbrt();
+        Self {
+            l: 0.210_454_26 * long + 0.793_617_8 * medium - 0.004_072_047 * short,
+            a: 1.977_998_5 * long - 2.428_592_2 * medium + 0.450_593_7 * short,
+            b: 0.025_904_037 * long + 0.782_771_77 * medium - 0.808_675_77 * short,
+        }
+    }
+}
+
+impl From<Hsla> for Oklab {
+    fn from(color: Hsla) -> Self {
+        color.to_rgb().into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +350,30 @@ mod tests {
         assert_eq!(black.blend(Rgba { a: 0.0, ..white }), black);
         assert_eq!(half.to_bytes(), [128, 128, 128]);
         assert_eq!(white.to_bytes(), [255, 255, 255]);
+    }
+
+    /// Oklab round-trips sRGB colors, white is lightness 1 without chroma, and black 0.
+    #[test]
+    fn oklab_round_trips() {
+        for hex in [
+            0x00ee_5396,
+            0x0025_be6a,
+            0x0016_1616,
+            0x00ff_ffff,
+            0x0078_a9ff,
+        ] {
+            let color = rgb(hex);
+            assert_eq!(
+                Oklab::from(color).to_rgb().to_bytes(),
+                color.to_bytes(),
+                "{hex:#08x}"
+            );
+        }
+        let white = Oklab::from(rgb(0x00ff_ffff));
+        assert!(
+            (white.l - 1.0).abs() < 1e-3 && white.chroma() < 1e-3,
+            "{white:?}"
+        );
+        assert!(Oklab::from(rgb(0)).l.abs() < 1e-6);
     }
 }

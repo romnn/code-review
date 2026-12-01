@@ -16,31 +16,41 @@ accent = "#719cd6"
 selection = "#3c5372"
 find = "#baa363"
 error = "#c94f6d"
-note = "#dbc074"
+# Nightfox's yellow, #dbc074, made clearer so it reads yellow rather than khaki.
+note = "#e2bf55"
 
 [review]
 open = "#cdcecf"
-done = "#81b29a"
-flagged = "#c94f6d"
-changed = "#9d79d6"
+done = "#71ca5d"
+flagged = "#e9504d"
+# Nightfox's orange.
+changed = "#f4a261"
 
 [kind]
-added = "#81b29a"
-modified = "#719cd6"
-deleted = "#c94f6d"
-renamed = "#63cdcf"
+# A clear, saturated green so the A reads at the tree's size; the palette's is muted there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #628dc6, is a steel blue there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #c94f6d, reads pink or dim there.
+deleted = "#e9504d"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#44e7ef"
 moved = "#9d79d6"
 type = "#f4a261"
 quiet = "#71839b"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash of nightfox red.
+removed_line = "#57212c"
+# A dark green wash of the green above.
+added_line = "#1c4125"
 quiet_line = "#212e3f"
-removed_text = "#c94f6d"
-added_text = "#81b29a"
+# Nightfox's red, a step lighter for 4.5:1 as text.
+removed_text = "#dc607d"
+added_text = "#7bb587"
 removed_sign = "#d16983"
-added_sign = "#8ebaa4"
+# The green above, lighter, as the theme's bright green is.
+added_sign = "#87c293"
 
 [syntax]
 keyword = "#9d79d6"

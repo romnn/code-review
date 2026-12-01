@@ -1436,8 +1436,10 @@ it, muted, so it never reads as code.
   when it runs short of room. A name too wide for its row is cut in its middle, so a file's
   extension and a chain's deepest folder still show. Names are
   colored by review state, as lazygit colors staged and unstaged files: a done file or folder
-  is green whole, its kind letter and `✓` too, a flagged one red, one changed since reviewed
-  purple, and one that still needs the reviewer bright; only state that needs action or
+  is green, its `✓` too, a flagged one red, one changed since reviewed orange, and one that
+  still needs the reviewer bright, while a file's kind letter takes its change kind's color alone
+  (A green, M blue, D red, R cyan), whatever its review state and whether it moved or only
+  changed its formatting, which its header and the diff's labels say; only state that needs action or
   confirms done carries a glyph (`✓` done, `◐` partly reviewed, `!` flagged, `↻` changed since
   reviewed), so unreviewed files are just bright names. A partly reviewed file or folder is
   yellow, as lazygit marks a partly staged file (`[review] partial`, the theme's note yellow
@@ -1447,7 +1449,7 @@ it, muted, so it never reads as code.
   (`src/engine.rs › impl Ledger › fn balance`). On tinted lines, syntax colors too dim to read are
   lifted toward the text color until they reach a 3:1 contrast.
 - **Diff styles.** How a diff is colored is independent of the theme: a diff style is a named
-  bundle of syntax colors (on or off), what changed lines are drawn on (`none`, `muted`, mixed
+  bundle of syntax colors (on or off), what changed lines are drawn on (`none`, `muted`, faded
   toward the editor background, or `bold`), and whether a change bar marks changed lines in
   the gutter, which no built-in style has. A style is colors only: it never moves a row, so
   cycling styles never shifts the content. Three are built in, in the order `S` cycles them: `plain`, lazygit's red and green
@@ -1621,13 +1623,17 @@ it, muted, so it never reads as code.
   duskfox, tokyonight-night, One Dark, Catppuccin Mocha, Rosé Pine and GitHub Dark, and the light
   GitHub Light, One Light, Catppuccin Latte, Solarized Light and Rosé Pine Dawn. Light themes whose
   source defines no diff backgrounds derive them by blending the base a fifth of the way to red
-  and green, as nightfox's light palettes do. Files in
+  and green, as nightfox's light palettes do. Every meaning keeps one color family in every
+  theme, and the tints and marks that are not the theme's own line backgrounds step from a
+  surface toward a meaning's color by one rule
+  ([ADR 16](adr/0016-meanings-keep-their-color-and-tints-derive-from-them.md)). Files in
   `$XDG_CONFIG_HOME/code-review/themes/` add themes or replace a built-in one of the same name.
   `[theme] name` picks one, and the settings list previews and applies them. `[ui] note`, the
-  theme's yellow, colors notes: italic text and a bar on a band tinted toward it, so a note
+  theme's yellow, colors notes: italic text and a bar on a quiet wash of it, so a note
   never reads as code; a theme file without it gets One Dark's yellow. Themes carry no notion
   of light or dark and the app does not follow the system appearance: the reviewer picks a
-  theme, and review-gui keeps gpui-component's own widgets dark whichever it is. The app is
+  theme, and review-gui keeps gpui-component's own widgets dark whichever it is, but for
+  the scrollbars' thumbs, which take the theme's faint text color. The app is
   monospace throughout.
 - **State model.** What is shown derives from a snapshot (one history, one pinned revision) and
   caches keyed by blob identity, so reloading never pairs new changes with old text. Every row

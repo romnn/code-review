@@ -197,8 +197,13 @@ pub fn line_height(density: Density) -> f32 {
     }
 }
 
-/// How far muted line backgrounds move from the theme's toward the editor background.
+/// How far muted line backgrounds fade from the theme's toward the editor background.
 pub const MUTED_SHARE: f32 = 0.5;
+
+/// How far the bold style moves the line backgrounds of a hunk other than the selected one
+/// toward the editor background, when it shows them softer: less far than muted lines, so
+/// the two styles stay apart.
+pub const UNSELECTED_SHARE: f32 = 0.35;
 
 /// Where a style comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -18,7 +18,8 @@ of approved in several, such as Rosé Pine and Nightfox.
 - **Every hunk has a bar in its state's color,** as the files tree colors the same states: the
   theme's neutral text color while it still needs the reviewer, green once approved, red once
   flagged. The open color is neutral, so no theme's hues make open code read as approved. The
-  selected hunk's bar is solid across the frame; the others' is narrower and quieter.
+  selected hunk's bar is solid across the frame; the others' is narrower, in the same color,
+  so a flagged hunk's bar is one red whether it is selected or not.
 - **The selected hunk shows in the gutter and the band:** its line numbers are in the text color,
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
@@ -30,9 +31,9 @@ of approved in several, such as Rosé Pine and Nightfox.
 
 ## Consequences
 
-- Open and approved code differ in every theme by brightness, not by hue alone. Rosé Pine and
-  Rosé Pine Dawn give approved a teal, since their palette has no green; setting `done` in those
-  theme files changes it.
+- Open and approved code differ in every theme by brightness, not by hue alone, and approved
+  is green in every theme, Rosé Pine's too, whose palette has no green
+  ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)).
 - A terminal shows the bar as a whole cell in the selected hunk and half a cell in the others.
 
 ## References

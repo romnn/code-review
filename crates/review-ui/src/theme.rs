@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::color::{Hsla, Rgba, rgb};
+use crate::color::{Hsla, Oklab, Rgba, rgb};
 use crate::syntax::Tone;
 
 /// The built-in themes, the default first.
@@ -234,6 +234,12 @@ impl Theme {
         })
     }
 
+    /// Whether the theme is light: dark text on a light background.
+    #[must_use]
+    pub fn light(&self) -> bool {
+        luminance(self.ui.text) < luminance(self.ui.background)
+    }
+
     /// The color of a syntax tone, or `None` for the text color.
     #[must_use]
     pub fn syntax(&self, tone: Tone) -> Option<Hsla> {
@@ -269,20 +275,184 @@ impl Theme {
 
 /// The least contrast ratio text keeps on a tinted line: WCAG's for large text, enough for
 /// code that is meant to be read but may stay quieter than the rest.
-const LEGIBLE: f32 = 3.0;
+pub const LEGIBLE: f32 = 3.0;
 
-/// `color`, mixed toward `text` in quarter steps until it has a contrast ratio of at least 3
-/// against `background`.
+/// The least contrast ratio of signs, plain red and green text and words on a changed word's
+/// mark: WCAG's for text.
+pub const CODE: f32 = 4.5;
+
+/// `color` made lighter or darker, its hue and chroma kept as far as the gamut allows, just
+/// enough to have a contrast ratio of at least `floor` against `behind`: toward white where
+/// `text` is lighter than `behind`, as on a dark theme, and toward black where it is darker.
 #[must_use]
-pub fn legible(color: Hsla, background: Hsla, text: Hsla) -> Hsla {
-    let mut shown = color;
-    for step in 1..=4_u8 {
-        if contrast(shown, background) >= LEGIBLE {
-            break;
-        }
-        shown = mix(color, text, f32::from(step) / 4.0);
+pub fn legible(color: Hsla, behind: Hsla, text: Hsla, floor: f32) -> Hsla {
+    if contrast(color, behind) >= floor {
+        return color;
     }
-    shown
+    let start = Oklab::from(color);
+    let end = if luminance(text) > luminance(behind) {
+        1.0
+    } else {
+        0.0
+    };
+    let at = |share: f32| -> Hsla {
+        let Rgba { r, g, b, .. } = Oklab {
+            l: start.l + (end - start.l) * share,
+            ..start
+        }
+        .fitted();
+        Rgba {
+            r,
+            g,
+            b,
+            a: color.a,
+        }
+        .into()
+    };
+    // The least share that reaches the floor, to within a few thousandths of the way; all the
+    // way when none does.
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..12 {
+        let middle = f32::midpoint(low, high);
+        if contrast(at(middle), behind) >= floor {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    at(high)
+}
+
+/// How far a tint moves a surface, in Oklab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    /// The change of lightness, as a share of the way from the background's lightness to the
+    /// text's: lighter on a dark theme and darker on a light one, and in proportion to the
+    /// theme's range, so text keeps reading on the tint.
+    pub lift: f32,
+    /// The chroma added in the hue.
+    pub chroma: f32,
+}
+
+/// The chroma in Oklab of a color as vivid as a tint's full strength asks for.
+const VIVID: f32 = 0.15;
+
+/// The share of a tint's chroma a theme's palest colors keep.
+const PASTEL: f32 = 0.75;
+
+/// `surface` tinted toward the hue of `hue` by `shade`, on a theme whose `text` stands on
+/// `background`: how moved lines, lines changed in place and changed words' marks are made, so
+/// a tint is as visible in every theme and every hue, and as colorful as `hue` is, within
+/// bounds. The tint keeps the surface's own color but for what lies opposite `hue`, so a
+/// background's warmth stays and a mark steps beyond its line's color. A tint that would leave
+/// the text below a contrast of `floor` steps only as far in lightness as keeps it there, so no
+/// tint hides the text on it.
+#[must_use]
+pub fn tint(
+    surface: Hsla,
+    hue: Hsla,
+    shade: Shade,
+    floor: f32,
+    text: Hsla,
+    background: Hsla,
+) -> Hsla {
+    let base = Oklab::from(surface);
+    let toward = Oklab::from(hue);
+    let chroma = toward.chroma();
+    let (a, b) = if chroma > f32::EPSILON {
+        (toward.a / chroma, toward.b / chroma)
+    } else {
+        (0.0, 0.0)
+    };
+    // A pastel theme's tints are as much quieter as its colors, down to a floor that keeps
+    // their hue.
+    let chroma = shade.chroma * (chroma / VIVID).clamp(PASTEL, 1.0);
+    // The part of the surface's own color that lies opposite the hue goes, the rest stays.
+    let opposite = (base.a * a + base.b * b).min(0.0);
+    let (own_a, own_b) = (base.a - opposite * a, base.b - opposite * b);
+    let range = Oklab::from(text).l - Oklab::from(background).l;
+    let at = |share: f32| -> Hsla {
+        Oklab {
+            l: base.l + shade.lift * range * share,
+            a: own_a + a * chroma,
+            b: own_b + b * chroma,
+        }
+        .fitted()
+        .into()
+    };
+    if contrast(text, at(1.0)) >= floor || contrast(text, at(0.0)) < floor {
+        return at(1.0);
+    }
+    // The largest share of the step in lightness that keeps the text readable; the chroma,
+    // which hardly moves the contrast, stays whole.
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..12 {
+        let middle = f32::midpoint(low, high);
+        if contrast(text, at(middle)) >= floor {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    at(low)
+}
+
+/// `color` without any hue: the gray of its lightness.
+#[must_use]
+pub fn gray(color: Hsla) -> Hsla {
+    let Rgba { r, g, b, .. } = Oklab {
+        a: 0.0,
+        b: 0.0,
+        ..Oklab::from(color)
+    }
+    .to_rgb();
+    Rgba {
+        r,
+        g,
+        b,
+        a: color.a,
+    }
+    .into()
+}
+
+/// The least a faded color keeps from the background, in [`distance`]'s units: a faded line
+/// stays clearly a line.
+const FADED: f32 = 4.0;
+
+/// `color` moved `share` of the way back to `background` in Oklab: its lightness toward the
+/// background's and its chroma toward none, its hue kept, so a softer line keeps its meaning's
+/// hue on any background. It stops short where it would come closer to the background than
+/// [`FADED`], so a quiet tint, such as a line changed in place, softens less than a strong one
+/// and never fades away.
+#[must_use]
+pub fn fade(color: Hsla, background: Hsla, share: f32) -> Hsla {
+    let apart = distance(color, background);
+    let share = share.min(1.0 - FADED / apart).max(0.0);
+    let (lab, behind) = (Oklab::from(color), Oklab::from(background));
+    let Rgba { r, g, b, .. } = Oklab {
+        l: lab.l + (behind.l - lab.l) * share,
+        a: lab.a * (1.0 - share),
+        b: lab.b * (1.0 - share),
+    }
+    .fitted();
+    Rgba {
+        r,
+        g,
+        b,
+        a: color.a,
+    }
+    .into()
+}
+
+/// How different two colors look: their distance in Oklab, times 100, so that about 2 is the
+/// least difference anyone notices.
+#[must_use]
+pub fn distance(one: Hsla, other: Hsla) -> f32 {
+    let (one, other) = (Oklab::from(one), Oklab::from(other));
+    100.0
+        * (one.l - other.l)
+            .hypot(one.a - other.a)
+            .hypot(one.b - other.b)
 }
 
 /// `from` moved `share` of the way to `to`, channel by channel in sRGB, keeping `from`'s alpha.
@@ -367,6 +537,8 @@ pub fn all(user_dir: Option<&Path>) -> (Vec<Theme>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Background;
+    use crate::paint::Palette;
 
     /// A partly reviewed file is the theme's note yellow unless the theme says otherwise, as
     /// lazygit marks a partly staged file.
@@ -434,25 +606,155 @@ mod tests {
                     contrast(theme.ui.dim, surface)
                 );
             }
-            // Bold lines, and muted ones as the palette mixes them.
-            let muted = |line| mix(line, theme.ui.background, crate::look::MUTED_SHARE);
-            for tint in [
-                theme.diff.removed_line,
-                theme.diff.added_line,
-                muted(theme.diff.removed_line),
-                muted(theme.diff.added_line),
-            ] {
-                for color in theme.syntax.values() {
-                    let shown = legible(*color, tint, theme.ui.text);
-                    assert!(
-                        contrast(shown, tint) >= LEGIBLE - 0.01
-                            || contrast(theme.ui.text, tint) < LEGIBLE,
-                        "{}: {color:?} on {tint:?}",
-                        theme.name
-                    );
+            // Bold lines and soft ones, as the palette tints them.
+            for style in [Background::Bold, Background::Muted] {
+                let palette = Palette::new(&theme, None, None, style);
+                for tint in [palette.removed_line, palette.added_line] {
+                    for color in theme.syntax.values() {
+                        let shown = legible(*color, tint, theme.ui.text, LEGIBLE);
+                        assert!(
+                            contrast(shown, tint) >= LEGIBLE - 0.01
+                                || contrast(theme.ui.text, tint) < LEGIBLE,
+                            "{}: {color:?} on {tint:?}",
+                            theme.name
+                        );
+                    }
                 }
             }
         }
+    }
+
+    /// A band of Oklab hue, in degrees, around the middle of what anyone calls a color, short of
+    /// the borders where one would hesitate between two names: red short of pink and orange,
+    /// yellow short of orange and lime, green short of olive and teal, and so on.
+    type Band = (&'static str, f32, f32);
+    const RED: Band = ("red", 0.0, 36.0);
+    const ORANGE: Band = ("orange", 38.0, 72.0);
+    const YELLOW: Band = ("yellow", 74.0, 112.0);
+    const GREEN: Band = ("green", 122.0, 165.0);
+    const CYAN: Band = ("cyan", 181.0, 239.0);
+    const BLUE: Band = ("blue", 241.0, 279.0);
+    const PURPLE: Band = ("purple", 282.0, 335.0);
+
+    /// Every built-in theme colors each meaning clearly as the color it is everywhere: green
+    /// added and approved, red removed and flagged, orange changed since reviewed, yellow a
+    /// note, blue modified, cyan renamed and purple moved, never a gray.
+    #[test]
+    fn meanings_keep_their_colors() {
+        /// The least chroma of a color that carries meaning, so a gray never passes for one.
+        const CHROMA: f32 = 0.045;
+        let mut strays = Vec::new();
+        for text in BUILT_IN {
+            let theme = Theme::parse(text).unwrap();
+            let (review, kind, diff) = (&theme.review, &theme.kind, &theme.diff);
+            let meanings = [
+                ("note", theme.ui.note, YELLOW),
+                ("done", review.done, GREEN),
+                ("flagged", review.flagged, RED),
+                ("changed", review.changed, ORANGE),
+                ("added", kind.added, GREEN),
+                ("modified", kind.modified, BLUE),
+                ("deleted", kind.deleted, RED),
+                ("renamed", kind.renamed, CYAN),
+                ("moved", kind.moved, PURPLE),
+                ("removed text", diff.removed_text, RED),
+                ("added text", diff.added_text, GREEN),
+                ("removed sign", diff.removed_sign, RED),
+                ("added sign", diff.added_sign, GREEN),
+            ];
+            for (meaning, color, (band, from, to)) in meanings {
+                let lab = Oklab::from(color);
+                let degrees = lab.b.atan2(lab.a).to_degrees().rem_euclid(360.0);
+                if !(from..=to).contains(&degrees) || lab.chroma() < CHROMA {
+                    let chroma = lab.chroma();
+                    strays.push(format!(
+                        "{} {meaning}: {degrees:.0}° {chroma:.3}, not {band}",
+                        theme.name
+                    ));
+                }
+            }
+        }
+        assert!(strays.is_empty(), "{strays:#?}");
+    }
+
+    /// Every built-in theme's file letters and review states show at 3:1 on the files pane, its
+    /// note at 3:1 on the band, and its plain red and green text reads at 4.5:1.
+    #[test]
+    fn meanings_reach_their_floors() {
+        let mut short = Vec::new();
+        for text in BUILT_IN {
+            let theme = Theme::parse(text).unwrap();
+            let (ui, review, kind, diff) = (&theme.ui, &theme.review, &theme.kind, &theme.diff);
+            let floors = [
+                ("note", ui.note, ui.band, LEGIBLE),
+                ("partly reviewed", review.partial, ui.panel, LEGIBLE),
+                ("done", review.done, ui.panel, LEGIBLE),
+                ("flagged", review.flagged, ui.panel, LEGIBLE),
+                ("changed", review.changed, ui.panel, LEGIBLE),
+                ("added", kind.added, ui.panel, LEGIBLE),
+                ("modified", kind.modified, ui.panel, LEGIBLE),
+                ("deleted", kind.deleted, ui.panel, LEGIBLE),
+                ("renamed", kind.renamed, ui.panel, LEGIBLE),
+                ("moved", kind.moved, ui.panel, LEGIBLE),
+                ("type", kind.type_change, ui.panel, LEGIBLE),
+                ("removed text", diff.removed_text, ui.background, CODE),
+                ("added text", diff.added_text, ui.background, CODE),
+            ];
+            for (meaning, color, behind, floor) in floors {
+                let ratio = contrast(color, behind);
+                if ratio < floor - 0.01 {
+                    short.push(format!("{} {meaning}: {ratio:.2}:1", theme.name));
+                }
+            }
+        }
+        assert!(short.is_empty(), "{short:#?}");
+    }
+
+    /// Every built-in theme's letters A, M, D and R stay clearly apart at the size of a letter,
+    /// unlike solarized's blue and olive, which look alike there.
+    #[test]
+    fn letters_stay_apart() {
+        /// The least distance between two letters in `small`'s units.
+        const APART: f32 = 0.09;
+        /// The themes whose renamed cyan stays its own although it is closer than [`APART`] to
+        /// their green or blue: cyan lies between the two, and these themes keep all three at
+        /// one lightness, so only a move far enough to make their cyan murky would pass.
+        const CLOSE_CYAN: &[&str] = &["catppuccin-latte", "catppuccin-mocha", "solarized-light"];
+        // How far apart two colors look at the size of a letter, in Oklab: small marks lose
+        // most of their blue and yellow and some of their red and green, so letters of one
+        // lightness are told apart by little more than it.
+        let small = |one: Hsla, other: Hsla| {
+            let (one, other) = (Oklab::from(one), Oklab::from(other));
+            (one.l - other.l)
+                .hypot(0.6 * (one.a - other.a))
+                .hypot(0.3 * (one.b - other.b))
+        };
+        let blue: Hsla = rgb(0x0026_8bd2).into();
+        let olive: Hsla = rgb(0x0085_9900).into();
+        assert!(small(blue, olive) < APART, "solarized's blue and olive");
+        let mut close = Vec::new();
+        for text in BUILT_IN {
+            let theme = Theme::parse(text).unwrap();
+            let kind = &theme.kind;
+            let letters = [
+                ("A", kind.added),
+                ("M", kind.modified),
+                ("D", kind.deleted),
+                ("R", kind.renamed),
+            ];
+            for (at, (one, first)) in letters.iter().enumerate() {
+                for (other, second) in &letters[at + 1..] {
+                    if *other == "R" && CLOSE_CYAN.contains(&theme.name.as_str()) {
+                        continue;
+                    }
+                    let apart = small(*first, *second);
+                    if apart < APART {
+                        close.push(format!("{} {one} and {other}: {apart:.3}", theme.name));
+                    }
+                }
+            }
+        }
+        assert!(close.is_empty(), "{close:#?}");
     }
 
     /// A user theme replaces a built-in one of the same name, and a broken one is reported.

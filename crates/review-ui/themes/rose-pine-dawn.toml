@@ -15,32 +15,42 @@ accent = "#56949f"
 selection = "#dfdad9"
 find = "#cecacd"
 error = "#b4637a"
-note = "#ea9d34"
+# Gold, #ea9d34, turned from amber to yellow at 3:1 on the band.
+note = "#b68b00"
 
 [review]
 open = "#575279"
-done = "#286983"
-flagged = "#b4637a"
-changed = "#ea9d34"
+done = "#297d0f"
+flagged = "#cc2538"
+# An orange: Rosé Pine has none, and gold is the note.
+changed = "#d16d23"
 
 [kind]
-added = "#286983"
-modified = "#56949f"
-deleted = "#b4637a"
-renamed = "#56949f"
+# A clear, saturated green, darker than the cyan, so the letter reads at the tree's size.
+added = "#297d0f"
+# A clear, saturated blue so the letter reads at the tree's size.
+modified = "#0462d3"
+# A clear red for the D and a flag; love, #b4637a, reads dusty pink there.
+deleted = "#cc2538"
+# A clear, saturated cyan so the letter reads at the tree's size.
+renamed = "#0497a7"
 moved = "#907aa9"
-type = "#ea9d34"
+# The orange of changed: gold is the note, and too light for a letter here.
+type = "#d16d23"
 quiet = "#9893a5"
 
-# The base blended a fifth of the way to love and pine, as nightfox's light themes derive theirs.
+# The base blended a fifth of the way to love, as nightfox's light themes derive theirs.
 [diff]
 removed_line = "#ecd7d6"
-added_line = "#d0d8d8"
+# A clear sage green wash: Rosé Pine has no green, and its blend toward pine read as blue.
+added_line = "#cfdfc4"
 quiet_line = "#f2e9e1"
-removed_text = "#b4637a"
-added_text = "#286983"
+# Love, a step darker for 4.5:1 as text.
+removed_text = "#a7576e"
+# That green, a step darker for 4.5:1 as text.
+added_text = "#3a7e46"
 removed_sign = "#b4637a"
-added_sign = "#286983"
+added_sign = "#3f834b"
 
 [syntax]
 keyword = "#286983"

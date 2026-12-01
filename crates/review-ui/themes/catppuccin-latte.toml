@@ -15,30 +15,37 @@ accent = "#1e66f5"
 selection = "#bcc0cc"
 find = "#acb0be"
 error = "#d20f39"
-note = "#df8e1d"
+# Latte's yellow, #df8e1d, turned from amber to yellow at 3:1 on the band.
+note = "#a68000"
 
 [review]
 open = "#4c4f69"
-done = "#40a02b"
+done = "#3e9727"
 flagged = "#d20f39"
-changed = "#fe640b"
+# Latte's peach, a step darker for 3:1 on the panel.
+changed = "#ea5200"
 
 [kind]
-added = "#40a02b"
-modified = "#1e66f5"
+# Latte's green, a step yellower and darker, so the letter reads at the tree's size.
+added = "#3e9727"
+# Latte's blue, a step deeper, so the letter reads at the tree's size.
+modified = "#0b66d6"
 deleted = "#d20f39"
-renamed = "#04a5e5"
+# A clear, saturated cyan at 3:1 so the letter reads at the tree's size.
+renamed = "#0791a0"
 moved = "#8839ef"
-type = "#fe640b"
+type = "#ea5200"
 quiet = "#8c8fa1"
 
 # The base blended a fifth of the way to red and green, as nightfox's light themes derive theirs.
 [diff]
-removed_line = "#e9c4cf"
+# A red wash, between the pink of the theme's blend and salmon.
+removed_line = "#edc6c9"
 added_line = "#cce1cd"
 quiet_line = "#ccd0da"
 removed_text = "#d20f39"
-added_text = "#40a02b"
+# Latte's green, darkened to 4.5:1 for text.
+added_text = "#187f00"
 removed_sign = "#d20f39"
 added_sign = "#40a02b"
 

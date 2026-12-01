@@ -9,3 +9,6 @@ goreleaser-dist/
 /crates/review-languages/_cache/
 # Bytecode Python writes when a script under scripts/ is imported, as tests do.
 __pycache__/
+
+# Local before/after preview pages, kept out of the repository.
+/preview/

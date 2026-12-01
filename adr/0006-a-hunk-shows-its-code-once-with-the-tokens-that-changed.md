@@ -105,10 +105,12 @@ and the front ends paint it.
   decided first, from every word each line changed, so a line deleted whole never reads as one
   that keeps code. A similarity threshold for line pairs was rejected: it would drop the
   brace-only matches that tie an edited line to its old version.
-- **A mark is a subtle step.** It is the line's own background, as the diff style and a soft
-  unselected hunk leave it, moved a fifth of the way toward its sign's green or red, and the
-  code on it lifts toward the text color until it keeps a contrast of 3:1, so syntax colors stay
-  readable on it in every theme and style. Deleted text keeps its stronger red.
+- **A mark is a step beyond its line.** It is the line's own background, as the diff style and
+  a soft unselected hunk leave it, stepped further toward the line's own red or green by the
+  palette's mark shade ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)),
+  and the code on it is made lighter or darker, its hue kept, until it keeps a contrast of 3:1,
+  so syntax colors stay readable on it in every theme and style, and the plain style's red and
+  green words at 4.5:1. Deleted text stands on a removed line's mark.
 - **Nothing changed is hidden.** Two checks hold: the edit script accounts for every byte of both
   sides in order, and, for every chunk of every demo revision, reading its rows back gives both
   sides byte for byte but the proven layout (leaving out what a line shown once inserted gives

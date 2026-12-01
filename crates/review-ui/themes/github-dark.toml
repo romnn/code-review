@@ -1,7 +1,7 @@
 # GitHub Dark, from primer/primitives' dark theme as github-vscode-theme ships it (MIT,
-# Copyright (c) 2020 Primer), with its diff line backgrounds and prettylights syntax colors.
-# The translucent selection and diff line backgrounds are composited over the background,
-# because a theme file takes opaque colors.
+# Copyright (c) 2020 Primer), with its prettylights syntax colors.
+# The translucent selection is composited over the background, because a theme file takes
+# opaque colors.
 name = "github-dark"
 title = "GitHub Dark"
 
@@ -28,16 +28,19 @@ changed = "#db6d28"
 
 [kind]
 added = "#3fb950"
-modified = "#d29922"
+modified = "#2f81f7"
 deleted = "#f85149"
-renamed = "#2f81f7"
+# The theme's terminal cyan, a touch lighter: Primer has no cyan, and its blue is modified.
+renamed = "#42ccd6"
 moved = "#a371f7"
 type = "#db6d28"
 quiet = "#6e7681"
 
 [diff]
-removed_line = "#301b1f"
-added_line = "#12261e"
+# A dark red wash of Primer red, clearer than its translucent one.
+removed_line = "#4b1d1b"
+# A dark green wash of Primer green, clearer than its translucent one.
+added_line = "#14391e"
 quiet_line = "#21262d"
 removed_text = "#ffa198"
 added_text = "#7ee787"

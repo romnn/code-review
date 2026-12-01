@@ -16,26 +16,34 @@ accent = "#569fba"
 selection = "#63577d"
 find = "#e6a852"
 error = "#eb6f92"
-note = "#f6c177"
+# Built: a yellow at the palette accents lightness and chroma; its own, #f6c177, is amber.
+note = "#e9c85e"
 
 [review]
 open = "#e0def4"
-done = "#a3be8c"
-flagged = "#eb6f92"
-changed = "#c4a7e7"
+done = "#71ca5d"
+flagged = "#e9504d"
+# Nightfox's orange: duskfox's own orange, #ea9a97, is a rose.
+changed = "#f4a261"
 
 [kind]
-added = "#a3be8c"
-modified = "#569fba"
-deleted = "#eb6f92"
-renamed = "#9ccfd8"
+# A clear, saturated green so the A reads at the tree's size; the palette's is muted there.
+added = "#71ca5d"
+# A clear, saturated blue so the M reads at the tree's size; the palette's, #649bc9, is a steel blue there.
+modified = "#5097ff"
+# A clear red for the D and a flag; the palette's, #eb6f92, reads pink or dim there.
+deleted = "#e9504d"
+# A clear, saturated cyan, lighter than the green and the blue, so the three letters stand apart.
+renamed = "#44e7ef"
 moved = "#c4a7e7"
 type = "#ea9a97"
 quiet = "#6e6a86"
 
 [diff]
-removed_line = "#5f1519"
-added_line = "#14471f"
+# A dark red wash of duskfox red.
+removed_line = "#592430"
+# A dark green wash of duskfox green.
+added_line = "#234328"
 quiet_line = "#2d2a45"
 removed_text = "#eb6f92"
 added_text = "#a3be8c"
