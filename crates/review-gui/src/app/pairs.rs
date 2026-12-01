@@ -15,19 +15,21 @@
 //! how far it can go.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, div, pattern_slash, px};
+use gpui::{
+    AnyElement, App, Bounds, Div, Pixels, TextAlign, TextRun, Window, canvas, div, fill,
+    pattern_slash, point, px,
+};
 use gpui_component::h_flex;
-use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::color::Hsla;
+use review_ui::paint::Palette;
 use review_ui::paint::annotation::NotePan;
-use review_ui::paint::code::{ClipMark, Clips, Frame};
-use review_ui::paint::{Palette, Piece};
+use review_ui::paint::code::{CLIP, Changes, ClipMark, Clips, Frame};
 use review_ui::rows::{Cell, Pair};
 use review_ui::text::{Column, Pane};
 
-use super::ReviewApp;
-use super::measure::{DIVIDER, FRAME};
+use super::measure::DIVIDER;
 use super::render::frame_bar;
+use super::{PaintedLine, ReviewApp};
 use crate::color::to_gpui;
 
 impl ReviewApp {
@@ -36,29 +38,27 @@ impl ReviewApp {
         super::scroll::narrow(self.code_offset() * f64::from(self.sizes().code_cell()))
     }
 
-    /// `content`, the code of a full-width row, clipped to the room it has and moved by the
-    /// diff's text offset, with the clip markers of `clips` over its edges on the line's opaque
-    /// `background`.
-    pub(super) fn shifted(&self, content: Div, clips: Clips, background: Hsla) -> Div {
+    /// `content`, the code of a full-width row with `changes` that gpui lays out as `painted`,
+    /// clipped to the room it has and moved by the diff's text offset, with its clip markers
+    /// over its edges on the line's opaque `background`.
+    pub(super) fn shifted(
+        &self,
+        content: Div,
+        painted: PaintedLine,
+        changes: Changes,
+        background: Hsla,
+    ) -> Div {
         let room = div().relative().flex_1().min_w_0().h_full();
         let content = content.h_full().ml(px(-self.text_offset_px()));
-        before_markers(room, content, clips, background, self.sizes().code_cell())
-    }
-
-    /// The room code has in `column` of the diff, in code cells; none before the list's first
-    /// layout, when there is no room to measure.
-    pub(super) fn code_room(&self, column: Column) -> Option<f64> {
         let code_cell = self.sizes().code_cell();
-        let list_width = f32::from(self.lists.handles.diff.viewport_bounds().size.width);
-        if list_width <= 0.0 {
-            return None;
-        }
-        let columns = super::measure::gutter(code_cell) + super::measure::sign(code_cell);
-        let room = match column {
-            Column::Whole => list_width - FRAME - columns,
-            Column::Left | Column::Right => (list_width - FRAME - DIVIDER) / 2.0 - columns,
-        };
-        Some(f64::from(room) / f64::from(code_cell))
+        before_markers(
+            room,
+            content,
+            0.0,
+            background,
+            code_cell,
+            move |room, marker| measured_clips(&changes, &painted, room, marker),
+        )
     }
 
     /// `content`, the text of one of the tool's own rows, in the room up to the list's right
@@ -77,14 +77,12 @@ impl ReviewApp {
             left: None,
             right: pan.cut.then(|| ClipMark::quiet(colors)),
         };
+        let kept = if pan.cut { code_cell.round() } else { 0.0 };
         let room = div().relative().flex_1().min_w_0().h_full();
-        before_markers(
-            room,
-            content.h_full().ml(px(-shift)),
-            clips,
-            background,
-            code_cell,
-        )
+        let content = content.h_full().ml(px(-shift));
+        before_markers(room, content, kept, background, code_cell, move |_, _| {
+            clips
+        })
     }
 
     /// `content`, the text of one of the tool's own rows that never runs past its room, such as
@@ -148,6 +146,7 @@ impl ReviewApp {
             return base.bg(pattern_slash(to_gpui(colors.hairline), 1.0, 6.0));
         };
         let (parts, layout) = self.code_cell(index, file, cell, column, colors);
+        let painted = layout.clone();
         self.painted
             .borrow_mut()
             .insert((Pane::Diff, column, index), layout);
@@ -157,15 +156,11 @@ impl ReviewApp {
             .when_some(parts.text_color, gpui::Styled::text_color)
             .child(parts.gutter)
             .child(parts.sign)
-            .child(before_markers(
-                div().relative().flex_1().min_w_0().h_full(),
-                h_flex()
-                    .ml(px(-self.text_offset_px()))
-                    .child(parts.text)
-                    .children(parts.blank),
-                parts.clips,
+            .child(self.shifted(
+                h_flex().child(parts.text).children(parts.blank),
+                painted,
+                parts.changes,
                 behind,
-                self.sizes().code_cell(),
             ))
     }
 }
@@ -182,56 +177,117 @@ pub(super) fn line_background(colors: &Palette, layers: &[Option<Hsla>]) -> Hsla
         .into()
 }
 
-/// `content` in `room`, centered across its height and clipped short of the cell the right
-/// clip marker covers while it shows, code cells being `code_cell` pixels wide, so the text
-/// under the marker never counts as shown; with the markers of `clips` over the room's edges,
-/// on the line's opaque `background` or the mark of the changed text they hide.
+/// `content` in `room`, centered across its height and clipped short of the right edge by
+/// `kept` pixels, with the clip markers `clips` decides from the room's bounds once gpui placed
+/// it, and the width of a marker, code cells being `code_cell` pixels wide: over the room's
+/// edges, on the line's opaque `background` or the mark of the change they hide.
+///
+/// A marker decided before layout keeps its cell clear of the content, so the text under it
+/// never counts as shown; one decided from the laid out text covers it.
 pub(super) fn before_markers(
     room: Div,
     content: impl IntoElement,
-    clips: Clips,
+    kept: f32,
     background: Hsla,
     code_cell: f32,
+    clips: impl FnOnce(Bounds<Pixels>, Pixels) -> Clips + 'static,
 ) -> Div {
-    let covered = if clips.right.is_some() {
-        code_cell.round()
-    } else {
-        0.0
-    };
-    let marker = |marker: ClipMark| {
-        let background = marker.mark.map_or(background, |mark| {
-            review_ui::paint::composite(background.to_rgb(), mark).into()
-        });
-        clip_marker(code_cell, marker.piece, background)
-    };
+    let width = px(code_cell.round());
+    let markers = canvas(
+        |_, _, _| {},
+        move |room, (), window, cx| {
+            let Clips { left, right } = clips(room, width);
+            let size = gpui::size(width, room.size.height);
+            for (marker, left) in [(left, room.left()), (right, room.right() - width)] {
+                if let Some(marker) = marker {
+                    let at = Bounds::new(point(left, room.top()), size);
+                    paint_marker(window, cx, at, marker, background);
+                }
+            }
+        },
+    );
     room.child(
         div()
             .absolute()
             .top_0()
             .bottom_0()
             .left_0()
-            .right(px(covered))
+            .right(px(kept))
             .overflow_hidden()
             .flex()
             .items_center()
             .child(content),
     )
-    .children(clips.left.map(|left| marker(left).left_0()))
-    .children(clips.right.map(|right| marker(right).right_0()))
+    .child(markers.absolute().inset_0())
 }
 
-/// Clip marker `piece` over a cell at the edge of a line of code, code cells `code_cell` pixels
-/// wide, on the opaque `background`; its caller puts it at the left or the right edge.
-pub(super) fn clip_marker(code_cell: f32, piece: Piece, background: Hsla) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w(px(code_cell.round()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(to_gpui(background))
-        .text_color(to_gpui(piece.color))
-        .child(piece.text)
+/// The clip markers of a line of code with `changes` that gpui laid out as `painted` in
+/// `room`, keeping `marker` pixels at the right edge for its marker where it runs past: the
+/// bytes it drew whole decide them, measured on its glyphs where they show, since a code font
+/// need not give every character the same width.
+fn measured_clips(
+    changes: &Changes,
+    painted: &PaintedLine,
+    room: Bounds<Pixels>,
+    marker: Pixels,
+) -> Clips {
+    // Glyph edges land on fractions of a pixel.
+    let slack = px(0.5);
+    let layout = &painted.layout;
+    let laid = super::select::laid_out(
+        layout.bounds().origin,
+        layout.line_height(),
+        &layout.line_layouts(),
+    );
+    let cut = laid
+        .last()
+        .is_some_and(|last| last.bounds.right() > room.right() + slack);
+    let right = if cut {
+        room.right() - marker
+    } else {
+        room.right()
+    } + slack;
+    let start = laid
+        .iter()
+        .find(|char| char.bounds.left() >= room.left() - slack)
+        .map_or(layout.len(), |char| char.bytes.start);
+    let end = laid
+        .iter()
+        .take_while(|char| char.bounds.right() <= right)
+        .last()
+        .map_or(0, |char| char.bytes.end);
+    let line = &painted.line;
+    changes.clips(line.byte_at_shown(start)..line.byte_at_shown(end.max(start)))
+}
+
+/// Paints `marker` over the cell `at`, on the opaque `background` or the mark it stands on.
+fn paint_marker(
+    window: &mut Window,
+    cx: &mut App,
+    at: Bounds<Pixels>,
+    marker: ClipMark,
+    background: Hsla,
+) {
+    let background = marker.mark.map_or(background, |mark| {
+        review_ui::paint::composite(background.to_rgb(), mark).into()
+    });
+    window.paint_quad(fill(at, to_gpui(background)));
+    let style = window.text_style();
+    let run = TextRun {
+        len: CLIP.len(),
+        font: style.font(),
+        color: to_gpui(marker.color),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let size = style.font_size.to_pixels(window.rem_size());
+    let glyph = window
+        .text_system()
+        .shape_line(CLIP.into(), size, &[run], None);
+    let origin = point(at.left() + (at.size.width - glyph.width) / 2.0, at.top());
+    // A glyph that cannot be painted, as when the atlas is full, leaves the marker's mark.
+    glyph
+        .paint(origin, at.size.height, TextAlign::Left, None, window, cx)
+        .ok();
 }

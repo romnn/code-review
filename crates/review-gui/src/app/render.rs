@@ -143,8 +143,8 @@ pub(super) struct CellParts {
     pub painted_background: Option<review_ui::color::Hsla>,
     /// The text color, for changed lines in a style without syntax colors.
     pub text_color: Option<Hsla>,
-    /// The clip markers over the code's edges.
-    pub clips: code::Clips,
+    /// The changes the line shows, which decide its clip markers.
+    pub changes: code::Changes,
 }
 
 /// A line's number in its file, with the change bar along the gutter's edge when there is one,
@@ -239,10 +239,6 @@ impl ReviewApp {
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
         let (styled, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
-        let clips = self
-            .code_room(column)
-            .map(|room| painted.clips(self.code_offset(), room, colors))
-            .unwrap_or_default();
         let layout = super::PaintedLine {
             layout: styled.layout().clone(),
             line: Rc::clone(&line),
@@ -273,7 +269,7 @@ impl ReviewApp {
             background: painted.background.map(to_gpui),
             painted_background: painted.background,
             text_color: painted.text_color.map(to_gpui),
-            clips,
+            changes: painted.changes,
         };
         (parts, layout)
     }
@@ -289,6 +285,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> Div {
         let (parts, layout) = self.code_cell(index, file, cell, Column::Whole, colors);
+        let painted = layout.clone();
         self.painted
             .borrow_mut()
             .insert((Pane::Diff, Column::Whole, index), layout);
@@ -310,7 +307,8 @@ impl ReviewApp {
             .child(parts.sign)
             .child(self.shifted(
                 h_flex().child(parts.text).children(parts.blank),
-                parts.clips,
+                painted,
+                parts.changes,
                 behind,
             ))
     }
@@ -982,11 +980,11 @@ impl ReviewApp {
                         selection,
                         &regions,
                     );
+                    let cut =
+                        room.is_some_and(|room| code::clipped(display_width(content), pan, room));
                     let clips = code::Clips {
                         left: None,
-                        right: room
-                            .filter(|&room| code::clipped(display_width(content), pan, room))
-                            .map(|_| code::ClipMark::quiet(&colors)),
+                        right: cut.then(|| code::ClipMark::quiet(&colors)),
                     };
                     let behind = super::pairs::line_background(&colors, &[line.background]);
                     Some(
@@ -1020,9 +1018,10 @@ impl ReviewApp {
                             .child(super::pairs::before_markers(
                                 div().relative().flex_1().min_w_0().h_full(),
                                 h_flex().ml(px(-offset)).child(styled),
-                                clips,
+                                if cut { code_cell.round() } else { 0.0 },
                                 behind,
                                 code_cell,
+                                move |_, _| clips,
                             ))
                             .into_any_element(),
                     )

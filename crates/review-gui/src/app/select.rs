@@ -687,11 +687,11 @@ struct Char {
 
 /// A character of a piece's text where it was laid out, before what shows of it is known.
 #[derive(Debug, PartialEq)]
-struct Laid {
+pub(super) struct Laid {
     /// Its bytes in the piece's text.
-    bytes: Range<usize>,
+    pub bytes: Range<usize>,
     /// Where it was laid out.
-    bounds: Bounds<Pixels>,
+    pub bounds: Bounds<Pixels>,
 }
 
 /// A piece of a row as [`shown_text`] reads it: its text, its characters where they were laid
@@ -837,7 +837,11 @@ impl AroundRow {
 /// line that wraps going on below from its left edge at the glyph it wraps at. Put back in the
 /// text's order, a character's bytes then run up to the next character's, and the glyphs that
 /// show it together are where it shows.
-fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>]) -> Vec<Laid> {
+pub(super) fn laid_out(
+    origin: Point<Pixels>,
+    line: Pixels,
+    lines: &[Arc<WrappedLineLayout>],
+) -> Vec<Laid> {
     let mut laid = Vec::new();
     // Where the line in hand starts, in the text and on screen.
     let (mut start, mut top) = (0, origin.y);

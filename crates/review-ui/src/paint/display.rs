@@ -240,6 +240,26 @@ impl DisplayLine {
         start..end.max(start)
     }
 
+    /// The source bytes a terminal draws whole in the cells `cells`: from the first part that
+    /// starts in them to the end of the last part that ends in them, as a glyph cut by either
+    /// edge shows as blanks.
+    #[must_use]
+    pub fn whole(&self, cells: Range<usize>) -> Range<usize> {
+        let end = self.parts.last().map_or(0, |end| end.byte);
+        let start = self
+            .parts
+            .iter()
+            .find(|part| part.cell >= cells.start)
+            .map_or(end, |part| part.byte);
+        let stop = self
+            .parts
+            .iter()
+            .take_while(|part| part.cell <= cells.end)
+            .last()
+            .map_or(0, |part| part.byte);
+        start..stop.max(start)
+    }
+
     /// The bytes of the shown text the source bytes `bytes` are drawn as, as [`Self::cells`]
     /// gives their cells, for styling them in a window.
     #[must_use]

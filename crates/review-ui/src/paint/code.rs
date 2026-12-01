@@ -5,7 +5,6 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::display::{DisplayLine, display_width};
 use super::palette::HunkTone;
 use super::{Layer, Palette, Piece, Run, Style, merge};
 use crate::color::Hsla;
@@ -188,39 +187,46 @@ pub struct CodeCell {
     /// The bytes painted as selected, as [`Self::layers`] count them, where a right click
     /// copies the selection.
     pub selected: Vec<Range<usize>>,
-    /// The cells the shown text takes.
-    pub cells: usize,
-    /// The changed text the screen row shows, in order, which a clip marker that hides it
-    /// stands on the mark of.
-    changed: Vec<Changed>,
+    /// The changes the screen row shows, which decide its clip markers.
+    pub changes: Changes,
 }
 
-/// Changed text on a screen row: a changed word, an edited line's deleted text, or a move's
-/// edit.
+/// The changes a screen row shows of its line, by the diff rather than by how they are
+/// painted, and the marks a clip marker that hides them stands on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Changed {
-    /// The cells it takes, from the first cell the screen row shows.
-    cells: Range<usize>,
-    /// The mark behind it.
-    mark: Hsla,
+pub struct Changes {
+    /// The length of the shown text, which the ranges below count bytes of.
+    len: usize,
+    /// The changed words, or on an edited line the tokens it inserted.
+    words: Vec<Range<usize>>,
+    /// An edited line's deleted text.
+    deleted: Vec<Range<usize>>,
+    /// The mark of a changed word.
+    word_mark: Hsla,
+    /// The mark of deleted text.
+    deleted_mark: Hsla,
+    /// The color of `…` on a mark.
+    ink: Hsla,
+    /// The color of the quiet `…`.
+    quiet: Hsla,
 }
 
 /// The clip markers over a line of code cut off at its room's edges.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Clips {
-    /// Over the first cell shown, while the code moved left hides changed text.
+    /// Over the first cell, while text cut off on the left holds a change.
     pub left: Option<ClipMark>,
-    /// Over the last cell, while the line runs past its room's right edge.
+    /// Over the last cell, while text is cut off on the right.
     pub right: Option<ClipMark>,
 }
 
-/// A clip marker over a line of code: `…`, on the mark of the changed text it hides, or quiet
-/// on the line's own background when it hides only unchanged code.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A clip marker, [`CLIP`] over a cell at the edge of a cut line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipMark {
-    /// The `…`.
-    pub piece: Piece,
-    /// The mark it stands on in place of the line's background.
+    /// The color of the `…`.
+    pub color: Hsla,
+    /// The mark of the changed text it hides, which it stands on in place of the line's
+    /// background; `None` when it hides only unchanged text.
     pub mark: Option<Hsla>,
 }
 
@@ -229,48 +235,82 @@ impl ClipMark {
     #[must_use]
     pub fn quiet(palette: &Palette) -> Self {
         Self {
-            piece: clip_marker(palette),
+            color: palette.dim,
             mark: None,
-        }
-    }
-
-    /// The marker of a cut that hides changed text marked `mark`.
-    fn hiding(mark: Hsla, palette: &Palette) -> Self {
-        Self {
-            piece: Piece::new("…", palette.text),
-            mark: Some(mark),
         }
     }
 }
 
-impl CodeCell {
-    /// The clip markers of the line in a room `room` cells wide, its code moved `offset` cells
-    /// left.
-    ///
-    /// A line that runs past the right edge is marked there, and a line whose moved code hides
-    /// changed text past the left edge is marked there too. A marker that hides changed text
-    /// stands on the mark of the changed text nearest to it, so a cut never hides a change
-    /// without saying so; one at the right edge that hides only unchanged code stays quiet.
+impl Changes {
+    /// The changes of `cell` within its bytes `shown`, the changed words marked `word_mark`
+    /// and deleted text `deleted_mark`, with markers in `palette`'s colors.
     #[must_use]
-    pub fn clips(&self, offset: f64, room: f64, palette: &Palette) -> Clips {
-        let float = crate::scroll::rows;
-        // The right marker covers the last cell of the room too.
-        let edge = offset + room - 1.0;
-        let right = clipped(self.cells, offset, room).then(|| {
-            self.changed
+    pub fn new(
+        cell: &Cell,
+        shown: &Range<usize>,
+        word_mark: Hsla,
+        deleted_mark: Hsla,
+        palette: &Palette,
+    ) -> Self {
+        let within = |ranges: &[Range<usize>]| -> Vec<Range<usize>> {
+            overlapping(ranges, shown, Range::clone)
                 .iter()
-                .find(|text| float(text.cells.end) > edge)
-                .map_or_else(
-                    || ClipMark::quiet(palette),
-                    |text| ClipMark::hiding(text.mark, palette),
-                )
+                .map(|range| {
+                    range.start.max(shown.start) - shown.start
+                        ..range.end.min(shown.end) - shown.start
+                })
+                .collect()
+        };
+        Self {
+            len: shown.len(),
+            words: within(&cell.highlights),
+            deleted: within(&cell.deleted),
+            word_mark,
+            deleted_mark,
+            ink: palette.text,
+            quiet: palette.dim,
+        }
+    }
+
+    /// The clip markers of the row when a front end drew only the bytes `drawn` of its shown
+    /// text whole, having kept the last cell free for the right marker where the text is cut
+    /// there.
+    ///
+    /// Text cut off on the right is marked there, and text cut off on the left is marked there
+    /// when it holds a change, since panning moves every line alike. A marker that hides a
+    /// change stands on the mark of the change nearest to it, so a cut never hides a change
+    /// without saying so; a right marker that hides only unchanged text stays quiet.
+    #[must_use]
+    pub fn clips(&self, drawn: Range<usize>) -> Clips {
+        let marks = [
+            (&self.words, self.word_mark),
+            (&self.deleted, self.deleted_mark),
+        ];
+        let marker = |mark: Option<Hsla>| ClipMark {
+            color: if mark.is_some() { self.ink } else { self.quiet },
+            mark,
+        };
+        let right = (drawn.end < self.len).then(|| {
+            let nearest = marks
+                .iter()
+                .filter_map(|(ranges, mark)| {
+                    let hidden = ranges.iter().find(|range| range.end > drawn.end)?;
+                    Some((hidden.start, *mark))
+                })
+                .min_by_key(|(start, _)| *start);
+            marker(nearest.map(|(_, mark)| mark))
         });
-        let left = self
-            .changed
+        let left = marks
             .iter()
-            .rev()
-            .find(|text| float(text.cells.start) < offset)
-            .map(|text| ClipMark::hiding(text.mark, palette));
+            .filter_map(|(ranges, mark)| {
+                let hidden = ranges
+                    .iter()
+                    .rev()
+                    .find(|range| range.start < drawn.start)?;
+                Some((hidden.end, *mark))
+            })
+            .max_by_key(|(end, _)| *end)
+            .map(|(_, mark)| marker(Some(mark)));
         Clips { left, right }
     }
 }
@@ -301,24 +341,11 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         None => Some(0..cell.text.len()),
     };
     let first = piece.is_none() || model.rows.starts_row(at.row);
-    let mut ink = cell_ink(model, cell, at.column, palette);
     let frame = frame(model, at.row);
-    // Bold backgrounds only on the selected hunk, when asked, so it stands out.
-    let look = model.look();
-    if look.soft_unselected && look.style.background == Background::Bold && !frame.selected() {
-        ink.background = ink.background.map(|line| palette.soften(line));
-    }
-    // Approved code loses its diff colors in every style, its signs aside, so the code still to
-    // review is what stands out: added lines read as the file's code, and removed lines fade,
-    // as code that is gone.
     let approved =
         hunk_at(model, at.row).is_some_and(|hunk| hunk_tone(model, hunk) == HunkTone::Approved);
     let faded = approved && matches!(cell.kind, RowKind::Removed | RowKind::NestedOld);
-    if approved {
-        ink.background = None;
-        ink.text_color = faded.then_some(palette.faint);
-        ink.bar = None;
-    }
+    let mut ink = ink_at(model, palette, at.column, cell, frame, approved);
     // Only the runs within what the screen row shows are built, so a long line that wraps
     // onto many screen rows is not styled whole for each of them.
     let bounds = shown.clone().unwrap_or(cell.text.len()..cell.text.len());
@@ -335,7 +362,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     // Under the find matches and the selection, which tint behind the text and leave deleted
     // text its red and its line.
     layers.push(marks_layer(
-        look.style.syntax,
+        model.look().style.syntax,
         cell,
         palette,
         approved,
@@ -343,8 +370,6 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         mark,
         &bounds,
     ));
-    // The layers above the syntax colors so far mark changed text.
-    let marking = 1..layers.len();
     if let Some(find) = model.search_of(Mode::Diff) {
         let current = find.current.and_then(|current| find.matches.get(current));
         layers.push(around_deleted(
@@ -356,6 +381,13 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     layers.push(selected_layer(
         model, palette, cell, line, at.column, &layers,
     ));
+    let blank = (first
+        && cell.text.is_empty()
+        && matches!(
+            cell.kind,
+            RowKind::Removed | RowKind::Added | RowKind::Edited
+        ))
+    .then(|| Piece::new("⏎", palette.faint));
     let (number, sign) = match &shown {
         _ if first => (
             gutter(cell, at.column, frame.selected(), palette),
@@ -385,8 +417,13 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         .flatten()
         .map(|run| run.range.clone())
         .collect();
-    let text = cell.text.get(shown.clone()).unwrap_or_default();
-    let changed = changed_text(text, layers.get(marking).unwrap_or_default());
+    let changes = Changes::new(
+        cell,
+        &shown,
+        word_mark(cell, palette, approved, &ink),
+        deleted_mark(palette, approved, &ink),
+        palette,
+    );
     CodeCell {
         number,
         bar: ink.bar,
@@ -394,44 +431,11 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         layers,
         background: ink.background,
         text_color: ink.text_color,
-        blank: blank(first, cell, palette),
+        blank,
         selected,
         shown,
-        cells: display_width(text),
-        changed,
+        changes,
     }
-}
-
-/// The quiet `⏎` that stands for a blank changed line on its `first` screen row, so it never
-/// reads as an empty bar.
-fn blank(first: bool, cell: &Cell, palette: &Palette) -> Option<Piece> {
-    (first
-        && cell.text.is_empty()
-        && matches!(
-            cell.kind,
-            RowKind::Removed | RowKind::Added | RowKind::Edited
-        ))
-    .then(|| Piece::new("⏎", palette.faint))
-}
-
-/// The changed text that `marking`, layers of marks over the shown `text`, mark, in order.
-fn changed_text(text: &str, marking: &[Layer]) -> Vec<Changed> {
-    if marking.iter().all(Vec::is_empty) {
-        return Vec::new();
-    }
-    let line = DisplayLine::new(text);
-    let mut changed: Vec<Changed> = marking
-        .iter()
-        .flatten()
-        .filter_map(|run| {
-            Some(Changed {
-                cells: line.cells(run.range.clone()),
-                mark: run.style.background?,
-            })
-        })
-        .collect();
-    changed.sort_by_key(|text| text.cells.start);
-    changed
 }
 
 /// The selection's runs over line `line`, of `cell` in `column`, as they show over `layers`,
@@ -515,6 +519,33 @@ fn gutter(cell: &Cell, column: Column, selected: bool, palette: &Palette) -> Pie
     Piece::new(number, color)
 }
 
+/// How line `cell` in `column` is inked in `frame`: as the diff style inks it, its bold
+/// background softened outside the selected hunk when asked, so that hunk stands out, and once
+/// `approved` without its diff colors in every style, its signs aside, so the code still to
+/// review is what stands out: added lines read as the file's code, and removed lines fade, as
+/// code that is gone.
+fn ink_at(
+    model: &Model,
+    palette: &Palette,
+    column: Column,
+    cell: &Cell,
+    frame: Frame,
+    approved: bool,
+) -> CellInk {
+    let mut ink = cell_ink(model, cell, column, palette);
+    let look = model.look();
+    if look.soft_unselected && look.style.background == Background::Bold && !frame.selected() {
+        ink.background = ink.background.map(|line| palette.soften(line));
+    }
+    if approved {
+        let faded = matches!(cell.kind, RowKind::Removed | RowKind::NestedOld);
+        ink.background = None;
+        ink.text_color = faded.then_some(palette.faint);
+        ink.bar = None;
+    }
+    ink
+}
+
 /// How the diff style inks a line of code in `column`: its sign, background, text color and
 /// change bar.
 ///
@@ -588,16 +619,13 @@ fn cell_ink(model: &Model, cell: &Cell, column: Column, palette: &Palette) -> Ce
     }
 }
 
-/// The marker over the last cell of a line of code that runs past the right edge of its room,
-/// so a clipped line never reads as complete; it covers the code under it, on the line's own
-/// background.
-#[must_use]
-pub fn clip_marker(palette: &Palette) -> Piece {
-    Piece::new("…", palette.dim)
-}
+/// The clip marker: over the last cell of text that runs past the right edge of its room, so a
+/// cut line never reads as complete, and over the first cell of code moved left past a change.
+/// It covers the text under it, and [`ClipMark`] says its colors.
+pub const CLIP: &str = "…";
 
 /// Whether a line of code `cells` wide, its code moved `offset` cells left, runs past the right
-/// edge of `room` cells, where [`clip_marker`] shows.
+/// edge of `room` cells, where [`CLIP`] shows.
 #[must_use]
 pub fn clipped(cells: usize, offset: f64, room: f64) -> bool {
     crate::scroll::rows(cells) - offset > room
@@ -715,20 +743,46 @@ fn syntax_layer(
 /// them, so what the move edited stands out within the code it carried; and the indentation a
 /// re-indented line gained, a little less far toward the move's color, since it is no code.
 fn moved_edit_layer(cell: &Cell, palette: &Palette, ink: &CellInk, bounds: &Range<usize>) -> Layer {
-    let line = ink.background.unwrap_or(palette.background);
-    let mark = match cell.kind {
-        _ if !cell.moved => return Vec::new(),
-        RowKind::NestedOld => palette.mark(line, palette.removed_line),
-        RowKind::NestedNew => palette.mark(line, palette.added_line),
-        RowKind::NestedSame => theme::fade(palette.mark(line, palette.moved), line, 0.3),
-        _ => return Vec::new(),
-    };
+    if !cell.moved
+        || !matches!(
+            cell.kind,
+            RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame
+        )
+    {
+        return Vec::new();
+    }
+    let mark = word_mark(cell, palette, false, ink);
     within_bounds(&cell.highlights, bounds)
         .map(|range| Run {
             range: range.clone(),
             style: Style::behind(mark),
         })
         .collect()
+}
+
+/// The mark of a word `cell` changed, or of a token it inserted in place, whether or not it is
+/// painted: [`Palette::mark`]'s step from what the line's code stands on, as `ink` draws it,
+/// toward its removed or added line's red or green, or for a line a move kept, the move's color
+/// faded; a line changed in place marks on an added line's green, and approved code on gray.
+fn word_mark(cell: &Cell, palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
+    let behind = ink.background.unwrap_or(palette.background);
+    match cell.kind {
+        _ if approved => palette.mark(behind, palette.faint),
+        RowKind::Edited => palette.mark(palette.added_line, palette.added_line),
+        RowKind::NestedSame => theme::fade(palette.mark(behind, palette.moved), behind, 0.3),
+        RowKind::Removed | RowKind::NestedOld => palette.mark(behind, palette.removed_line),
+        _ => palette.mark(behind, palette.added_line),
+    }
+}
+
+/// The mark of the deleted text a line changed in place shows: a removed line's red, or once
+/// approved, gray.
+fn deleted_mark(palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
+    if approved {
+        palette.mark(ink.background.unwrap_or(palette.background), palette.faint)
+    } else {
+        palette.mark(palette.removed_line, palette.removed_line)
+    }
 }
 
 /// How the words a line changed show, as delta marks them, or `None` when they show no marks.
@@ -745,15 +799,17 @@ fn mark_style(
     approved: bool,
     ink: &CellInk,
 ) -> Option<Style> {
-    let behind = ink.background.unwrap_or(palette.background);
-    let mark = match cell.kind {
-        _ if approved => return None,
-        RowKind::Edited => palette.mark(palette.added_line, palette.added_line),
-        _ if cell.quiet || cell.moved || !model.look().token_emphasis => return None,
-        RowKind::Removed => palette.mark(behind, palette.removed_line),
-        RowKind::Added => palette.mark(behind, palette.added_line),
-        _ => return None,
+    let marked = match cell.kind {
+        RowKind::Edited => true,
+        RowKind::Removed | RowKind::Added => {
+            !cell.quiet && !cell.moved && model.look().token_emphasis
+        }
+        _ => false,
     };
+    if approved || !marked {
+        return None;
+    }
+    let mark = word_mark(cell, palette, false, ink);
     Some(Style {
         color: ink
             .text_color
@@ -778,19 +834,14 @@ fn marks_layer(
     if cell.kind == RowKind::Edited {
         // Deleted text keeps a mark when approved too: it is no code, and a deleted space, or
         // any deleted text in a terminal that draws no line through it, has no other cue.
-        let (color, behind) = if approved {
-            let line = ink.background.unwrap_or(palette.background);
-            (palette.faint, palette.mark(line, palette.faint))
+        let color = if approved {
+            palette.faint
+        } else if syntax {
+            palette.text
         } else {
-            (
-                if syntax {
-                    palette.text
-                } else {
-                    palette.removed_text
-                },
-                palette.mark(palette.removed_line, palette.removed_line),
-            )
+            palette.removed_text
         };
+        let behind = deleted_mark(palette, approved, ink);
         let deleted = Style {
             color: Some(theme::legible(color, behind, palette.text, theme::CODE)),
             background: Some(behind),

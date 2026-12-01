@@ -314,47 +314,35 @@ fn code_cell(
         background: bg,
     };
     let text = cell.text.get(parts.shown.clone()).unwrap_or_default();
-    let taken = painter.layered(text_at, y, text_room, skip, text, &parts.layers, ink);
     let line = DisplayLine::new(text);
+    // The last cell stays free for the right marker where the text runs past its room, and
+    // the first for the left one where the code moved past a change, so no glyph is drawn under
+    // a marker and a marker never covers part of a wide glyph.
+    let cut = line.width() > skip + usize::from(text_room);
+    let room = text_room - u16::from(cut);
+    let clips = parts
+        .changes
+        .clips(line.whole(skip..skip + usize::from(room)));
+    let lead = u16::from(clips.left.is_some()).min(room);
+    let (code_at, room, skip) = (text_at + lead, room - lead, skip + usize::from(lead));
+    let taken = painter.layered(code_at, y, room, skip, text, &parts.layers, ink);
     for bytes in &parts.selected {
-        painter.select_line(text_at, y, text_room, skip, &line, bytes.clone(), column);
+        painter.select_line(code_at, y, room, skip, &line, bytes.clone(), column);
     }
     if let Some(blank) = &parts.blank {
-        let blank_at = text_at + taken;
-        if blank_at < right && parts.cells >= skip {
+        let blank_at = code_at + taken;
+        if blank_at < right && line.width() >= skip {
             painter.piece(blank_at, y, right - blank_at, blank, bg);
         }
     }
-    let clips = parts.clips(review_ui::scroll::rows(skip), f64::from(text_room), palette);
     for (marker, at) in [
         (clips.left, text_at),
         (clips.right, text_at + text_room - 1),
     ] {
-        if let Some(ClipMark { piece, mark }) = marker {
-            painter.piece(at, y, 1, &piece, mark.map_or(bg, |mark| over(bg, mark)));
+        if let Some(ClipMark { color, mark }) = marker {
+            let brush = Brush::new(color, mark.map_or(bg, |mark| over(bg, mark)));
+            painter.symbol(at, y, code::CLIP, brush);
         }
-    }
-}
-
-/// The clip marker over the last cell of a line of code `cells` wide, moved `skip` cells left
-/// and shown in the `room` cells from `x` on row `y`, when the line runs past them.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the line's width and pan, where its room is, and its background, none a concept of its own"
-)]
-pub fn clip_mark(
-    painter: &mut Painter<'_>,
-    palette: &Palette,
-    cells: usize,
-    skip: usize,
-    x: u16,
-    room: u16,
-    y: u16,
-    bg: Rgba,
-) {
-    let pan = review_ui::scroll::rows(skip);
-    if room > 0 && code::clipped(cells, pan, f64::from(room)) {
-        painter.piece(x + room - 1, y, 1, &code::clip_marker(palette), bg);
     }
 }
 
@@ -600,9 +588,11 @@ fn note_text(
         bg,
     } = at;
     let shift = u16::try_from(review_ui::scroll::whole_rows(shift)).unwrap_or(u16::MAX);
-    painter.shifted(x, y, room, shift, bg, draw);
-    if room > 0 && cut {
-        painter.piece(x + room - 1, y, 1, &code::clip_marker(palette), bg);
+    // The marker's cell stays free, so it never covers part of a wide glyph.
+    let cut = cut && room > 0;
+    painter.shifted(x, y, room - u16::from(cut), shift, bg, draw);
+    if cut {
+        painter.symbol(x + room - 1, y, code::CLIP, Brush::new(palette.dim, bg));
     }
 }
 
@@ -881,6 +871,68 @@ mod tests {
         (0..buffer.area.width)
             .map(|x| buffer.cell((x, 0)).map_or("", |cell| cell.symbol()))
             .collect()
+    }
+
+    /// A wide glyph that would end in the last cell of a line's room is never drawn under the
+    /// clip marker: the marker keeps its cell, the glyph shows as a blank, and the marker stands
+    /// on the mark of the change past it.
+    #[test]
+    fn the_clip_marker_keeps_its_cell_beside_a_wide_glyph() {
+        let (themes, _) = review_ui::theme::all(None);
+        let Some(theme) = themes.first() else {
+            panic!("built-in themes");
+        };
+        let palette = Palette::new(theme, None, None, Background::Bold);
+        let bg = opaque(palette.background);
+        // `漢` takes cells 3 and 4, and the change `XY` lies past it.
+        let text = "abc漢XY";
+        let cell = Cell {
+            kind: review_ui::rows::RowKind::Added,
+            text: text.to_owned(),
+            content_len: text.len(),
+            highlights: std::iter::once(6..8).collect(),
+            deleted: Vec::new(),
+            head: None,
+            base: None,
+            quiet: false,
+            moved: false,
+            reviewed: None,
+        };
+        let shown = 0..text.len();
+        let mark = palette.mark(palette.background, palette.added_line);
+        let parts = CodeCell {
+            number: Piece::new("", palette.faint),
+            bar: None,
+            sign: Piece::new(" ", palette.faint),
+            layers: Vec::new(),
+            background: None,
+            text_color: None,
+            blank: None,
+            selected: Vec::new(),
+            changes: code::Changes::new(&cell, &shown, mark, mark, &palette),
+            shown,
+        };
+        let room = 5;
+        let area = Rect::new(0, 0, GUTTER + SIGN + room, 1);
+        let mut buffer = Buffer::empty(area);
+        let mut painter = Painter::new(&mut buffer, Colors::TrueColor);
+        let at = CellAt {
+            x: 0,
+            y: 0,
+            width: area.width,
+            skip: 0,
+            bg,
+            column: Column::Whole,
+        };
+        code_cell(&mut painter, &palette, &cell, &parts, at);
+        let code: String = row(&buffer)
+            .chars()
+            .skip(usize::from(GUTTER + SIGN))
+            .collect();
+        assert_eq!(code, "abc …");
+        let [red, green, blue] = over(bg, mark).to_bytes();
+        let marker = buffer.cell((GUTTER + SIGN + room - 1, 0)).unwrap();
+        assert_eq!(marker.bg, ratatui::style::Color::Rgb(red, green, blue));
     }
 
     /// One of the tool's own rows moves and shows its clip marker exactly as the shared pan
