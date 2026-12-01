@@ -195,6 +195,16 @@ key 0
 state
 expect "text_offset":0\.0,"text_extent":[1-9]
 shot 17-clipped
+# A drag to the clip marker's cell takes the line up to the last character shown, whichever
+# way it goes, and never the character the marker hides.
+drag 34 26 99 26
+key y
+clipboard
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\) "$
+drag 99 26 34 26
+key y
+clipboard
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\) "$
 key shift-right
 state
 expect "text_offset":2[0-9]\.0,

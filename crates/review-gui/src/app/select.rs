@@ -437,6 +437,7 @@ impl ReviewApp {
             pane,
             column,
             pos,
+            on: pos,
             screen,
             extend: event.modifiers.shift,
             target,
