@@ -458,7 +458,7 @@ impl App {
     }
 
     /// The mouse over `overlay`: the wheel scrolls it, a press acts on a picker's or the
-    /// settings' entries as review-gui's does, its text selecting as the panes' does, and a
+    /// settings' fields and entries as review-gui's does, its text selecting as the panes' does, and a
     /// right click on the selection copies it.
     fn overlay_mouse(
         &mut self,
@@ -469,8 +469,10 @@ impl App {
     ) {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if overlay == Overlay::Settings {
-                    self.press_settings(panes, position);
+                match overlay {
+                    Overlay::Settings => self.press_settings(panes, position),
+                    Overlay::Picker => self.press_picker(panes, position),
+                    Overlay::Help | Overlay::Overview | Overlay::Trust => {}
                 }
                 if let Some(area) = panes.around(Pane::Overlay)
                     && area.contains(position)
@@ -605,6 +607,15 @@ impl App {
             self.dispatch(Action::SettingsClose);
         } else if at.search.contains(position) {
             self.dispatch(Action::SettingsSearch);
+        }
+    }
+
+    /// A press on the picker at `position`: on the query it gives it the keys.
+    fn press_picker(&mut self, panes: &Panes, position: Position) {
+        if self.model().settings.mouse.navigate
+            && panes.picker.is_some_and(|at| at.query.contains(position))
+        {
+            self.dispatch(Action::PickerEdit);
         }
     }
 

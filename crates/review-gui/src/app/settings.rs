@@ -139,9 +139,6 @@ impl ReviewApp {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        // The backdrop would take the focus after this listener and keep it
-                        // once it is gone, leaving no key context; the mode takes it instead.
-                        window.prevent_default();
                         this.dispatch(Action::SettingsClose, window, cx);
                     }),
                 )

@@ -19,8 +19,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, FocusHandle, ScrollHandle, Subscription,
-    TextLayout, Window,
+    AppContext as _, ClipboardItem, Context, DispatchPhase, Entity, FocusHandle, Focusable as _,
+    IntoElement, MouseDownEvent, ScrollHandle, Styled as _, Subscription, TextLayout, Window,
+    canvas,
 };
 use gpui_component::input::{InputEvent, InputState};
 use indoc::formatdoc;
@@ -160,13 +161,6 @@ struct Input {
     subscription: Subscription,
 }
 
-/// What has the keyboard: the handle of an area, or the input of a text field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Area(Area),
-    Field(Field, u64),
-}
-
 /// The review window.
 pub struct ReviewApp {
     driver: Driver,
@@ -182,9 +176,6 @@ pub struct ReviewApp {
     inputs: Vec<Input>,
     /// The key matcher, which every key press goes to.
     keys: keys::Keys,
-    /// What the model gave the keyboard at the last update; focus moves only when the model
-    /// moves it, so a click that focused something else stays in effect until then.
-    focused: Focus,
     /// The edge being dragged, if any.
     resizing: Option<select::Edge>,
     /// What the button came up over that a click acts on, set by that element's own handler
@@ -253,8 +244,6 @@ impl ReviewApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let tree_focus = cx.focus_handle();
-        window.focus(&tree_focus, cx);
         let lists = Lists::new();
         // The first frame shows the review opening, across the window without the sidebar.
         let diff_width = f32::from(window.viewport_size().width);
@@ -262,11 +251,10 @@ impl ReviewApp {
         let geometry = measure::measure(&lists.handles, lists_code_size, diff_width);
         let model = Model::new(settings, measure::scale(fonts.advance), geometry);
         let mut app = Self {
-            focused: Focus::Area(model.area()),
             keys: keys::Keys::new(&model.settings.keymap, cx),
             driver: Driver::new(model),
             log,
-            tree_focus,
+            tree_focus: cx.focus_handle(),
             diff_focus: cx.focus_handle(),
             buffer_focus: cx.focus_handle(),
             overlay_focus: cx.focus_handle(),
@@ -309,6 +297,7 @@ impl ReviewApp {
         });
         let Updated { effects, .. } = app.driver.update(|model| model.open(opener));
         app.run(effects, window, cx);
+        app.sync_focus(window, cx);
         if startup.qa {
             qa::start(window, cx);
         }
@@ -528,45 +517,61 @@ impl ReviewApp {
             .map(|input| &input.state)
     }
 
-    /// Gives the keyboard to what the model gives it, when that changed since the last update.
-    fn sync_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = match self.typing_field() {
-            Some(field) => Focus::Field(
-                field,
-                self.inputs
-                    .iter()
-                    .find(|input| input.field == field)
-                    .map_or(0, |input| input.id),
-            ),
-            None => Focus::Area(self.area()),
-        };
-        if focus == self.focused {
+    /// Gives the keyboard to what the model gives it, unless it has it already.
+    ///
+    /// The model alone says what has the keys, so this checks the window's focus itself:
+    /// gpui moves the focus too, on a mouse press, which [`Self::focus_follower`] undoes.
+    fn sync_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.typing_field() {
+            if let Some(input) = self.input(field)
+                && !input.focus_handle(cx).is_focused(window)
+            {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
             return;
         }
-        self.focused = focus;
-        match focus {
-            Focus::Field(field, _) => {
-                if let Some(input) = self.input(field) {
-                    input.update(cx, |input, cx| input.focus(window, cx));
-                }
-            }
-            Focus::Area(area) => {
-                let handle = match area {
-                    Area::Tree => &self.tree_focus,
-                    // The page viewer shows in the diff's place, with its keys.
-                    Area::Diff | Area::Pages => &self.diff_focus,
-                    Area::Buffer => &self.buffer_focus,
-                    Area::Overlay
-                    | Area::Picker
-                    | Area::PickerList
-                    | Area::SettingsList
-                    | Area::SettingsSearch
-                    | Area::Find
-                    | Area::Window => &self.overlay_focus,
-                };
-                window.focus(handle, cx);
-            }
-        }
+        let handle = match self.area() {
+            Area::Tree => &self.tree_focus,
+            // The page viewer shows in the diff's place, with its keys.
+            Area::Diff | Area::Pages => &self.diff_focus,
+            Area::Buffer => &self.buffer_focus,
+            Area::Overlay
+            | Area::Picker
+            | Area::PickerList
+            | Area::SettingsList
+            | Area::SettingsSearch
+            | Area::Find
+            | Area::Window => &self.overlay_focus,
+        };
+        window.focus(handle, cx);
+    }
+
+    /// An empty element whose listener gives the keyboard back to what the model gives it
+    /// after every mouse press, once gpui has dispatched the press.
+    ///
+    /// gpui focuses the focusable element a press lands on after the press's own handlers ran.
+    /// That is the element the last frame drew, such as the diff's handle on a press that
+    /// just gave the tree the keys, which then hears no key.
+    /// The listener goes on the window, not on an element, and hears the press as it goes down
+    /// to the elements, so that neither an overlay that occludes the window's elements nor a
+    /// handler that stops the press as it comes back up keeps it from hearing the press.
+    fn focus_follower(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| this.sync_focus(window, cx)).ok();
+                    });
+                });
+            },
+        )
+        .absolute()
     }
 
     /// The review opened, or failed to: notes that its first hunk shows, and starts the scroll

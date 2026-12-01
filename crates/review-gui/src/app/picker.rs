@@ -14,7 +14,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 use review_ui::frame::List;
 use review_ui::model::picker::{Kind, Picker};
-use review_ui::model::{Clickable, Field};
+use review_ui::model::{Action, Clickable, Field};
 use review_ui::paint::picker::{self, Content, Preview};
 use review_ui::text::Pane;
 
@@ -54,7 +54,7 @@ impl ReviewApp {
                 .bg(to_gpui(colors.background))
                 .child(self.render_picker_preview(row_height, &row))
         });
-        let query = self.render_picker_query(picker);
+        let query = self.render_picker_query(picker, cx);
         let footer = picker::footer(picker, &colors);
         let footer_row = row();
         Some(
@@ -116,7 +116,7 @@ impl ReviewApp {
 
     /// The picker's query line, the overlay's first row: what it finds, the query, the count
     /// and the scope.
-    fn render_picker_query(&self, picker: &Picker) -> gpui::Div {
+    fn render_picker_query(&self, picker: &Picker, cx: &mut Context<Self>) -> gpui::Div {
         let colors = self.palette();
         let query = picker::query(picker, &colors);
         h_flex()
@@ -132,6 +132,10 @@ impl ReviewApp {
                 div()
                     .flex_1()
                     .min_w_0()
+                    // A click into the query gives it the keys, as `i` does.
+                    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        this.dispatch(Action::PickerEdit, window, cx);
+                    }))
                     .child(super::render::text_field(input, self.sizes().ui_size()))
             }))
             .child(self.overlay_piece(0, query.count).flex_none())
