@@ -563,6 +563,21 @@ state
 expect "overlay":null
 expect "mode":"Diff"
 expect "selected":"src/engine.rs"
+# A click into the query while the list has the keys gives the query the keys, so `q` types
+# rather than closing the picker.
+key ctrl-p
+key e n
+key escape
+click 500 84
+key q
+state
+expect "overlay":"Picker"
+expect "area":"Picker"
+expect "query":"enq","editing":true
+key escape
+key escape
+state
+expect "overlay":null
 
 # Ctrl+G searches contents with a preview; a hit inside a hunk opens the diff at that hunk, and
 # Tab widens the search to the whole tree, whose unchanged files open read-only.

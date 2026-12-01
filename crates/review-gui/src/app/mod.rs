@@ -552,9 +552,9 @@ impl ReviewApp {
     /// gpui focuses the focusable element a press lands on after the press's own handlers ran.
     /// That is the element the last frame drew, such as the diff's handle on a press that
     /// just gave the tree the keys, which then hears no key.
-    /// The listener goes on the window, not on an element, so that neither an overlay that
-    /// occludes the window's elements nor a handler that stops the press keeps it from hearing
-    /// the press.
+    /// The listener goes on the window, not on an element, and hears the press as it goes down
+    /// to the elements, so that neither an overlay that occludes the window's elements nor a
+    /// handler that stops the press as it comes back up keeps it from hearing the press.
     fn focus_follower(cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         canvas(
@@ -566,7 +566,6 @@ impl ReviewApp {
                     }
                     let this = this.clone();
                     window.defer(cx, move |window, cx| {
-                        // The window is gone once the app quits; nothing has the keys then.
                         this.update(cx, |this, cx| this.sync_focus(window, cx)).ok();
                     });
                 });
