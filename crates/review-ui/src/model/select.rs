@@ -52,6 +52,9 @@ enum Gesture {
         clicks: usize,
         /// The screen row it went down on: in the tree, the row a double click acts on.
         screen: usize,
+        /// In the tree, the node it went down on, which a double click acts on only while it
+        /// is still under the pointer.
+        tree: Option<TreeHit>,
         /// The column and place where it put a caret, where a double or triple click selects
         /// once it is a click.
         caret: Option<(Column, TextPos)>,
@@ -66,6 +69,15 @@ enum Gesture {
         at: Pointer,
         clicks: usize,
     },
+}
+
+/// A tree node under the pointer, with the tree scrolled to `scroll`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TreeHit {
+    /// The node, by index into the model's tree.
+    node: usize,
+    /// How far the tree is scrolled.
+    scroll: f64,
 }
 
 /// Where and when the pointer is, in the front end's units: cells on a terminal, logical
@@ -563,6 +575,7 @@ impl Model {
                 .is_some_and(|selection| selection.pane == pane);
         let clicks = if extends { 1 } else { clicks };
         let opens = matches!(target, Some(Clickable::PickerEntry { .. }));
+        let tree = self.tree_hit(screen).filter(|_| pane == Pane::Tree);
         self.selecting.gesture = if extends {
             Gesture::Dragging { pane }
         } else {
@@ -572,6 +585,7 @@ impl Model {
                 at: pointer,
                 clicks,
                 screen,
+                tree,
                 caret: None,
             }
         };
@@ -751,6 +765,7 @@ impl Model {
                 at,
                 clicks,
                 screen,
+                tree,
                 caret,
             } if self.stays(at, pointer)
                 && pressed.as_ref() == target
@@ -767,7 +782,10 @@ impl Model {
                     self.settings.mouse.navigate && self.click(pressed, clicks)
                 });
                 if pane == Pane::Tree && clicks == 2 {
-                    self.double_click_tree(screen);
+                    // Only on the node it went down on, which a scroll since moves away.
+                    if tree.is_some() && tree == self.tree_hit(screen) {
+                        self.double_click_tree(screen);
+                    }
                 } else if let Some((column, pos)) = caret.filter(|_| !acted && clicks >= 2) {
                     self.select_clicked(pane, column, pos, clicks);
                 }
@@ -783,10 +801,22 @@ impl Model {
         let Some(&index) = self.visible_tree().get(screen) else {
             return;
         };
-        self.click_tree_row(screen, index, 2);
+        // Copied first, so a notice the row's action gives, as a fold while a filter narrows
+        // the tree does, stays.
         if let Some(node) = self.tree.get(index).filter(|_| self.settings.mouse.select) {
             self.copy_text(node.name.clone());
         }
+        self.click_tree_row(screen, index, 2);
+    }
+
+    /// The tree node at screen row `screen` of the tree, as it is scrolled now.
+    fn tree_hit(&self, screen: usize) -> Option<TreeHit> {
+        Some(TreeHit {
+            node: *self.visible_tree().get(screen)?,
+            scroll: self
+                .list_scroll(List::Tree)
+                .map_or(0.0, crate::frame::ListScroll::offset),
+        })
     }
 
     /// Whether the pointer at `now` is still where it was `at`: within half a cell of text.

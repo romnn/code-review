@@ -2489,6 +2489,28 @@ fn a_second_press_dragged_on_a_tree_row_copies_nothing() {
     assert_eq!(host.model().selected_text().as_deref(), Some("e.rs"));
 }
 
+/// A double click whose button comes up over another tree node, as a scroll of the tree while
+/// it is down moves one there, does nothing: no diff opens and nothing is copied.
+#[test]
+fn a_double_click_on_a_tree_row_scrolled_away_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let tree = drawn_tree(host.model());
+    host.update(|model| model.show_text(Pane::Tree, from_top(tree.clone())));
+    let row = tree
+        .iter()
+        .position(|row| row.ends_with(" engine.rs"))
+        .unwrap();
+    let press = around_press(Pane::Tree, row, tree[row].len() - 1);
+    click_times(&mut host, &press, 1);
+    host.update(|model| model.press_text(press.clone()));
+    host.update(|model| model.scroll_list_by(List::Tree, 1.0));
+    assert_eq!(host.model().list_scroll(List::Tree).unwrap().offset(), 1.0);
+    host.update(|model| release_on(model, &press));
+    assert_eq!(host.model().mode, Mode::Tree, "no diff opens");
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+}
+
 /// A double click outside the code selects and copies the run of non-space text under it, so
 /// a path, a branch or a pull request's number comes whole; in the code it copies a word.
 #[test]
@@ -10260,6 +10282,15 @@ fn the_tree_shows_only_the_files_that_need_review() {
         "Folders stay open while a filter narrows the tree."
     );
     assert!(model.tree_collapsed.contains("src"));
+    // So does a double click on the folder, which still copies its name.
+    let src_row = model.tree_cursor;
+    host.update(|model| model.show_text(Pane::Tree, from_top(drawn_tree(model))));
+    click_times(&mut host, &around_press(Pane::Tree, src_row, 2), 2);
+    assert_eq!(host.copied.last().map(String::as_str), Some("src"));
+    assert_eq!(
+        host.model().status,
+        "Folders stay open while a filter narrows the tree."
+    );
 
     host.dispatch(Action::ToggleNeedsReview);
     let model = host.model();
