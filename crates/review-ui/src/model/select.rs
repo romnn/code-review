@@ -288,20 +288,10 @@ impl Model {
         self.selecting.selection
     }
 
-    /// Esc's first step wherever the files, the diff or the buffer have the keys: when `action`
-    /// is the step back their Esc takes, drops the selection and the press that put it.
+    /// Esc's first step where text selects: drops the selection, and the press that put it.
     ///
-    /// Returns whether it held text, which is all the key then does.
-    /// An overlay, the find bar, the picker and the page viewer keep their own Esc, which
-    /// closes or leaves them.
-    /// The page viewer's is also its button's, which a click takes at once.
-    pub(super) fn dismiss_selection(&mut self, action: Action) -> bool {
-        if !matches!(
-            action,
-            Action::ClearFilter | Action::FocusTree | Action::Dismiss
-        ) {
-            return false;
-        }
+    /// Returns whether it held text, which is all the Esc then does.
+    pub(super) fn dismiss_selection(&mut self) -> bool {
         let selected = self
             .selecting
             .selection

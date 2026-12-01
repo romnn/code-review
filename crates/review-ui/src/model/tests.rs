@@ -3282,6 +3282,55 @@ fn esc_in_the_buffer_ends_a_held_double_click() {
     assert_eq!(host.model().selection(), None);
 }
 
+/// Esc in the buffer closes its accepted find results before it drops a selection, then drops
+/// the selection, and only then goes back to the diff.
+#[test]
+fn esc_in_the_buffer_closes_find_results_before_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+
+    // Find results the reviewer kept with Enter, then a drag over the buffer's text.
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "balance"));
+    host.update(|model| model.submit_field(Field::Find));
+    assert_eq!(host.model().area(), crate::keymap::Area::Buffer);
+    let (row, col) = {
+        let lines = &host.model().buffer.as_ref().unwrap().lines.lines;
+        let row = lines.iter().position(|line| line.contains("fn ")).unwrap();
+        (row, lines[row].find("fn ").unwrap())
+    };
+    host.update(|model| {
+        model.press_text(TextPress {
+            pane: Pane::Source,
+            screen: row,
+            ..text_press(row, col)
+        });
+    });
+    host.update(|model| drag_to(model, TextPos { row, col: col + 2 }));
+    host.update(release);
+    let selection = host.model().selection();
+    assert!(selection.is_some_and(|selection| !selection.is_empty()));
+    assert!(host.model().find.is_some());
+
+    // The first Esc closes the results and keeps the selection.
+    host.dispatch(Action::Dismiss);
+    assert!(host.model().find.is_none());
+    assert_eq!(host.model().selection(), selection);
+
+    // The next drops the selection and keeps the buffer.
+    host.dispatch(Action::Dismiss);
+    assert_eq!(host.model().selection(), None);
+    assert_eq!(host.model().mode, Mode::Buffer);
+
+    // The last goes back to the diff.
+    host.dispatch(Action::Dismiss);
+    assert_eq!(host.model().mode, Mode::Diff);
+}
+
 /// Selects the first bytes of the diff's row `row` with a drag.
 fn select_in_diff(host: &mut Host, row: usize) {
     host.update(|model| model.press_text(text_press(row, 0)));

@@ -111,6 +111,7 @@ key escape
 drag 322 50 440 50
 state
 expect "selection":\{"pane":"Header"
+expect "selected_text":"src/engine
 expect "mode":"Tree"
 key escape
 state
