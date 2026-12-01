@@ -8,6 +8,7 @@
 //!
 //! [`paint`]: review_ui::paint
 
+use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
@@ -15,10 +16,10 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{Clickable, DrawnText, Mode, Model, Overlay, SheetStep};
+use review_ui::model::{Clickable, DrawnRow, DrawnText, Mode, Model, Overlay, SheetStep};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
-use review_ui::text::Pane;
+use review_ui::text::{Pane, Value};
 
 use review_ui::paint::images::ComparisonPaint;
 
@@ -97,6 +98,17 @@ impl SheetScroll {
     }
 }
 
+/// The cells of screen row `y` that show `whole`, perhaps shortened: a tree row's name or a
+/// file's path in the header.
+pub struct ValueCells {
+    /// The screen row.
+    pub y: u16,
+    /// The cells, from the first to past the last.
+    pub cells: Range<u16>,
+    /// The value.
+    pub whole: String,
+}
+
 /// What a frame draws besides the model: the panes it is laid out in, the text field's editor
 /// and where a sheet is scrolled.
 pub struct Scene<'a> {
@@ -137,22 +149,26 @@ pub fn frame(
     let mut painter = Painter::new(buffer, colors);
     let background = opaque(palette.background);
     painter.fill(panes.area, background);
-    if let Some(sidebar) = &panes.sidebar {
-        files::draw(&mut painter, model, &palette, sidebar);
-    }
+    let tree = panes
+        .sidebar
+        .as_ref()
+        .map(|sidebar| files::draw(&mut painter, model, &palette, sidebar))
+        .unwrap_or_default();
     if let Some(divider) = panes.divider {
         divider_line(&mut painter, &palette, divider);
     }
     let compared = comparison.zip(panes.comparison);
-    let notes = if model.mode == Mode::Buffer && model.buffer.is_some() {
+    let (header, notes) = if model.mode == Mode::Buffer && model.buffer.is_some() {
+        let header = buffer::header_row(&mut painter, model, &palette, panes.header);
         buffer::draw(&mut painter, model, &palette, panes);
-        DrawnText::default()
+        (header, DrawnText::default())
     } else {
+        let header = diff::file_header(&mut painter, model, &palette, panes.header);
         let notes = diff::draw(&mut painter, model, &palette, panes);
         if let Some((shown, placed)) = compared {
             compare::draw(&mut painter, &palette, shown, &placed);
         }
-        notes
+        (header, notes)
     };
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
@@ -161,7 +177,15 @@ pub fn frame(
     bars::hints(&mut painter, model, &palette, panes.hints);
     let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
         .into_iter()
-        .map(|pane| around(&mut painter, model, &palette, pane, panes.around(pane)))
+        .map(|pane| {
+            let area = panes.around(pane);
+            let values = match pane {
+                Pane::Tree => tree.as_slice(),
+                Pane::Header => header.as_slice(),
+                _ => &[],
+            };
+            around(&mut painter, model, &palette, pane, area, values)
+        })
         .chain([(Pane::Diff, notes)])
         .collect();
     clickables.clear();
@@ -193,6 +217,7 @@ pub fn frame(
         &palette,
         Pane::Overlay,
         overlay,
+        &[],
     ));
     painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
@@ -204,14 +229,15 @@ pub fn frame(
 }
 
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row
-/// by row as read back from the cells and without the blank rows after it, with its selected
-/// text on the selection's color.
+/// by row as read back from the cells and without the blank rows after it, each with the value
+/// `values` says its cells show, with its selected text on the selection's color.
 fn around(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     pane: Pane,
     area: Option<Rect>,
+    values: &[ValueCells],
 ) -> (Pane, DrawnText) {
     let Some(area) = area else {
         return (pane, DrawnText::default());
@@ -222,14 +248,25 @@ fn around(
     } else {
         0
     };
-    let mut rows: Vec<String> = (area.top()..area.bottom())
-        .map(|y| painter.text_at(area.x, y, area.width))
+    let mut rows: Vec<DrawnRow> = (area.top()..area.bottom())
+        .map(|y| {
+            let text = painter.text_at(area.x, y, area.width);
+            let value = values.iter().find(|value| value.y == y).map(|value| {
+                let line = DisplayLine::new(&text);
+                let byte = |x: u16| line.byte_at(usize::from(x.saturating_sub(area.x)));
+                Value {
+                    bytes: byte(value.cells.start)..byte(value.cells.end),
+                    whole: value.whole.clone(),
+                }
+            });
+            DrawnRow { text, value }
+        })
         .collect();
-    while rows.last().is_some_and(String::is_empty) {
+    while rows.last().is_some_and(|row| row.text.is_empty()) {
         rows.pop();
     }
     if let Some(selection) = model.selection().filter(|selection| selection.pane == pane) {
-        for ((row, text), y) in (first..).zip(&rows).zip(area.top()..) {
+        for ((row, DrawnRow { text, .. }), y) in (first..).zip(&rows).zip(area.top()..) {
             let Some(bytes) = selection.range_in_row(row, text.len()) else {
                 continue;
             };
@@ -241,15 +278,7 @@ fn around(
             painter.behind(Rect::new(x, y, width, 1), palette.selection_tint(model));
         }
     }
-    let values = painter.take_values(area, first);
-    (
-        pane,
-        DrawnText {
-            first,
-            rows,
-            values,
-        },
-    )
+    (pane, DrawnText { first, rows })
 }
 
 /// The hairline between the files and the diff.

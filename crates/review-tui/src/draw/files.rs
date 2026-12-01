@@ -7,7 +7,7 @@ use review_ui::paint::files::{self, ProgressLine, TreeRow};
 use review_ui::paint::{Bar, Palette, Room};
 
 use super::painter::{Brush, Painter, ellipsize_end, width};
-use super::{first_row, opaque};
+use super::{ValueCells, first_row, opaque};
 use crate::color::over;
 use crate::measure::Sidebar;
 
@@ -24,8 +24,13 @@ pub fn fit_cells(tree_cells: usize) -> u16 {
         .saturating_add(3 + COLUMN)
 }
 
-/// The files pane in `sidebar`.
-pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, sidebar: &Sidebar) {
+/// The files pane in `sidebar`; returns where each tree row's name shows.
+pub fn draw(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    sidebar: &Sidebar,
+) -> Vec<ValueCells> {
     let surface = opaque(palette.surface);
     painter.fill(sidebar.area, surface);
     header(painter, model, palette, sidebar, surface);
@@ -41,7 +46,7 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, sidebar
             Brush::new(palette.hairline, surface),
         );
     }
-    tree(painter, model, palette, sidebar, surface);
+    tree(painter, model, palette, sidebar, surface)
 }
 
 /// What the review is of, such as `#128 feature/reconcile`, and at the right the filter with
@@ -192,28 +197,38 @@ fn filled_cells(fraction: f32, cells: u16) -> u16 {
     filled.min(cells)
 }
 
-/// The visible tree rows.
+/// The visible tree rows; returns where their names show.
 fn tree(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     sidebar: &Sidebar,
     surface: Rgba,
-) {
+) -> Vec<ValueCells> {
     let area = sidebar.tree;
     let first = first_row(model, List::Tree);
+    let mut names = Vec::new();
     for (offset, y) in (area.top()..area.bottom()).enumerate() {
         let Some(row) = files::tree_row(model, palette, first + offset) else {
             break;
         };
-        tree_row(painter, &row, area.x, y, area.width, surface);
+        names.extend(tree_row(painter, &row, area.x, y, area.width, surface));
     }
+    names
 }
 
 /// A tree row as lazygit draws one: its indent, its marker (a folder's arrow or a file's change
 /// kind), a space and the name, with the state glyph at the right, on the cursor's or the shown
 /// file's background.
-fn tree_row(painter: &mut Painter<'_>, row: &TreeRow, x: u16, y: u16, cells: u16, surface: Rgba) {
+/// Returns where the name shows, if it does.
+fn tree_row(
+    painter: &mut Painter<'_>,
+    row: &TreeRow,
+    x: u16,
+    y: u16,
+    cells: u16,
+    surface: Rgba,
+) -> Option<ValueCells> {
     let bg = row
         .background
         .map_or(surface, |background| over(surface, background));
@@ -227,7 +242,7 @@ fn tree_row(painter: &mut Painter<'_>, row: &TreeRow, x: u16, y: u16, cells: u16
     let glyph_at = right.saturating_sub(1 + COLUMN);
     let marker_cells = u16::try_from(files::TREE_MARKER_CELLS).unwrap_or(u16::MAX);
     if at + marker_cells + 1 >= glyph_at {
-        return;
+        return None;
     }
     painter.piece(at, y, 1, &row.marker, bg);
     at += marker_cells;
@@ -236,9 +251,13 @@ fn tree_row(painter: &mut Painter<'_>, row: &TreeRow, x: u16, y: u16, cells: u16
     let name = review_ui::paint::display::ellipsize_middle(&row.name.text, usize::from(room));
     let mut brush = Brush::piece(&row.name, bg);
     brush.crossed = row.deleted;
-    let cells = painter.text(at, y, room, &name, brush);
-    painter.stands_for(at, y, cells, &row.whole_name);
+    let name_cells = painter.text(at, y, room, &name, brush);
     painter.piece(glyph_at, y, COLUMN, &row.glyph, bg);
+    Some(ValueCells {
+        y,
+        cells: at..at + name_cells,
+        whole: row.whole_name.clone(),
+    })
 }
 
 #[cfg(test)]

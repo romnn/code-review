@@ -14,7 +14,9 @@ use gpui::{
     point, px,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
-use review_ui::model::{Clickable, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of};
+use review_ui::model::{
+    Clickable, DrawnRow, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of,
+};
 use review_ui::paint::Piece;
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos, Value};
@@ -160,29 +162,42 @@ impl ReviewApp {
     /// `piece` as text of row `row` of `pane`, one of the panes around the lists, laid out
     /// where the mouse finds it and its selection shows.
     pub(super) fn around_piece(&self, pane: Pane, row: usize, piece: Piece) -> Div {
-        self.piece_for(pane, row, piece, None)
-    }
-
-    /// `piece` as text of row `row` of `pane`, as [`Self::around_piece`] lays out a piece,
-    /// standing for `value`, such as a path it shows shortened, with the pieces beside it that
-    /// stand for the same value: a double click on them, or a selection over all of them,
-    /// copies the value.
-    pub(super) fn value_piece(&self, pane: Pane, row: usize, piece: Piece, value: &str) -> Div {
-        self.piece_for(pane, row, piece, Some(value))
-    }
-
-    /// `piece` laid out as [`Self::around_piece`] says, standing for `value`, if for any.
-    fn piece_for(&self, pane: Pane, row: usize, piece: Piece, value: Option<&str>) -> Div {
         let Piece {
             text,
             color,
             weight,
             italic,
         } = piece;
-        self.text_for(pane, row, StyledText::new(text), value)
+        self.around_text(pane, row, StyledText::new(text))
             .text_color(to_gpui(color))
             .when_some(super::ink::weight(weight), gpui::Styled::font_weight)
             .when(italic, gpui::Styled::italic)
+    }
+
+    /// `piece` as [`Self::around_piece`] lays it out, showing the row's value `whole`, perhaps
+    /// shortened: a tree row's name, or a file's path, which shows in one piece or in two, its
+    /// folder's and its name's.
+    pub(super) fn value_piece(&self, pane: Pane, row: usize, piece: Piece, whole: &str) -> Div {
+        let kept = Rc::clone(&self.around);
+        let whole = whole.to_owned();
+        // Prepainted right after the piece's own keeper, which kept the piece last of its row.
+        let mark = canvas(
+            move |_, _, _| {
+                let mut kept = kept.borrow_mut();
+                let shown = kept.entry((pane, row)).or_default();
+                let piece = shown.pieces.len().saturating_sub(1);
+                shown
+                    .value
+                    .get_or_insert_with(|| RowValue {
+                        whole,
+                        pieces: Vec::new(),
+                    })
+                    .pieces
+                    .push(piece);
+            },
+            |_, (), _, _| {},
+        );
+        self.around_piece(pane, row, piece).child(mark.absolute())
     }
 
     /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a
@@ -199,13 +214,7 @@ impl ReviewApp {
 
     /// `styled` as text of row `row` of `pane`, as [`Self::around_piece`] lays out a piece.
     pub(super) fn around_text(&self, pane: Pane, row: usize, styled: StyledText) -> Div {
-        self.text_for(pane, row, styled, None)
-    }
-
-    /// `styled` laid out as [`Self::around_text`] says, standing for `value`, if for any.
-    fn text_for(&self, pane: Pane, row: usize, styled: StyledText, value: Option<&str>) -> Div {
         let layout = styled.layout().clone();
-        let value = value.map(str::to_owned);
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));
         // In the diff, only a selection of the row alone shows on one of its own rows: one
         // across rows copies the code alone.
@@ -221,11 +230,7 @@ impl ReviewApp {
             move |_, window, _| {
                 let mut kept = kept.borrow_mut();
                 let pieces = &mut kept.entry((pane, row)).or_default().pieces;
-                pieces.push(Placed {
-                    layout,
-                    clip: window.content_mask().bounds,
-                    value,
-                });
+                pieces.push((layout, window.content_mask().bounds));
                 pieces.len() - 1
             },
             move |_, index, window, _| {
@@ -233,14 +238,14 @@ impl ReviewApp {
                 let (Some(selection), Some(shown)) = (selection, around.get(&(pane, row))) else {
                     return;
                 };
-                let (Some(bytes), Some(placed)) = (
+                let (Some(bytes), Some((layout, _))) = (
                     selection.range_in_row(shown.row, shown.text.len()),
                     shown.pieces.get(index),
                 ) else {
                     return;
                 };
                 if let Some(selected) = shown.layout_range(index, bytes) {
-                    paint_selected(window, &placed.layout, selected, color);
+                    paint_selected(window, layout, selected, color);
                 }
             },
         );
@@ -344,25 +349,19 @@ impl ReviewApp {
                                 placed.sort_unstable_by_key(|&(key, _)| *key);
                                 let first = placed.first().map_or(0, |&(key, _)| *key);
                                 let mut rows = Vec::new();
-                                let mut values = Vec::new();
                                 for (index, (key, shown)) in placed.into_iter().enumerate() {
                                     shown.row = if pane == Pane::Diff {
                                         *key
                                     } else {
                                         first + index
                                     };
-                                    rows.resize(shown.row - first, String::new());
-                                    rows.push(shown.text.clone());
-                                    values.extend(shown.values());
+                                    rows.resize(shown.row - first, DrawnRow::default());
+                                    rows.push(DrawnRow {
+                                        text: shown.text.clone(),
+                                        value: shown.value(),
+                                    });
                                 }
-                                (
-                                    pane,
-                                    DrawnText {
-                                        first,
-                                        rows,
-                                        values,
-                                    },
-                                )
+                                (pane, DrawnText { first, rows })
                             })
                             .collect();
                         drop(around);
@@ -615,22 +614,22 @@ pub(super) struct AroundRow {
     row: usize,
     /// Where it shows, where it was placed as a row of its own.
     area: Option<Bounds<Pixels>>,
-    /// Its pieces, in order.
-    pieces: Vec<Placed>,
+    /// Its pieces, in order, each with the part of the window it shows in.
+    pieces: Vec<(TextLayout, Bounds<Pixels>)>,
     /// What shows of its text, once the frame is laid out; see [`Self::finish`].
     text: String,
     /// The characters of `text`, in order.
     chars: Vec<Char>,
+    /// The value it shows, if any.
+    value: Option<RowValue>,
 }
 
-/// A piece of a row's text as gpui placed it.
-struct Placed {
-    /// Its text laid out.
-    layout: TextLayout,
-    /// The part of the window it shows in.
-    clip: Bounds<Pixels>,
-    /// The value it stands for, if any.
-    value: Option<String>,
+/// The value a row shows, as [`ReviewApp::value_piece`] keeps it.
+struct RowValue {
+    /// The value whole.
+    whole: String,
+    /// The row's pieces that show it, one after the other.
+    pieces: Vec<usize>,
 }
 
 /// A character of a row's text that shows whole: a shaped cluster, usually one character.
@@ -667,7 +666,7 @@ impl AroundRow {
         let pieces: Vec<LaidPiece> = self
             .pieces
             .iter()
-            .map(|Placed { layout, clip, .. }| {
+            .map(|(layout, clip)| {
                 // A piece that shows nothing at all is not laid out again.
                 if !layout.bounds().intersects(clip) {
                     return (String::new(), Vec::new(), *clip);
@@ -680,27 +679,28 @@ impl AroundRow {
                 (layout.text(), laid, *clip)
             })
             .collect();
-        let (text, chars) = shown_text(&pieces, &self.piece_values());
-        self.text = text;
-        self.chars = chars;
+        (self.text, self.chars) = shown_text(&pieces);
         // An empty row shows where it was placed whole, as a blank line of a paragraph does.
         !self.chars.is_empty()
-            || self.pieces.iter().any(|Placed { layout, clip, .. }| {
-                layout.len() == 0 && within(layout.bounds(), *clip)
-            })
+            || self
+                .pieces
+                .iter()
+                .any(|(layout, clip)| layout.len() == 0 && within(layout.bounds(), *clip))
     }
 
-    /// The value each of the row's pieces stands for, if any.
-    fn piece_values(&self) -> Vec<Option<&str>> {
-        self.pieces
+    /// The value the row shows, at the bytes of its text that show it.
+    fn value(&self) -> Option<Value> {
+        let value = self.value.as_ref()?;
+        let mut shown = self
+            .chars
             .iter()
-            .map(|placed| placed.value.as_deref())
-            .collect()
-    }
-
-    /// The stretches of the row's text that stand for a value, as [`shown_values`] finds them.
-    fn values(&self) -> Vec<Value> {
-        shown_values(&self.chars, &self.piece_values(), self.row)
+            .filter(|char| value.pieces.contains(&char.piece));
+        let first = shown.next()?;
+        let last = shown.next_back().unwrap_or(first);
+        Some(Value {
+            bytes: first.bytes.start..last.bytes.end,
+            whole: value.whole.clone(),
+        })
     }
 
     /// Where a press lands on the row: where it was placed as a row of its own, or else where
@@ -843,12 +843,9 @@ fn laid_out(origin: Point<Pixels>, line: Pixels, lines: &[Arc<WrappedLineLayout>
 }
 
 /// The text a row shows of its `pieces` and its characters: those that show whole, in order,
-/// a space between two pieces with room between them, unless both stand for one value in
-/// `values`, as a path's folder and name do, which show it as one text.
-/// A piece clipped short gives only what shows of it, and one in a strip too thin for a whole
-/// character gives nothing.
-fn shown_text(pieces: &[LaidPiece], values: &[Option<&str>]) -> (String, Vec<Char>) {
-    let value = |piece: usize| values.get(piece).copied().flatten();
+/// a space between two pieces with room between them. A piece clipped short gives only what
+/// shows of it, and one in a strip too thin for a whole character gives nothing.
+fn shown_text(pieces: &[LaidPiece]) -> (String, Vec<Char>) {
     let mut text = String::new();
     let mut chars: Vec<Char> = Vec::new();
     for (piece, (piece_text, laid, clip)) in pieces.iter().enumerate() {
@@ -862,7 +859,6 @@ fn shown_text(pieces: &[LaidPiece], values: &[Option<&str>]) -> (String, Vec<Cha
             // A piece apart from the text before, or on a line of its own, follows a space.
             if let Some(before) = chars.last()
                 && before.piece != piece
-                && (value(piece).is_none() || value(piece) != value(before.piece))
                 && (bounds.left() - before.bounds.right()).abs() > px(1.0)
             {
                 text.push(' ');
@@ -878,30 +874,6 @@ fn shown_text(pieces: &[LaidPiece], values: &[Option<&str>]) -> (String, Vec<Cha
         }
     }
     (text, chars)
-}
-
-/// The stretches of row `row`'s text that stand for a value, from its characters `chars` and
-/// the value each of its pieces stands for in `values`: what shows of pieces one after the
-/// other that stand for one value is one stretch, as a path's folder and name are.
-fn shown_values(chars: &[Char], values: &[Option<&str>], row: usize) -> Vec<Value> {
-    let mut found: Vec<Value> = Vec::new();
-    let mut after_value = false;
-    for char in chars {
-        let value = values.get(char.piece).copied().flatten();
-        match (value, found.last_mut()) {
-            (Some(whole), Some(last)) if after_value && last.whole == whole => {
-                last.bytes.end = char.bytes.end;
-            }
-            (Some(whole), _) => found.push(Value {
-                row,
-                bytes: char.bytes.clone(),
-                whole: whole.to_owned(),
-            }),
-            (None, _) => {}
-        }
-        after_value = value.is_some();
-    }
-    found
 }
 
 /// Whether `bounds` lie whole within `clip`.
@@ -1027,7 +999,7 @@ mod tests {
 
     /// A row of `pieces`, placed in `area` when it is a row of its own.
     fn row(pieces: &[LaidPiece], area: Option<Bounds<Pixels>>) -> AroundRow {
-        let (text, chars) = shown_text(pieces, &[]);
+        let (text, chars) = shown_text(pieces);
         AroundRow {
             area,
             text,
@@ -1046,7 +1018,7 @@ mod tests {
             piece("M", 0.0, 0.0, window),
             piece("src/engine.rs", 20.0, 0.0, clip(0.0, 0.0, 75.0, 100.0)),
         ];
-        let (text, chars) = shown_text(&pieces, &[]);
+        let (text, chars) = shown_text(&pieces);
         assert_eq!(text, "M src/e");
         assert_eq!(chars.len(), 6);
 
@@ -1054,33 +1026,6 @@ mod tests {
         let shown = row(&pieces, None);
         assert_eq!(shown.layout_range(1, 2..5), Some(0..3));
         assert_eq!(shown.layout_range(0, 2..5), None);
-    }
-
-    /// The pieces a value shows in, one after the other, as a path's folder and its name, make
-    /// one stretch of what shows of them, joined without a space even where the folder's piece
-    /// leaves room after its cut text, and a piece standing for nothing ends it.
-    #[test]
-    fn a_value_spans_the_pieces_beside_each_other_that_show_it() {
-        let window = clip(0.0, 0.0, 1000.0, 100.0);
-        let pieces = [
-            piece("A", 0.0, 0.0, window),
-            piece("c/r/", 20.0, 0.0, window),
-            piece("main.rs", 65.0, 0.0, window),
-            piece("+1", 145.0, 0.0, window),
-        ];
-        let path = Some("crates/review/main.rs");
-        let piece_values = [None, path, path, None];
-        let (text, chars) = shown_text(&pieces, &piece_values);
-        assert_eq!(text, "A c/r/main.rs +1");
-        let values = shown_values(&chars, &piece_values, 3);
-        assert_eq!(
-            values,
-            [Value {
-                row: 3,
-                bytes: 2..13,
-                whole: "crates/review/main.rs".to_owned(),
-            }]
-        );
     }
 
     /// A strip of a row thinner than a character, as a smooth scroll leaves at a pane's edge,

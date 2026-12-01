@@ -97,7 +97,8 @@ pub struct FileHeader {
     /// The file name, in bold.
     pub name: Piece,
     /// The path whole, which `dir` and `name` stand for together even where the directory
-    /// shows shortened; a front end declares it, so a double click on the path copies it.
+    /// shows shortened; a front end hands it over with the row, so a double click on the path
+    /// copies it.
     pub path: String,
     /// In the file view, which has no hunk headers, the scopes around the selected hunk and
     /// what kind of change it is, after ` › `, as the buffer's header names the scopes around

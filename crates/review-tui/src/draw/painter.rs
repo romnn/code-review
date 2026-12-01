@@ -14,7 +14,6 @@ use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
-use review_ui::text::Value;
 
 use crate::color::{Colors, over};
 
@@ -77,73 +76,12 @@ impl Brush {
 pub struct Painter<'a> {
     buffer: &'a mut Buffer,
     colors: Colors,
-    /// The cells that stand for a value, as [`Self::stands_for`] recorded them.
-    values: Vec<CellValue>,
-}
-
-/// Cells of a row that stand for a value, such as a tree row's name cut in its middle.
-struct CellValue {
-    /// The row.
-    y: u16,
-    /// The cells, from the first to past the last.
-    cells: Range<u16>,
-    /// The value.
-    whole: String,
 }
 
 impl<'a> Painter<'a> {
     /// A painter of `buffer` in `colors`.
     pub fn new(buffer: &'a mut Buffer, colors: Colors) -> Self {
-        Self {
-            buffer,
-            colors,
-            values: Vec::new(),
-        }
-    }
-
-    /// Records that the `width` cells from `x` on row `y`, as drawn, stand for `whole`, such
-    /// as a path drawn shortened, for [`Self::take_values`].
-    pub fn stands_for(&mut self, x: u16, y: u16, width: u16, whole: &str) {
-        if width > 0 {
-            self.values.push(CellValue {
-                y,
-                cells: x..x.saturating_add(width),
-                whole: whole.to_owned(),
-            });
-        }
-    }
-
-    /// Takes the values drawn in `area`, at the bytes of the text [`Self::text_at`] reads from
-    /// each of its rows, which count as rows `first` on; a value cut by the area's edge stands
-    /// on what of it is inside.
-    ///
-    /// They are handed over once, to the pane they were drawn in, so an overlay drawn over that
-    /// pane later never takes them for its own text.
-    pub fn take_values(&mut self, area: Rect, first: usize) -> Vec<Value> {
-        let (inside, outside) =
-            std::mem::take(&mut self.values)
-                .into_iter()
-                .partition(|value: &CellValue| {
-                    (area.top()..area.bottom()).contains(&value.y)
-                        && value.cells.start < area.right()
-                        && area.left() < value.cells.end
-                });
-        self.values = outside;
-        inside
-            .into_iter()
-            .map(|value| {
-                let len = self.text_at(area.x, value.y, area.width).len();
-                let byte = |cell: u16| {
-                    let cells = cell.clamp(area.left(), area.right()) - area.left();
-                    self.drawn(area.x, value.y, cells).len().min(len)
-                };
-                Value {
-                    row: first + usize::from(value.y - area.top()),
-                    bytes: byte(value.cells.start)..byte(value.cells.end),
-                    whole: value.whole,
-                }
-            })
-            .collect()
+        Self { buffer, colors }
     }
 
     /// The terminal's style of `brush`, in 24-bit colors until [`Self::finish`].
@@ -195,13 +133,6 @@ impl<'a> Painter<'a> {
     /// the blanks after it.
     #[must_use]
     pub fn text_at(&self, x: u16, y: u16, width: u16) -> String {
-        let mut text = self.drawn(x, y, width);
-        text.truncate(text.trim_end().len());
-        text
-    }
-
-    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once.
-    fn drawn(&self, x: u16, y: u16, width: u16) -> String {
         let mut text = String::new();
         let mut at = x;
         while at < x.saturating_add(width) {
@@ -211,6 +142,7 @@ impl<'a> Painter<'a> {
             text.push_str(cell.symbol());
             at = at.saturating_add(cell.symbol().cell_width().max(1));
         }
+        text.truncate(text.trim_end().len());
         text
     }
 

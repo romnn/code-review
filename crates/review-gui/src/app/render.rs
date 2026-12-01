@@ -329,10 +329,8 @@ impl ReviewApp {
             // A file's path, flush with the file header's path above the diff.
             Annotation::File { path, background } => {
                 let whole = path.text.clone();
-                base.bg(to_gpui(background)).child(
-                    self.value_piece(Pane::Diff, at, ink::shown_text(path), &whole)
-                        .px(px(GRID * 3.0)),
-                )
+                let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), &whole);
+                base.bg(to_gpui(background)).child(path.px(px(GRID * 3.0)))
             }
             Annotation::Gap { label, rule } => base
                 .cursor_pointer()
@@ -776,7 +774,7 @@ impl ReviewApp {
             gap,
         };
         let piece = |piece| self.around_piece(Pane::Header, 0, piece);
-        let path_piece = |piece, path| self.value_piece(Pane::Header, 0, piece, path);
+        let path = |piece, whole: &str| self.value_piece(Pane::Header, 0, piece, whole);
         let line = h_flex()
             .h(px(self.sizes().bar()))
             .flex_none()
@@ -796,13 +794,13 @@ impl ReviewApp {
                 h_flex()
                     .min_w_0()
                     .child(
-                        path_piece(ink::shown_text(file.dir), &file.path)
+                        path(ink::shown_text(file.dir), &file.path)
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis_start(),
                     )
                     .child(
-                        path_piece(ink::shown_text(file.name), &file.path)
+                        path(ink::shown_text(file.name), &file.path)
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),

@@ -212,7 +212,7 @@ pub struct TreeRow {
     /// has no trailing `/`.
     pub name: Piece,
     /// The name whole, which `name` stands for even where it shows shortened, as a folder
-    /// chain's; a front end declares it, so a double click on the name copies it.
+    /// chain's; a front end hands it over with the row, so a double click on the row copies it.
     pub whole_name: String,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,

@@ -719,8 +719,17 @@ impl App {
         let Some(pane) = self.model().pressed_pane() else {
             return;
         };
+        // No cell lies past the screen's last column, so a drag into it reaches past its glyph.
+        let reach = if position.x + 1 >= panes.area.right() {
+            Position {
+                x: panes.area.right(),
+                ..position
+            }
+        } else {
+            position
+        };
         if let Some(area) = panes.around(pane) {
-            let pos = self.around_pos(pane, area, position).map(|(pos, _)| pos);
+            let pos = self.around_pos(pane, area, reach).map(|(pos, _)| pos);
             self.update(|model| model.drag_text(pointer(position), pos));
             return;
         }
@@ -743,7 +752,7 @@ impl App {
             .selection()
             .map_or(Column::Whole, |selection| selection.column);
         let pos = self
-            .text_pos(panes, pane, column, position)
+            .text_pos(panes, pane, column, reach)
             .map(|(pos, _)| pos);
         self.update(|model| model.drag_text(pointer(position), pos));
     }
@@ -1724,20 +1733,23 @@ mod tests {
         app_over(review)
     }
 
-    /// A double click on a tree name copies it whole, its space included and the change's
-    /// letter left out, though the narrow files pane cuts it in its middle, and one on the
-    /// header's path copies the full path though a narrow screen shows its folders shortened;
-    /// a drag over all of the path copies it whole too, and a drag over part of it copies the
-    /// part shown.
+    /// A double click on a value that shows shortened copies it whole, and so does a drag over
+    /// all of it, even where the screen's edge cuts it, while a drag over part of it copies the
+    /// part shown: a file's path in a folder's diff, spaces included, and the header's path,
+    /// whose folders a narrow screen shortens. A double click anywhere on a tree row copies its
+    /// name whole, cut in its middle or not, and on a folder's arrow copies the folder's name
+    /// as it folds it.
     #[test]
-    fn a_name_and_a_shortened_path_copy_whole() {
+    fn values_copy_whole_however_short_they_show() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
+        let notes = "docs/release notes.md";
         let path = "crates/review-ui/src/model/select.rs";
         let (mut app, receiver) = scratch(
             dir.path(),
             &[
-                ("docs/release notes.md", "notes\n"),
+                (notes, "notes\n"),
+                ("docs/guide.md", "guide\n"),
                 (path, "fn copy() {}\n"),
             ],
         );
@@ -1745,68 +1757,63 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let panes = app.panes.unwrap();
 
-        // The tree
-        let tree = panes.sidebar.unwrap().tree;
-        let y = (tree.top()..tree.bottom())
-            .find(|&y| screen(&terminal)[usize::from(y)].contains(" relea…es.md"))
-            .unwrap();
-        let x = cell_of(&terminal, y, "relea…es.md");
+        // A path in a folder's diff
+        app.update(|model| model.show_file(notes));
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().folder(), Some("docs"));
+        let (x, y) = find_cell(&terminal, panes.list.y, notes);
+        assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(notes));
+        let end = x + u16::try_from(notes.len()).unwrap();
         assert_eq!(
-            double_click(&mut app, x + 1, y).as_deref(),
+            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
             Some("release notes.md")
         );
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            Some(notes)
+        );
+        // Cut at the screen's right edge, where no cell lies past the last it shows
+        terminal.backend_mut().resize(28, 20);
         settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 1, "docs/release notes.");
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (27, y)).as_deref(),
+            Some(notes)
+        );
+        terminal.backend_mut().resize(80, 20);
+        settle(&mut app, &receiver, &mut terminal);
+
+        // The tree, on a name, on the change's letter before it, and on a folder's arrow
+        let tree = panes.sidebar.unwrap().tree;
+        let (x, y) = find_cell(&terminal, tree.y, "relea…es.md");
+        for x in [x + 1, x - 2] {
+            assert_eq!(
+                double_click(&mut app, x, y).as_deref(),
+                Some("release notes.md")
+            );
+            settle(&mut app, &receiver, &mut terminal);
+        }
+        let (x, y) = find_cell(&terminal, tree.y, "▼ docs");
+        assert_eq!(double_click(&mut app, x, y).as_deref(), Some("docs"));
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().tree_collapsed.contains("docs"));
 
         // The header, too narrow for the path whole
         app.update(|model| model.show_file(path));
         settle(&mut app, &receiver, &mut terminal);
-        let y = panes.header.y;
         let shown = "crates/r/s/model/select.rs";
-        let header = screen(&terminal).swap_remove(usize::from(y));
-        assert!(header.contains(shown), "{header:?}");
-        let x = cell_of(&terminal, y, shown);
+        let (x, y) = find_cell(&terminal, panes.header.y, shown);
+        assert_eq!(y, panes.header.y);
         assert_eq!(double_click(&mut app, x + 9, y).as_deref(), Some(path));
         let end = x + u16::try_from(shown.len()).unwrap();
-        assert_eq!(
-            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
-            Some(path)
-        );
         assert_eq!(
             drag_and_copy(&mut app, (x + 11, y), (end, y)).as_deref(),
             Some("model/select.rs")
         );
-    }
-
-    /// In a folder's diff, a double click on the row naming a file copies its path whole, its
-    /// space included, and so does a drag over all of it, while a drag over part of it copies
-    /// the part shown.
-    #[test]
-    fn a_spaced_path_in_a_folder_s_diff_copies_whole() {
-        let dir = tempfile::tempdir().unwrap();
-        let _registry = crate::graphics::alone();
-        let path = "docs/release notes.md";
-        let (mut app, receiver) = scratch(
-            dir.path(),
-            &[(path, "notes\n"), ("docs/guide.md", "guide\n")],
-        );
-        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-        settle(&mut app, &receiver, &mut terminal);
-        app.update(|model| model.show_file(path));
-        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
-        settle(&mut app, &receiver, &mut terminal);
-        assert_eq!(app.model().folder(), Some("docs"));
-
-        let list = app.panes.unwrap().list;
-        let (x, y) = find_cell(&terminal, list.y, path);
-        assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(path));
-        let end = x + u16::try_from(path.len()).unwrap();
         assert_eq!(
             drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
             Some(path)
-        );
-        assert_eq!(
-            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
-            Some("release notes.md")
         );
     }
 
