@@ -1946,7 +1946,8 @@ tools copy through XWayland with a window that never shows.
   frames, so only changed cells reach the terminal; none of its widgets are used. Each frame is
   written cell by cell into ratatui's buffer from `paint`'s pieces, only the rows on screen,
   every cell with opaque colors composited as gpui blends them. Without 24-bit color
-  (`COLORTERM`), cells get their nearest of xterm's 256 colors.
+  (`COLORTERM`), cells get their nearest xterm colors, with derived fills kept distinct
+  where they meet.
 - **Terminal.** While the review shows, the terminal is in raw mode on its alternate screen,
   with the mouse, bracketed paste and, where supported, the kitty keyboard protocol's
   disambiguation; every frame is wrapped in synchronized output. Quitting, panics and a failed

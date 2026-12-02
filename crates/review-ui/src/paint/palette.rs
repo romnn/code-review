@@ -2,7 +2,7 @@
 
 use review_core::{ChangeKind, FileTone};
 
-use crate::color::{Hsla, rgb};
+use crate::color::{Hsla, Oklab, Rgba, rgb, xterm, xterm_except, xterm_matching, xterm_rgb};
 use crate::config::Background;
 use crate::look;
 use crate::model::Model;
@@ -91,11 +91,15 @@ pub struct Palette {
     /// A text selection, in place of the line's own color: the theme's `[ui] selection`, or
     /// the accent some steps from the editor's background.
     pub selection: Hsla,
+    selection_mark: Hsla,
     /// What a copy just copied, likewise: the accent further from the editor's background
     /// than the selection, so the flash reads as more than it.
     pub copied: Hsla,
+    copied_mark: Hsla,
     /// The files tree's cursor: the raised gray a step from the files pane.
     pub cursor: Hsla,
+    /// The files tree's current row while the tree lacks focus.
+    pub shown_cursor: Hsla,
     /// A find match, translucent.
     pub find: Hsla,
     /// Failures.
@@ -189,6 +193,12 @@ impl Palette {
         };
         let line =
             |hex: Option<u32>, fallback: Hsla| muted(hex.map_or(fallback, |hex| rgb(hex).into()));
+        let selection = theme
+            .ui
+            .selection
+            .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS));
+        let copied = step(theme.ui.accent, editor, FLASH_STEPS);
+        let cursor = step(theme.ui.raised, theme.ui.panel, CURSOR_STEPS);
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -201,12 +211,12 @@ impl Palette {
             faint: theme.ui.faint,
             accent: theme.ui.accent,
             note: theme.ui.note,
-            selection: theme
-                .ui
-                .selection
-                .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS)),
-            copied: step(theme.ui.accent, editor, FLASH_STEPS),
-            cursor: step(theme.ui.raised, theme.ui.panel, CURSOR_STEPS),
+            selection,
+            selection_mark: step(selection, selection, -1.0),
+            copied,
+            copied_mark: step(copied, copied, -1.0),
+            cursor,
+            shown_cursor: cursor.alpha(0.75),
             find: theme.ui.find.alpha(0.45),
             error: theme.ui.error,
             open: theme.review.open,
@@ -238,8 +248,8 @@ impl Palette {
     }
 
     /// [`Self::new`]'s palette for a terminal of xterm's 256 colors, which hold no tints
-    /// softer than the bold style's line backgrounds: the soft style's lines and those of a
-    /// hunk not selected show as bold ones.
+    /// softer than the bold style's line backgrounds.
+    /// Derived fills take distinct palette entries where they can be seen together.
     #[must_use]
     pub fn indexed(
         theme: &Theme,
@@ -251,10 +261,59 @@ impl Palette {
             Background::Muted => Background::Bold,
             background => background,
         };
-        Self {
+        let mut palette = Self {
             indexed: true,
             ..Self::new(theme, removed, added, background)
+        };
+        let mut used: Vec<_> = [
+            palette.background,
+            palette.band,
+            palette.selected_band,
+            palette.removed_line,
+            palette.added_line,
+            palette.quiet_line,
+        ]
+        .map(fill_index)
+        .into();
+        if theme.ui.selection.is_some() {
+            used.push(fill_index(palette.selection));
         }
+        palette.moved_line = reserve_fill(palette.moved_line, &mut used);
+        palette.edited_line = reserve_fill(palette.edited_line, &mut used);
+        let surface = fill_index(palette.surface);
+        let mut tree_used = vec![surface];
+        if theme.ui.selection.is_some() {
+            tree_used.push(fill_index(palette.selection));
+        }
+        let shown = super::composite(palette.surface.to_rgb(), palette.shown_cursor).into();
+        palette.shown_cursor = reserve_fill(shown, &mut tree_used);
+        palette.cursor = reserve_fill(palette.cursor, &mut tree_used);
+        let surface = xterm_rgb(surface).into();
+        if theme::contrast(palette.cursor, surface) < theme::contrast(palette.shown_cursor, surface)
+        {
+            std::mem::swap(&mut palette.cursor, &mut palette.shown_cursor);
+        }
+        used.extend(tree_used);
+        used.push(fill_index(palette.raised));
+        let surfaces: Vec<_> = used.iter().copied().map(indexed_lightness).collect();
+        if theme.ui.selection.is_none() {
+            palette.selection = reserve_overlay(
+                palette.selection,
+                &mut used,
+                [palette.background],
+                &surfaces,
+            );
+        }
+        palette.selection_mark =
+            reserve_overlay(palette.selection_mark, &mut used, [palette.selection], &[]);
+        palette.copied = reserve_overlay(palette.copied, &mut used, [palette.selection], &surfaces);
+        palette.copied_mark = reserve_overlay(
+            palette.copied_mark,
+            &mut used,
+            [palette.copied, palette.selection_mark],
+            &[],
+        );
+        palette
     }
 
     /// `base` made `steps` steps lighter or darker than `from`, toward the text color.
@@ -298,11 +357,38 @@ impl Palette {
         self.step(hue, line, MARK_STEPS)
     }
 
-    /// What a mark or a find match shows as under `overlay`, the selection or the flash: the
-    /// overlay a step nearer the editor's background, so all of it reads as selected.
+    /// The selection or copy flash over a marked word or find match.
     #[must_use]
-    pub fn under(&self, overlay: Hsla) -> Hsla {
-        self.step(overlay, overlay, -1.0)
+    pub(super) fn marked_selection(&self, flashing: bool) -> Hsla {
+        if flashing {
+            self.copied_mark
+        } else {
+            self.selection_mark
+        }
+    }
+
+    /// A mark distinct from its row's fill, the other mark if present, and selection fills.
+    #[must_use]
+    pub(super) fn distinct_mark(&self, fill: Hsla, behind: Hsla, other: Option<Hsla>) -> Hsla {
+        if !self.indexed {
+            return fill;
+        }
+        let behind = fill_index(behind);
+        let selected = fill_index(self.selection_mark);
+        let flashed = fill_index(self.copied_mark);
+        let beside = [
+            behind,
+            other.map_or(behind, fill_index),
+            fill_index(self.selection),
+            selected,
+            fill_index(self.copied),
+            flashed,
+        ];
+        let contrasts = [behind, selected, flashed].map(indexed_lightness);
+        let color = fill_bytes(fill);
+        visible_index(color, &beside, &contrasts)
+            .or_else(|| xterm_except(color, &beside))
+            .map_or(fill, |index| xterm_rgb(index).into())
     }
 
     /// The tint behind the selection: the flash's while it is what a copy just copied.
@@ -431,11 +517,108 @@ fn back(line: Hsla, background: Hsla, share: f32) -> Hsla {
     line.with_lightness(lightness + (background.lightness() - lightness) * share)
 }
 
+/// The opaque RGB bytes the terminal stores before converting them to xterm colors.
+fn fill_bytes(fill: Hsla) -> Rgba {
+    let [red, green, blue] = fill.to_rgb().to_bytes();
+    rgb(u32::from_be_bytes([0, red, green, blue]))
+}
+
+fn fill_index(fill: Hsla) -> u8 {
+    xterm(fill_bytes(fill))
+}
+
+fn indexed_lightness(index: u8) -> f32 {
+    Oklab::from(xterm_rgb(index)).l
+}
+
+/// The nearest unreserved fill at least a step from each neighboring lightness.
+fn visible_index(color: Rgba, used: &[u8], beside: &[f32]) -> Option<u8> {
+    xterm_matching(color, used, |shown| separated(shown.l, beside))
+}
+
+fn separated(lightness: f32, beside: &[f32]) -> bool {
+    beside
+        .iter()
+        .all(|&other| (lightness - other).abs() >= STEP)
+}
+
+/// Reserves an overlay that stands apart from existing fills.
+/// If the palette is crowded, give its closest neighbors priority.
+fn reserve_overlay<const N: usize>(
+    fill: Hsla,
+    used: &mut Vec<u8>,
+    neighbors: [Hsla; N],
+    surfaces: &[f32],
+) -> Hsla {
+    let color = fill_bytes(fill);
+    let neighbors = neighbors.map(|fill| indexed_lightness(fill_index(fill)));
+    let index = xterm_matching(color, used, |shown| {
+        separated(shown.l, &neighbors) && separated(shown.l, surfaces)
+    })
+    .or_else(|| visible_index(color, used, &neighbors));
+    if let Some(index) = index {
+        used.push(index);
+        xterm_rgb(index).into()
+    } else {
+        reserve_fill(fill, used)
+    }
+}
+
+/// Reserves the nearest available index and returns the exact RGB color of that entry.
+fn reserve_fill(fill: Hsla, used: &mut Vec<u8>) -> Hsla {
+    let Some(index) = xterm_except(fill_bytes(fill), used) else {
+        return fill;
+    };
+    used.push(index);
+    xterm_rgb(index).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::color::{Oklab, xterm, xterm_rgb};
     use crate::theme::{CODE, LEGIBLE, contrast};
+
+    /// Named fills keep their configured colors when derived fills compete for an index.
+    #[test]
+    fn indexed_fills_preserve_theme_and_diff_overrides() {
+        let (themes, _) = theme::all(None);
+        let mut theme = themes
+            .into_iter()
+            .find(|theme| theme.name == "one-dark")
+            .unwrap();
+        let initial = Palette::new(&theme, None, None, Background::Bold);
+        let removed = Some(0x00ff_ffff);
+        let added = Some(0x0028_5538);
+        for selection in [
+            None,
+            Some(initial.moved_line),
+            Some(rgb(0x00ff_ffff).into()),
+        ] {
+            theme.ui.selection = selection;
+            let original = Palette::new(&theme, removed, added, Background::Bold);
+            let indexed = Palette::indexed(&theme, removed, added, Background::Muted);
+            assert_eq!(indexed.removed_line, original.removed_line);
+            assert_eq!(indexed.added_line, original.added_line);
+            assert_eq!(indexed.quiet_line, original.quiet_line);
+            if selection.is_some() {
+                assert_eq!(indexed.selection, original.selection);
+            }
+            assert_ne!(
+                fill_index(indexed.moved_line),
+                fill_index(indexed.selection)
+            );
+            let lightness = |fill| indexed_lightness(fill_index(fill));
+            for (one, other) in [
+                (indexed.selection, indexed.selection_mark),
+                (indexed.selection, indexed.copied),
+                (indexed.selection_mark, indexed.copied_mark),
+                (indexed.copied, indexed.copied_mark),
+            ] {
+                assert!((lightness(one) - lightness(other)).abs() >= STEP);
+            }
+        }
+    }
 
     /// A hunk is flagged once any of it is, approved once all of it is, by a mark or
     /// automatically, and otherwise still needs the reviewer.
@@ -559,12 +742,11 @@ mod tests {
                         3.0,
                     );
                 }
-                for overlay in [selection, flash] {
-                    check(
-                        "under an overlay",
-                        distance(palette.under(overlay), overlay),
-                        3.0,
-                    );
+                for (overlay, marked) in [
+                    (selection, palette.marked_selection(false)),
+                    (flash, palette.marked_selection(true)),
+                ] {
+                    check("under an overlay", distance(marked, overlay), 3.0);
                     check(
                         "overlay keeps its hue",
                         6.0 - turn(overlay, theme.ui.accent),

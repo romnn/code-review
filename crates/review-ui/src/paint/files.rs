@@ -243,7 +243,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     let background = if on_cursor {
         Some(palette.cursor)
     } else {
-        shown.then_some(palette.cursor.alpha(0.75))
+        shown.then_some(palette.shown_cursor)
     };
     // Every ink reads at 3:1 on the fill the row has, as on the files pane.
     let behind: Hsla = background
