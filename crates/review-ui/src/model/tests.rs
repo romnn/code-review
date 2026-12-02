@@ -5132,12 +5132,80 @@ fn sync_text(model: &Model, budget: f32) -> String {
         model,
         &palette,
         std::time::SystemTime::now(),
+        None,
         budget,
         |text| scroll::float(text.chars().count()),
     )
     .into_iter()
     .map(|piece| piece.text)
     .collect()
+}
+
+/// The bar shows code-review's version at its left end while every hint fits and the rest of
+/// its left side does, and drops it before anything else; the cheat sheet always shows it.
+#[test]
+fn the_bar_shows_the_version_until_room_runs_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(demo(dir.path()));
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    let cells = |text: &str| scroll::float(text.chars().count());
+    let hints = |budget| {
+        crate::paint::bars::bar_hints(
+            model,
+            &palette,
+            crate::paint::bars::HintRoom {
+                budget,
+                inner_gap: 1.0,
+                gap: 2.0,
+            },
+            cells,
+        )
+    };
+    let label = |version, budget| -> String {
+        crate::paint::bars::sync_label(
+            model,
+            &palette,
+            std::time::SystemTime::now(),
+            version,
+            budget,
+            cells,
+        )
+        .into_iter()
+        .map(|piece| piece.text)
+        .collect()
+    };
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+
+    // With room for every hint, the hints leave the version to the label, which shows it first.
+    let wide = hints(f32::MAX);
+    assert_eq!(
+        wide.version.as_ref().map(|piece| piece.text.as_str()),
+        Some(version.as_str())
+    );
+    let whole = label(wide.version.clone(), 100.0);
+    assert!(
+        whole.starts_with(&format!("{version} · rev 1 · ")),
+        "{whole}"
+    );
+
+    // A label short of room drops the version before the commit.
+    let rest = label(None, 100.0);
+    let short = label(wide.version, scroll::float(rest.chars().count()));
+    assert_eq!(short, rest);
+
+    // Once a hint makes way, the version does too, however much room the label has.
+    let shown = wide.shown.len();
+    let narrow = hints(40.0);
+    assert!(narrow.shown.len() < shown, "a hint made way");
+    assert_eq!(narrow.version, None);
+
+    // The cheat sheet shows the version whatever room the bar has, first in its note.
+    let note = crate::paint::bars::help(model, &palette, 1).note.text;
+    assert!(
+        note.starts_with(&format!("code-review {version} · ")),
+        "{note}"
+    );
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a
@@ -8276,6 +8344,7 @@ fn bar(model: &Model) -> String {
         model,
         &crate::paint::Palette::of(model),
         std::time::SystemTime::now(),
+        None,
         f32::MAX,
         |text| scroll::float(text.chars().count()),
     )
@@ -14085,6 +14154,7 @@ fn a_grant_read_again_shows_as_the_last_one_read() {
             model,
             &crate::paint::Palette::of(model),
             std::time::SystemTime::now(),
+            None,
             f32::MAX,
             |text| scroll::float(text.chars().count()),
         )
@@ -14466,6 +14536,7 @@ fn the_bar_counts_the_revisions_the_verification_replayed() {
             model,
             &crate::paint::Palette::of(model),
             std::time::SystemTime::now(),
+            None,
             30.0,
             |text| scroll::float(text.chars().count()),
         )
@@ -15090,6 +15161,7 @@ fn kept_bar(model: &Model) -> String {
         model,
         &crate::paint::Palette::of(model),
         std::time::SystemTime::now(),
+        None,
         30.0,
         |text| scroll::float(text.chars().count()),
     )

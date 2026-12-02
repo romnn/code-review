@@ -15,7 +15,7 @@ use crate::model::{Model, Phase};
 use crate::paint::{Palette, bars, files};
 use crate::rows::{Body, Cell};
 use crate::state::{self, Progress};
-use crate::text::Column;
+use crate::text::{Column, Pane};
 
 /// Where things are on a front end's screen, in its own units, for QA mode's `state`.
 pub trait Screen {
@@ -87,14 +87,23 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
         .collect::<Vec<_>>()
         .join(" ");
     answer.insert("files_header".to_owned(), json!(review));
-    // The bottom bar's left side, whole, as a bar with room for all of it shows it.
-    let sync: String = bars::sync_label(model, &palette, SystemTime::now(), f32::MAX, |text| {
-        crate::scroll::float(text.chars().count())
-    })
-    .into_iter()
-    .map(|piece| piece.text)
-    .collect();
+    // The bottom bar's left side, whole, as a bar with room for all of it shows it, without the
+    // version, which `bar` shows as far as it fits.
+    let sync: String =
+        bars::sync_label(model, &palette, SystemTime::now(), None, f32::MAX, |text| {
+            crate::scroll::float(text.chars().count())
+        })
+        .into_iter()
+        .map(|piece| piece.text)
+        .collect();
     answer.insert("sync".to_owned(), json!(sync));
+    // The lower bottom bar as the last frame drew it, what fit of its left side and its hints:
+    // the last row of the bars, below the status line.
+    let bar = model
+        .drawn(Pane::Bars)
+        .and_then(|drawn| drawn.rows.last())
+        .map(|row| row.text.as_str());
+    answer.insert("bar".to_owned(), json!(bar));
     Value::Object(answer)
 }
 

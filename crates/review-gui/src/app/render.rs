@@ -1102,8 +1102,9 @@ impl ReviewApp {
         })
     }
 
-    /// The hints of the bottom bar that fit the window, in rank order.
-    fn bar_hints(&self, window: &Window, colors: &Palette) -> Vec<bars::BarHint> {
+    /// The hints of the bottom bar that fit the window, in rank order, with the version while
+    /// all of them fit.
+    fn bar_hints(&self, window: &Window, colors: &Palette) -> bars::BarHints {
         let cell = self.sizes().ui_cell();
         let cells = |text: &str| scroll::float(display_width(text)) * cell;
         // The padding, the target's reserved width and the divider; a little slack covers
@@ -1122,12 +1123,15 @@ impl ReviewApp {
         )
     }
 
-    /// The bottom bars: the status, then which revision shows and how fresh it is at the left
-    /// and the keys of this mode at the right, `? keys` last at the edge.
+    /// The bottom bars: the status, then the version and which revision shows and how fresh it
+    /// is at the left and the keys of this mode at the right, `? keys` last at the edge.
     fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
-        let hints = self.bar_hints(window, &colors);
+        let bars::BarHints {
+            shown: hints,
+            version,
+        } = self.bar_hints(window, &colors);
         let status = bars::status(self, &colors, Instant::now());
         // What the hints leave the label: the bar's padding, the gaps and the divider apart.
         let cell = self.sizes().ui_cell();
@@ -1144,7 +1148,14 @@ impl ReviewApp {
             - 1.0
             - hints_width
             - cell * 3.0;
-        let label = bars::sync_label(self, &colors, SystemTime::now(), label_budget, cells);
+        let label = bars::sync_label(
+            self,
+            &colors,
+            SystemTime::now(),
+            version,
+            label_budget,
+            cells,
+        );
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
         v_flex()

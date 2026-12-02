@@ -8,7 +8,7 @@ use review_ui::color::Rgba;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Field, Model};
 use review_ui::paint::Palette;
-use review_ui::paint::bars::{self, BarHint, HintRoom};
+use review_ui::paint::bars::{self, BarHint, BarHints, HintRoom};
 use review_ui::paint::display::DisplayLine;
 
 use super::opaque;
@@ -65,8 +65,8 @@ pub fn status(
     );
 }
 
-/// Which revision shows and how fresh it is at the left, then a divider and the hints that
-/// fit at the right, in rank order with `? keys` last at the edge.
+/// The version, which revision shows and how fresh it is at the left, then a divider and the
+/// hints that fit at the right, in rank order with `? keys` last at the edge.
 pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Rect) {
     if area.height == 0 {
         return;
@@ -74,7 +74,10 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
     let surface = opaque(palette.surface);
     painter.fill(area, surface);
     let budget = area.width.saturating_sub(2 + LABEL_CELLS + 3);
-    let hints = bars::bar_hints(
+    let BarHints {
+        shown: hints,
+        version,
+    } = bars::bar_hints(
         model,
         palette,
         HintRoom {
@@ -102,9 +105,14 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
         divider.saturating_sub(1)
     };
     let room = label_end.saturating_sub(area.x + 1);
-    let label = bars::sync_label(model, palette, SystemTime::now(), f32::from(room), |text| {
-        f32::from(width(text))
-    });
+    let label = bars::sync_label(
+        model,
+        palette,
+        SystemTime::now(),
+        version,
+        f32::from(room),
+        |text| f32::from(width(text)),
+    );
     let mut at = area.x + 1;
     for piece in &label {
         let left = label_end.saturating_sub(at);

@@ -1,10 +1,12 @@
 //! The bottom bars, the `/` bar and the `?` cheat sheet.
 //!
-//! The lower bottom bar shows which revision shows and how fresh it is at the left and the
-//! current mode's keys at the right, in rank order with `? keys` last at the edge; before the
-//! review shows, only the key that quits, unless an overlay that takes the keys is open.
-//! Keys that cannot act now are dimmed, not removed, and a narrow window drops whole hints
-//! from the highest rank down, so the bar never shifts as the selection changes.
+//! The lower bottom bar shows code-review's version, then which revision shows and how fresh
+//! it is at the left and the current mode's keys at the right, in rank order with `? keys` last
+//! at the edge; before the review shows, only the key that quits, unless an overlay that takes
+//! the keys is open.
+//! Keys that cannot act now are dimmed, not removed, and a narrow window drops the version
+//! first, then whole hints from the highest rank down, so the bar never shifts as the selection
+//! changes.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +28,8 @@ pub const FLASH: Duration = Duration::from_millis(450);
 /// The braille spinner's frames, a tenth of a second each.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// What the bottom bar's left side says: which revision shows and how fresh it is.
+/// A part of the bottom bar's left side: the version, or which revision shows and how fresh it
+/// is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SyncPart {
     /// What it says.
@@ -36,24 +39,26 @@ struct SyncPart {
 }
 
 /// The bottom bar's left side at `now`, with the parts that fit `budget` when `width` measures
-/// a text, and ` · ` between them: the revision on screen and its head commit, a newer
-/// revision waiting, and when the review last synced, or `live` for a review that follows the
-/// working tree, or what a running fetch is doing, or for a moment that it failed; while the
-/// review state is checked, how far that got.
+/// a text, and ` · ` between them: `version`, which [`bar_hints`] leaves room for only while
+/// every hint fits, the revision on screen and its head commit, a newer revision waiting, and
+/// when the review last synced, or `live` for a review that follows the working tree, or what
+/// a running fetch is doing, or for a moment that it failed; while the review state is
+/// checked, how far that got.
 ///
-/// When room runs out, the commit makes way first, then the time since the sync, then the
-/// newer revision; the revision and what a fetch is doing stay, and while the review state is
-/// checked, the revision makes way for how far that got.
+/// When room runs out, the version makes way first, then the commit, then the time since the
+/// sync, then the newer revision; the revision and what a fetch is doing stay, and while the
+/// review state is checked, the revision makes way for how far that got.
 #[must_use]
 pub fn sync_label(
     model: &Model,
     palette: &Palette,
     now: SystemTime,
+    version: Option<Piece>,
     budget: f32,
     width: impl Fn(&str) -> f32,
 ) -> Vec<Piece> {
-    let mut parts = Vec::new();
     let part = |piece: Piece, rank: u8| SyncPart { piece, rank };
+    let mut parts: Vec<SyncPart> = version.into_iter().map(|piece| part(piece, 4)).collect();
     if let Some(record) = model.checking().and_then(|checking| checking.record) {
         parts.push(part(
             Piece::new(format!("rev {}", record.number), palette.text),
@@ -288,7 +293,18 @@ pub struct HintRoom {
     pub gap: f32,
 }
 
-/// The hints of the bottom bar that fit `room`, in rank order, where `width` measures a text.
+/// The hints of the bottom bar that fit, and the version while all of them do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarHints {
+    /// The hints that fit, in rank order.
+    pub shown: Vec<BarHint>,
+    /// code-review's version, such as `v0.0.5`, faint, for [`sync_label`] to show at the bar's
+    /// left end; `None` once a hint makes way, since the version makes way before any hint.
+    pub version: Option<Piece>,
+}
+
+/// The hints of the bottom bar that fit `room`, in rank order, where `width` measures a text,
+/// with the version while every hint fits.
 ///
 /// When room is short, the highest-ranked hints make way whole; which hints show depends only
 /// on the mode, the diff style's name and the room, so nothing moves as the selection changes.
@@ -298,17 +314,20 @@ pub fn bar_hints(
     palette: &Palette,
     room: HintRoom,
     width: impl Fn(&str) -> f32,
-) -> Vec<BarHint> {
+) -> BarHints {
+    let with_version = |shown: Vec<BarHint>, whole: bool| BarHints {
+        shown,
+        version: whole.then(|| Piece::new(version(), palette.faint)),
+    };
     let area = model.area();
     // Before the review shows, only quitting works, except in an overlay opened meanwhile, such
     // as the settings, which takes the keys.
     if !matches!(model.phase, Phase::Ready) && model.overlay.is_none() {
-        return quit_hint(model, palette, area)
-            .filter(|hint| {
-                width(&hint.keys.text) + room.inner_gap + width(&hint.label.text) <= room.budget
-            })
-            .into_iter()
-            .collect();
+        let quit = quit_hint(model, palette, area);
+        let fits = quit.as_ref().is_none_or(|hint| {
+            width(&hint.keys.text) + room.inner_gap + width(&hint.label.text) <= room.budget
+        });
+        return with_version(quit.filter(|_| fits).into_iter().collect(), fits);
     }
     let mut hints = keymap::hints(&model.settings.keymap, area, |action| {
         hint_available(model, action)
@@ -351,7 +370,8 @@ pub fn bar_hints(
         |hint| width(&hint.keys) + room.inner_gap + width(&label(hint)),
         room.gap,
     );
-    hints
+    let whole = kept.len() == hints.len();
+    let shown = hints
         .into_iter()
         .enumerate()
         .filter(|(index, _)| kept.contains(index))
@@ -366,7 +386,16 @@ pub fn bar_hints(
                 keys: Piece::new(hint.keys, key_color),
             }
         })
-        .collect()
+        .collect();
+    with_version(shown, whole)
+}
+
+/// code-review's version, such as `v0.0.5`.
+///
+/// Every crate of the workspace takes the workspace's version, so this is the version of the
+/// `cr` binary that users install, which `cr --version` prints too.
+fn version() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// The status line: the last thing that happened, tinted for a moment after a failure, and a
@@ -522,7 +551,8 @@ pub fn help_column_count(inner: f32, column: f32, gap: f32) -> usize {
 pub struct Help {
     /// `Keyboard shortcuts`, semibold.
     pub title: Piece,
-    /// How to rebind and close, beside the title or under it when narrow.
+    /// code-review's version and how to rebind and close, beside the title or under it when
+    /// narrow.
     pub note: Piece,
     /// The sections, in columns.
     pub columns: Vec<Vec<HelpSection>>,
@@ -581,7 +611,14 @@ pub fn help(model: &Model, palette: &Palette, count: usize) -> Help {
     };
     Help {
         title: Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold),
-        note: Piece::new("[keys] in config.toml rebinds · Esc closes", palette.faint),
+        // The version leads, so a sheet too narrow for the whole note still shows it.
+        note: Piece::new(
+            format!(
+                "code-review {} · [keys] in config.toml rebinds · Esc closes",
+                version()
+            ),
+            palette.faint,
+        ),
         columns,
         more: Piece::new(more, palette.dim),
         backdrop: palette.background.alpha(0.6),

@@ -25,7 +25,19 @@ state
 expect "selected_text":"Ctrl\+P"
 expect "selection":\{"pane":"Overlay"
 expect "status":"Copied 1 line\."
+# Under the sheet the bar holds only the sheet's keys, so it has room for code-review's version
+# at its left end; a narrow window drops the version first.
+expect "bar":"v[0-9]+\.[0-9]+\.[0-9]+ · rev 1 · [0-9a-f]{7}
+resize 500x700
+state
+expect "bar":"rev 1 · [0-9a-f]{7}
+shot 05c-help-narrow
+resize 1600x1000
 key escape
+state
+expect "overlay":null
+# The diff's keys fill the bar at this size, so the version, first to make way, gives way.
+expect "bar":"rev 1 · [0-9a-f]{7}
 key i
 key space
 state
