@@ -100,9 +100,12 @@ pub fn run(options: &Options) -> eyre::Result<()> {
         .transpose()?;
     let shown = show(options);
     #[cfg(feature = "trace")]
-    if let Some(recording) = recording {
-        recording.finish()?;
-    }
+    let traced = recording.map(trace::Recording::finish).transpose();
+    // Before an error goes back to be reported, which a forced exit would cut short; the log's
+    // replay just before it got through standard error already.
+    terminal::finish_exit();
+    #[cfg(feature = "trace")]
+    traced?;
     shown
 }
 

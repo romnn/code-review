@@ -1942,11 +1942,18 @@ tools copy through XWayland with a window that never shows.
   take-over give back exactly what was taken, ending synchronized output first. On Unix,
   signals come only from outside, since raw mode keeps the terminal's keys from sending any, so
   Ctrl+Z does nothing: `SIGHUP`, `SIGINT` and `SIGTERM` quit unattended (see "Quitting" under
-  review-ui), once the marks queued and in flight are saved or have failed, and a second one
-  exits at once. Its signal thread never writes to the terminal itself: it gives the terminal
-  back and replays the log on a thread of its own and exits after at most half a second
-  whether or not they finished, without flushing, so a stalled terminal cannot keep the
-  process alive. The app has no suspend of its own: stopping a program from inside it freezes
+  review-ui), once the marks queued and in flight are saved or have failed. A second one
+  lets the app quit and exit as it would, but exits three seconds later whether or not it
+  did, and a third exits at once, so neither a save stuck on another process's `review.lock`
+  nor a terminal or standard error that takes nothing keeps the app alive. Signals count as
+  the signal thread sees them, since the system merges repeats and hands waiting ones over in
+  no fixed order. The normal way out and the forced one claim the exit once, and the first to
+  claim it exits; the forced one logs whether marks were left unsaved. Raw mode comes back
+  first on every way out, before anything is written to the terminal, and once a forced
+  exit claimed the exit nothing takes the terminal again, not even a resume. The signal thread never
+  writes to the terminal itself: to exit, it gives the terminal back and replays the log on a
+  thread of its own and exits after at most half a second whether or not they finished,
+  without flushing. The app has no suspend of its own: stopping a program from inside it freezes
   it for good when its process group is orphaned (as when a terminal, `tmux` or `ssh` starts it
   directly), and could stop it while a save holds `review.lock`. A stop from outside
   (`SIGTSTP` or `SIGSTOP`) is left to its default action and stops the app as it is; when it

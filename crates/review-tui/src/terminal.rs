@@ -15,8 +15,10 @@
 //!
 //! Raw mode keeps the terminal's own keys from sending signals, so the ones that come are from
 //! outside: a hang-up, an interrupt or a termination quits once the marks queued and in flight
-//! are saved or have failed, since nobody may be there to see a failure, and a second one gives
-//! the terminal back and exits at once.
+//! are saved or have failed, since nobody may be there to see a failure.
+//! A second one still lets the app quit and exit as it would, but exits a few seconds later
+//! whether or not it did, and a third exits at once; whichever way out comes first exits, and
+//! the other does nothing.
 //! A stop from outside, which Ctrl+Z cannot send in raw mode, stops the app as it is; when it
 //! continues, it takes the terminal again, which the shell may have changed, and redraws it.
 //!
@@ -26,7 +28,7 @@
 
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -74,6 +76,46 @@ static TITLE: AtomicBool = AtomicBool::new(false);
 /// nothing more is written there.
 static GONE: AtomicBool = AtomicBool::new(false);
 
+/// How far the app got toward its exit: [`QUITTING`], [`QUIT`], [`FORCED`] or [`LEFT`].
+///
+/// The normal way out and a forced exit each claim the exit, once for the process; whichever
+/// does first ends it, and the other does nothing.
+static ENDING: AtomicU8 = AtomicU8::new(QUITTING);
+
+/// The app runs or quits, and marks may still wait to be saved.
+const QUITTING: u8 = 0;
+
+/// The main loop ended, so quitting finished: nothing waits to be saved any more.
+const QUIT: u8 = 1;
+
+/// A forced exit claimed the exit: it gave the terminal back or does so, for good, and ends
+/// the process.
+const FORCED: u8 = 2;
+
+/// The normal way out claimed the exit, so no forced exit comes any more.
+const LEFT: u8 = 3;
+
+/// Whether a forced exit claimed the exit, after which nothing takes the terminal again.
+fn forced() -> bool {
+    ENDING.load(Ordering::SeqCst) == FORCED
+}
+
+/// Claims the exit for the normal way out, once everything after the main loop is done; when a
+/// forced exit claimed it first, waits for that exit, which ends the process within its own
+/// deadline.
+///
+/// The claim holds for the rest of the process: a later run in it has no forced exit.
+pub fn finish_exit() {
+    let left = ENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |ending| {
+        (ending != FORCED).then_some(LEFT)
+    });
+    if left.is_err() {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
 /// How long a write waits, in all, for a terminal that cannot take it just then, so a terminal
 /// that never drains cannot hold the app, its teardown included.
 const BUSY_DEADLINE: Duration = Duration::from_secs(1);
@@ -88,13 +130,24 @@ const POP_TITLE: &str = "\x1b[23;0t";
 ///
 /// It takes the terminal again when the app continues after a stop, setting raw mode and the
 /// screen's modes anew, since the shell may have put its own modes back meanwhile.
+/// Returns whether it took the terminal, which it never does once a forced exit gave it back
+/// for good.
 #[tracing::instrument(skip_all)]
-fn take_over(stdout: &mut Output) -> io::Result<()> {
+fn take_over(stdout: &mut Output) -> io::Result<bool> {
+    if forced() {
+        return Ok(false);
+    }
     // crossterm counts raw mode as on even when a shell turned it off during a stop.
     if RAW.swap(true, Ordering::SeqCst) {
         disable_raw_mode()?;
     }
     enable_raw_mode()?;
+    // A forced exit that began meanwhile may have given raw mode back before it was set again.
+    if forced() {
+        RAW.store(false, Ordering::SeqCst);
+        disable_raw_mode()?;
+        return Ok(false);
+    }
     SCREEN.store(true, Ordering::SeqCst);
     // Focus reports tell the app when another tmux client may have attached.
     execute!(
@@ -120,7 +173,8 @@ fn take_over(stdout: &mut Output) -> io::Result<()> {
     if !TITLE.swap(true, Ordering::SeqCst) {
         write!(stdout, "{PUSH_TITLE}")?;
     }
-    stdout.flush()
+    stdout.flush()?;
+    Ok(true)
 }
 
 /// Standard output, which marks it [`GONE`] when a write to it fails because the terminal
@@ -196,8 +250,14 @@ fn retried<T>(mut write: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 /// Gives the terminal back as it was, once, however far taking it over got; every step runs
 /// even when an earlier one fails, and the first failure is returned.
 ///
-/// What goes to standard output goes only while it is there; raw mode comes back regardless.
+/// Raw mode comes back first and regardless, since it lives on the terminal device: a write to
+/// standard output that blocks cannot keep it on.
+/// What goes to standard output goes only while it is there.
 pub fn give_back() -> io::Result<()> {
+    if RAW.swap(false, Ordering::SeqCst) {
+        // A terminal device that went away has no mode left to restore.
+        disable_raw_mode().ok();
+    }
     let mut stdout = Output;
     let mut first: io::Result<()> = Ok(());
     let mut step = |result: io::Result<()>| {
@@ -207,7 +267,7 @@ pub fn give_back() -> io::Result<()> {
     };
     let screen = SCREEN.swap(false, Ordering::SeqCst);
     if screen && Output::reached() {
-        // A frame cut short, by a panic or a second signal, leaves synchronized output on.
+        // A frame cut short, by a panic or a forced exit, leaves synchronized output on.
         step(execute!(stdout, EndSynchronizedUpdate));
         // The images a quit that could not wait left, which the terminal would keep.
         let drops = Uploads::drops_now();
@@ -230,10 +290,6 @@ pub fn give_back() -> io::Result<()> {
     }
     if TITLE.swap(false, Ordering::SeqCst) && Output::reached() {
         step(write!(stdout, "{POP_TITLE}").and_then(|()| stdout.flush()));
-    }
-    if RAW.swap(false, Ordering::SeqCst) {
-        // A terminal device that went away has no mode left to restore.
-        disable_raw_mode().ok();
     }
     first
 }
@@ -401,7 +457,7 @@ fn show(
         }
     });
     #[cfg(unix)]
-    let signals = signals::watch(sender.clone(), log.clone())?;
+    signals::watch(sender.clone(), log.clone())?;
     let mut terminal = Terminal::new(CrosstermBackend::new(Output))?;
     let size = terminal.size()?;
     let ask_tmux = read_tmux(environment, &sender, log);
@@ -473,8 +529,11 @@ fn show(
         }
         app.tick(Instant::now());
     }
-    #[cfg(unix)]
-    signals.stop();
+    // Quitting finished, so a forced exit from now on cuts short only what follows; the
+    // exchange fails only once a way out claimed the exit.
+    ENDING
+        .compare_exchange(QUITTING, QUIT, Ordering::SeqCst, Ordering::SeqCst)
+        .ok();
     // The terminal drops the images' data, which outlives the screen they were on.
     if !lost {
         app.drop_images(true);
@@ -511,7 +570,8 @@ fn cell_size() -> Option<CellSize> {
 #[cfg(unix)]
 mod signals {
     use std::io;
-    use std::sync::mpsc::{self, Sender};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
     use crossterm::execute;
@@ -520,54 +580,126 @@ mod signals {
     use ratatui::backend::CrosstermBackend;
     use review_ui::model::QuitKind;
     use signal_hook::consts::signal::{SIGCONT, SIGHUP, SIGINT, SIGTERM};
-    use signal_hook::iterator::{Handle, Signals};
+    use signal_hook::iterator::Signals;
     use signal_hook::low_level::signal_name;
 
-    use super::{Output, give_back, take_over};
+    use super::{ENDING, FORCED, Output, QUIT, QUITTING, give_back, take_over};
     use crate::app::{App, Message, Signal};
     use crate::log::Log;
 
-    /// How long a second signal waits for the terminal to be given back before the app exits
-    /// anyway.
-    const EXIT_DEADLINE: Duration = Duration::from_millis(500);
-
-    /// Signals watched on a thread of their own.
-    pub struct Watch(Handle);
-
-    impl Watch {
-        /// Stops watching the signals, ending the watching thread.
-        pub fn stop(self) {
-            let Self(handle) = self;
-            handle.close();
-        }
+    /// How a forced exit found the app when it claimed the exit.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Claimed {
+        /// Marks may still have waited to be saved.
+        Quitting,
+        /// Quitting had finished; only giving the terminal back and the log were left.
+        Quit,
     }
 
-    /// Sends the signals the app acts on to the main loop from a thread of its own, until
-    /// [`Watch::stop`]: the first hang-up, interrupt or termination asks the app to quit, and a
-    /// second gives the terminal back and exits at once, whatever the app still waits for.
+    /// Claims the exit for a forced exit, and says how far the app had got; `None` when the
+    /// normal way out claimed it first.
+    fn claim_forced_exit() -> Option<Claimed> {
+        let prior = ENDING
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |ending| {
+                matches!(ending, QUITTING | QUIT).then_some(FORCED)
+            })
+            .ok()?;
+        Some(if prior == QUIT {
+            Claimed::Quit
+        } else {
+            Claimed::Quitting
+        })
+    }
+
+    /// How long after a second signal the app exits, however far it got.
+    const QUIT_DEADLINE: Duration = Duration::from_secs(3);
+
+    /// How long a forced exit waits for the terminal to be given back and the log replayed
+    /// before the app exits anyway.
+    const EXIT_DEADLINE: Duration = Duration::from_millis(500);
+
+    /// How many hang-ups, interrupts and terminations came, as far as they decide the exit.
+    enum Ending {
+        /// None came.
+        No,
+        /// One came, and asked the app to quit.
+        Quitting,
+        /// Two came; a third goes to the forced exit waiting on [`QUIT_DEADLINE`].
+        Deadline(Sender<i32>),
+    }
+
+    /// Sends the signals the app acts on to the main loop from a thread of its own, for as
+    /// long as the process lives.
+    ///
+    /// The first hang-up, interrupt or termination the thread sees asks the app to quit; the
+    /// second exits [`QUIT_DEADLINE`] later unless the app exits first, and a third exits at
+    /// once.
+    /// Each counts as the thread sees it: the system merges a signal sent again before the
+    /// thread took it in, and hands several waiting ones over in no particular order.
+    /// The deadline holds from the second until the process exits, whatever it still does,
+    /// giving the terminal back and replaying the log included.
     ///
     /// A stop is left to its default action, which stops the app as it is, so only its
     /// continuing comes here.
-    pub fn watch(sender: Sender<Message>, log: Log) -> io::Result<Watch> {
+    pub fn watch(sender: Sender<Message>, log: Log) -> io::Result<()> {
         let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM, SIGCONT])?;
-        let handle = signals.handle();
         std::thread::spawn(move || {
-            let mut ending = false;
+            let mut ending = Ending::No;
             for signal in signals.forever() {
-                let message = match signal {
-                    SIGCONT => Signal::Continue,
-                    _ if ending => exit_now(signal, &log),
-                    _ => {
-                        ending = true;
-                        Signal::End(signal_name(signal).unwrap_or("a signal"))
+                let name = signal_name(signal).unwrap_or("a signal");
+                ending = match (signal, ending) {
+                    (SIGCONT, ending) => {
+                        // The main loop may have ended, and nothing is left to take the
+                        // terminal again.
+                        sender.send(Message::Signal(Signal::Continue)).ok();
+                        ending
+                    }
+                    (_, Ending::No) => {
+                        // A main loop that ended has quit already.
+                        sender.send(Message::Signal(Signal::End(name))).ok();
+                        Ending::Quitting
+                    }
+                    (_, Ending::Quitting) => {
+                        log.write(&format!(
+                            "{name} received; exiting in {} s at the latest",
+                            QUIT_DEADLINE.as_secs()
+                        ));
+                        let (sooner, deadline) = mpsc::channel();
+                        exit_later(signal, deadline, log.clone());
+                        Ending::Deadline(sooner)
+                    }
+                    (_, Ending::Deadline(sooner)) => {
+                        log.write(&format!("{name} received; exiting now"));
+                        // The forced exit is under way already when it no longer waits.
+                        sooner.send(signal).ok();
+                        Ending::Deadline(sooner)
                     }
                 };
-                if sender.send(Message::Signal(message)).is_err() {
-                    break;
-                }
             }
         });
-        Ok(Watch(handle))
+        Ok(())
+    }
+
+    /// Exits with `signal`'s status [`QUIT_DEADLINE`] from now, or at once with the status of a
+    /// signal that comes through `sooner`, unless the normal way out claimed the exit first.
+    fn exit_later(signal: i32, sooner: Receiver<i32>, log: Log) {
+        std::thread::spawn(move || {
+            // The signal thread, which holds the sender, lives as long as the process.
+            let signal = sooner.recv_timeout(QUIT_DEADLINE).unwrap_or(signal);
+            let Some(claimed) = claim_forced_exit() else {
+                return;
+            };
+            log.write(match claimed {
+                Claimed::Quitting => {
+                    "exiting before quitting finished; the marks still waiting are not saved"
+                }
+                Claimed::Quit => {
+                    "exiting before the app finished exiting; quitting had finished, so no mark \
+                     waited to be saved"
+                }
+            });
+            exit_now(signal, &log);
+        });
     }
 
     /// Gives the terminal back and replays the log on a thread of its own, then exits with
@@ -609,7 +741,9 @@ mod signals {
             // The shell may have reset the terminal's modes and drawn over the screen while the
             // app was stopped.
             Signal::Continue if drawing => {
-                if let Err(err) = take_over(&mut Output).and_then(|()| redraw_whole(terminal)) {
+                let taken = take_over(&mut Output)
+                    .and_then(|taken| taken.then(|| redraw_whole(terminal)).transpose());
+                if let Err(err) = taken {
                     log.write(&format!("cannot take the terminal again: {err}"));
                 }
             }
