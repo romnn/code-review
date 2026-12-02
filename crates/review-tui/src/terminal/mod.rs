@@ -56,6 +56,9 @@ use crate::graphics::{Environment, Graphics, Uploads};
 use crate::images::CellSize;
 use crate::log::Log;
 
+#[cfg(unix)]
+mod hangup;
+
 /// Whether raw mode is on, so the terminal's own mode comes back.
 static RAW: AtomicBool = AtomicBool::new(false);
 
@@ -440,6 +443,10 @@ fn show(
     copier: &worker::Sender<clipboard::Clip>,
 ) -> io::Result<Phase> {
     let (sender, receiver) = mpsc::channel();
+    #[cfg(unix)]
+    let _hangup = hangup::watch(sender.clone(), log.clone())
+        .inspect_err(|err| log.write(&format!("cannot watch the terminal for hang-up: {err}")))
+        .ok();
     let input = sender.clone();
     std::thread::spawn(move || {
         loop {
