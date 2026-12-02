@@ -45,6 +45,8 @@ own, a resize would change what they mean.
   character one width. `Changes::clips` decides, for each screen row and each half of a pair,
   and both front ends draw what it says. A line that is changed whole, an added or removed line
   without changed words, keeps the quiet `…`, since its color already says all of it changed.
+  In the window, the diff's vertical scrollbar and hunk ruler have their own lane beside the
+  code. The marker uses the code's bounds in the frame drawing it, including after a resize.
   Showing the hidden text instead, by panning or wrapping on its own, would move the code the
   reviewer reads; a marker keeps the grid still and says where to look.
 

@@ -130,23 +130,30 @@ impl ScrollbarHandle for ListBar {
 /// A horizontal scrollbar of code that pans, the diff's or the buffer's: it shows the model's
 /// text offset, mirrored each frame, and a drag becomes a request the model takes in the next
 /// frame.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TextBar {
+    list: UniformListScrollHandle,
     /// How far the text has moved left, in pixels.
     offset: Rc<Cell<f32>>,
     /// How far it can move, in pixels.
     extent: Rc<Cell<f32>>,
-    /// The list's bounds, where the scrollbar draws.
-    viewport: Rc<Cell<Bounds<Pixels>>>,
     request: Rc<Cell<Option<f32>>>,
 }
 
 impl TextBar {
-    /// Shows the text `offset` pixels left within `extent`, over a list at `viewport`.
-    pub fn mirror(&self, offset: f32, extent: f32, viewport: Bounds<Pixels>) {
+    fn new(list: &UniformListScrollHandle) -> Self {
+        Self {
+            list: list.clone(),
+            offset: Rc::default(),
+            extent: Rc::default(),
+            request: Rc::default(),
+        }
+    }
+
+    /// Shows the text `offset` pixels left within `extent`.
+    pub fn mirror(&self, offset: f32, extent: f32) {
         self.offset.set(offset);
         self.extent.set(extent);
-        self.viewport.set(viewport);
     }
 
     /// Takes the offset in pixels a drag asked for since the last frame.
@@ -157,7 +164,7 @@ impl TextBar {
 
 impl ScrollbarHandle for TextBar {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
-        self.viewport.get()
+        self.list.viewport_bounds()
     }
 
     fn offset(&self) -> Point<Pixels> {
@@ -169,7 +176,7 @@ impl ScrollbarHandle for TextBar {
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        let viewport = self.viewport.get().size;
+        let viewport = self.list.viewport_bounds().size;
         Size {
             width: viewport.width + px(self.extent.get()),
             height: viewport.height,
@@ -209,8 +216,8 @@ impl Lists {
             tree_bar: ListBar::new(&handles.tree, false),
             picker_bar: ListBar::new(&handles.picker, false),
             settings_bar: ListBar::new(&handles.settings, false),
-            text_bar: TextBar::default(),
-            buffer_text_bar: TextBar::default(),
+            text_bar: TextBar::new(&handles.diff),
+            buffer_text_bar: TextBar::new(&handles.buffer),
             handles,
         }
     }
@@ -406,15 +413,12 @@ impl ReviewApp {
         }
         let cell = f64::from(self.sizes().code_cell());
         let text = self.diff_text();
-        self.lists.text_bar.mirror(
-            narrow(text.offset() * cell),
-            narrow(text.extent() * cell),
-            self.lists.handles.diff.viewport_bounds(),
-        );
+        self.lists
+            .text_bar
+            .mirror(narrow(text.offset() * cell), narrow(text.extent() * cell));
         self.lists.buffer_text_bar.mirror(
             narrow(self.buffer_text.offset() * cell),
             narrow(self.buffer_text.extent() * cell),
-            self.lists.handles.buffer.viewport_bounds(),
         );
     }
 }

@@ -188,6 +188,7 @@ pub struct ReviewApp {
     around: AroundRows,
     /// The text the last frame painted as selected, where a right click copies.
     selected_regions: select::SelectedRegions,
+    clip_frames: Option<Rc<qa::ClipFrames>>,
     fonts: Fonts,
     /// The gpui handles of the scrolled lists, which mirror the model's offsets each frame.
     lists: Lists,
@@ -268,6 +269,7 @@ impl ReviewApp {
             painted: PaintedRows::default(),
             around: AroundRows::default(),
             selected_regions: select::SelectedRegions::default(),
+            clip_frames: startup.qa.then(Rc::default),
             fonts,
             lists,
             images: images::Images::default(),

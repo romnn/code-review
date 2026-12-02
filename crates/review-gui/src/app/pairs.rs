@@ -51,12 +51,14 @@ impl ReviewApp {
         painted: PaintedLine,
         changes: Changes,
         background: Hsla,
+        column: Column,
     ) -> Div {
         let room = div().relative().flex_1().min_w_0().h_full();
         let content = content.h_full().ml(px(-self.text_offset_px()));
         let code_cell = self.sizes().code_cell();
         let regions = Rc::clone(&self.selected_regions);
         let editor = self.palette().background;
+        let clip_frames = self.clip_frames.clone().filter(|_| column != Column::Left);
         before_markers(
             room,
             content,
@@ -64,7 +66,15 @@ impl ReviewApp {
             [background, editor],
             code_cell,
             regions,
-            move |room, marker| measured_clips(&changes, &painted, room, marker),
+            move |room, marker| {
+                let clips = measured_clips(&changes, &painted, room, marker);
+                if let Some(frames) = clip_frames
+                    && let Some(right) = &clips.right
+                {
+                    frames.right_marker(right);
+                }
+                clips
+            },
         )
     }
 
@@ -174,6 +184,7 @@ impl ReviewApp {
                 painted,
                 parts.changes,
                 behind,
+                column,
             ))
     }
 }

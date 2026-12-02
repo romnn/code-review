@@ -58,12 +58,13 @@ use std::time::Duration;
 
 use gpui::{
     AsyncWindowContext, Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, WeakEntity, Window, point,
-    px, size,
+    MouseUpEvent, Pixels, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, WeakEntity,
+    Window, point, px, size,
 };
 use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::frame::List;
 use review_ui::model::{Action, QuitKind, Quitting};
+use review_ui::paint::code::ClipMark;
 use review_ui::state;
 use serde_json::{Map, Value, json};
 
@@ -85,6 +86,44 @@ const POLL: Duration = Duration::from_millis(4);
 
 /// How long `hover` waits, a little longer than gpui's tooltip delay.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(650);
+
+#[derive(Clone, Copy, Default)]
+struct RightMarkers {
+    quiet: usize,
+    marked: usize,
+}
+
+/// The right clip markers painted on the first frame at the diff's current width.
+#[derive(Default)]
+pub(super) struct ClipFrames {
+    pending: Cell<RightMarkers>,
+    first: Cell<Option<(Pixels, RightMarkers)>>,
+}
+
+impl ClipFrames {
+    pub(super) fn right_marker(&self, marker: &ClipMark) {
+        let mut counts = self.pending.get();
+        if marker.mark.is_some() {
+            counts.marked += 1;
+        } else {
+            counts.quiet += 1;
+        }
+        self.pending.set(counts);
+    }
+
+    pub(super) fn finish(&self, width: Pixels) {
+        let counts = self.pending.take();
+        if self.first.get().is_none_or(|(last, _)| last != width) {
+            self.first.set(Some((width, counts)));
+        }
+    }
+
+    fn first_right(&self) -> Option<Value> {
+        self.first.get().map(|(width, RightMarkers { quiet, marked })| {
+            json!({ "width": f32::from(width), "quiet": quiet, "marked": marked })
+        })
+    }
+}
 
 /// A parsed QA command.
 enum Command {
@@ -844,6 +883,7 @@ impl review_ui::qa::Screen for WindowScreen<'_> {
                 ),
                 "widest_half": app.rows.widest_half,
             },
+            "first_right_clips": app.clip_frames.as_deref().and_then(ClipFrames::first_right),
             "first_hunk_ms": app.first_hunk.map(|elapsed| elapsed.as_secs_f64() * 1000.0),
         }))
     }

@@ -8,7 +8,7 @@
 //! have.
 
 use gpui::{Font, UniformListScrollHandle};
-use gpui_component::scroll::ScrollbarHandle as _;
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _};
 use review_ui::frame::{self, Chrome, Geometry, Heights, Metrics, Scale};
 use review_ui::look;
 use review_ui::model::PaneLayout;
@@ -276,7 +276,7 @@ pub fn measure(handles: &Handles, laid_out: f32, diff_width: f32) -> Geometry {
     let diff_list = f32::from(handles.diff.viewport_bounds().size.width);
     Geometry {
         laid_out,
-        diff_width,
+        diff_width: (diff_width - f32::from(Scrollbar::width())).max(0.0),
         diff_list,
         diff_half: (diff_list - FRAME - DIVIDER) / 2.0,
         buffer_list: f32::from(handles.buffer.viewport_bounds().size.width),

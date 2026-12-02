@@ -92,6 +92,16 @@ state
 expect "diff_style":"bold"
 expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,"y":82.0,
 
+# Quiet and changed code markers are already painted in the first narrower frame.
+resize 2300x1000
+state
+expect "first_right_clips":\{"width":1998\.0,"quiet":0,"marked":0\}
+resize 800x1000
+shot 06-narrow-unified
+state
+expect "first_right_clips":\{"width":579\.0,"quiet":[1-9][0-9]*,"marked":[1-9][0-9]*\}
+resize 1600x1000
+
 # Side by side: removed lines beside added ones, each side with its own line numbers; a
 # selection in a half copies that side only, and when the diff gets too narrow it shows
 # unified, dropping the selection rather than letting it copy other text.
@@ -100,6 +110,12 @@ state
 expect "layout":"side-by-side","effective_layout":"side-by-side"
 expect "kind":"Pair"
 shot 11-side-by-side
+resize 1550x1000
+shot 11-narrow-side-by-side
+state
+expect "effective_layout":"side-by-side"
+expect "first_right_clips":\{"width":1248\.0,"quiet":[0-9]+,"marked":[1-9][0-9]*\}
+resize 1600x1000
 drag 1110 280 1300 360
 state
 expect "column":"Right"
@@ -421,8 +437,15 @@ expect "selection":null
 drag 517 143 599 143
 state
 expect "selected_text":"balances"
+expect "scroll_offset":1200\.0
 click 604 143 right
 click 550 233 right
+hit 1593 143
+expect "region":"diff-scrollbar"
+click 1593 143 right
+click 1593 900 right
+state
+expect "scroll_offset":1200\.0
 click 300 18 right
 clipboard
 expect ^"ledger"$
