@@ -1,5 +1,5 @@
 //! Colors as themes store them: HSLA, with the sRGB conversions themes mix and measure in, and
-//! Oklab, the perceptual space the palette tints and lifts colors in.
+//! Oklab, the perceptual space the palette makes colors lighter or darker in.
 //!
 //! The types and conversions are ported from gpui-pre 0.3.9 (`src/color.rs`) and compute the
 //! same bits, so a front end that draws with gpui converts field by field without changing a
@@ -57,6 +57,37 @@ impl Hsla {
     #[must_use]
     pub fn alpha(self, a: f32) -> Self {
         Self { a, ..self }
+    }
+
+    /// The color's lightness in Oklab, from 0 for black to 1 for white.
+    #[must_use]
+    pub fn lightness(self) -> f32 {
+        Oklab::from(self).l
+    }
+
+    /// The color made lighter or darker to the Oklab lightness `lightness`, its hue kept: a
+    /// shade of it, as if mixed with black, when darker, and a tint, as if mixed with white,
+    /// when lighter, so its chroma shrinks with the way it goes and it stays in sRGB and in its
+    /// color family. Its alpha is kept.
+    #[must_use]
+    pub fn with_lightness(self, lightness: f32) -> Self {
+        let lab = Oklab::from(self);
+        let lightness = lightness.clamp(0.0, 1.0);
+        // The share of its chroma the color keeps: what is left of its way to black or white.
+        let kept = if lightness < lab.l {
+            lightness / lab.l
+        } else if lab.l < 1.0 {
+            (1.0 - lightness) / (1.0 - lab.l)
+        } else {
+            0.0
+        };
+        let Rgba { r, g, b, .. } = Oklab {
+            l: lightness,
+            a: lab.a * kept,
+            b: lab.b * kept,
+        }
+        .to_rgb();
+        Rgba { r, g, b, a: self.a }.into()
     }
 
     /// `other` laid over this color as far as `other`'s alpha reaches, keeping this color's
@@ -244,35 +275,6 @@ impl Oklab {
         }
     }
 
-    /// The opaque sRGB color of this lightness and hue, with as much of this chroma as the
-    /// gamut holds: clamping the channels instead would turn the hue.
-    #[must_use]
-    pub fn fitted(self) -> Rgba {
-        let scaled = |share: f32| Self {
-            a: self.a * share,
-            b: self.b * share,
-            ..self
-        };
-        let fits = |share: f32| {
-            let (wanted, shown) = (scaled(share), Self::from(scaled(share).to_rgb()));
-            (wanted.l - shown.l).abs() + (wanted.a - shown.a).abs() + (wanted.b - shown.b).abs()
-                < 1e-3
-        };
-        if fits(1.0) {
-            return self.to_rgb();
-        }
-        let (mut low, mut high) = (0.0_f32, 1.0_f32);
-        for _ in 0..16 {
-            let middle = f32::midpoint(low, high);
-            if fits(middle) {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        scaled(low).to_rgb()
-    }
-
     /// The chroma: how far the color is from the gray of its lightness.
     #[must_use]
     pub fn chroma(self) -> f32 {
@@ -375,5 +377,37 @@ mod tests {
             "{white:?}"
         );
         assert!(Oklab::from(rgb(0)).l.abs() < 1e-6);
+    }
+
+    /// A color made lighter or darker reaches the lightness asked for, keeps its hue, and its
+    /// chroma shrinks toward black or white.
+    #[test]
+    fn lightness_keeps_the_hue() {
+        for hex in [
+            0x00fa_4d56,
+            0x0025_be6a,
+            0x0078_a9ff,
+            0x00f1_c21b,
+            0x00be_95ff,
+        ] {
+            let color = Hsla::from(rgb(hex));
+            let lab = Oklab::from(color);
+            let hue = lab.b.atan2(lab.a);
+            for lightness in [0.2, 0.35, 0.9, 0.97] {
+                let shown = Oklab::from(color.with_lightness(lightness));
+                assert!(
+                    (shown.l - lightness).abs() < 0.01,
+                    "{hex:#08x} at {lightness}"
+                );
+                assert!(
+                    shown.chroma() <= lab.chroma() + 1e-3,
+                    "{hex:#08x} at {lightness}"
+                );
+                let turned = (shown.b.atan2(shown.a) - hue).abs().to_degrees();
+                assert!(turned < 3.0, "{hex:#08x} at {lightness} turns {turned:.1}°");
+            }
+        }
+        let gray = Hsla::from(rgb(0x0080_8080)).with_lightness(0.3);
+        assert!(Oklab::from(gray).chroma() < 1e-3);
     }
 }

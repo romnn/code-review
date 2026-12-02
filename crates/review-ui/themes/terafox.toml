@@ -13,7 +13,6 @@ text = "#e6eaea"
 dim = "#cbd9d8"
 faint = "#587b7b"
 accent = "#5a93aa"
-selection = "#425e5e"
 find = "#d78b6c"
 error = "#e85c51"
 # A yellow in the palette's light: terafox's own yellow, #fda47f, is peach.

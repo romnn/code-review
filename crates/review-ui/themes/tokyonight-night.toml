@@ -13,7 +13,6 @@ text = "#c0caf5"
 dim = "#a9b1d6"
 faint = "#565f89"
 accent = "#7aa2f7"
-selection = "#33467c"
 find = "#3d59a1"
 error = "#f7768e"
 # Built: a yellow at the palette accents lightness and chroma; its own, #e0af68, is amber.

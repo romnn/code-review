@@ -149,7 +149,15 @@ pub fn frame(
         comparison,
         images,
     } = scene;
-    let palette = Palette::of(model);
+    let palette = match colors {
+        Colors::TrueColor => Palette::of(model),
+        Colors::Indexed => Palette::indexed(
+            model.theme(),
+            model.settings.removed,
+            model.settings.added,
+            model.look().style.background,
+        ),
+    };
     let mut painter = Painter::new(buffer, colors);
     if let Some(selection) = model.selection() {
         painter.track(selection);

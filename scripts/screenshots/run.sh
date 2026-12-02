@@ -297,9 +297,10 @@ publish() {
     done
 }
 
-# One scene in every theme and diff style: a diff with its approved hunks shown and the open
-# hunk that rewrites a function selected, its wholly new lines beside lines it edited, so the
-# marks of changed words show.
+# Three scenes in every theme and diff style, of a diff with its approved hunks shown: the files
+# with the cursor on it (`tree`), the open hunk that rewrites a function selected, its wholly new
+# lines beside lines it edited, so the marks of changed words show (`diff`), and text selected
+# across that hunk's lines (`select`).
 gallery() {
     local front_end=$1 file theme style config
     local script="$work/gallery.qa" launch="--demo"
@@ -310,8 +311,10 @@ gallery() {
             config="$work/gallery-config/$theme-$style.toml"
             write_config "$config" "$theme" "$style" shown unified
             # Only the first launch builds the demo; the others reopen it.
-            printf '%s\n' "launch $launch --config $config" "file src/engine.rs" "key 0" \
-                "shot $theme-$style" >>"$script"
+            printf '%s\n' "launch $launch --config $config" "file src/engine.rs" \
+                "shot $theme-$style-tree" "key 0" "shot $theme-$style-diff" \
+                "gui drag 560 222 520 370" "tui drag 75 10 95 15" "shot $theme-$style-select" \
+                >>"$script"
             launch="--demo-revision 1"
         done
     done

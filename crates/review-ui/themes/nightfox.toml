@@ -13,7 +13,6 @@ text = "#cdcecf"
 dim = "#aeafb0"
 faint = "#71839b"
 accent = "#719cd6"
-selection = "#3c5372"
 find = "#baa363"
 error = "#c94f6d"
 # Nightfox's yellow, #dbc074, made clearer so it reads yellow rather than khaki.

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::color::{Hsla, Oklab, Rgba, rgb};
+use crate::color::{Hsla, Rgba, rgb};
 use crate::syntax::Tone;
 
 /// The built-in themes, the default first.
@@ -70,8 +70,9 @@ pub struct Ui {
     pub faint: Hsla,
     /// The accent, such as a selected hunk header.
     pub accent: Hsla,
-    /// Selected text.
-    pub selection: Hsla,
+    /// Selected text, when the theme file sets it; otherwise the palette derives it from
+    /// `raised`.
+    pub selection: Option<Hsla>,
     /// Find matches.
     pub find: Hsla,
     /// Errors.
@@ -196,7 +197,11 @@ impl Theme {
                 dim: ui("dim")?,
                 faint: ui("faint")?,
                 accent: ui("accent")?,
-                selection: ui("selection")?,
+                selection: file
+                    .ui
+                    .contains_key("selection")
+                    .then(|| ui("selection"))
+                    .transpose()?,
                 find: ui("find")?,
                 error: ui("error")?,
                 note,
@@ -273,187 +278,14 @@ impl Theme {
     }
 }
 
-/// The least contrast ratio text keeps on a tinted line: WCAG's for large text, enough for
-/// code that is meant to be read but may stay quieter than the rest.
+/// The least contrast ratio the tests hold the files tree's letters and review states, a note,
+/// and the text on every derived background to: WCAG's for large text, enough for marks and
+/// code that may stay quieter than the rest.
 pub const LEGIBLE: f32 = 3.0;
 
-/// The least contrast ratio of signs, plain red and green text and words on a changed word's
-/// mark: WCAG's for text.
+/// The least contrast ratio the tests hold signs and the plain style's red and green text to:
+/// WCAG's for text.
 pub const CODE: f32 = 4.5;
-
-/// `color` made lighter or darker, its hue and chroma kept as far as the gamut allows, just
-/// enough to have a contrast ratio of at least `floor` against `behind`: toward white where
-/// `text` is lighter than `behind`, as on a dark theme, and toward black where it is darker.
-#[must_use]
-pub fn legible(color: Hsla, behind: Hsla, text: Hsla, floor: f32) -> Hsla {
-    if contrast(color, behind) >= floor {
-        return color;
-    }
-    let start = Oklab::from(color);
-    let end = if luminance(text) > luminance(behind) {
-        1.0
-    } else {
-        0.0
-    };
-    let at = |share: f32| -> Hsla {
-        let Rgba { r, g, b, .. } = Oklab {
-            l: start.l + (end - start.l) * share,
-            ..start
-        }
-        .fitted();
-        Rgba {
-            r,
-            g,
-            b,
-            a: color.a,
-        }
-        .into()
-    };
-    // The least share that reaches the floor, to within a few thousandths of the way; all the
-    // way when none does.
-    let (mut low, mut high) = (0.0_f32, 1.0_f32);
-    for _ in 0..12 {
-        let middle = f32::midpoint(low, high);
-        if contrast(at(middle), behind) >= floor {
-            high = middle;
-        } else {
-            low = middle;
-        }
-    }
-    at(high)
-}
-
-/// How far a tint moves a surface, in Oklab.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Shade {
-    /// The change of lightness, as a share of the way from the background's lightness to the
-    /// text's: lighter on a dark theme and darker on a light one, and in proportion to the
-    /// theme's range, so text keeps reading on the tint.
-    pub lift: f32,
-    /// The chroma added in the hue.
-    pub chroma: f32,
-}
-
-/// The chroma in Oklab of a color as vivid as a tint's full strength asks for.
-const VIVID: f32 = 0.15;
-
-/// The share of a tint's chroma a theme's palest colors keep.
-const PASTEL: f32 = 0.75;
-
-/// `surface` tinted toward the hue of `hue` by `shade`, on a theme whose `text` stands on
-/// `background`: how moved lines, lines changed in place and changed words' marks are made, so
-/// a tint is as visible in every theme and every hue, and as colorful as `hue` is, within
-/// bounds. The tint keeps the surface's own color but for what lies opposite `hue`, so a
-/// background's warmth stays and a mark steps beyond its line's color. A tint that would leave
-/// the text below a contrast of `floor` steps only as far in lightness as keeps it there, so no
-/// tint hides the text on it.
-#[must_use]
-pub fn tint(
-    surface: Hsla,
-    hue: Hsla,
-    shade: Shade,
-    floor: f32,
-    text: Hsla,
-    background: Hsla,
-) -> Hsla {
-    let base = Oklab::from(surface);
-    let toward = Oklab::from(hue);
-    let chroma = toward.chroma();
-    let (a, b) = if chroma > f32::EPSILON {
-        (toward.a / chroma, toward.b / chroma)
-    } else {
-        (0.0, 0.0)
-    };
-    // A pastel theme's tints are as much quieter as its colors, down to a floor that keeps
-    // their hue.
-    let chroma = shade.chroma * (chroma / VIVID).clamp(PASTEL, 1.0);
-    // The part of the surface's own color that lies opposite the hue goes, the rest stays.
-    let opposite = (base.a * a + base.b * b).min(0.0);
-    let (own_a, own_b) = (base.a - opposite * a, base.b - opposite * b);
-    let range = Oklab::from(text).l - Oklab::from(background).l;
-    let at = |share: f32| -> Hsla {
-        Oklab {
-            l: base.l + shade.lift * range * share,
-            a: own_a + a * chroma,
-            b: own_b + b * chroma,
-        }
-        .fitted()
-        .into()
-    };
-    if contrast(text, at(1.0)) >= floor || contrast(text, at(0.0)) < floor {
-        return at(1.0);
-    }
-    // The largest share of the step in lightness that keeps the text readable; the chroma,
-    // which hardly moves the contrast, stays whole.
-    let (mut low, mut high) = (0.0_f32, 1.0_f32);
-    for _ in 0..12 {
-        let middle = f32::midpoint(low, high);
-        if contrast(text, at(middle)) >= floor {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    at(low)
-}
-
-/// `color` without any hue: the gray of its lightness.
-#[must_use]
-pub fn gray(color: Hsla) -> Hsla {
-    let Rgba { r, g, b, .. } = Oklab {
-        a: 0.0,
-        b: 0.0,
-        ..Oklab::from(color)
-    }
-    .to_rgb();
-    Rgba {
-        r,
-        g,
-        b,
-        a: color.a,
-    }
-    .into()
-}
-
-/// The least a faded color keeps from the background, in [`distance`]'s units: a faded line
-/// stays clearly a line.
-const FADED: f32 = 4.0;
-
-/// `color` moved `share` of the way back to `background` in Oklab: its lightness toward the
-/// background's and its chroma toward none, its hue kept, so a softer line keeps its meaning's
-/// hue on any background. It stops short where it would come closer to the background than
-/// [`FADED`], so a quiet tint, such as a line changed in place, softens less than a strong one
-/// and never fades away.
-#[must_use]
-pub fn fade(color: Hsla, background: Hsla, share: f32) -> Hsla {
-    let apart = distance(color, background);
-    let share = share.min(1.0 - FADED / apart).max(0.0);
-    let (lab, behind) = (Oklab::from(color), Oklab::from(background));
-    let Rgba { r, g, b, .. } = Oklab {
-        l: lab.l + (behind.l - lab.l) * share,
-        a: lab.a * (1.0 - share),
-        b: lab.b * (1.0 - share),
-    }
-    .fitted();
-    Rgba {
-        r,
-        g,
-        b,
-        a: color.a,
-    }
-    .into()
-}
-
-/// How different two colors look: their distance in Oklab, times 100, so that about 2 is the
-/// least difference anyone notices.
-#[must_use]
-pub fn distance(one: Hsla, other: Hsla) -> f32 {
-    let (one, other) = (Oklab::from(one), Oklab::from(other));
-    100.0
-        * (one.l - other.l)
-            .hypot(one.a - other.a)
-            .hypot(one.b - other.b)
-}
 
 /// `from` moved `share` of the way to `to`, channel by channel in sRGB, keeping `from`'s alpha.
 #[must_use]
@@ -537,8 +369,7 @@ pub fn all(user_dir: Option<&Path>) -> (Vec<Theme>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Background;
-    use crate::paint::Palette;
+    use crate::color::Oklab;
 
     /// A partly reviewed file is the theme's note yellow unless the theme says otherwise, as
     /// lazygit marks a partly staged file.
@@ -586,18 +417,17 @@ mod tests {
         assert_eq!(problems, Vec::<String>::new());
     }
 
-    /// Every built-in theme's syntax colors, lifted where needed, stay readable on its
-    /// removed and added lines, bold or muted, and its text on its background.
+    /// Every built-in theme's text reads on its background, and its annotations, muted, on
+    /// every surface they stand on.
     #[test]
-    fn syntax_stays_readable_on_tinted_lines() {
+    fn text_reads_on_every_surface() {
         for text in BUILT_IN {
             let theme = Theme::parse(text).unwrap();
             assert!(
-                contrast(theme.ui.text, theme.ui.background) >= 4.5,
+                contrast(theme.ui.text, theme.ui.background) >= CODE,
                 "{} text",
                 theme.name
             );
-            // Annotations are muted, never unreadable.
             for surface in [theme.ui.background, theme.ui.band, theme.ui.panel] {
                 assert!(
                     contrast(theme.ui.dim, surface) >= LEGIBLE,
@@ -605,21 +435,6 @@ mod tests {
                     theme.name,
                     contrast(theme.ui.dim, surface)
                 );
-            }
-            // Bold lines and soft ones, as the palette tints them.
-            for style in [Background::Bold, Background::Muted] {
-                let palette = Palette::new(&theme, None, None, style);
-                for tint in [palette.removed_line, palette.added_line] {
-                    for color in theme.syntax.values() {
-                        let shown = legible(*color, tint, theme.ui.text, LEGIBLE);
-                        assert!(
-                            contrast(shown, tint) >= LEGIBLE - 0.01
-                                || contrast(theme.ui.text, tint) < LEGIBLE,
-                            "{}: {color:?} on {tint:?}",
-                            theme.name
-                        );
-                    }
-                }
             }
         }
     }

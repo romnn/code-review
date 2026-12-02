@@ -128,7 +128,6 @@ mod tests {
                     dim,
                     faint,
                     accent,
-                    selection,
                     find,
                     error,
                     note,
@@ -154,6 +153,7 @@ mod tests {
                 ]
                 .map(to_gpui),
             );
+            colors.extend(selection.map(to_gpui));
             colors.extend(theme.syntax.values().copied().map(to_gpui));
         }
         for red in (0..=0xff_u32).step_by(0x11) {

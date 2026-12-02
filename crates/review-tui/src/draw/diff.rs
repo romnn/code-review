@@ -902,7 +902,7 @@ mod tests {
             reviewed: None,
         };
         let shown = 0..text.len();
-        let mark = palette.mark(palette.background, palette.added_line);
+        let mark = palette.mark(palette.background, palette.kind_added);
         let parts = CodeCell {
             number: Piece::new("", palette.faint),
             bar: None,

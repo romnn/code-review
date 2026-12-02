@@ -4,8 +4,10 @@
 //! Every color reaching the terminal is opaque: translucent ones are composited over what is
 //! under them first (see [`review_ui::paint::composite`]), as a window blends them.
 
+use std::sync::LazyLock;
+
 use ratatui::style::Color;
-use review_ui::color::{Hsla, Rgba};
+use review_ui::color::{Hsla, Oklab, Rgba, rgb};
 use review_ui::paint::composite;
 
 /// How the terminal shows colors.
@@ -49,44 +51,45 @@ pub fn over(below: Rgba, color: Hsla) -> Rgba {
 /// The channel levels of xterm's 6×6×6 color cube.
 const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
-/// The xterm color, from 16 to 255, nearest to `rgb`: the nearest point of the color cube or
-/// of the gray ramp, whichever is closer.
-fn nearest_indexed(rgb: [u8; 3]) -> u8 {
-    let level = |channel: u8| {
+/// xterm's colors from 16 to 255, the color cube's and the gray ramp's, in order, as Oklab.
+static XTERM: LazyLock<Vec<Oklab>> = LazyLock::new(|| {
+    let cube = CUBE.iter().flat_map(|&red| {
         CUBE.iter()
-            .enumerate()
-            .min_by_key(|&(_, &level)| channel.abs_diff(level))
-            .map_or(0, |(index, _)| index)
-    };
+            .flat_map(move |&green| CUBE.iter().map(move |&blue| [red, green, blue]))
+    });
+    // The gray ramp runs from 8 to 238 in steps of 10.
+    let ramp = (0..24_u8).map(|step| [8 + step * 10; 3]);
+    cube.chain(ramp)
+        .map(|[red, green, blue]| {
+            Oklab::from(rgb((u32::from(red) << 16)
+                | (u32::from(green) << 8)
+                | u32::from(blue)))
+        })
+        .collect()
+});
+
+/// The xterm color, from 16 to 255, that looks nearest to `rgb`: the color cube's or the gray
+/// ramp's nearest in Oklab, where equal distances look about equally different, so a dark tint
+/// keeps apart from the gray beside it as far as the palette allows.
+fn nearest_indexed(rgb: [u8; 3]) -> u8 {
     let [red, green, blue] = rgb;
-    let (r, g, b) = (level(red), level(green), level(blue));
-    let cube_rgb = [r, g, b].map(|index| CUBE.get(index).copied().unwrap_or(0));
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "indices of the six levels, so the sum stays below 216"
-    )]
-    let cube = 16 + (36 * r + 6 * g + b) as u8;
-
-    // The gray ramp runs from 8 to 238 in steps of 10, as colors 232 to 255.
-    let average = (u16::from(red) + u16::from(green) + u16::from(blue)) / 3;
-    let step = (average.saturating_sub(3) / 10).min(23);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a step of the ramp, at most 23, and its level, at most 238"
-    )]
-    let (gray, gray_level) = (232 + step as u8, (8 + step * 10) as u8);
-
-    let distance = |other: [u8; 3]| -> u32 {
-        rgb.iter()
-            .zip(other)
-            .map(|(&channel, level)| u32::from(channel.abs_diff(level)).pow(2))
-            .sum()
+    let wanted = Oklab::from(self::rgb(
+        (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue),
+    ));
+    let distance = |color: &Oklab| {
+        (color.l - wanted.l).powi(2) + (color.a - wanted.a).powi(2) + (color.b - wanted.b).powi(2)
     };
-    if distance([gray_level; 3]) < distance(cube_rgb) {
-        gray
-    } else {
-        cube
-    }
+    let nearest = XTERM
+        .iter()
+        .enumerate()
+        .min_by(|(_, one), (_, other)| distance(one).total_cmp(&distance(other)))
+        .map_or(0, |(index, _)| index);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "an index into xterm's 240 colors, so 16 more fits a byte"
+    )]
+    let index = 16 + nearest as u8;
+    index
 }
 
 #[cfg(test)]
@@ -116,5 +119,63 @@ mod tests {
         for value in 0..=255 {
             assert!(nearest_indexed([value, value / 2, 255 - value]) >= 16);
         }
+    }
+
+    /// In a terminal of 256 colors, as it shows them, every built-in theme in every diff style
+    /// keeps the editor, removed lines and added lines three colors, moved lines, lines
+    /// changed in place, the selection and the flash apart from the editor, and the text
+    /// reading on every one of them: at 2.5:1, as the nearest of xterm's colors can cost the
+    /// text and what it stands on a little of the 3:1 they have in 24-bit color.
+    #[test]
+    fn indexed_lines_stay_apart_and_readable() {
+        use review_ui::look;
+        use review_ui::paint::Palette;
+        use review_ui::theme::{self, LEGIBLE, contrast};
+        let shown = |color: Hsla| {
+            let index = nearest_indexed(color.to_rgb().to_bytes());
+            (index, Hsla::from(XTERM[usize::from(index - 16)].to_rgb()))
+        };
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            for style in look::styles(&std::collections::BTreeMap::new()) {
+                let palette = Palette::indexed(theme, None, None, style.background);
+                let editor = shown(palette.background);
+                let mut fills = vec![("selection", palette.selection), ("flash", palette.copied)];
+                if style.background != review_ui::config::Background::None {
+                    fills.extend([
+                        ("removed line", palette.removed_line),
+                        ("added line", palette.added_line),
+                        ("moved line", palette.moved_line),
+                        ("edited line", palette.edited_line),
+                    ]);
+                }
+                for (what, fill) in &fills {
+                    let fill = shown(*fill);
+                    if fill.0 == editor.0 {
+                        failures.push(format!(
+                            "{} {}: {what} is the editor's",
+                            theme.name, style.name
+                        ));
+                    }
+                    let ratio = contrast(shown(palette.readable(palette.text, fill.1)).1, fill.1);
+                    if ratio < LEGIBLE - 0.5 {
+                        failures.push(format!(
+                            "{} {}: text on {what} {ratio:.2}",
+                            theme.name, style.name
+                        ));
+                    }
+                }
+                if style.background != review_ui::config::Background::None
+                    && shown(palette.removed_line).0 == shown(palette.added_line).0
+                {
+                    failures.push(format!(
+                        "{} {}: removed and added lines alike",
+                        theme.name, style.name
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

@@ -12,7 +12,6 @@ text = "#4c4f69"
 dim = "#5c5f77"
 faint = "#8c8fa1"
 accent = "#1e66f5"
-selection = "#bcc0cc"
 find = "#acb0be"
 error = "#d20f39"
 # Latte's yellow, #df8e1d, turned from amber to yellow at 3:1 on the band.

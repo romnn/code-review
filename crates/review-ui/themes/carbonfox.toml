@@ -13,7 +13,6 @@ text = "#f2f4f8"
 dim = "#b6b8bb"
 faint = "#7b7c7e"
 accent = "#78a9ff"
-selection = "#525253"
 find = "#07a19e"
 error = "#ee5396"
 # IBM Carbon's yellow 30, since carbonfox's own yellow is a teal.

@@ -241,19 +241,34 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     // still needs the reviewer (bright, red when flagged) tell apart at a glance; its letter
     // keeps its change kind's color alone, so a reviewed, moved or reformatted `M` never reads
     // as anything but an `M`.
-    let name_color = palette.progress(progress);
-    let folder_color = name_color.alpha(0.8);
+    // On the cursor every ink is a step beyond its own, as the cursor is beyond the pane, so
+    // it reads there as well.
+    let ink = |color: Hsla| {
+        if on_cursor {
+            palette.cursor_ink(color)
+        } else {
+            color
+        }
+    };
+    let name_color = ink(palette.progress(progress));
+    // A folder's name is a little quieter than a file's, but on the cursor.
+    let folder_color = if on_cursor {
+        name_color
+    } else {
+        name_color.alpha(0.8)
+    };
     let marker = match (&node.change, directory) {
         (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
-        (Some(change), false) => {
-            Piece::new(change.kind.letter().to_string(), palette.kind(change.kind))
-        }
+        (Some(change), false) => Piece::new(
+            change.kind.letter().to_string(),
+            ink(palette.kind(change.kind)),
+        ),
         (None, false) => Piece::new(" ", palette.faint),
     };
     let background = if on_cursor {
-        Some(palette.raised)
+        Some(palette.cursor)
     } else if shown {
-        Some(palette.raised.alpha(0.5))
+        Some(palette.cursor.alpha(0.5))
     } else {
         None
     };
