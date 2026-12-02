@@ -303,6 +303,6 @@ fn around(
 fn divider_line(painter: &mut Painter<'_>, palette: &Palette, area: Rect) {
     let surface = opaque(palette.surface);
     for y in area.top()..area.bottom() {
-        painter.symbol(area.x, y, "│", Brush::new(palette.hairline, surface));
+        painter.graphic(area.x, y, "│", Brush::new(palette.hairline, surface));
     }
 }

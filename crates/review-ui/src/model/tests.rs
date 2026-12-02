@@ -2073,16 +2073,32 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
     host.dispatch(Action::ToggleBuffer);
     lay_out(&mut host);
     let themes = host.model().settings.themes.clone();
-    let colors = |model: &Model, line: usize| -> Vec<Option<[u8; 3]>> {
+    // A line's text colors, as runs of one color each and where each ends; None between the
+    // styled runs.
+    let colors = |model: &Model, line: usize| -> Vec<(Option<[u8; 3]>, usize)> {
         let lines = BufferLines::of(model, Palette::of(model)).unwrap();
-        let mut colors = vec![None; lines.text().lines[line].len()];
+        let len = lines.text().lines[line].len();
         let line = lines.line(line).unwrap();
-        for run in merge(colors.len(), &line.layers) {
-            for at in run.range {
-                colors[at] = run.style.color.map(|color| color.to_rgb().to_bytes());
+        let mut runs: Vec<(Option<[u8; 3]>, usize)> = Vec::new();
+        let mut extend = |color: Option<[u8; 3]>, to: usize| match runs.last_mut() {
+            Some((last, end)) if *last == color => *end = to,
+            _ => runs.push((color, to)),
+        };
+        let mut at = 0;
+        for run in merge(len, &line.layers) {
+            if run.range.start > at {
+                extend(None, run.range.start);
             }
+            extend(
+                run.style.color.map(|color| color.to_rgb().to_bytes()),
+                run.range.end,
+            );
+            at = run.range.end;
         }
-        colors
+        if at < len {
+            extend(None, len);
+        }
+        runs
     };
     for theme in themes {
         host.update(|model| {

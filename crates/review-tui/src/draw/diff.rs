@@ -190,7 +190,7 @@ pub fn note_text_at(model: &Model, screen: usize, area: Rect) -> Option<u16> {
 fn frame_bar(painter: &mut Painter<'_>, palette: &Palette, frame: Frame, x: u16, y: u16, bg: Rgba) {
     if let Some(color) = frame.bar(palette) {
         let symbol = if frame.selected() { "█" } else { "▌" };
-        painter.symbol(x, y, symbol, Brush::new(color, bg));
+        painter.graphic(x, y, symbol, Brush::new(color, bg));
     }
 }
 
@@ -298,7 +298,7 @@ fn code_cell(
     if let Some(bar) = parts.bar
         && digits < GUTTER
     {
-        painter.symbol(x + GUTTER - 1, y, "▕", Brush::new(bar, bg));
+        painter.graphic(x + GUTTER - 1, y, "▕", Brush::new(bar, bg));
     }
     let sign_at = x + GUTTER;
     if sign_at < right {
@@ -415,7 +415,7 @@ fn pair_row(
         );
     }
     if divider_at < area.right() {
-        painter.symbol(divider_at, at.y, "│", Brush::new(palette.hairline, row_bg));
+        painter.graphic(divider_at, at.y, "│", Brush::new(palette.hairline, row_bg));
     }
 }
 
@@ -476,7 +476,7 @@ fn annotation_row(
             let bg = over(background, *band);
             painter.fill(row, bg);
             frame_bar(painter, palette, frame, area.x, y, bg);
-            painter.symbol(area.x + FRAME + GUTTER, y, "▎", Brush::new(*accent, bg));
+            painter.graphic(area.x + FRAME + GUTTER, y, "▎", Brush::new(*accent, bg));
             let text_at = NoteAt {
                 x: code_at,
                 y,
@@ -847,17 +847,17 @@ pub fn border(painter: &mut Painter<'_>, color: Hsla, area: Rect, bg: Rgba) {
     let (left, right) = (area.left(), area.right() - 1);
     let (top, bottom) = (area.top(), area.bottom() - 1);
     for x in left + 1..right {
-        painter.symbol(x, top, "─", brush);
-        painter.symbol(x, bottom, "─", brush);
+        painter.graphic(x, top, "─", brush);
+        painter.graphic(x, bottom, "─", brush);
     }
     for y in top + 1..bottom {
-        painter.symbol(left, y, "│", brush);
-        painter.symbol(right, y, "│", brush);
+        painter.graphic(left, y, "│", brush);
+        painter.graphic(right, y, "│", brush);
     }
-    painter.symbol(left, top, "┌", brush);
-    painter.symbol(right, top, "┐", brush);
-    painter.symbol(left, bottom, "└", brush);
-    painter.symbol(right, bottom, "┘", brush);
+    painter.graphic(left, top, "┌", brush);
+    painter.graphic(right, top, "┐", brush);
+    painter.graphic(left, bottom, "└", brush);
+    painter.graphic(right, bottom, "┘", brush);
 }
 
 #[cfg(test)]

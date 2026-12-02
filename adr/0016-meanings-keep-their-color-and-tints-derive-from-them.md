@@ -70,11 +70,17 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   theme gives it, so nothing on the editor's own background ever changes, even a comment some
   themes keep below 3:1 there. Any other is made lighter or darker a step at a time, away
   from that background whatever theme it belongs to, its hue kept, until it does
-  (`paint::readable`). review-tui does it in `Painter::finish`, over the finished frame and
-  on the colors the terminal shows, but under a veil; review-gui where it turns a line's runs
-  into text and where it draws a sign, a number, a clip marker, a piece of text on a selected
-  row or a files tree row under the pointer. The files tree's letters, names and states hold
-  3:1 on every fill a row has (`Palette::legible`). main lifted syntax colors on tints, marks
+  (`paint::readable`). Away from the background means on the side of it the color stands
+  on, lighter or darker, while that side can read, so a light gold on a gray-blue flash gets
+  lighter rather than brown. review-tui does it in `Painter::finish`, over the finished frame
+  and on the colors the terminal shows, to every glyph of text but those under a veil and
+  graphics a draw function marks as such (a hunk's bar, a rule, a theme's swatch), which keep
+  their colors. review-gui does it piece by piece, where it draws each: a line's runs as it
+  turns them into text, a sign, a number, a clip marker, the whole-file buffer's marker and
+  number on their line, and a piece of text on a row the selection takes part of, against
+  the selection's tint. The files tree's letters, names and states hold 3:1 on every fill a
+  row has in 24-bit color (`Palette::legible`), under the pointer's hover fill too, and on
+  the selection's tint where a selection takes part of the row. main lifted syntax colors on tints, marks
   and the selection to 3:1 with a contrast search, before the selection and the terminal's
   colors were known.
 - **A note stands on the band,** its yellow on its text and bar. A band of the note's yellow
@@ -84,11 +90,11 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   theme does, and no other derived color can be set.
 - **A terminal of 256 colors** maps each color to the nearest of xterm's in Oklab
   (`color::xterm`) and draws the soft style and a hunk not selected as bold, since its
-  palette holds no softer tints. A derived fill that would show as the same xterm color as
-  one it must stand apart from (a mark and its line, a moved and an edited line, the
-  selection and the flash and the lines under them) is taken further a step at a time until
-  it does not (`Palette::indexed`), and text is made to read on the pair of colors the
-  terminal shows.
+  palette holds no softer tints (`Palette::indexed`). Text is made to read on the pair of
+  colors the terminal shows. Derived fills are not kept apart there: two that lie a step or
+  two apart, such as a moved and an edited line, the selection and the flash, or a mark and
+  its line, can show as the same xterm color, and the files tree's 3:1 floor holds only as
+  far as the nearest xterm colors keep it.
 - **A hunk's bar is one color per state,** selected or not
   ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)).
 - **The plain style is main's:** red and green text from the `*_text` slots and no line
@@ -104,11 +110,12 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   green, so all of the selection reads as selected.
 - A theme file can still color a meaning off its family; `theme::tests` holds the built-in
   themes to their families, floors and letter distances, and `paint::palette::tests` sweeps
-  every theme in every diff style, in 24-bit color and in 256, for derived fills in their
-  base's family, apart from each other, and as distinct xterm colors. The model's tests check
-  that the painter keeps the theme's colors under marks, the selection and the flash and that
-  the files tree reads on every fill; review-tui's tests check every glyph of rendered frames,
-  in 24-bit color and in 256, and review-gui's the runs it draws a line of code in.
+  every theme in every diff style for derived fills in their base's family and apart from
+  each other, and for readable colors reaching their floor in 24-bit color and in 256. The
+  model's tests check that the painter keeps the theme's colors under marks, the selection
+  and the flash and that the files tree reads on every fill; review-tui's tests check every
+  glyph of text in rendered frames, in 24-bit color each at its own color's floor and in 256
+  at the theme's weakest text's, and review-gui's the runs it draws a line of code in.
 - The meanings no longer follow each palette's naming where it names a teal green or a pink red.
 
 ## Alternatives

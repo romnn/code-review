@@ -690,11 +690,13 @@ impl ReviewApp {
         range
             .filter_map(|position| {
                 let row = files::tree_row(self, &colors, position)?;
-                // A row under the pointer shows the hairline, its inks made to read on it too.
+                // A row under the pointer shows the hairline, its inks made to read on it too,
+                // and on the selection's tint where the selection paints over it.
                 let hovered = |piece: &Piece| {
                     let hover = paint::composite(colors.surface.to_rgb(), colors.hairline);
                     let color = paint::composite(hover, piece.color).into();
-                    to_gpui(colors.legible(color, hover.into()))
+                    let ink = colors.legible(color, hover.into());
+                    to_gpui(self.selected_ink(Pane::Tree, position, ink))
                 };
                 let (marker_hover, name_hover, glyph_hover) = (
                     hovered(&row.marker),
@@ -994,8 +996,6 @@ impl ReviewApp {
         let offset = scroll::narrow(pan * f64::from(code_cell));
         // Before the list's first layout there is no room to measure.
         let room = Some(self.buffer_room()).filter(|&room| room > 0.0);
-        let added = to_gpui(colors.added_sign);
-        let removed = to_gpui(colors.removed_sign);
         uniform_list("buffer", text.lines.len(), move |range, _, _| {
             range
                 .filter_map(|index| {
@@ -1008,6 +1008,12 @@ impl ReviewApp {
                     };
                     let runs =
                         ink::readable_runs(content.len(), &line.layers, ink, colors.background);
+                    // The marker and the number read on the line's background, as a diff's do.
+                    let readable =
+                        |color: review_ui::color::Hsla| to_gpui(colors.readable(color, behind));
+                    let (added, removed) =
+                        (readable(colors.added_sign), readable(colors.removed_sign));
+                    let number = readable(line.number.color);
                     let (styled, shown) = ink::code(content, runs);
                     painted.borrow_mut().insert(
                         (Pane::Source, Column::Whole, index),
@@ -1054,7 +1060,7 @@ impl ReviewApp {
                                     .flex_none()
                                     .pr(px(number_pad))
                                     .text_right()
-                                    .text_color(to_gpui(line.number.color))
+                                    .text_color(number)
                                     .child(line.number.text),
                             )
                             .child(super::pairs::before_markers(

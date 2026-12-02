@@ -2,7 +2,7 @@
 
 use review_core::{ChangeKind, FileTone};
 
-use crate::color::{Hsla, rgb, xterm};
+use crate::color::{Hsla, rgb};
 use crate::config::Background;
 use crate::look;
 use crate::model::Model;
@@ -55,10 +55,6 @@ const FLASH_STEPS: f32 = 5.0;
 
 /// The most steps [`readable`] takes a color: the whole way from black to white.
 const READABLE_STEPS: usize = 20;
-
-/// The most steps [`Palette::indexed`] takes a derived fill further, until it shows as another
-/// of xterm's colors than those it must stand apart from.
-const APART_STEPS: usize = 8;
 
 /// How many steps the files tree's cursor lies from the files pane.
 const CURSOR_STEPS: f32 = 1.0;
@@ -243,9 +239,7 @@ impl Palette {
 
     /// [`Self::new`]'s palette for a terminal of xterm's 256 colors, which hold no tints
     /// softer than the bold style's line backgrounds: the soft style's lines and those of a
-    /// hunk not selected show as bold ones, and a derived fill that would show as the same
-    /// xterm color as one it must stand apart from is taken further, a step at a time, so
-    /// lines, marks, the selection and the flash stay apart there.
+    /// hunk not selected show as bold ones.
     #[must_use]
     pub fn indexed(
         theme: &Theme,
@@ -257,21 +251,10 @@ impl Palette {
             Background::Muted => Background::Bold,
             background => background,
         };
-        let mut palette = Self {
+        Self {
             indexed: true,
             ..Self::new(theme, removed, added, background)
-        };
-        let mut fills = vec![palette.background, palette.removed_line, palette.added_line];
-        for fill in [
-            &mut palette.moved_line,
-            &mut palette.edited_line,
-            &mut palette.selection,
-            &mut palette.copied,
-        ] {
-            *fill = apart(palette.light, *fill, &fills);
-            fills.push(*fill);
         }
-        palette
     }
 
     /// `base` made `steps` steps lighter or darker than `from`, toward the text color.
@@ -312,24 +295,14 @@ impl Palette {
     /// line's own red or green, stronger.
     #[must_use]
     pub fn mark(&self, line: Hsla, hue: Hsla) -> Hsla {
-        let mark = self.step(hue, line, MARK_STEPS);
-        if self.indexed {
-            apart(self.light, mark, &[line])
-        } else {
-            mark
-        }
+        self.step(hue, line, MARK_STEPS)
     }
 
     /// What a mark or a find match shows as under `overlay`, the selection or the flash: the
     /// overlay a step nearer the editor's background, so all of it reads as selected.
     #[must_use]
     pub fn under(&self, overlay: Hsla) -> Hsla {
-        let under = self.step(overlay, overlay, -1.0);
-        if self.indexed {
-            apart(!self.light, under, &[overlay])
-        } else {
-            under
-        }
+        self.step(overlay, overlay, -1.0)
     }
 
     /// The tint behind the selection: the flash's while it is what a copy just copied.
@@ -414,20 +387,6 @@ fn stepped(light: bool, base: Hsla, from: Hsla, steps: f32) -> Hsla {
     base.with_lightness(from.lightness() + toward * steps)
 }
 
-/// `fill` taken further a step at a time, toward the text color of a `light` theme or not,
-/// until it shows as another of xterm's colors than every one of `others`.
-fn apart(light: bool, fill: Hsla, others: &[Hsla]) -> Hsla {
-    let taken: Vec<u8> = others.iter().map(|other| xterm(other.to_rgb())).collect();
-    let mut fill = fill;
-    for _ in 0..APART_STEPS {
-        if !taken.contains(&xterm(fill.to_rgb())) {
-            break;
-        }
-        fill = stepped(light, fill, fill, 1.0);
-    }
-    fill
-}
-
 /// `color` as it reads on the opaque `behind`, both as `shown` gives the color a surface shows
 /// for them (the color itself in 24-bit color, the nearest of xterm's in a terminal of 256):
 /// as it is when it reads there at least as well as it does on the editor's background
@@ -446,12 +405,16 @@ fn lift(color: Hsla, behind: Hsla, floor: f32, shown: impl Fn(Hsla) -> Hsla) -> 
     let behind = shown(behind);
     let white: Hsla = rgb(0x00ff_ffff).into();
     let black: Hsla = rgb(0).into();
-    // Away from what it stands on, whichever theme it belongs to.
-    let toward = if theme::contrast(white, behind) >= theme::contrast(black, behind) {
-        STEP
+    // On the side of `behind` it stands on, lighter or darker, while white or black there
+    // reads at the floor, so a light gold on a gray-blue gets lighter rather than brown.
+    let lighter = shown(color).lightness() >= behind.lightness();
+    let reaches = |end: Hsla| theme::contrast(end, behind) >= floor;
+    let up = if lighter {
+        reaches(white)
     } else {
-        -STEP
+        !reaches(black)
     };
+    let toward = if up { STEP } else { -STEP };
     let mut color = color;
     for _ in 0..READABLE_STEPS {
         if theme::contrast(shown(color), behind) >= floor - 0.005 {
@@ -471,7 +434,7 @@ fn back(line: Hsla, background: Hsla, share: f32) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::color::{Oklab, xterm_rgb};
+    use crate::color::{Oklab, xterm, xterm_rgb};
     use crate::theme::{CODE, LEGIBLE, contrast};
 
     /// A hunk is flagged once any of it is, approved once all of it is, by a mark or
@@ -617,63 +580,6 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme and diff style in xterm's 256 colors, every fill shows as
-    /// another color than those it must stand apart from: lines, marks on their lines, and the
-    /// selection and the flash.
-    #[test]
-    fn indexed_palettes_keep_their_fills_apart() {
-        let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        for theme in &themes {
-            for style in look::styles(&std::collections::BTreeMap::new()) {
-                let lines = style.background != Background::None;
-                let indexed = Palette::indexed(theme, None, None, style.background);
-                let index = |color: Hsla| xterm(color.to_rgb());
-                let mut apart = |what: &str, fill: Hsla, others: &[Hsla]| {
-                    if others.iter().any(|other| index(*other) == index(fill)) {
-                        failures.push(format!(
-                            "{} {}: {what} shows as {} in 256 colors",
-                            theme.name,
-                            style.name,
-                            index(fill)
-                        ));
-                    }
-                };
-                let base = [indexed.background, indexed.removed_line, indexed.added_line];
-                if lines {
-                    apart("removed line", indexed.removed_line, &[indexed.background]);
-                    apart("added line", indexed.added_line, &base[..2]);
-                    apart("moved line", indexed.moved_line, &base);
-                    let moved = [indexed.moved_line];
-                    apart(
-                        "edited line",
-                        indexed.edited_line,
-                        &[&base[..], &moved].concat(),
-                    );
-                }
-                let fills = [&base[..], &[indexed.moved_line, indexed.edited_line]].concat();
-                apart("selection", indexed.selection, &fills);
-                apart(
-                    "flash",
-                    indexed.copied,
-                    &[&fills[..], &[indexed.selection]].concat(),
-                );
-                for (line, hue) in [
-                    (indexed.removed_line, indexed.kind_deleted),
-                    (indexed.added_line, indexed.kind_added),
-                    (indexed.moved_line, indexed.moved),
-                    (indexed.background, indexed.kind_deleted),
-                ] {
-                    apart("mark", indexed.mark(line, hue), &[line]);
-                }
-                for overlay in [indexed.selection, indexed.copied] {
-                    apart("under an overlay", indexed.under(overlay), &[overlay]);
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
     /// [`readable`] leaves a color that reads as well on what it stands on as on the editor's
     /// background, counted up to 3:1, as it is; makes any other read that well, away from what
     /// it stands on and with its hue kept; and does so on the colors a terminal of 256 shows.
@@ -742,6 +648,18 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// [`readable`] takes a color further on its own side of what it stands on when that side
+    /// can read: nordfox's gold on its flash gets lighter, not brown.
+    #[test]
+    fn readable_colors_keep_their_side() {
+        let gold: Hsla = rgb(0x00f7_c863).into();
+        let flash: Hsla = rgb(0x0062_7c95).into();
+        let editor: Hsla = rgb(0x002e_3440).into();
+        let read = readable(gold, flash, editor, |color| color);
+        assert!(read.lightness() > gold.lightness(), "{read:?}");
+        assert!(contrast(read, flash) >= LEGIBLE - 0.01, "{read:?}");
     }
 
     /// A theme file's `[ui] selection` replaces the derived selection, the flash stays the

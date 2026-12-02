@@ -1576,16 +1576,15 @@ mod tests {
         assert_eq!(binary_row(&terminal), row);
     }
 
-    /// The screen's rows as text, wide symbols once.
-    /// In every built-in theme, in 24-bit color and in xterm's 256, every letter, digit and
-    /// mark of punctuation the screen shows in the files and the diff, with the demo's rewrite
-    /// selected and then flashing as copied, reads on what it ended up on as the terminal shows
-    /// both at least as well as the theme's own least readable text does on its editor
-    /// background, counted up to 3:1.
+    /// In every built-in theme, in 24-bit color and in xterm's 256, every glyph of text the
+    /// screen shows in the files and the diff, with the demo's rewrite selected and then
+    /// flashing as copied, reads on what it ended up on as the terminal shows both. In 24-bit
+    /// color each holds its own floor: as well as the theme color it is drawn in reads on the
+    /// editor's background, counted up to 3:1, or 3:1 for a color the theme does not name; in
+    /// 256 colors, as well as the theme's least readable text does. Graphics, such as bars and
+    /// rules, keep their colors.
     #[test]
     fn every_glyph_reads_where_it_is_drawn() {
-        use review_ui::color::{Hsla, rgb, xterm_rgb};
-        use review_ui::theme::{LEGIBLE, contrast};
         let _registry = crate::graphics::alone();
         let mut failures = Vec::new();
         for colors in [Colors::TrueColor, Colors::Indexed] {
@@ -1601,15 +1600,7 @@ mod tests {
                 });
                 app.dispatch(Action::FocusDiff);
                 settle(&mut app, &receiver, &mut terminal);
-                let shown = |color: Hsla| -> Hsla { colors.shown(color.to_rgb()).into() };
-                let editor = shown(theme.ui.background);
-                let floor = theme
-                    .syntax
-                    .values()
-                    .chain([&theme.ui.text, &theme.ui.dim, &theme.ui.faint])
-                    .chain([&theme.diff.removed_text, &theme.diff.added_text])
-                    .map(|color| contrast(shown(*color), editor).min(LEGIBLE))
-                    .fold(LEGIBLE, f32::min);
+                let floor = text_floor(&theme, colors);
                 let rows = screen(&terminal);
                 let top = rows
                     .iter()
@@ -1617,38 +1608,48 @@ mod tests {
                     .and_then(|top| u16::try_from(top).ok())
                     .unwrap_or_else(|| panic!("{} shows the rewrite", theme.name));
                 select_cells(&mut app, &receiver, &mut terminal, (40, top), (90, top + 4));
+                let palette = match colors {
+                    Colors::TrueColor => Palette::of(app.model()),
+                    Colors::Indexed => Palette::indexed(
+                        app.model().theme(),
+                        app.model().settings.removed,
+                        app.model().settings.added,
+                        app.model().look().style.background,
+                    ),
+                };
+                let mut fills = Vec::new();
                 for flashing in [false, true] {
                     if flashing {
                         app.dispatch(Action::Copy);
                         app.render(&mut terminal).unwrap();
                     }
                     let buffer = terminal.backend().buffer();
-                    let color = |color: ratatui::style::Color| -> Option<Hsla> {
-                        match color {
-                            ratatui::style::Color::Rgb(red, green, blue) => {
-                                Some(rgb(u32::from_be_bytes([0, red, green, blue])).into())
-                            }
-                            ratatui::style::Color::Indexed(index) => Some(xterm_rgb(index).into()),
-                            _ => None,
-                        }
+                    let tint = if flashing {
+                        palette.copied
+                    } else {
+                        palette.selection
                     };
-                    for cell in &buffer.content {
-                        let glyph = cell.symbol().chars().next().unwrap_or(' ');
-                        if !glyph.is_ascii_alphanumeric() && !glyph.is_ascii_punctuation() {
-                            continue;
-                        }
-                        let (Some(fg), Some(bg)) = (color(cell.fg), color(cell.bg)) else {
-                            continue;
-                        };
-                        let ratio = contrast(fg, bg);
-                        if ratio < floor - 0.01 {
-                            failures.push(format!(
-                                "{} {colors:?} {}: {glyph:?} {ratio:.2} < {floor:.2}",
-                                theme.name,
-                                if flashing { "flash" } else { "selection" },
-                            ));
-                        }
+                    let tinted = buffer
+                        .content
+                        .iter()
+                        .filter(|cell| cell.bg == colors.of(in_bytes(tint)))
+                        .count();
+                    fills.push(tinted);
+                    for (glyph, ratio, floor) in unreadable(buffer, &floor) {
+                        failures.push(format!(
+                            "{} {colors:?} {}: {glyph:?} {ratio:.2} < {floor:.2}",
+                            theme.name,
+                            if flashing { "flash" } else { "selection" },
+                        ));
                     }
+                }
+                assert!(
+                    fills[0] > 0,
+                    "{} {colors:?} paints the selection",
+                    theme.name
+                );
+                if colors == Colors::TrueColor {
+                    assert!(fills[1] > 0, "{} copying paints the flash", theme.name);
                 }
                 let ends = app.model().flash_ends();
                 if let Some(ends) = ends {
@@ -1661,6 +1662,86 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
+    /// `color` as a frame holds it, in whole bytes.
+    fn in_bytes(color: review_ui::color::Hsla) -> review_ui::color::Rgba {
+        let [red, green, blue] = color.to_rgb().to_bytes();
+        review_ui::color::rgb(u32::from_be_bytes([0, red, green, blue]))
+    }
+
+    /// The floor of text in a cell of `theme` in `colors`, from its color and what it stands
+    /// on. In 24-bit color it is that of the theme's text colors the frame turns into it
+    /// there, as they read on the editor's background up to 3:1, or 3:1 for one the theme does
+    /// not name; in 256 colors, that of the theme's least readable text.
+    fn text_floor(
+        theme: &review_ui::theme::Theme,
+        colors: Colors,
+    ) -> impl Fn(ratatui::style::Color, review_ui::color::Rgba) -> f32 {
+        use review_ui::color::{Hsla, Rgba};
+        use review_ui::theme::{LEGIBLE, contrast};
+        let shown = move |color: Rgba| -> Hsla { colors.shown(color).into() };
+        let editor = theme.ui.background.to_rgb();
+        let inks: Vec<Rgba> = theme
+            .syntax
+            .values()
+            .chain([
+                &theme.ui.text,
+                &theme.ui.dim,
+                &theme.ui.faint,
+                &theme.ui.note,
+            ])
+            .chain([&theme.diff.removed_text, &theme.diff.added_text])
+            .map(|color| in_bytes(*color))
+            .collect();
+        let weakest = inks
+            .iter()
+            .map(|ink| contrast(shown(*ink), shown(editor)).min(LEGIBLE))
+            .fold(LEGIBLE, f32::min);
+        move |fg, bg| match colors {
+            Colors::TrueColor => inks
+                .iter()
+                .filter(|ink| colors.text(**ink, bg, editor).0 == fg)
+                .map(|ink| contrast((*ink).into(), editor.into()).min(LEGIBLE))
+                .reduce(f32::min)
+                .unwrap_or(LEGIBLE),
+            Colors::Indexed => weakest,
+        }
+    }
+
+    /// The glyphs of text in `buffer` that read below their `floor`, which takes a cell's
+    /// color and what it stands on: each glyph, how it reads and its floor.
+    fn unreadable(
+        buffer: &ratatui::buffer::Buffer,
+        floor: &impl Fn(ratatui::style::Color, review_ui::color::Rgba) -> f32,
+    ) -> Vec<(char, f32, f32)> {
+        use ratatui::style::Color;
+        use review_ui::color::{Rgba, rgb, xterm_rgb};
+        use review_ui::theme::contrast;
+        let color = |color: Color| -> Option<Rgba> {
+            match color {
+                Color::Rgb(red, green, blue) => {
+                    Some(rgb(u32::from_be_bytes([0, red, green, blue])))
+                }
+                Color::Indexed(index) => Some(xterm_rgb(index)),
+                _ => None,
+            }
+        };
+        buffer
+            .content
+            .iter()
+            .filter_map(|cell| {
+                let glyph = cell.symbol().chars().next().unwrap_or(' ');
+                // Box drawing and block elements are graphics.
+                if glyph.is_whitespace() || ('\u{2500}'..='\u{25a0}').contains(&glyph) {
+                    return None;
+                }
+                let (fg, bg) = (color(cell.fg)?, color(cell.bg)?);
+                let (ratio, floor) = (contrast(fg.into(), bg.into()), floor(cell.fg, bg));
+                (ratio < floor - 0.01).then_some((glyph, ratio, floor))
+            })
+            .collect()
+    }
+
+    /// The screen's rows as text, wide symbols once.
     fn screen(terminal: &Terminal<TestBackend>) -> Vec<String> {
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height)

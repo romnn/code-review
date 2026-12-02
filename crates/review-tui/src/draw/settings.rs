@@ -38,7 +38,7 @@ pub fn draw(
     if let Some(edge) = at.edge {
         painter.fill(edge, surface);
         for y in edge.top()..edge.bottom() {
-            painter.symbol(edge.x, y, "│", Brush::new(palette.hairline, surface));
+            painter.graphic(edge.x, y, "│", Brush::new(palette.hairline, surface));
         }
     }
     let title = settings::title(palette);
@@ -179,7 +179,7 @@ fn entry_row(
         .map_or(surface, |background| over(surface, background));
     painter.fill(Rect::new(area.x, y, area.width, 1), bg);
     if let Some(bar) = entry.bar {
-        painter.symbol(area.x, y, "▎", Brush::new(bar, bg));
+        painter.graphic(area.x, y, "▎", Brush::new(bar, bg));
     }
     let right = area.right().saturating_sub(1);
     let marker_at = area.x + 1;
@@ -229,7 +229,7 @@ const SWATCH: u16 = 4;
 fn draw_swatch(painter: &mut Painter<'_>, swatch: &Swatch, x: u16, y: u16, bg: Rgba) {
     let Swatch { squares, .. } = swatch;
     for (square, at) in squares.iter().zip(x..) {
-        painter.symbol(at, y, "■", Brush::new(*square, bg));
+        painter.graphic(at, y, "■", Brush::new(*square, bg));
     }
 }
 
