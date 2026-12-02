@@ -15,14 +15,15 @@
 //! these hold:
 //!
 //! - the file mapping is unambiguous and the link is one-to-one (no merge, no split);
-//! - the file's base entry is the same on both revisions, or absent on both, so any change of the
-//!   base around a unit reopens it;
+//! - the file's base entry is the same, or the chunk's base footprint has a unique unchanged
+//!   anchor in the same file;
 //! - the file's head mode is the same on both revisions, and so is its head path unless the newer
 //!   revision renames the file, whose rename unit then reviews the path; for a file absent from
 //!   both bases its whole head entry is the same, path included, so an added file never carries
 //!   through a head-side rename;
 //! - both sides of the change are byte-for-byte equal, and so are its context lines;
-//! - both footprints map exactly, on the head side and on the base side;
+//! - the footprints map exactly on both sides, with an insertion point between unchanged
+//!   anchors, or a complete JSON array element remains anchored at an edge of a shared gap;
 //! - the unit is distinguishable: its change appears once in the file on both revisions, or its
 //!   context lines tell it apart from every identical change.
 //!
@@ -36,18 +37,18 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{
-    Analysis, Chunk, EntrySide, FileChange, FileUnit, LineRange, Unit, UnitKind,
+    Analysis, CONTEXT_LINES, Chunk, EntrySide, FileChange, FileUnit, LineRange, Unit, UnitKind,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, Repo};
 use crate::ids::{ObjectId, UnitIndex};
+use crate::syntax::Language;
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
 ///
-/// Version 4 records the digests of the analyses whose units it links, and finds renames with
-/// a fixed limit.
-pub const CORRESPONDENCE_FORMAT: u32 = 4;
+/// Version 5 carries uniquely anchored text changes across edits to their base files.
+pub const CORRESPONDENCE_FORMAT: u32 = 5;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -152,6 +153,21 @@ pub(crate) enum Renames {
     Configured,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rules {
+    Current,
+    BeforeArchive(Renames),
+}
+
+impl Rules {
+    fn renames(self) -> Renames {
+        match self {
+            Self::Current => Renames::Fixed,
+            Self::BeforeArchive(renames) => renames,
+        }
+    }
+}
+
 /// Computes the links from the units of `older` to the units of `newer`.
 ///
 /// # Errors
@@ -162,25 +178,34 @@ pub fn correspond(
     older: &Analysis,
     newer: &Analysis,
 ) -> Result<Correspondence, Error> {
-    correspond_with(repo, older, newer, Renames::Fixed)
+    correspond_with(repo, older, newer, Rules::Current)
 }
 
-/// Computes the links from the units of `older` to the units of `newer`, finding renames as
-/// `renames` says.
+/// Computes links with the rules the reviewer saw before archives were introduced.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`correspond`].
-pub(crate) fn correspond_with(
+pub(crate) fn correspond_before_archive(
     repo: &Repo,
     older: &Analysis,
     newer: &Analysis,
     renames: Renames,
 ) -> Result<Correspondence, Error> {
+    correspond_with(repo, older, newer, Rules::BeforeArchive(renames))
+}
+
+fn correspond_with(
+    repo: &Repo,
+    older: &Analysis,
+    newer: &Analysis,
+    rules: Rules,
+) -> Result<Correspondence, Error> {
     let mut texts = Texts {
         reader: repo.blob_reader()?,
         cache: HashMap::new(),
     };
+    let renames = rules.renames();
     let head_map = path_map(repo, &mut texts, &older.head, &newer.head, renames)?;
     let base_map = path_map(repo, &mut texts, &older.base, &newer.base, renames)?;
     let pairs = file_pairs(older, newer, &head_map, &base_map);
@@ -263,6 +288,8 @@ pub(crate) fn correspond_with(
                         duplicates: &newer_duplicates,
                     },
                     maps,
+                    rules,
+                    &texts,
                 ),
                 _ => LinkKind::Ambiguous,
             };
@@ -273,11 +300,7 @@ pub(crate) fn correspond_with(
             }
         })
         .collect();
-    links.sort_by(|left, right| {
-        left.newer
-            .cmp(&right.newer)
-            .then(left.older.cmp(&right.older))
-    });
+    links.sort_by_key(|link| (link.newer, link.older));
     Ok(Correspondence {
         format: CORRESPONDENCE_FORMAT,
         older: older.digest.clone(),
@@ -744,7 +767,13 @@ struct Side<'a> {
     duplicates: &'a Duplicates<'a>,
 }
 
-fn classify(older: &Side<'_>, newer: &Side<'_>, maps: &SideMaps) -> LinkKind {
+fn classify(
+    older: &Side<'_>,
+    newer: &Side<'_>,
+    maps: &SideMaps,
+    rules: Rules,
+    texts: &Texts,
+) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
         newer.analysis.unit(newer.unit),
@@ -763,8 +792,14 @@ fn classify(older: &Side<'_>, newer: &Side<'_>, maps: &SideMaps) -> LinkKind {
             {
                 return LinkKind::Changed;
             }
-            if !stable_surroundings(older_file, newer_file, HeadSide::Mode)
-                || older_chunk.context != newer_chunk.context
+            let base_unchanged = same_entry(older_file.old.as_ref(), newer_file.old.as_ref());
+            let head_side = if base_unchanged {
+                HeadSide::Mode
+            } else {
+                HeadSide::PathAndMode
+            };
+            if older_chunk.context != newer_chunk.context
+                || !stable_head(older_file, newer_file, head_side)
             {
                 return LinkKind::Untrusted;
             }
@@ -775,18 +810,34 @@ fn classify(older: &Side<'_>, newer: &Side<'_>, maps: &SideMaps) -> LinkKind {
                 older_chunk.new,
                 newer_chunk.new,
             );
-            let base_exact = exact(
-                maps.base.as_ref(),
-                older_file.old.is_some(),
-                newer_file.old.is_some(),
-                older_chunk.old,
-                newer_chunk.old,
-            );
             let distinguishable = (older.duplicates.unique(older_unit, older_chunk)
                 && newer.duplicates.unique(newer_unit, newer_chunk))
                 || (older.duplicates.unique_in_context(older_unit, older_chunk)
                     && newer.duplicates.unique_in_context(newer_unit, newer_chunk));
-            if head_exact && base_exact && distinguishable {
+            if !head_exact || !distinguishable {
+                return LinkKind::Untrusted;
+            }
+            let base_exact = if base_unchanged {
+                exact(
+                    maps.base.as_ref(),
+                    older_file.old.is_some(),
+                    newer_file.old.is_some(),
+                    older_chunk.old,
+                    newer_chunk.old,
+                )
+            } else {
+                rules == Rules::Current
+                    && same_base_path_and_mode(older_file, newer_file)
+                    && replayed_base(
+                        older_chunk,
+                        newer_chunk,
+                        older_file,
+                        newer_file,
+                        maps,
+                        texts,
+                    )
+            };
+            if base_exact {
                 LinkKind::Unchanged
             } else {
                 LinkKind::Untrusted
@@ -801,6 +852,99 @@ fn classify(older: &Side<'_>, newer: &Side<'_>, maps: &SideMaps) -> LinkKind {
         }
         _ => LinkKind::Ambiguous,
     }
+}
+
+fn same_base_path_and_mode(older: &FileChange, newer: &FileChange) -> bool {
+    match (&older.old, &newer.old) {
+        (Some(older), Some(newer)) => older.path == newer.path && older.mode == newer.mode,
+        _ => false,
+    }
+}
+
+fn replayed_base(
+    older: &Chunk,
+    newer: &Chunk,
+    older_file: &FileChange,
+    newer_file: &FileChange,
+    maps: &SideMaps,
+    texts: &Texts,
+) -> bool {
+    let Some(base) = &maps.base else {
+        return false;
+    };
+    let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
+    let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
+    if exact(Some(base), true, true, older.old, newer.old) {
+        let context = |range: LineRange| before(range.start).start..after(range.end()).end;
+        return base.anchored(context(older.old), context(newer.old))
+            && (older.old.len != 0 || base.anchored_gap(older.old.start));
+    }
+
+    // At a shared gap, only a complete array element can carry.
+    // An attribute may instead attach to an upstream item that starts with the same lines.
+    let (Some(span), Some(head)) = (base.gap_span(older.old.start), &maps.head) else {
+        return false;
+    };
+    older.old.len == 0
+        && newer.old.len == 0
+        && head.has_unique_line(&older.new.range())
+        && ((span.start == newer.old.start
+            && base.anchored(before(older.old.start), before(newer.old.start)))
+            || (span.end == newer.old.start
+                && base.anchored(after(older.old.start), after(newer.old.start))))
+        && same_json_array(older, newer, older_file, newer_file, head, texts)
+}
+
+fn same_json_array(
+    older: &Chunk,
+    newer: &Chunk,
+    older_file: &FileChange,
+    newer_file: &FileChange,
+    head: &LineMap,
+    texts: &Texts,
+) -> bool {
+    if older_file.language != Some(Language::Json) || newer_file.language != Some(Language::Json) {
+        return false;
+    }
+    let array = |chunk: &Chunk, file: &FileChange| {
+        let entry = file.new.as_ref()?;
+        json_array_of_insertion(texts.cache.get(&entry.oid)?.as_deref()?, chunk)
+    };
+    match (array(older, older_file), array(newer, newer_file)) {
+        (Some(older), Some(newer)) => {
+            head.has_unique_line(&(older.row..older.row + 1))
+                && head.line(older.row) == Some(newer.row)
+                && older.column == newer.column
+        }
+        _ => false,
+    }
+}
+
+/// Finds the array of an insertion that consists of one full value followed by its comma.
+fn json_array_of_insertion(text: &str, chunk: &Chunk) -> Option<tree_sitter::Point> {
+    let first_line = text
+        .split_inclusive('\n')
+        .take(chunk.new.start)
+        .map(str::len)
+        .sum::<usize>();
+    let inserted = chunk.added.trim_start();
+    let value = inserted.trim_end().strip_suffix(',')?.trim_end();
+    let start = first_line + chunk.added.len() - inserted.len();
+    let end = start + value.len();
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&Language::Json.grammar()).ok()?;
+    let tree = parser.parse(text, None)?;
+    let root = tree.root_node();
+    let node = root.named_descendant_for_byte_range(start, end)?;
+    let parent = node.parent()?;
+    let comma = node.next_sibling()?;
+    (!root.has_error()
+        && !node.is_extra()
+        && node.byte_range() == (start..end)
+        && parent.kind() == "array"
+        && comma.kind() == ","
+        && comma.end_byte() == start + inserted.trim_end().len())
+    .then(|| parent.start_position())
 }
 
 /// Decides whether a footprint maps exactly onto another; a side absent on both revisions
@@ -843,16 +987,12 @@ enum HeadSide {
     Entry,
 }
 
-/// Decides whether a unit's file stayed put around it: the same base entry on both revisions,
-/// and the same `head` side.
+/// Decides whether the head entries agree on the parts that the unit reviews.
 ///
 /// A file absent from both bases (added on both revisions) must keep its whole head entry,
 /// path included, since its one chunk is the whole file: a head-side rename of it could pair
 /// two files that were only ever added with the same content.
-fn stable_surroundings(older: &FileChange, newer: &FileChange, head: HeadSide) -> bool {
-    if !same_entry(older.old.as_ref(), newer.old.as_ref()) {
-        return false;
-    }
+fn stable_head(older: &FileChange, newer: &FileChange, head: HeadSide) -> bool {
     if older.old.is_none() || head == HeadSide::Entry {
         return same_entry(older.new.as_ref(), newer.new.as_ref());
     }
@@ -887,5 +1027,5 @@ fn file_unit_stable(kind: FileUnit, older: &FileChange, newer: &FileChange) -> b
         | FileUnit::NotUtf8
         | FileUnit::Other => HeadSide::Entry,
     };
-    stable_surroundings(older, newer, head)
+    same_entry(older.old.as_ref(), newer.old.as_ref()) && stable_head(older, newer, head)
 }

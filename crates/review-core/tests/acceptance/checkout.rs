@@ -907,12 +907,10 @@ fn merged_histories_keep_the_pull_request_base_until_the_default_branch_is_newer
     Ok(())
 }
 
-/// A switch of base while the checkout stays as it is, as when the pull request is found after
-/// a comparison with the default branch, keeps a mark only where the file's base entry and the
-/// correspondence still hold: a unit whose file the new base changed reopens, one the new base
-/// holds leaves the diff, and the marks made before stay in the history.
+/// Finding the pull request can switch bases: replayed hunks keep their marks and hunks the
+/// new base already has leave the diff.
 #[gtest]
-fn a_base_switch_carries_marks_only_where_the_base_entry_holds() -> eyre::Result<()> {
+fn a_base_switch_keeps_replayed_hunks_reviewed() -> eyre::Result<()> {
     let (test, _forge) = stacked()?;
     let review = open(&test)?;
     let fallback = capture(&review)?;
@@ -933,7 +931,7 @@ fn a_base_switch_carries_marks_only_where_the_base_entry_holds() -> eyre::Result
     );
     expect_that!(
         state_of(&switched, "three();")?,
-        not(matches_pattern!(UnitState::Reviewed { .. }))
+        matches_pattern!(UnitState::Reviewed { .. })
     );
     expect_that!(state_of(&switched, "one();"), err(anything()));
     let recorded = review.history()?;

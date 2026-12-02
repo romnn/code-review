@@ -3,7 +3,7 @@
 use std::hash::Hash;
 use std::ops::Range;
 
-use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
+use imara_diff::{Algorithm, Diff, InternedInput, Token, TokenSource};
 
 /// Splits `text` into lines, each keeping its terminator, so that a missing final newline is a
 /// visible difference.
@@ -37,8 +37,12 @@ impl<'a, T: Copy + Hash + Eq> TokenSource for Tokens<'a, T> {
 /// Diffs two line sequences with the histogram algorithm and git's indentation heuristic.
 pub(crate) fn diff_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
     let input = InternedInput::new(Tokens(before), Tokens(after));
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
+    line_hunks(&input)
+}
+
+fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
+    let mut diff = Diff::compute(Algorithm::Histogram, input);
+    diff.postprocess_lines(input);
     collect_hunks(&diff)
 }
 
@@ -66,13 +70,21 @@ fn collect_hunks(diff: &Diff) -> Vec<Hunk> {
 #[derive(Debug, Clone)]
 pub(crate) struct LineMap {
     forward: Vec<Option<usize>>,
+    unique: Vec<bool>,
     after_len: usize,
 }
 
 impl LineMap {
     /// Builds the map from the diff of `before` against `after`.
     pub(crate) fn new(before: &[&str], after: &[&str]) -> Self {
-        let hunks = diff_lines(before, after);
+        let input = InternedInput::new(Tokens(before), Tokens(after));
+        let hunks = line_hunks(&input);
+        let mut counts = vec![0_u8; input.interner.num_tokens() as usize];
+        for &Token(token) in input.before.iter().chain(&input.after) {
+            if let Some(count) = counts.get_mut(token as usize) {
+                *count = count.saturating_add(1);
+            }
+        }
         let mut forward = vec![None; before.len()];
         let mut before_line = 0;
         let mut after_line = 0;
@@ -91,8 +103,17 @@ impl LineMap {
             after_line = hunk.after.end;
         }
         unchanged_until(before.len(), &mut before_line, &mut after_line);
+        let unique = input
+            .before
+            .iter()
+            .zip(&forward)
+            .map(|(&Token(token), mapped)| {
+                mapped.is_some() && counts.get(token as usize) == Some(&2)
+            })
+            .collect();
         Self {
             forward,
+            unique,
             after_len: after.len(),
         }
     }
@@ -101,6 +122,7 @@ impl LineMap {
     pub(crate) fn identity(len: usize) -> Self {
         Self {
             forward: (0..len).map(Some).collect(),
+            unique: Vec::new(),
             after_len: len,
         }
     }
@@ -126,17 +148,51 @@ impl LineMap {
     /// Maps the gap before line `gap` exactly: every existing neighbor must map, and both must
     /// agree that nothing was inserted between them.
     pub(crate) fn gap_exact(&self, gap: usize) -> Option<usize> {
-        let below = (gap < self.forward.len()).then(|| self.line(gap));
-        let above = gap
+        let span = self.gap_span(gap)?;
+        span.is_empty().then_some(span.start)
+    }
+
+    /// Bounds the lines inserted at a gap whose original neighbors both map.
+    pub(crate) fn gap_span(&self, gap: usize) -> Option<Range<usize>> {
+        let start = gap
             .checked_sub(1)
-            .map(|line| self.line(line).map(|line| line + 1));
-        match (above, below) {
-            (Some(Some(above)), Some(Some(below))) => (above == below).then_some(above),
-            (Some(Some(above)), None) => (above == self.after_len).then_some(above),
-            (None, Some(Some(below))) => (below == 0).then_some(0),
-            (None, None) => (self.after_len == 0).then_some(0),
-            _ => None,
-        }
+            .map_or(Some(0), |line| self.line(line).map(|line| line + 1))?;
+        let end = if gap == self.forward.len() {
+            self.after_len
+        } else {
+            self.line(gap)?
+        };
+        Some(start..end)
+    }
+
+    /// Whether a line in this range maps and occurs exactly once in each file.
+    pub(crate) fn has_unique_line(&self, range: &Range<usize>) -> bool {
+        self.unique
+            .get(range.clone())
+            .is_some_and(|lines| lines.contains(&true))
+    }
+
+    /// Whether these ranges map exactly with a unique line to anchor the match.
+    pub(crate) fn anchored(&self, before: Range<usize>, after: Range<usize>) -> bool {
+        let before = before.start..before.end.min(self.forward.len());
+        let after = after.start..after.end.min(self.after_len);
+        self.has_unique_line(&before) && self.range_exact(&before) == Some(after)
+    }
+
+    /// Whether the lines between the nearest unique neighbors of a gap all map consecutively.
+    /// With no unique neighbor on a side, the map must reach the file edge on that side.
+    pub(crate) fn anchored_gap(&self, gap: usize) -> bool {
+        let Some((above, below)) = self.unique.split_at_checked(gap) else {
+            return false;
+        };
+        let left = above.iter().rposition(|&unique| unique);
+        let right = below.iter().position(|&unique| unique);
+        let start = left.unwrap_or(0);
+        let end = right.map_or(self.forward.len(), |line| gap + line + 1);
+        self.range_exact(&(start..end)).is_some_and(|mapped| {
+            (left.is_some() || mapped.start == 0)
+                && (right.is_some() || mapped.end == self.after_len)
+        })
     }
 
     /// Maps a non-empty line range exactly: every line must map, consecutively.
@@ -180,6 +236,31 @@ mod tests {
     use indoc::indoc;
 
     use super::*;
+
+    #[test]
+    fn a_gap_before_upstream_copies_of_its_context_is_not_anchored() {
+        let before = [
+            "anchor 1", "anchor 2", "anchor 3", "a", "b", "c", "old body", "tail",
+        ];
+        let after = [
+            "anchor 1",
+            "anchor 2",
+            "anchor 3",
+            "a",
+            "b",
+            "c",
+            "reviewed line",
+            "upstream body",
+            "a",
+            "b",
+            "c",
+            "old body",
+            "tail",
+        ];
+        let map = LineMap::new(&before, &after);
+        assert_eq!(map.gap_exact(3), Some(3));
+        assert!(!map.anchored_gap(3));
+    }
 
     #[test]
     fn line_map_maps_only_unchanged_lines() {

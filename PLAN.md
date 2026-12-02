@@ -676,15 +676,20 @@ branch when one exists. Otherwise it is the last revision recorded.
    to the unit with equal evidence. This keeps even indistinguishable repeated edits reviewed when
    the captured tree is committed, or when a rebase touches only other files.
 5. **Confirm**: otherwise the correspondence is **unchanged** only when all of these hold:
-   - the file's base entry is the same on both revisions (path, mode and object ID; absent on
-     both counts as the same), so any change of the base around a unit (a rebase, a moved target,
-     a base-side rename) reopens it, and it shows whole, saying the target branch moved;
+   - the file's base entry is the same on both revisions, absent on both counts as the same,
+     or an edited base file keeps its path and mode and the chunk's base footprint with its
+     context maps exactly with a line that occurs only once in each base;
    - the file's head mode is the same on both revisions, so a chunk carries through a head-side
      rename of a file with a base; for a file absent from both bases the whole head entry must be
      the same, path included, so an added file never carries through a head-side rename;
    - both sides of the change are equal (exactly in the MVP; formatting normalization waits for
      the per-chunk proof), and so are its context lines;
    - both footprints map exactly on the head and the base side, and the unit is distinguishable.
+     For an insertion, the nearest unique base anchors must bound an uninterrupted line map.
+     A complete JSON array element at a shared insertion point may instead map to either edge
+     if that edge's context and the parent array map with unique anchors and the element has
+     a unique line in the heads.
+     For both cases in which the base entry changed, the head path and mode must also agree.
 
    It is **changed** when the change differs. An equal change whose position or surroundings are
    not trusted is reviewed again. A file unit is unchanged only when its file's base entry is the
