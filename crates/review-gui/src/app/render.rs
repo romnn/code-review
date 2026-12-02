@@ -24,7 +24,7 @@ use review_ui::keymap::Area;
 use review_ui::model::buffer::Marker;
 use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
-use review_ui::paint::bars::{self, HintRoom};
+use review_ui::paint::bars::{self, BarRoom};
 use review_ui::paint::code::{self, At, BufferLines, Frame};
 use review_ui::paint::display::display_width;
 use review_ui::paint::files::{self, ProgressLine};
@@ -1102,20 +1102,26 @@ impl ReviewApp {
         })
     }
 
-    /// The hints of the bottom bar that fit the window, in rank order, with the version while
-    /// all of them fit.
-    fn bar_hints(&self, window: &Window, colors: &Palette) -> bars::BarHints {
+    /// The lower bottom bar as it fits the window: the version and which revision shows and
+    /// how fresh it is, and the hints that fit, in rank order.
+    fn bottom_bar(&self, window: &Window, colors: &Palette) -> bars::BottomBar {
         let cell = self.sizes().ui_cell();
         let cells = |text: &str| scroll::float(display_width(text)) * cell;
+        let width = f32::from(window.viewport_size().width);
         // The padding, the target's reserved width and the divider; a little slack covers
         // glyphs a fallback font draws wider.
         let reserved = GRID * 6.0 + GRID * 4.0 * 2.0 + 1.0 + (cell * 30.0).min(GRID * 120.0);
-        let budget = (f32::from(window.viewport_size().width) - reserved) * 0.97;
-        bars::bar_hints(
+        bars::bottom_bar(
             self,
             colors,
-            HintRoom {
-                budget,
+            SystemTime::now(),
+            BarRoom {
+                // Three cells of slack cover glyphs a fallback font draws wider, as the hints
+                // keep some.
+                row: width - GRID * 6.0 - cell * 3.0,
+                hints: (width - reserved) * 0.97,
+                // The divider, and the row's gap on either side of it.
+                divider: GRID * 4.0 * 2.0 + 1.0,
                 inner_gap: GRID * 1.5,
                 gap: GRID * 4.0,
             },
@@ -1128,34 +1134,9 @@ impl ReviewApp {
     fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
-        let bars::BarHints {
-            shown: hints,
-            version,
-        } = self.bar_hints(window, &colors);
+        let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
         let status = bars::status(self, &colors, Instant::now());
-        // What the hints leave the label: the bar's padding, the gaps and the divider apart.
-        let cell = self.sizes().ui_cell();
-        let cells = |text: &str| scroll::float(display_width(text)) * cell;
-        let hints_width = hints
-            .iter()
-            .map(|hint| cells(&hint.keys.text) + GRID * 1.5 + cells(&hint.label.text))
-            .sum::<f32>()
-            + GRID * 4.0 * scroll::float(hints.len());
-        // Three cells of slack cover glyphs a fallback font draws wider, as the hints keep some.
-        let label_budget = f32::from(window.viewport_size().width)
-            - GRID * 6.0
-            - GRID * 4.0
-            - 1.0
-            - hints_width
-            - cell * 3.0;
-        let label = bars::sync_label(
-            self,
-            &colors,
-            SystemTime::now(),
-            version,
-            label_budget,
-            cells,
-        );
+        let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
         v_flex()
@@ -1198,13 +1179,14 @@ impl ReviewApp {
                             }
                         }),
                     ))
-                    .child(
+                    // The divider shows only beside hints, as the label's room counts it.
+                    .children(divided.then(|| {
                         div()
                             .flex_none()
                             .w(px(1.0))
                             .h(relative(0.5))
-                            .bg(to_gpui(colors.hairline)),
-                    )
+                            .bg(to_gpui(colors.hairline))
+                    }))
                     .children(hints.into_iter().map(|hint| {
                         h_flex()
                             .flex_none()
@@ -1263,16 +1245,27 @@ impl ReviewApp {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let cell = self.sizes().ui_cell();
-        // Each line is a row of the overlay's text, counted down one column after the other.
-        let next = std::cell::Cell::new(1);
-        let row = || next.replace(next.get() + 1);
         let piece = |row, piece| self.overlay_piece(row, piece);
         // As many columns, up to four, as leave each one its keys and room for their help.
         let (width, padding, gap) = (GRID * 360.0, GRID * 6.0, GRID * 8.0);
         let inner = width.min(f32::from(window.viewport_size().width) * 0.94) - padding * 2.0;
         let count = bars::help_column_count(inner, cell * bars::HELP_COLUMN_CELLS, gap);
         let keys_width = (cell * bars::HELP_KEYS_CELLS).round();
-        let help = bars::help(self, &colors, count);
+        let head_gap = GRID * 4.0;
+        let help = bars::help(
+            self,
+            &colors,
+            count,
+            bars::HeadRoom {
+                width: inner,
+                gap: head_gap,
+            },
+            |text| scroll::float(display_width(text)) * cell,
+        );
+        // Each line is a row of the overlay's text: the head's rows, then the sections' lines
+        // counted down one column after the other.
+        let next = std::cell::Cell::new(help.head.len());
+        let row = || next.replace(next.get() + 1);
         let sheet = v_flex()
             .id("help-sheet")
             .track_scroll(&self.help_scroll)
@@ -1282,13 +1275,13 @@ impl ReviewApp {
             .gap(px(GRID * 4.0))
             .text_size(px(small))
             .child(
-                // A narrow sheet puts the note under the title.
-                h_flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_x(px(GRID * 4.0))
-                    .child(piece(0, help.title))
-                    .child(piece(0, help.note)),
+                v_flex().children(help.head.into_iter().enumerate().map(|(line, head)| {
+                    h_flex()
+                        .justify_between()
+                        .gap_x(px(head_gap))
+                        .child(piece(line, head.left).min_w_0().truncate())
+                        .children(head.right.map(|right| piece(line, right).flex_none()))
+                })),
             )
             .child(
                 h_flex()

@@ -8,7 +8,7 @@ use review_ui::color::Rgba;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Field, Model};
 use review_ui::paint::Palette;
-use review_ui::paint::bars::{self, BarHint, BarHints, HintRoom};
+use review_ui::paint::bars::{self, BarHint, BarRoom};
 use review_ui::paint::display::DisplayLine;
 
 use super::opaque;
@@ -73,15 +73,15 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
     }
     let surface = opaque(palette.surface);
     painter.fill(area, surface);
-    let budget = area.width.saturating_sub(2 + LABEL_CELLS + 3);
-    let BarHints {
-        shown: hints,
-        version,
-    } = bars::bar_hints(
+    // A cell of padding at each end, and the divider with a space on either side.
+    let bars::BottomBar { label, hints } = bars::bottom_bar(
         model,
         palette,
-        HintRoom {
-            budget: f32::from(budget),
+        SystemTime::now(),
+        BarRoom {
+            row: f32::from(area.width.saturating_sub(2)),
+            hints: f32::from(area.width.saturating_sub(2 + LABEL_CELLS + 3)),
+            divider: 3.0,
             inner_gap: 1.0,
             gap: f32::from(HINT_GAP),
         },
@@ -104,15 +104,6 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
         painter.symbol(divider, area.y, "│", Brush::new(palette.hairline, surface));
         divider.saturating_sub(1)
     };
-    let room = label_end.saturating_sub(area.x + 1);
-    let label = bars::sync_label(
-        model,
-        palette,
-        SystemTime::now(),
-        version,
-        f32::from(room),
-        |text| f32::from(width(text)),
-    );
     let mut at = area.x + 1;
     for piece in &label {
         let left = label_end.saturating_sub(at);

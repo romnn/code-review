@@ -7,6 +7,7 @@
 //! Keys that cannot act now are dimmed, not removed, and a narrow window drops the version
 //! first, then whole hints from the highest rank down, so the bar never shifts as the selection
 //! changes.
+//! [`bottom_bar`] lays the whole row out.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -28,37 +29,168 @@ pub const FLASH: Duration = Duration::from_millis(450);
 /// The braille spinner's frames, a tenth of a second each.
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// A part of the bottom bar's left side: the version, or which revision shows and how fresh it
-/// is.
+/// What separates the parts of the bottom bar's left side.
+const SEPARATOR: &str = " · ";
+
+/// A part of the bottom bar's left side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SyncPart {
     /// What it says.
     piece: Piece,
     /// The first to make way when room runs out is the highest; 0 never does.
     rank: u8,
+    /// The widest it says as time passes, when that is wider than what it says now.
+    widest: Option<&'static str>,
+}
+
+/// The width of `parts` with separators between them, where `width` measures a text; with
+/// `widest`, each part as wide as it gets as time passes.
+fn parts_width(parts: &[SyncPart], widest: bool, width: impl Fn(&str) -> f32) -> f32 {
+    parts
+        .iter()
+        .map(|part| match part.widest {
+            Some(text) if widest => width(&part.piece.text).max(width(text)),
+            _ => width(&part.piece.text),
+        })
+        .sum::<f32>()
+        + width(SEPARATOR) * scroll::float(parts.len().saturating_sub(1))
+}
+
+/// The pieces of `parts`, with separators between them.
+fn joined(parts: Vec<SyncPart>, palette: &Palette) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for (index, SyncPart { piece, .. }) in parts.into_iter().enumerate() {
+        if index > 0 {
+            pieces.push(Piece::new(SEPARATOR, palette.faint));
+        }
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// The room of the lower bottom bar's row, in the front end's unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarRoom {
+    /// The row's width for its left side, the divider and the hints: inside its padding and
+    /// apart from the slack the front end keeps.
+    pub row: f32,
+    /// What of `row` the hints may take, which leaves the left side the room the front end
+    /// keeps for it.
+    pub hints: f32,
+    /// The divider between the left side and the hints, with the space on either side of it;
+    /// it shows only beside hints.
+    pub divider: f32,
+    /// The space between a hint's keys and its label.
+    pub inner_gap: f32,
+    /// The space between two hints.
+    pub gap: f32,
+}
+
+/// The lower bottom bar as it shows in its room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BottomBar {
+    /// The left side, as [`sync_label`] makes it in the room the hints leave, after
+    /// code-review's version, such as `v0.0.5`, while the version fits too.
+    pub label: Vec<Piece>,
+    /// The hints that fit, in rank order with `? keys` last.
+    pub hints: Vec<BarHint>,
+}
+
+/// The lower bottom bar at `now` in `room`, where `width` measures a text.
+///
+/// The hints take what they fit in of `room.hints`, the left side what they leave.
+/// The version makes way before anything else: it shows only while every hint and the whole
+/// left side fit beside it, the time since the sync as wide as it gets, so it does not come
+/// and go at a fixed width as that time grows.
+#[must_use]
+pub fn bottom_bar(
+    model: &Model,
+    palette: &Palette,
+    now: SystemTime,
+    room: BarRoom,
+    width: impl Fn(&str) -> f32,
+) -> BottomBar {
+    let (hints, whole) = bar_hints(model, palette, room, &width);
+    let budget = if hints.is_empty() {
+        room.row
+    } else {
+        let taken = hints
+            .iter()
+            .map(|hint| width(&hint.keys.text) + room.inner_gap + width(&hint.label.text))
+            .sum::<f32>()
+            + room.gap * scroll::float(hints.len() - 1);
+        room.row - room.divider - taken
+    };
+    let mut parts = sync_parts(model, palette, now);
+    let version = Piece::new(version(), palette.faint);
+    let fits =
+        width(&version.text) + width(SEPARATOR) + parts_width(&parts, true, &width) <= budget;
+    if whole && fits {
+        parts.insert(
+            0,
+            SyncPart {
+                piece: version,
+                rank: 0,
+                widest: None,
+            },
+        );
+    }
+    BottomBar {
+        label: fitted(parts, palette, budget, width),
+        hints,
+    }
 }
 
 /// The bottom bar's left side at `now`, with the parts that fit `budget` when `width` measures
-/// a text, and ` · ` between them: `version`, which [`bar_hints`] leaves room for only while
-/// every hint fits, the revision on screen and its head commit, a newer revision waiting, and
-/// when the review last synced, or `live` for a review that follows the working tree, or what
-/// a running fetch is doing, or for a moment that it failed; while the review state is
-/// checked, how far that got.
+/// a text, and ` · ` between them: the revision on screen and its head commit, a newer
+/// revision waiting, and when the review last synced, or `live` for a review that follows the
+/// working tree, or what a running fetch is doing, or for a moment that it failed; while the
+/// review state is checked, how far that got.
 ///
-/// When room runs out, the version makes way first, then the commit, then the time since the
-/// sync, then the newer revision; the revision and what a fetch is doing stay, and while the
-/// review state is checked, the revision makes way for how far that got.
+/// When room runs out, the commit makes way first, then the time since the sync, then the
+/// newer revision; the revision and what a fetch is doing stay, and while the review state is
+/// checked, the revision makes way for how far that got.
 #[must_use]
 pub fn sync_label(
     model: &Model,
     palette: &Palette,
     now: SystemTime,
-    version: Option<Piece>,
     budget: f32,
     width: impl Fn(&str) -> f32,
 ) -> Vec<Piece> {
-    let part = |piece: Piece, rank: u8| SyncPart { piece, rank };
-    let mut parts: Vec<SyncPart> = version.into_iter().map(|piece| part(piece, 4)).collect();
+    fitted(sync_parts(model, palette, now), palette, budget, width)
+}
+
+/// The pieces of the `parts` that fit `budget`, the highest ranks making way first.
+fn fitted(
+    mut parts: Vec<SyncPart>,
+    palette: &Palette,
+    budget: f32,
+    width: impl Fn(&str) -> f32,
+) -> Vec<Piece> {
+    while parts_width(&parts, false, &width) > budget {
+        let Some(position) = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| part.rank > 0)
+            .max_by_key(|(_, part)| part.rank)
+            .map(|(position, _)| position)
+        else {
+            break;
+        };
+        parts.remove(position);
+    }
+    joined(parts, palette)
+}
+
+/// The parts of the bottom bar's left side at `now`, as [`sync_label`] describes them.
+fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart> {
+    let part = |piece: Piece, rank: u8| SyncPart {
+        piece,
+        rank,
+        widest: None,
+    };
+    let mut parts = Vec::new();
     if let Some(record) = model.checking().and_then(|checking| checking.record) {
         parts.push(part(
             Piece::new(format!("rev {}", record.number), palette.text),
@@ -104,10 +236,14 @@ pub fn sync_label(
             None => part(Piece::new("live", palette.faint), 2),
         });
     } else if let Some(synced) = &model.sync.synced {
-        parts.push(part(
-            Piece::new(format!("synced {}", ago(synced, now)), palette.faint),
-            2,
-        ));
+        // `just now` is as wide as the time since the sync gets, up to 999 days.
+        parts.push(SyncPart {
+            widest: Some("synced just now"),
+            ..part(
+                Piece::new(format!("synced {}", ago(synced, now)), palette.faint),
+                2,
+            )
+        });
     }
     // Whether tools may run in the checkout, which is never trusted by default; a grant read
     // again shows dimmed, as the last one read, at the same width.
@@ -127,34 +263,7 @@ pub fn sync_label(
         };
         parts.push(part(trust, 2));
     }
-    let separator = " · ";
-    let total = |parts: &[SyncPart]| {
-        parts
-            .iter()
-            .map(|part| width(&part.piece.text))
-            .sum::<f32>()
-            + width(separator) * scroll::float(parts.len().saturating_sub(1))
-    };
-    while total(&parts) > budget {
-        let Some(position) = parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| part.rank > 0)
-            .max_by_key(|(_, part)| part.rank)
-            .map(|(position, _)| position)
-        else {
-            break;
-        };
-        parts.remove(position);
-    }
-    let mut pieces = Vec::new();
-    for (index, SyncPart { piece, .. }) in parts.into_iter().enumerate() {
-        if index > 0 {
-            pieces.push(Piece::new(separator, palette.faint));
-        }
-        pieces.push(piece);
-    }
-    pieces
+    parts
 }
 
 /// What the bar says while the review state is checked: how many revisions its verification
@@ -282,52 +391,26 @@ pub struct BarHint {
     pub label: Piece,
 }
 
-/// How the bottom bar measures its hints, in the front end's unit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HintRoom {
-    /// The width the hints may take.
-    pub budget: f32,
-    /// The space between a hint's keys and its label.
-    pub inner_gap: f32,
-    /// The space between two hints.
-    pub gap: f32,
-}
-
-/// The hints of the bottom bar that fit, and the version while all of them do.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BarHints {
-    /// The hints that fit, in rank order.
-    pub shown: Vec<BarHint>,
-    /// code-review's version, such as `v0.0.5`, faint, for [`sync_label`] to show at the bar's
-    /// left end; `None` once a hint makes way, since the version makes way before any hint.
-    pub version: Option<Piece>,
-}
-
-/// The hints of the bottom bar that fit `room`, in rank order, where `width` measures a text,
-/// with the version while every hint fits.
+/// The hints of the bottom bar that fit `room.hints`, in rank order, where `width` measures a
+/// text, and whether every hint fit.
 ///
 /// When room is short, the highest-ranked hints make way whole; which hints show depends only
 /// on the mode, the diff style's name and the room, so nothing moves as the selection changes.
-#[must_use]
-pub fn bar_hints(
+fn bar_hints(
     model: &Model,
     palette: &Palette,
-    room: HintRoom,
+    room: BarRoom,
     width: impl Fn(&str) -> f32,
-) -> BarHints {
-    let with_version = |shown: Vec<BarHint>, whole: bool| BarHints {
-        shown,
-        version: whole.then(|| Piece::new(version(), palette.faint)),
-    };
+) -> (Vec<BarHint>, bool) {
     let area = model.area();
     // Before the review shows, only quitting works, except in an overlay opened meanwhile, such
     // as the settings, which takes the keys.
     if !matches!(model.phase, Phase::Ready) && model.overlay.is_none() {
         let quit = quit_hint(model, palette, area);
         let fits = quit.as_ref().is_none_or(|hint| {
-            width(&hint.keys.text) + room.inner_gap + width(&hint.label.text) <= room.budget
+            width(&hint.keys.text) + room.inner_gap + width(&hint.label.text) <= room.hints
         });
-        return with_version(quit.filter(|_| fits).into_iter().collect(), fits);
+        return (quit.filter(|_| fits).into_iter().collect(), fits);
     }
     let mut hints = keymap::hints(&model.settings.keymap, area, |action| {
         hint_available(model, action)
@@ -366,7 +449,7 @@ pub fn bar_hints(
     };
     let kept = keymap::fit(
         &hints,
-        room.budget,
+        room.hints,
         |hint| width(&hint.keys) + room.inner_gap + width(&label(hint)),
         room.gap,
     );
@@ -387,7 +470,7 @@ pub fn bar_hints(
             }
         })
         .collect();
-    with_version(shown, whole)
+    (shown, whole)
 }
 
 /// code-review's version, such as `v0.0.5`.
@@ -549,11 +632,9 @@ pub fn help_column_count(inner: f32, column: f32, gap: f32) -> usize {
 /// The `?` cheat sheet: every bound action by section, from the keymap in effect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Help {
-    /// `Keyboard shortcuts`, semibold.
-    pub title: Piece,
-    /// code-review's version and how to rebind and close, beside the title or under it when
-    /// narrow.
-    pub note: Piece,
+    /// The rows above the sections: `Keyboard shortcuts`, semibold, and how to rebind and
+    /// close and code-review's version, faint, as [`help`] lays them out.
+    pub head: Vec<HeadRow>,
     /// The sections, in columns.
     pub columns: Vec<Vec<HelpSection>>,
     /// The sign at the sheet's foot while more of it follows below, such as
@@ -561,6 +642,24 @@ pub struct Help {
     pub more: Piece,
     /// The dimmed editor background over the window behind the sheet.
     pub backdrop: Hsla,
+}
+
+/// A row of the cheat sheet's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadRow {
+    /// What shows at its left.
+    pub left: Piece,
+    /// What shows at its right edge.
+    pub right: Option<Piece>,
+}
+
+/// The room of the cheat sheet's head, in the front end's unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeadRoom {
+    /// The sheet's width inside its padding.
+    pub width: f32,
+    /// The least space between what shows at a row's left and at its right.
+    pub gap: f32,
 }
 
 /// A section of the cheat sheet.
@@ -581,9 +680,21 @@ pub struct HelpEntry {
     pub help: Piece,
 }
 
-/// The cheat sheet in `count` columns.
+/// The cheat sheet in `count` columns, its head laid out in `room` where `width` measures a
+/// text.
+///
+/// The note on rebinding and closing goes beside the title with code-review's version after it
+/// where all of it fits there, else under the title.
+/// The version then goes beside the title alone where it fits there, and is left out
+/// otherwise, so it never takes the note's room.
 #[must_use]
-pub fn help(model: &Model, palette: &Palette, count: usize) -> Help {
+pub fn help(
+    model: &Model,
+    palette: &Palette,
+    count: usize,
+    room: HeadRoom,
+    width: impl Fn(&str) -> f32,
+) -> Help {
     let columns = keymap::columns(keymap::sheet(&model.settings.keymap), count)
         .into_iter()
         .map(|column| {
@@ -609,16 +720,32 @@ pub fn help(model: &Model, palette: &Palette, count: usize) -> Help {
         Some(hint) => format!("↓ more · {} scroll", hint.keys),
         None => "↓ more".to_owned(),
     };
+    let title = Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold);
+    let note = "[keys] in config.toml rebinds · Esc closes";
+    let version = format!("code-review {}", version());
+    let beside = |right: &str| width(&title.text) + room.gap + width(right) <= room.width;
+    let faint = |text: String| Some(Piece::new(text, palette.faint));
+    let with_version = format!("{note}{SEPARATOR}{version}");
+    let head = if beside(&with_version) {
+        vec![HeadRow {
+            left: title,
+            right: faint(with_version),
+        }]
+    } else {
+        let version = beside(&version).then_some(version);
+        vec![
+            HeadRow {
+                left: title,
+                right: version.and_then(faint),
+            },
+            HeadRow {
+                left: Piece::new(note, palette.faint),
+                right: None,
+            },
+        ]
+    };
     Help {
-        title: Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold),
-        // The version leads, so a sheet too narrow for the whole note still shows it.
-        note: Piece::new(
-            format!(
-                "code-review {} · [keys] in config.toml rebinds · Esc closes",
-                version()
-            ),
-            palette.faint,
-        ),
+        head,
         columns,
         more: Piece::new(more, palette.dim),
         backdrop: palette.background.alpha(0.6),
