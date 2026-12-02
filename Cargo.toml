@@ -84,7 +84,7 @@ nucleo-matcher = "0.3"
 # Watches a reviewed working tree, so the review follows the disk; the version gpui links.
 notify = "8.2.1"
 # A pseudo-terminal for review-tui's tests, which run the app as a terminal would.
-nix = { version = "0.31.3", default-features = false, features = ["poll", "term"] }
+nix = { version = "0.31.3", default-features = false, features = ["poll", "signal", "term"] }
 # Spans for profiling: without a subscriber, each costs only a check of its callsite.
 tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
 # Writes the spans as a Perfetto trace, for review-tui's `trace` feature. The layer is published

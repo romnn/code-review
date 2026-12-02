@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{self, OptionExt as _};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout};
+use nix::sys::signal::Signal;
 use nix::sys::termios::{LocalFlags, tcgetattr};
 use parking_lot::Mutex;
 use review_core::demo::DemoPaths;
@@ -208,6 +209,12 @@ impl Session {
     fn hang_up(&mut self) {
         self.terminal = None;
         self.hung_up.store(true, Ordering::SeqCst);
+    }
+
+    /// Sends `signal` to the app, as another process does.
+    fn signal(&self, signal: Signal) -> eyre::Result<()> {
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.app.id())?);
+        Ok(nix::sys::signal::kill(pid, signal)?)
     }
 
     /// Whether the terminal's line discipline is in raw mode, as the app leaves it while it
@@ -744,31 +751,48 @@ fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
     Ok(file.counts)
 }
 
+/// The demo's review under `dir` with an approval waiting to be saved: the demo opens on
+/// .github/workflows/ci.yaml, whose four hunks Space approves, while the returned file holds
+/// the review's lock, as another process would, until it is dropped.
+fn approval_waiting(dir: &Path) -> eyre::Result<(Session, File)> {
+    let mut session = Session::start(dir, dir, &["--demo"], &[])?;
+    session.wait_for("15/297")?;
+    let lock = File::open(review_lock(dir)?)?;
+    lock.lock()?;
+    session.send(b" ")?;
+    session.wait_for("units).")?;
+    Ok((session, lock))
+}
+
+/// Waits until the app's log under `dir` holds a line that `wanted` accepts, and returns the
+/// log.
+fn wait_for_log(dir: &Path, wanted: impl Fn(&str) -> bool) -> eyre::Result<String> {
+    let log = dir.join("state/code-review/review-tui.log");
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&log)
+            && text.lines().any(&wanted)
+        {
+            return Ok(text);
+        }
+        eyre::ensure!(Instant::now() < deadline, "the log never said it");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The terminal going away, as when its tmux server is killed, ends the app as a quit does: an
 /// approval still waiting for the review's lock is saved first, and the app exits successfully,
 /// neither aborting nor killed by a signal.
 #[test]
 fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[])?;
-    // The demo opens on .github/workflows/ci.yaml, whose four hunks Space approves; another
-    // process holds the review's lock meanwhile, so the approval waits to be saved.
-    session.wait_for("15/297")?;
-    let lock = File::open(review_lock(dir.path())?)?;
-    lock.lock()?;
-    session.send(b" ")?;
-    session.wait_for("units).")?;
+    let (mut session, lock) = approval_waiting(dir.path())?;
     session.hang_up();
 
     // The app notices that its terminal is gone, and waits for the approval.
-    let log = dir.path().join("state/code-review/review-tui.log");
-    let deadline = Instant::now() + DEADLINE;
-    while !std::fs::read_to_string(&log)
-        .is_ok_and(|log| log.contains("quitting") || log.contains("cannot be drawn to"))
-    {
-        eyre::ensure!(Instant::now() < deadline, "the app never began to quit");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for_log(dir.path(), |line| {
+        line.contains("quitting") || line.contains("cannot be drawn to")
+    })?;
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         session.app.try_wait()?.is_none(),
@@ -781,6 +805,94 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     // The review records the four hunks approved.
     let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
     assert_eq!((counts.approved(), counts.units), (4, 4), "{counts:?}");
+    Ok(())
+}
+
+/// A second signal while an approval waits for the review's lock, as from a supervisor that
+/// sends a termination after a hang-up, still lets the approval be saved once the lock is free
+/// again within the few seconds it allows, and the app then exits as the first signal asked,
+/// successfully.
+#[test]
+fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut session, lock) = approval_waiting(dir.path())?;
+    session.signal(Signal::SIGHUP)?;
+    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
+    session.signal(Signal::SIGTERM)?;
+    // The log says what is still to save when the second signal comes.
+    let log = wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    assert!(log.contains("Saving 1 change"), "{log}");
+    assert!(
+        session.app.try_wait()?.is_none(),
+        "the app ended before the approval was saved"
+    );
+
+    drop(lock);
+    let Ended { status, written } = session.end()?;
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(
+        !contains(&written, b"did not finish"),
+        "the app exited without the approval"
+    );
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
+    assert_eq!((counts.approved(), counts.units), (4, 4), "{counts:?}");
+    Ok(())
+}
+
+/// A second signal while an approval waits for a lock that is never freed exits within a few
+/// seconds anyway, with the second signal's status, gives the terminal back, and says that it
+/// exited without the approval, which the review then does not record.
+#[test]
+fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut session, lock) = approval_waiting(dir.path())?;
+    session.signal(Signal::SIGHUP)?;
+    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
+    let signaled = Instant::now();
+    session.signal(Signal::SIGTERM)?;
+    let Ended { status, written } = session.end()?;
+    let waited = signaled.elapsed();
+
+    // The app waited the three seconds it allows the save, and no longer than the test's own
+    // deadline.
+    assert_eq!(status.code(), Some(128 + 15), "{status}");
+    assert!(waited >= Duration::from_secs(3), "{waited:?}");
+    assert!(
+        contains(
+            &written,
+            b"quitting did not finish within 3 s; exiting without it"
+        ),
+        "the app never said it exited without the approval"
+    );
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    let log = wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    assert!(log.contains("Saving 1 change"), "{log}");
+
+    drop(lock);
+    let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
+    assert_eq!(counts.approved(), 0, "{counts:?}");
+    Ok(())
+}
+
+/// A third signal exits at once, without waiting out what the second allows, with its own
+/// status.
+#[test]
+fn a_third_signal_exits_at_once() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut session, _lock) = approval_waiting(dir.path())?;
+    // Each signal waits for the app to take in the one before: pending signals come in the
+    // order of their numbers, not as sent.
+    session.signal(Signal::SIGHUP)?;
+    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
+    session.signal(Signal::SIGTERM)?;
+    wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    session.signal(Signal::SIGINT)?;
+    let Ended { status, written } = session.end()?;
+    // The interrupt's status, which the second signal's exit would not have.
+    assert_eq!(status.code(), Some(128 + 2), "{status}");
+    assert!(!contains(&written, b"did not finish"));
+    assert!(!session.raw()?, "the terminal is left in raw mode");
     Ok(())
 }
 

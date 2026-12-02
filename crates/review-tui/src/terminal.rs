@@ -15,8 +15,9 @@
 //!
 //! Raw mode keeps the terminal's own keys from sending signals, so the ones that come are from
 //! outside: a hang-up, an interrupt or a termination quits once the marks queued and in flight
-//! are saved or have failed, since nobody may be there to see a failure, and a second one gives
-//! the terminal back and exits at once.
+//! are saved or have failed, since nobody may be there to see a failure.
+//! A second one still lets them save, but gives the terminal back and exits after a few seconds
+//! whether or not they did, and a third exits at once.
 //! A stop from outside, which Ctrl+Z cannot send in raw mode, stops the app as it is; when it
 //! continues, it takes the terminal again, which the shell may have changed, and redraws it.
 //!
@@ -207,7 +208,7 @@ pub fn give_back() -> io::Result<()> {
     };
     let screen = SCREEN.swap(false, Ordering::SeqCst);
     if screen && Output::reached() {
-        // A frame cut short, by a panic or a second signal, leaves synchronized output on.
+        // A frame cut short, by a panic or a forced exit, leaves synchronized output on.
         step(execute!(stdout, EndSynchronizedUpdate));
         // The images a quit that could not wait left, which the terminal would keep.
         let drops = Uploads::drops_now();
@@ -511,7 +512,7 @@ fn cell_size() -> Option<CellSize> {
 #[cfg(unix)]
 mod signals {
     use std::io;
-    use std::sync::mpsc::{self, Sender};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::time::Duration;
 
     use crossterm::execute;
@@ -527,47 +528,88 @@ mod signals {
     use crate::app::{App, Message, Signal};
     use crate::log::Log;
 
-    /// How long a second signal waits for the terminal to be given back before the app exits
+    /// How long a second signal lets the app go on quitting, saving the marks queued and in
+    /// flight and stopping the engine, before it exits without them.
+    const QUIT_DEADLINE: Duration = Duration::from_secs(3);
+
+    /// How long a forced exit waits for the terminal to be given back before the app exits
     /// anyway.
     const EXIT_DEADLINE: Duration = Duration::from_millis(500);
 
     /// Signals watched on a thread of their own.
-    pub struct Watch(Handle);
+    pub struct Watch {
+        handle: Handle,
+        /// Dropped once the main loop ended, which keeps a second signal's exit from cutting
+        /// short what runs after it: the app quit in time.
+        running: Sender<()>,
+    }
 
     impl Watch {
-        /// Stops watching the signals, ending the watching thread.
+        /// Stops watching the signals, ending the watching thread, and calls off the exit a
+        /// second signal set for later.
         pub fn stop(self) {
-            let Self(handle) = self;
+            let Self { handle, running } = self;
             handle.close();
+            drop(running);
         }
     }
 
     /// Sends the signals the app acts on to the main loop from a thread of its own, until
-    /// [`Watch::stop`]: the first hang-up, interrupt or termination asks the app to quit, and a
-    /// second gives the terminal back and exits at once, whatever the app still waits for.
+    /// [`Watch::stop`]: the first hang-up, interrupt or termination asks the app to quit; a
+    /// second gives it [`QUIT_DEADLINE`] to finish, after which it gives the terminal back and
+    /// exits whatever it still waits for; a third does so at once.
     ///
     /// A stop is left to its default action, which stops the app as it is, so only its
     /// continuing comes here.
     pub fn watch(sender: Sender<Message>, log: Log) -> io::Result<Watch> {
         let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM, SIGCONT])?;
         let handle = signals.handle();
+        let (running, ended) = mpsc::channel();
         std::thread::spawn(move || {
             let mut ending = false;
+            // Taken by the second signal's exit, so a third finds it gone.
+            let mut ended = Some(ended);
             for signal in signals.forever() {
+                let name = signal_name(signal).unwrap_or("a signal");
                 let message = match signal {
                     SIGCONT => Signal::Continue,
-                    _ if ending => exit_now(signal, &log),
-                    _ => {
+                    _ if !ending => {
                         ending = true;
-                        Signal::End(signal_name(signal).unwrap_or("a signal"))
+                        Signal::End(name)
                     }
+                    _ => match ended.take() {
+                        Some(ended) => {
+                            exit_later(signal, ended, &log);
+                            Signal::Leave(name)
+                        }
+                        None => exit_now(signal, &log),
+                    },
                 };
                 if sender.send(Message::Signal(message)).is_err() {
                     break;
                 }
             }
         });
-        Ok(Watch(handle))
+        Ok(Watch { handle, running })
+    }
+
+    /// Exits as [`exit_now`] does once [`QUIT_DEADLINE`] passed, saying so in `log`, unless
+    /// the main loop ended first, which `ended` says by its sender going away.
+    ///
+    /// The exit runs on a thread of its own, so a main loop stuck on a terminal that stopped
+    /// reading cannot hold it back.
+    fn exit_later(signal: i32, ended: Receiver<()>, log: &Log) {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            // Nothing is ever sent, so only the deadline or the sender's end returns.
+            if let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(QUIT_DEADLINE) {
+                log.write(&format!(
+                    "quitting did not finish within {} s; exiting without it",
+                    QUIT_DEADLINE.as_secs()
+                ));
+                exit_now(signal, &log);
+            }
+        });
     }
 
     /// Gives the terminal back and replays the log on a thread of its own, then exits with
@@ -592,8 +634,9 @@ mod signals {
     }
 
     /// Does what `signal` asks of the app on `terminal`, while `drawing` says the terminal can
-    /// still be drawn to: quits, which nobody may be there to see, or takes the terminal again
-    /// after a stop.
+    /// still be drawn to: quits, which nobody may be there to see, says in `log` what quitting
+    /// still waits for when the app exits without it soon, or takes the terminal again after a
+    /// stop.
     pub fn handle(
         signal: Signal,
         app: &mut App,
@@ -606,6 +649,12 @@ mod signals {
                 log.write(&format!("{name} received; quitting"));
                 app.update(|model| model.quit(QuitKind::Unattended));
             }
+            // The first signal already asked to quit, and the status says what that waits for.
+            Signal::Leave(name) => log.write(&format!(
+                "{name} received; exiting in {} s at the latest, whether or not this finishes: {}",
+                QUIT_DEADLINE.as_secs(),
+                app.model().status
+            )),
             // The shell may have reset the terminal's modes and drawn over the screen while the
             // app was stopped.
             Signal::Continue if drawing => {
