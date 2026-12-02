@@ -279,6 +279,7 @@ pub fn measure(handles: &Handles, laid_out: f32, diff_width: f32) -> Geometry {
         diff_width: (diff_width - f32::from(Scrollbar::width())).max(0.0),
         diff_list,
         diff_half: (diff_list - FRAME - DIVIDER) / 2.0,
+        drawn_code: frame::CodeWidths::default(),
         buffer_list: f32::from(handles.buffer.viewport_bounds().size.width),
         heights: Heights {
             diff: laid_out_height(&handles.diff),

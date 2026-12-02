@@ -877,10 +877,8 @@ impl review_ui::qa::Screen for WindowScreen<'_> {
                 "row_height": self.row_height,
                 "line_height": app.sizes().line_height,
                 "diff_width": app.diff_width,
-                "text_offset": scroll::narrow(app.text.offset() * code_cell),
-                "text_extent": scroll::narrow(
-                    app.text.extent() * f64::from(app.extent_cell)
-                ),
+                "text_offset": scroll::narrow(app.diff_text().offset() * code_cell),
+                "text_extent": scroll::narrow(app.diff_text().extent() * code_cell),
                 "widest_half": app.rows.widest_half,
             },
             "first_right_clips": app.clip_frames.as_deref().and_then(ClipFrames::first_right),

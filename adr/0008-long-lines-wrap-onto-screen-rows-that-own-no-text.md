@@ -52,6 +52,9 @@ own, a resize would change what they mean.
 
 ## Consequences
 
+- The window uses the widths of code it has drawn to extend its pan limit when glyph advances
+  exceed the cell estimate. It keeps the widest full-width line and widest half as they scroll
+  out of view, for the current rows and font. The estimate still covers rows it has yet to draw.
 - Every place that turns a scroll offset into a row goes through `Layout::row_on_screen` or
   `Layout::first_on_screen`, and every place that scrolls to a row goes through `Layout::starts`.
 - A piece is a byte of one cell's text, so it carries over to other rows only when the line

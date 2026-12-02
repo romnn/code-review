@@ -8,7 +8,7 @@
 //! every code size.
 
 use ratatui::layout::Rect;
-use review_ui::frame::{Chrome, Geometry, Heights, Sizes};
+use review_ui::frame::{Chrome, CodeWidths, Geometry, Heights, Sizes};
 use review_ui::model::{Mode, Model};
 use review_ui::paint::settings;
 use review_ui::panes;
@@ -435,6 +435,7 @@ fn in_width(width: u16, code_size: f32, heights: Heights) -> Geometry {
         diff_width: f32::from(width),
         diff_list: f32::from(width),
         diff_half: f32::from(left.min(right)),
+        drawn_code: CodeWidths::default(),
         buffer_list: f32::from(width),
         heights,
     }
