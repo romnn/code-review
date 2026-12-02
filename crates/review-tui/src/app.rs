@@ -1058,20 +1058,27 @@ impl App {
         let model = driver.model();
         // Painting the buffer, then ratatui's diff of it against the last frame and the write of
         // what changed to the terminal.
+        // This is ratatui's `draw` without its handling of the cursor, which the app hides as it
+        // takes the terminal over and shows as it gives the terminal back.
+        // ratatui's terminal then never hides the cursor, so it writes nothing when it drops; a
+        // failed write there is reported with `eprintln!`, which panics on a terminal that went
+        // away.
         let drawing = tracing::info_span!("terminal_draw").entered();
-        let mut drawn = Vec::new();
-        terminal.draw(|frame| {
-            let scene = Scene {
-                panes: &mut panes,
-                editor,
-                sheet,
-                clickables,
-                selected,
-                comparison: comparison.as_ref(),
-                images: images.drawn(),
-            };
-            drawn = draw::frame(frame.buffer_mut(), *colors, model, scene, now);
-        })?;
+        terminal.autoresize()?;
+        let mut frame = terminal.get_frame();
+        let scene = Scene {
+            panes: &mut panes,
+            editor,
+            sheet,
+            clickables,
+            selected,
+            comparison: comparison.as_ref(),
+            images: images.drawn(),
+        };
+        let drawn = draw::frame(frame.buffer_mut(), *colors, model, scene, now);
+        terminal.flush()?;
+        terminal.swap_buffers();
+        terminal.backend_mut().flush()?;
         drop(drawing);
         self.panes = Some(panes);
         let dropped = self.update(|model| {

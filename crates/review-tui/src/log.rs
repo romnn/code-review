@@ -4,8 +4,11 @@
 //!
 //! The log file is appended to on a thread of its own, the [`LogFile`], so a slow disk never
 //! holds the main loop; only the code that runs after the main loop waits for it.
+//!
+//! Standard error may be the terminal that went away, so printing on it never panics, as
+//! `eprintln!` would.
 
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,7 +97,8 @@ impl Log {
     pub fn write(&self, message: &str) {
         let line = format!("cr: {message}");
         if self.direct {
-            eprintln!("{line}");
+            // Nowhere is left to say that standard error failed.
+            writeln!(io::stderr(), "{line}").ok();
             return;
         }
         if let Some(file) = &self.file {
@@ -105,12 +109,17 @@ impl Log {
 
     /// Prints the lines kept so far on standard error, once, and why any could not be
     /// appended to the log file.
+    ///
+    /// It stops at the first line standard error refuses; the log file has them all.
     pub fn replay(&self) {
         // Taken out first, so no lock is held while standard error blocks.
         let held = std::mem::take(&mut *self.held.lock());
         let failed = std::mem::take(&mut *self.failed.lock());
+        let mut stderr = io::stderr().lock();
         for line in held.into_iter().chain(failed) {
-            eprintln!("{line}");
+            if writeln!(stderr, "{line}").is_err() {
+                break;
+            }
         }
     }
 }

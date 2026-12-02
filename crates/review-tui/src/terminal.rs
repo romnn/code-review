@@ -19,11 +19,16 @@
 //! the terminal back and exits at once.
 //! A stop from outside, which Ctrl+Z cannot send in raw mode, stops the app as it is; when it
 //! continues, it takes the terminal again, which the shell may have changed, and redraws it.
+//!
+//! A terminal that cannot be drawn to any more, as after a hang-up, ends the session as a quit
+//! does; once a write to standard output failed, nothing more is written there, while raw mode,
+//! which lives on the terminal device, still comes back wherever the device takes it.
 
-use std::io::{self, Stdout, Write as _};
+use std::backtrace::{Backtrace, BacktraceStatus};
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{
@@ -65,6 +70,14 @@ static MOUSE: AtomicBool = AtomicBool::new(true);
 /// Whether the terminal's title was pushed on its stack, so it is popped again.
 static TITLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether standard output, where the terminal is drawn, went away: a write to it failed, so
+/// nothing more is written there.
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// How long a write waits, in all, for a terminal that cannot take it just then, so a terminal
+/// that never drains cannot hold the app, its teardown included.
+const BUSY_DEADLINE: Duration = Duration::from_secs(1);
+
 /// xterm's control sequences that save the window title on its stack and restore it.
 const PUSH_TITLE: &str = "\x1b[22;0t";
 const POP_TITLE: &str = "\x1b[23;0t";
@@ -76,7 +89,7 @@ const POP_TITLE: &str = "\x1b[23;0t";
 /// It takes the terminal again when the app continues after a stop, setting raw mode and the
 /// screen's modes anew, since the shell may have put its own modes back meanwhile.
 #[tracing::instrument(skip_all)]
-fn take_over(stdout: &mut Stdout) -> io::Result<()> {
+fn take_over(stdout: &mut Output) -> io::Result<()> {
     // crossterm counts raw mode as on even when a shell turned it off during a stop.
     if RAW.swap(true, Ordering::SeqCst) {
         disable_raw_mode()?;
@@ -110,10 +123,82 @@ fn take_over(stdout: &mut Stdout) -> io::Result<()> {
     stdout.flush()
 }
 
+/// Standard output, which marks it [`GONE`] when a write to it fails because the terminal
+/// behind it went away, and tries a write the terminal cannot take just then again.
+struct Output;
+
+impl Output {
+    /// Whether standard output can still be written to, as far as anyone knows.
+    fn reached() -> bool {
+        !GONE.load(Ordering::SeqCst)
+    }
+
+    /// Marks standard output gone when `err` says so.
+    fn failed(err: &io::Error) {
+        if gone(err) {
+            GONE.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        retried(|| io::stdout().write(bytes)).inspect_err(Self::failed)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        retried(|| io::stdout().flush()).inspect_err(Self::failed)
+    }
+}
+
+/// Whether the write that failed with `err` found the terminal gone for good: hung up, closed,
+/// or no longer a device.
+fn gone(err: &io::Error) -> bool {
+    let device_gone = cfg_select! {
+        unix => {
+            rustix::io::Errno::from_io_error(err).is_some_and(|errno| {
+                [
+                    rustix::io::Errno::IO,
+                    rustix::io::Errno::NXIO,
+                    rustix::io::Errno::BADF,
+                ]
+                .contains(&errno)
+            })
+        }
+        _ => { false }
+    };
+    err.kind() == io::ErrorKind::BrokenPipe || device_gone
+}
+
+/// Whether the write that failed with `err` may succeed when tried again: it was interrupted,
+/// or the terminal could not take more just then.
+fn transient(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
+}
+
+/// Runs `write` until it does not fail [`transient`]ly, or for [`BUSY_DEADLINE`], and returns
+/// how its last try went.
+fn retried<T>(mut write: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + BUSY_DEADLINE;
+    loop {
+        match write() {
+            Err(err) if transient(&err) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tried => return tried,
+        }
+    }
+}
+
 /// Gives the terminal back as it was, once, however far taking it over got; every step runs
 /// even when an earlier one fails, and the first failure is returned.
+///
+/// What goes to standard output goes only while it is there; raw mode comes back regardless.
 pub fn give_back() -> io::Result<()> {
-    let mut stdout = io::stdout();
+    let mut stdout = Output;
     let mut first: io::Result<()> = Ok(());
     let mut step = |result: io::Result<()>| {
         if first.is_ok() {
@@ -121,7 +206,7 @@ pub fn give_back() -> io::Result<()> {
         }
     };
     let screen = SCREEN.swap(false, Ordering::SeqCst);
-    if screen {
+    if screen && Output::reached() {
         // A frame cut short, by a panic or a second signal, leaves synchronized output on.
         step(execute!(stdout, EndSynchronizedUpdate));
         // The images a quit that could not wait left, which the terminal would keep.
@@ -130,10 +215,10 @@ pub fn give_back() -> io::Result<()> {
             step(write!(stdout, "{drops}").and_then(|()| stdout.flush()));
         }
     }
-    if ENHANCED.swap(false, Ordering::SeqCst) {
+    if ENHANCED.swap(false, Ordering::SeqCst) && Output::reached() {
         step(execute!(stdout, PopKeyboardEnhancementFlags));
     }
-    if screen {
+    if screen && Output::reached() {
         step(execute!(
             stdout,
             DisableBracketedPaste,
@@ -143,11 +228,12 @@ pub fn give_back() -> io::Result<()> {
             cursor::Show
         ));
     }
-    if TITLE.swap(false, Ordering::SeqCst) {
+    if TITLE.swap(false, Ordering::SeqCst) && Output::reached() {
         step(write!(stdout, "{POP_TITLE}").and_then(|()| stdout.flush()));
     }
     if RAW.swap(false, Ordering::SeqCst) {
-        step(disable_raw_mode());
+        // A terminal device that went away has no mode left to restore.
+        disable_raw_mode().ok();
     }
     first
 }
@@ -155,14 +241,25 @@ pub fn give_back() -> io::Result<()> {
 /// Installs a panic hook that gives the terminal back and prints the kept diagnostics before
 /// the panic's report, then ends the process: a job thread's panic must not leave the review
 /// running on a terminal no longer set up for it.
+///
+/// The report is written as the standard library's hook writes it, ignoring a failure: standard
+/// error may be the terminal that went away, and a panic printing there, as `eprintln!` and
+/// color-eyre's hook do, would abort the process.
 pub fn install_panic_hook(log: Log) {
-    let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         // The terminal is going away with the process; a failure here cannot be reported
         // anywhere better than the panic's own report below.
         give_back().ok();
         log.replay();
-        report(info);
+        let backtrace = Backtrace::capture();
+        let mut stderr = io::stderr().lock();
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        // Nowhere is left to report a failure to write the report.
+        writeln!(stderr, "thread '{name}' {info}").ok();
+        if backtrace.status() == BacktraceStatus::Captured {
+            writeln!(stderr, "{backtrace}").ok();
+        }
         std::process::exit(101);
     }));
 }
@@ -203,11 +300,13 @@ pub struct Checks {
 /// frame while it opens; returns the phase the review was in when the reviewer quit, which is
 /// [`Phase::Failed`] for one that could not be opened.
 ///
+/// A terminal that can no longer be drawn to ends the session as a quit does, once the marks
+/// queued and in flight are saved or have failed.
+///
 /// # Errors
 ///
-/// Returns an error when the terminal cannot be taken over or drawn to; the terminal is given
-/// back either way, and a terminal that fails to draw ends the session only once the marks
-/// queued and in flight are saved or have failed.
+/// Returns an error when the terminal cannot be taken over, set up for the session or given
+/// back; it is given back either way, as far as it is still there.
 pub fn run(
     settings: Settings,
     opener: Opener,
@@ -216,9 +315,8 @@ pub fn run(
     checks: Checks,
     environment: &Environment,
 ) -> io::Result<Phase> {
-    let mut stdout = io::stdout();
     MOUSE.store(settings.mouse.any(), Ordering::SeqCst);
-    if let Err(err) = take_over(&mut stdout) {
+    if let Err(err) = take_over(&mut Output) {
         // The failure to take it over is the one to report.
         give_back().ok();
         return Err(err);
@@ -275,7 +373,7 @@ fn read_tmux(
 /// The main loop: terminal input and signals on threads of their own, job completions and
 /// timers, and one frame after each batch; copies go to the clipboard commands through
 /// `copier`.
-/// Returns the phase the review was in when the reviewer quit.
+/// Returns the phase the review was in when the reviewer quit or the terminal went away.
 fn show(
     settings: Settings,
     opener: Opener,
@@ -304,7 +402,7 @@ fn show(
     });
     #[cfg(unix)]
     let signals = signals::watch(sender.clone(), log.clone())?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(Output))?;
     let size = terminal.size()?;
     let ask_tmux = read_tmux(environment, &sender, log);
     let mut app = App::new(
@@ -316,11 +414,11 @@ fn show(
         log.clone(),
     );
     app.set_graphics(environment.graphics());
-    // The first failure to reach the terminal; once one fails, it gets no more frames.
-    let mut lost: Option<io::Error> = None;
+    // Whether the terminal could not be drawn to; it then gets no more frames.
+    let mut lost = false;
     let mut drawn = false;
     loop {
-        if lost.is_none() {
+        if !lost {
             // Before taking what goes out, so the title the opened review or a capture brings
             // goes with its frame.
             app.publish();
@@ -343,7 +441,7 @@ fn show(
             if let Err(err) = reached {
                 // The marks are saved before the session ends, which nobody sees any more.
                 log.write(&format!("the terminal cannot be drawn to: {err}"));
-                lost = Some(err);
+                lost = true;
                 app.update(|model| model.quit(QuitKind::Unattended));
             }
         }
@@ -355,15 +453,14 @@ fn show(
         }
         drawn = true;
         // A loop that can no longer draw only drains the saves, so no frame wakes it.
-        let Some(batch) = next_batch(&receiver, app.wake_at(Instant::now(), lost.is_none())) else {
+        let Some(batch) = next_batch(&receiver, app.wake_at(Instant::now(), !lost)) else {
             break;
         };
         for message in batch {
             match message {
                 #[cfg(unix)]
                 Message::Signal(signal) => {
-                    let drawing = lost.is_none();
-                    signals::handle(signal, &mut app, &mut terminal, drawing, log);
+                    signals::handle(signal, &mut app, &mut terminal, !lost, log);
                 }
                 other => {
                     if let Message::Input(Event::FocusGained | Event::Resize(..)) = other {
@@ -379,19 +476,19 @@ fn show(
     #[cfg(unix)]
     signals.stop();
     // The terminal drops the images' data, which outlives the screen they were on.
-    if lost.is_none() {
+    if !lost {
         app.drop_images(true);
         if let Err(err) = send(terminal.backend_mut(), app.take_outgoing()) {
             log.write(&format!("the terminal cannot be drawn to: {err}"));
         }
     }
-    lost.map_or_else(|| Ok(app.model().phase.clone()), Err)
+    Ok(app.model().phase.clone())
 }
 
 /// Draws one frame inside synchronized output; the trace tells the frames that show the review
 /// from those drawn while it opens.
 #[tracing::instrument(skip_all, fields(opening = matches!(app.model().phase, Phase::Loading)))]
-fn draw(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> io::Result<()> {
+fn draw(terminal: &mut Terminal<CrosstermBackend<Output>>, app: &mut App) -> io::Result<()> {
     app.set_cell(cell_size());
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
     let rendered = app.render(terminal);
@@ -413,7 +510,7 @@ fn cell_size() -> Option<CellSize> {
 /// Signals from outside the terminal, which only a Unix terminal has.
 #[cfg(unix)]
 mod signals {
-    use std::io::{self, Stdout};
+    use std::io;
     use std::sync::mpsc::{self, Sender};
     use std::time::Duration;
 
@@ -426,7 +523,7 @@ mod signals {
     use signal_hook::iterator::{Handle, Signals};
     use signal_hook::low_level::signal_name;
 
-    use super::{give_back, take_over};
+    use super::{Output, give_back, take_over};
     use crate::app::{App, Message, Signal};
     use crate::log::Log;
 
@@ -500,7 +597,7 @@ mod signals {
     pub fn handle(
         signal: Signal,
         app: &mut App,
-        terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+        terminal: &mut Terminal<CrosstermBackend<Output>>,
         drawing: bool,
         log: &Log,
     ) {
@@ -512,8 +609,7 @@ mod signals {
             // The shell may have reset the terminal's modes and drawn over the screen while the
             // app was stopped.
             Signal::Continue if drawing => {
-                if let Err(err) = take_over(&mut io::stdout()).and_then(|()| redraw_whole(terminal))
-                {
+                if let Err(err) = take_over(&mut Output).and_then(|()| redraw_whole(terminal)) {
                     log.write(&format!("cannot take the terminal again: {err}"));
                 }
             }
@@ -527,8 +623,8 @@ mod signals {
     ///
     /// A new [`Terminal`] forgets it; ratatui's own `clear` would ask the terminal where its
     /// cursor is, an answer the input thread reads first.
-    fn redraw_whole(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
-        *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    fn redraw_whole(terminal: &mut Terminal<CrosstermBackend<Output>>) -> io::Result<()> {
+        *terminal = Terminal::new(CrosstermBackend::new(Output))?;
         execute!(terminal.backend_mut(), Clear(ClearType::All))
     }
 }
@@ -545,6 +641,65 @@ fn panic_on_purpose() -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a terminal that hung up, closed or stopped being a device counts as gone; one that
+    /// cannot take a write just then is tried again, and any other failure is neither.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_terminal_that_went_away_is_gone() {
+        use rustix::io::Errno;
+
+        let os = |errno: Errno| io::Error::from_raw_os_error(errno.raw_os_error());
+        for err in [
+            io::Error::from(io::ErrorKind::BrokenPipe),
+            os(Errno::IO),
+            os(Errno::NXIO),
+            os(Errno::BADF),
+        ] {
+            assert!(gone(&err), "{err}");
+            assert!(!transient(&err), "{err}");
+        }
+        for err in [
+            io::Error::from(io::ErrorKind::WouldBlock),
+            io::Error::from(io::ErrorKind::Interrupted),
+            os(Errno::AGAIN),
+            os(Errno::INTR),
+        ] {
+            assert!(!gone(&err), "{err}");
+            assert!(transient(&err), "{err}");
+        }
+        let full = os(Errno::NOSPC);
+        assert!(!gone(&full) && !transient(&full), "{full}");
+    }
+
+    /// A write the terminal cannot take just then is tried again until it goes through, and
+    /// one that keeps failing so gives up once the deadline passes.
+    #[test]
+    fn busy_writes_are_tried_again_for_a_while() {
+        let mut tries = 0;
+        let written = retried(|| {
+            tries += 1;
+            if tries < 3 {
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            } else {
+                Ok(tries)
+            }
+        });
+        assert_eq!(written.unwrap(), 3);
+
+        let started = Instant::now();
+        let busy = retried(|| Err::<(), _>(io::Error::from(io::ErrorKind::WouldBlock)));
+        assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() >= BUSY_DEADLINE);
+
+        let mut tries = 0;
+        let hung_up = retried(|| {
+            tries += 1;
+            Err::<(), _>(io::Error::from(io::ErrorKind::BrokenPipe))
+        });
+        assert!(hung_up.is_err());
+        assert_eq!(tries, 1, "a terminal that went away is not tried again");
+    }
 
     /// A title from the review cannot carry control sequences to the terminal.
     #[test]
