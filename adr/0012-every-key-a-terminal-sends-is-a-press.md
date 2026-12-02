@@ -87,6 +87,6 @@ whatever waits for it.
 
 - `crates/review-ui/src/model/guard.rs`
 - `crates/review-tui/src/app.rs`
-- `crates/review-tui/src/terminal.rs` (`take_over`), `crates/review-tui/tests/terminal.rs`
+- `crates/review-tui/src/terminal/mod.rs` (`take_over`), `crates/review-tui/tests/terminal.rs`
 - `crates/review-tui/src/graphics.rs`, `crates/review-tui/src/images.rs`
 - `crates/review-gui/src/app/keys.rs`

@@ -113,6 +113,20 @@ impl Session {
         env: &[(&str, &str)],
         outputs: Outputs,
     ) -> eyre::Result<Self> {
+        // Make the pseudo-terminal the app's controlling terminal before running it.
+        let mut command = Command::new("setsid");
+        command.arg("--ctty");
+        Self::start_in(command, dir, cwd, args, env, outputs)
+    }
+
+    fn start_in(
+        mut command: Command,
+        dir: &Path,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        outputs: Outputs,
+    ) -> eyre::Result<Self> {
         let size = nix::pty::Winsize {
             ws_row: 50,
             ws_col: 160,
@@ -124,11 +138,7 @@ impl Session {
         // app after a hang-up; its copy closes on exec.
         let terminal = File::from(pty.master).try_clone()?;
         let app_side = File::from(pty.slave);
-        // util-linux's `setsid` makes the pseudo-terminal, the app's standard input, its
-        // controlling terminal before it runs the app in its place.
-        let mut command = Command::new("setsid");
         command
-            .arg("--ctty")
             .arg(env!("CARGO_BIN_EXE_review-tui"))
             .args(args)
             .current_dir(cwd);
@@ -187,8 +197,24 @@ impl Session {
 
     /// Waits until the app wrote `text`.
     fn wait_for(&self, text: &str) -> eyre::Result<()> {
+        self.wait_for_output(text, |written| contains(written, text.as_bytes()))
+    }
+
+    /// Waits until the app ended a synchronized frame containing `text`.
+    fn wait_for_frame_with(&self, text: &str) -> eyre::Result<()> {
+        let label = text.as_bytes();
+        self.wait_for_output(text, |written| {
+            written
+                .windows(label.len())
+                .position(|window| window == label)
+                .and_then(|at| written.get(at + label.len()..))
+                .is_some_and(|after| contains(after, b"\x1b[?2026l"))
+        })
+    }
+
+    fn wait_for_output(&self, text: &str, ready: impl Fn(&[u8]) -> bool) -> eyre::Result<()> {
         let deadline = Instant::now() + DEADLINE;
-        while !contains(&self.written.lock(), text.as_bytes()) {
+        while !ready(&self.written.lock()) {
             eyre::ensure!(Instant::now() < deadline, "the app never wrote {text:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -806,6 +832,32 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     // The review records the four hunks approved.
     let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
     assert_eq!((counts.approved(), counts.units), (4, 4), "{counts:?}");
+    Ok(())
+}
+
+/// Closing a detached terminal wakes the idle app even when there is no SIGHUP.
+#[test]
+fn a_terminal_hangup_without_sighup_ends_the_app() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut session = Session::start_in(
+        Command::new("setsid"),
+        dir.path(),
+        dir.path(),
+        &["--demo"],
+        &[],
+        Outputs::default(),
+    )?;
+    session.wait_for("15/297")?;
+    session.send(b"?")?;
+    session.wait_for_frame_with("Keyboard shortcuts")?;
+    session.hang_up();
+
+    let log = wait_for_log(dir.path(), |line| {
+        line == "cr: the terminal's input ended: terminal hung up"
+    })?;
+    assert!(!log.contains("SIGHUP received"), "{log}");
+    let Ended { status, .. } = session.end()?;
+    assert_eq!(status.code(), Some(0), "{status}");
     Ok(())
 }
 

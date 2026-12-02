@@ -1971,6 +1971,8 @@ tools copy through XWayland with a window that never shows.
   (`SIGTSTP` or `SIGSTOP`) is left to its default action and stops the app as it is; when it
   continues (`SIGCONT`), it takes the terminal again, raw mode included, and redraws it whole.
   A terminal that can no longer be drawn to, and input that ended, quit unattended too.
+  On Unix, a terminal hang-up wakes the app even when there is no signal, so an idle session
+  still saves and exits.
 - **The review at once.** The checkout's review shows its last recorded revision as soon as it
   opens, once its lease, maintenance and archive checks are done, and checks its review state
   behind it ([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
