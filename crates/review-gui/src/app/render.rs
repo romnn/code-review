@@ -17,7 +17,7 @@ use gpui::{
     Stateful, Window, canvas, div, px, relative, uniform_list,
 };
 use gpui_component::input::Input;
-use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex, window_border};
 use review_ui::frame::List;
 use review_ui::keymap::Area;
@@ -330,6 +330,7 @@ impl ReviewApp {
                 painted,
                 parts.changes,
                 behind,
+                Column::Whole,
             ))
     }
 
@@ -355,7 +356,8 @@ impl ReviewApp {
             .flex()
             .items_center();
         let shown = paint::annotation::annotation(self, colors, row, note);
-        let pan = paint::annotation::note_pan(self, self.reach(&shown));
+        let width = f32::from(self.lists.handles.diff.viewport_bounds().size.width);
+        let pan = paint::annotation::note_pan(self, width, self.reach(&shown));
         // The row its text is selected and copied by.
         let at = self.rows.screen.get(index).map_or(index, |piece| piece.row);
         match shown {
@@ -896,7 +898,16 @@ impl ReviewApp {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full();
         let empty = header::diff_state(self, &colors).map(|card| state_card(card, &colors));
-        div()
+        let clip_probe = self.clip_frames.as_ref().map(|frames| {
+            let frames = Rc::clone(frames);
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), _, _| frames.finish(bounds.size.width),
+            )
+            .absolute()
+            .inset_0()
+        });
+        h_flex()
             .id("list-area")
             .relative()
             .flex_1()
@@ -905,18 +916,51 @@ impl ReviewApp {
             .bg(to_gpui(colors.background))
             .text_size(px(self.code_size))
             .line_height(px(row_height))
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event, window, cx| {
-                    this.mouse_down(Pane::Diff, None, event, window, cx);
-                }),
-            )
             .child(scroll::wheel_layer(cx.entity().downgrade(), List::Diff))
-            .child(list)
-            .child(ruler(code::ruler(self, &colors)))
-            .child(Scrollbar::vertical(&self.lists.diff_bar).mode(ScrollbarMode::Always))
-            .child(Scrollbar::horizontal(&self.lists.text_bar))
+            .child(
+                div()
+                    .id("diff-code")
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event, window, cx| {
+                            this.mouse_down(Pane::Diff, None, event, window, cx);
+                        }),
+                    )
+                    .child(list)
+                    .children(clip_probe)
+                    .child(Scrollbar::horizontal(&self.lists.text_bar)),
+            )
+            .child(
+                div()
+                    .id("diff-scrollbar")
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .w(Scrollbar::width())
+                    // The scrollbar treats any press on the thumb as the beginning of a drag.
+                    .capture_any_mouse_down(|event, _, cx| {
+                        if event.button != MouseButton::Left {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .children(
+                        self.startup
+                            .qa
+                            .then(|| self.regions.mark("diff-scrollbar", "default")),
+                    )
+                    .child(ruler(code::ruler(self, &colors)))
+                    .child(
+                        Scrollbar::vertical(&self.lists.diff_bar)
+                            .viewport_from_layout()
+                            .styles(|styles| styles.track(|track| track.width(Scrollbar::width())))
+                            .mode(ScrollbarMode::Always),
+                    ),
+            )
             .children(empty.map(|card| {
                 div()
                     .absolute()

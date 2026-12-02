@@ -4195,7 +4195,10 @@ fn notes_move_with_the_code_until_their_end_shows() {
             .filter_map(|row| match &row.body {
                 rows::Body::Note(note) => {
                     let cells = note.width();
-                    Some((cells, note_pan(model, scroll::float(cells))))
+                    Some((
+                        cells,
+                        note_pan(model, model.geometry().diff_list, scroll::float(cells)),
+                    ))
                 }
                 _ => None,
             })
@@ -4210,7 +4213,14 @@ fn notes_move_with_the_code_until_their_end_shows() {
     else {
         panic!("the widest annotation is a note");
     };
-    assert!(note_pan(host.model(), scroll::float(note.width())).cut);
+    assert!(
+        note_pan(
+            host.model(),
+            host.model().geometry().diff_list,
+            scroll::float(note.width())
+        )
+        .cut
+    );
 
     // Part of the way, a row moves as far as the code or as far as it runs past, whichever is
     // less, and stays marked until then.
@@ -4246,7 +4256,7 @@ fn notes_move_by_what_they_draw() {
     host.update(|model| model.pan_text(f64::MAX));
     assert!(host.model().diff_text().offset() > 3.0);
     let room = scroll::narrow(CODE_ROOM);
-    let pan = |reach: f32| note_pan(host.model(), reach);
+    let pan = |reach: f32| note_pan(host.model(), host.model().geometry().diff_list, reach);
 
     let unmoved = NotePan {
         shift: 0.0,
@@ -4266,11 +4276,20 @@ fn notes_move_by_what_they_draw() {
     // Panned part of the way, a cut row moves with the code and stays marked.
     host.update(|model| model.set_text_offset(1.0));
     assert_eq!(
-        note_pan(host.model(), room + 3.0),
+        note_pan(host.model(), host.model().geometry().diff_list, room + 3.0),
         NotePan {
             shift: 1.0,
             cut: true
         }
+    );
+    let narrower = host.model().geometry().diff_list - 8.0;
+    assert_eq!(
+        note_pan(host.model(), narrower, room),
+        NotePan {
+            shift: 1.0,
+            cut: true
+        },
+        "the row starts clipping at the width drawn before the next model layout"
     );
 }
 

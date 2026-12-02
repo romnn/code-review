@@ -209,6 +209,19 @@ fn in_rows(height: f32, row_height: f32) -> f64 {
     f64::from(height) / f64::from(row_height)
 }
 
+impl Sizes {
+    /// How far, in code cells, one of the tool's own rows runs past the diff's right edge when
+    /// the list is `width` wide and what it draws reaches `reach` past where code starts.
+    pub(crate) fn reach_overflow(&self, width: f32, reach: f32) -> f64 {
+        // Before the list's first layout there is no room to measure.
+        if width <= 0.0 {
+            return 0.0;
+        }
+        let start = self.frame + self.gutter + self.sign;
+        f64::from((start + reach - width).max(0.0)) / f64::from(self.code_cell)
+    }
+}
+
 impl Geometry {
     /// The grid at `metrics`, in the sizes `scale` gives.
     ///
@@ -313,24 +326,11 @@ impl Geometry {
     /// show: at least how far its text runs past its room, none when it fits.
     ///
     /// The code pans this far, so every row's end can show; each row itself moves only by
-    /// what it really runs past, [`Self::reach_overflow`].
+    /// what it really runs past, [`Sizes::reach_overflow`].
     #[must_use]
     pub(crate) fn annotation_overflow(&self, sizes: &Sizes, cells: usize) -> f64 {
         let reach = scroll::float(cells) * sizes.text_cell + sizes.note_spacing;
-        self.reach_overflow(sizes, reach)
-    }
-
-    /// How far, in code cells, one of the tool's own rows runs past the diff's right edge when
-    /// what it draws reaches `reach` past where code starts, in the units of `sizes`; none when
-    /// it fits.
-    #[must_use]
-    pub(crate) fn reach_overflow(&self, sizes: &Sizes, reach: f32) -> f64 {
-        // Before the list's first layout there is no room to measure.
-        if self.diff_list <= 0.0 {
-            return 0.0;
-        }
-        let start = sizes.frame + sizes.gutter + sizes.sign;
-        f64::from((start + reach - self.diff_list).max(0.0)) / f64::from(sizes.code_cell)
+        sizes.reach_overflow(self.diff_list, reach)
     }
 
     /// The code cells a line across the diff's width has room for, after its frame bar,

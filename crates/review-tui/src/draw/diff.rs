@@ -118,7 +118,8 @@ fn draw_row(
         Body::Pair(pair) => pair_row(painter, model, palette, row, pair, frame, at, background),
         Body::Note(note) => {
             let shown = annotation::annotation(model, palette, row, note);
-            let pan = annotation::note_pan(model, f32::from(reach(&shown)));
+            let pan =
+                annotation::note_pan(model, model.geometry().diff_list, f32::from(reach(&shown)));
             annotation_row(painter, palette, &shown, frame, at, pan, background);
             let (x, cells) = text_span(&shown, at.area, pan)?;
             let text = painter.text_at(x, at.y, cells);
@@ -181,7 +182,7 @@ pub fn note_text_at(model: &Model, screen: usize, area: Rect) -> Option<u16> {
     let row = model.rows.row_on_screen(screen)?;
     let note = row.note()?;
     let shown = annotation::annotation(model, &Palette::of(model), row, note);
-    let pan = annotation::note_pan(model, f32::from(reach(&shown)));
+    let pan = annotation::note_pan(model, model.geometry().diff_list, f32::from(reach(&shown)));
     text_span(&shown, area, pan).map(|(x, _)| x)
 }
 

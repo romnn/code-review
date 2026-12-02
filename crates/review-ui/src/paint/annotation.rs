@@ -118,16 +118,16 @@ impl NotePan {
 }
 
 /// How one of the tool's own rows moves with the diff's code now, when what the front end
-/// draws of it, unmoved, reaches `reach` past where code starts, in the units of
-/// [`Sizes`](crate::frame::Sizes): pixels in review-gui, cells in review-tui.
+/// draws of it, unmoved, reaches `reach` past where code starts in a list `width` wide.
+/// Both are in pixels in review-gui and cells in review-tui.
 ///
 /// Both front ends draw every one of the tool's own rows by it. How far the code can pan
 /// comes from [`Note::width`], an upper bound of every row's reach, so the pan always reaches
 /// the end of every row; the row itself moves and shows its marker only by what it really
 /// runs past, so one that fits never moves or shows the marker.
 #[must_use]
-pub fn note_pan(model: &Model, reach: f32) -> NotePan {
-    let overflow = model.geometry().reach_overflow(&model.sizes(), reach);
+pub fn note_pan(model: &Model, width: f32, reach: f32) -> NotePan {
+    let overflow = model.sizes().reach_overflow(width, reach);
     NotePan::new(model.diff_text().offset(), overflow)
 }
 
