@@ -34,7 +34,8 @@ of approved in several, such as Rosé Pine and Nightfox.
 - Open and approved code differ in every theme by brightness, not by hue alone, and approved
   is green in every theme, Rosé Pine's too, whose palette has no green
   ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)).
-- A terminal shows the bar as a whole cell in the selected hunk and half a cell in the others.
+- A terminal shows the bar as a whole cell in the selected hunk and five eighths of a cell in
+  the others.
 
 ## References
 
