@@ -20,12 +20,24 @@ state
 expect "selected":"src/engine.rs"
 expect "overlay":"Help"
 # The sheet's text selects as the panes' does: a double click copies a key whole.
-click 845 443 2
+click 845 467 2
 state
 expect "selected_text":"Ctrl\+P"
 expect "selection":\{"pane":"Overlay"
 expect "status":"Copied 1 line\."
 key escape
+state
+expect "overlay":null
+# The bar shows code-review's version at its left end where every key and the rest of it fit,
+# and drops it before anything else.
+resize 2400x1000
+state
+expect "bar":"v[0-9]+\.[0-9]+\.[0-9]+ · rev 1 · [0-9a-f]{7}
+resize 1200x1000
+state
+expect "bar":"rev 1 · [0-9a-f]{7}
+shot 05c-bar-narrow
+resize 1600x1000
 key i
 key space
 state

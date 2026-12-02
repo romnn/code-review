@@ -1,5 +1,6 @@
 //! The `?` cheat sheet, as review-gui draws it: a box over a dimmed screen with the title,
-//! how to rebind and close, and every bound action in sections, in as many columns as fit.
+//! how to rebind and close, code-review's version, and every bound action in sections, in as
+//! many columns as fit.
 //!
 //! A sheet taller than the screen scrolls, saying under its text while more follows; see
 //! [`SheetScroll`].
@@ -61,9 +62,10 @@ pub fn draw(
         .iter()
         .map(|sections| column(sections, column_width))
         .collect();
-    // The note goes beside the title, or under it when they do not fit together.
+    // The note goes beside the title, or under it when they do not fit together; the version
+    // goes on a row of its own under them.
     let together = width_of(&help.title) + 2 + width_of(&help.note) <= inner;
-    let title_rows: u16 = if together { 1 } else { 2 };
+    let title_rows: u16 = if together { 2 } else { 3 };
     let tallest = columns.iter().map(Vec::len).max().unwrap_or(0);
     let content = title_rows + 1 + u16::try_from(tallest).unwrap_or(u16::MAX);
     let height = (content + 4).min(screen.height);
@@ -88,7 +90,13 @@ pub fn draw(
     }
     for (y, row) in (top..top + viewport).zip(scroll.offset..) {
         if row < title_rows {
-            let piece = if row == 0 { &help.title } else { &help.note };
+            let piece = if row == 0 {
+                &help.title
+            } else if row + 1 == title_rows {
+                &help.version
+            } else {
+                &help.note
+            };
             painter.piece(left, y, inner, piece, surface);
             if row == 0 && together {
                 let note_width = width_of(&help.note);

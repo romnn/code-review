@@ -5140,6 +5140,79 @@ fn sync_text(model: &Model, budget: f32) -> String {
     .collect()
 }
 
+/// The bar shows code-review's version at its left end only while every hint and its whole
+/// left side fit beside it, the time since the sync as wide as it gets; the cheat sheet always
+/// shows it.
+#[test]
+fn the_bar_shows_the_version_until_room_runs_out() {
+    use std::time::{Duration, SystemTime};
+
+    use crate::paint::bars::{BarRoom, BottomBar, bottom_bar, help, sync_label};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(demo(dir.path()));
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    let cells = |text: &str| scroll::float(text.chars().count());
+    // Times after the demo's sync, so what the bar says of it does not follow the clock.
+    let synced = SystemTime::UNIX_EPOCH + Duration::from_secs(model.sync.synced.unwrap().at);
+    let after = |minutes: u64| synced + Duration::from_secs(minutes * 60);
+    // The left side, and how many hints show and what they take of the row with the divider.
+    let bar = |now: SystemTime, row: f32, hints: f32| -> (String, usize, f32) {
+        let room = BarRoom {
+            row,
+            hints,
+            divider: 3.0,
+            inner_gap: 1.0,
+            gap: 2.0,
+        };
+        let BottomBar { label, hints } = bottom_bar(model, &palette, now, room, cells);
+        let taken = hints
+            .iter()
+            .map(|hint| cells(&hint.keys.text) + 1.0 + cells(&hint.label.text))
+            .sum::<f32>()
+            + 2.0 * scroll::float(hints.len() - 1)
+            + 3.0;
+        let label = label.into_iter().map(|piece| piece.text).collect();
+        (label, hints.len(), taken)
+    };
+    let sync = |now: SystemTime| -> String {
+        sync_label(model, &palette, now, f32::MAX, cells)
+            .into_iter()
+            .map(|piece| piece.text)
+            .collect()
+    };
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+
+    // With room for everything, the version leads the left side.
+    let (wide, all, taken) = bar(after(0), 1000.0, 1000.0);
+    assert!(sync(after(0)).ends_with("synced just now"));
+    assert_eq!(wide, format!("{version} · {}", sync(after(0))));
+
+    // Every hint fits, but the left side has room only for itself: the version alone makes way.
+    let (tight, hints, _) = bar(after(0), taken + cells(&sync(after(0))), 1000.0);
+    assert_eq!(hints, all);
+    assert_eq!(tight, sync(after(0)));
+
+    // Once a hint makes way, the version does too, however much room the left side has.
+    let (narrow, hints, _) = bar(after(0), 1000.0, 40.0);
+    assert!(hints < all, "a hint made way");
+    assert!(!narrow.starts_with(&version), "{narrow}");
+
+    // Minutes after the sync, the left side is narrower than `synced just now`, but the version
+    // is judged against that, so it does not show at a width it would leave as time passes.
+    assert!(sync(after(5)).ends_with("synced 5m ago"));
+    let room = taken + cells(&format!("{version} · {}", sync(after(5))));
+    let (later, _, _) = bar(after(5), room, 1000.0);
+    assert_eq!(later, sync(after(5)));
+    let (later, _, _) = bar(after(5), room + 2.0, 1000.0);
+    assert!(later.starts_with(&version), "{later}");
+
+    // The cheat sheet shows the version on a row of its own, whatever room the bar has.
+    let sheet = help(model, &palette, 1);
+    assert_eq!(sheet.version.text, format!("code-review {version}"));
+}
+
 /// The bar names the revision on screen, its head commit and when the review last synced; a
 /// narrow bar drops the commit first, then the time; a fetch shows what it is doing until it
 /// ends, a failed one says so for a moment, and the minute clock keeps going by itself.
