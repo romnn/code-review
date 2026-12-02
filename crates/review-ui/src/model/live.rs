@@ -655,12 +655,14 @@ impl Model {
         self.look_up_pull_request_now();
     }
 
-    /// Why the view on screen takes no marks now, if it takes none: the checkout or the
-    /// review's log was replaced.
+    /// Why the view on screen takes no marks now, if it takes none.
     ///
     /// Neither a capture under way nor busy git stops a mark: it acts on the capture on screen,
     /// which the engine records as shown, and checks under the review's lock.
     pub(super) fn refusal(&self) -> Option<&'static str> {
+        if self.sync.step().is_some() {
+            return Some("Not marked while syncing the review. Try again when it finishes.");
+        }
         self.replaced.map(Replaced::refusal)
     }
 

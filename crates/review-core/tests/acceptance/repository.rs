@@ -103,9 +103,10 @@ mod pull_requests {
     use googletest::prelude::*;
     use indoc::{formatdoc, indoc};
     use review_core::github::{self, BranchPullRequest, PullRequestState, Repository};
-    use review_core::{BranchIdentity, Error, Repo};
+    use review_core::{BranchIdentity, Error, Repo, Review, ReviewTarget};
 
     use super::feature_repo;
+    use crate::common::git_in;
 
     /// A repository environment whose `gh` is a shell script running `body`, ahead of `PATH`.
     fn fake_gh(repo: &mut Repo, scratch: &std::path::Path, body: &str) -> eyre::Result<()> {
@@ -140,6 +141,94 @@ mod pull_requests {
         format!(
             r#"{{"number":7,"url":"https://example.invalid/owner/repo/pull/7","state":"{state}","baseRefName":"develop","headRefName":"{head}","headRepository":{{"id":"R","name":"fork"}},"headRepositoryOwner":{{"id":"U","login":"someone"}},"author":{{"login":"someone"}}}}"#
         )
+    }
+
+    /// Reads the actual remote refs and fetches only when the advertised objects are missing.
+    #[gtest]
+    fn a_pull_request_reuses_local_commits_and_fetches_a_new_remote_head() -> eyre::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let test = feature_repo()?;
+        let head = test.git(&["rev-parse", "feature"])?;
+        let base = test.git(&["rev-parse", "main"])?;
+        let scratch = tempfile::tempdir()?;
+        let forge = scratch.path().join("forge.git");
+        let forge_path = forge.to_string_lossy();
+        test.git(&["clone", "-q", "--bare", ".", &forge_path])?;
+        git_in(&forge, &["update-ref", "refs/heads/develop", &base])?;
+        git_in(&forge, &["update-ref", "refs/pull/7/head", &head])?;
+        let url = "https://example.invalid/owner/repo.git";
+        test.git(&["remote", "add", "origin", url])?;
+        test.git(&["config", &format!("url.{forge_path}.insteadOf"), url])?;
+        test.write("local.rs", "fn local() {}\n")?;
+        let local = test.commit("unpublished")?;
+        test.git(&["update-ref", "refs/remotes/origin/feature", &local])?;
+
+        let mut repo = Repo::discover(test.path())?;
+        answering_gh(&mut repo, scratch.path(), "feature")?;
+        let git = scratch.path().join("bin/git");
+        std::fs::write(
+            &git,
+            indoc! {r#"
+                #!/bin/sh
+                for arg do
+                    if [ "$arg" = fetch ]; then
+                        : > "${GH_CWD_FILE}.fetched"
+                        break
+                    fi
+                done
+                PATH=${PATH#*:}
+                exec git "$@"
+            "#},
+        )?;
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))?;
+        let fetch = scratch.path().join("gh-cwd.fetched");
+        let target = ReviewTarget::parse("https://example.invalid/owner/repo/pull/7", &repo)?;
+        let review = Review::open(test.data_dir(), repo, target)?;
+        let recorded = review.refresh()?;
+        expect_that!(recorded.base.as_str(), eq(base.as_str()));
+        expect_that!(recorded.head.as_str(), eq(head.as_str()));
+        expect_that!(review.refresh()?.created, eq(false));
+        expect_that!(fetch.exists(), eq(false));
+
+        let publisher = scratch.path().join("publisher");
+        git_in(
+            scratch.path(),
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "feature",
+                &forge_path,
+                &publisher.to_string_lossy(),
+            ],
+        )?;
+        std::fs::write(publisher.join("remote.rs"), "fn remote() {}\n")?;
+        git_in(&publisher, &["add", "remote.rs"])?;
+        git_in(&publisher, &["commit", "-qm", "new pushed head"])?;
+        let pushed = git_in(&publisher, &["rev-parse", "HEAD"])?;
+        git_in(
+            &publisher,
+            &["push", "-q", "origin", "HEAD:refs/pull/7/head"],
+        )?;
+        expect_that!(test.git(&["cat-file", "-e", &pushed]), err(anything()));
+        let recorded = review.refresh()?;
+        expect_that!(recorded.head.as_str(), eq(pushed.as_str()));
+        expect_that!(fetch.exists(), eq(true));
+        expect_that!(test.git(&["cat-file", "-e", &pushed]), err(anything()));
+        std::fs::remove_file(&fetch)?;
+        expect_that!(review.refresh()?.created, eq(false));
+        expect_that!(fetch.exists(), eq(false));
+
+        git_in(
+            &publisher,
+            &["push", "-q", "origin", "HEAD:refs/heads/develop"],
+        )?;
+        let recorded = review.refresh()?;
+        expect_that!(recorded.base.as_str(), eq(pushed.as_str()));
+        expect_that!(recorded.head.as_str(), eq(pushed.as_str()));
+        expect_that!(fetch.exists(), eq(true));
+        Ok(())
     }
 
     /// `gh` looks for a bare repository's pull request in that repository, not in whatever checkout

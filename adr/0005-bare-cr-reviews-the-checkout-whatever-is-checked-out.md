@@ -42,13 +42,20 @@ the work has landed.
   Its history holds only captures of the disk, recorded when something is marked
   ([ADR 4](0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)) or when
   a command prints it.
-- **Pull requests and ranges named explicitly are snapshot reviews:** fetched pushed heads,
+- **Pull requests and ranges named explicitly are snapshot reviews:** pushed heads,
   never live, with histories of their own.
-  A pull request is fetched into a transient repository of cr's own that reads the clone's
+  For a pull request, Git advertises the pushed head and the target branch tip in one exchange.
+  If both tips match the last recording, its pinned snapshots can be reused. Otherwise a full,
+  ungrafted clone can supply the objects for those exact tips and their merge base.
+  When those objects are unavailable locally, a fetch goes into a transient repository of cr's
+  own that reads the clone's
   configuration as the clone reads it, running in the checkout, with explicit refspecs, `--no-write-fetch-head --refmap=`, and no tags,
   submodules or maintenance; its ends are imported into the review's archive and the rest of
   what it fetched goes with it
   ([ADR 4](0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)).
+  A reopened PR shows its saved revision and approvals while the sync runs in the background.
+  A reviewer can read the saved revision during sync. Marks wait until sync finishes, since it
+  may record a newer revision.
   Commands without `--review` act on the checkout review.
 - **A key is never reopened for a different target.**
   A `--worktree` review is keyed `<checkout>:<base>..WORKTREE`, which a range ending at a branch

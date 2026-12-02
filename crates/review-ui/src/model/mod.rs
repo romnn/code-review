@@ -164,16 +164,25 @@ pub struct PaneLayout {
     pub sidebar_visible: bool,
 }
 
-/// An opened review, with its history unless it is the checkout's.
+/// An opened review and what the window shows first.
 pub struct Loaded {
     /// The review.
     pub review: Review,
-    /// Its revisions; `None` for the checkout's review, whose working tree the window captures
-    /// and whose history it reads behind its last recorded revision.
-    pub history: Option<History>,
+    /// What the window shows first.
+    pub initial: InitialReview,
     /// How the review was found, such as following the checkout's working tree, which the
     /// status line says when the review opens.
     pub found: Option<String>,
+}
+
+/// How the opened review starts.
+pub enum InitialReview {
+    /// Read the checkout's history behind its last recorded revision.
+    Checkout,
+    /// Show the verified history.
+    Verified(History),
+    /// Show the saved PR history and check for updates in the background.
+    SavedPullRequest(History),
 }
 
 /// Opens the review and loads its history, off the UI thread.
@@ -806,6 +815,10 @@ impl Model {
         match shows {
             pending::Shows::Verified(verified) => {
                 self.show_verified(*verified, Some(view_state), found);
+            }
+            pending::Shows::SavedPullRequest(verified) => {
+                self.show_verified(*verified, Some(view_state), found);
+                self.refresh();
             }
             pending::Shows::Pending(first) => {
                 self.show_pending(*first, view_state, found.as_deref());
@@ -1760,7 +1773,7 @@ pub(super) struct Opened {
 fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened, String> {
     let Loaded {
         review,
-        history,
+        initial,
         found,
     } = opener()?;
     let checkout = review.checkout_review().map_err(|err| live::causes(&err))?;
@@ -1770,11 +1783,11 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
         Err(ignored) => (crate::folders::ViewState::default(), Some(ignored)),
     };
     let place = view_state.place.as_ref().map(|place| place.path.as_str());
-    let shows = match history {
+    let shows = match initial {
         // A checkout's review shows only captures, so it follows the working tree whatever the
         // configuration says; one of the working tree against a fixed base follows it with
         // `[review] live`.
-        Some(history) => {
+        InitialReview::Verified(history) => {
             let follows = match review.target() {
                 ReviewTarget::Checkout { .. } => true,
                 ReviewTarget::Worktree { .. } => live,
@@ -1788,7 +1801,12 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
                 &HashSet::new(),
             )?))
         }
-        None => pending::Shows::Pending(Box::new(pending::Pending::read(&review, place)?)),
+        InitialReview::SavedPullRequest(history) => pending::Shows::SavedPullRequest(Box::new(
+            pending::Verified::of(&review, history, false, None, &HashSet::new())?,
+        )),
+        InitialReview::Checkout => {
+            pending::Shows::Pending(Box::new(pending::Pending::read(&review, place)?))
+        }
     };
     let association = match review.target() {
         // The opening's capture finds the branch again, and looks it up when it differs.

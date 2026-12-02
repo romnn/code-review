@@ -727,6 +727,10 @@ impl Model {
         if self.sync.step().is_some() || self.engine.is_none() {
             return;
         }
+        if self.saving || !self.saves.is_empty() {
+            self.set_status("Saving marks; press R again in a moment.");
+            return;
+        }
         self.sync.failed_at = None;
         let step = self.sync.step.clone();
         step.set(Some(SyncStep::Refresh(review_core::RefreshStep::Fetching)));

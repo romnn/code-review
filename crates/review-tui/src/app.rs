@@ -1413,7 +1413,7 @@ mod tests {
     use review_core::demo::{DemoPaths, DemoRequest, fixture_dir, prepare};
     use review_ui::front_end::FrontEnd;
     use review_ui::launch::{self, Configured};
-    use review_ui::model::Loaded;
+    use review_ui::model::{InitialReview, Loaded};
 
     use super::*;
 
@@ -1455,7 +1455,7 @@ mod tests {
             Box::new(move || {
                 Ok(Loaded {
                     review,
-                    history: Some(history),
+                    initial: InitialReview::Verified(history),
                     found: None,
                 })
             }),

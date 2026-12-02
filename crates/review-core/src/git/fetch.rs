@@ -8,9 +8,38 @@
 
 use std::path::Path;
 
-use super::{PrivateRepo, Repo};
+use super::{PrivateRepo, RefEntry, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;
+
+impl Repo {
+    /// Reads the remote's advertised IDs for the given full refs in one exchange.
+    pub(crate) fn advertised_refs(
+        &self,
+        remote: &str,
+        refs: &[&str],
+    ) -> Result<Vec<RefEntry>, Error> {
+        let mut command = self.git();
+        self.prepare_remote(&mut command);
+        let output = Self::run_command(
+            command,
+            ["ls-remote", "--refs", "--", remote]
+                .into_iter()
+                .chain(refs.iter().copied()),
+        )?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|&(_, name)| refs.contains(&name))
+            .map(|(target, name)| {
+                Ok(RefEntry {
+                    name: name.to_owned(),
+                    target: ObjectId::parse(target)?,
+                })
+            })
+            .collect()
+    }
+}
 
 /// A transient private repository that fetches land in, removed when dropped.
 pub(crate) struct FetchRepo {
