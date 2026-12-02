@@ -1665,21 +1665,16 @@ mod tests {
     /// Marks, cursor states and flashes use separate indices in rendered terminal frames.
     #[test]
     fn indexed_frames_keep_meaning_fills_distinct() {
-        use ratatui::style::Color;
-        use review_ui::color::xterm_rgb;
-        use review_ui::theme::contrast;
+        use review_ui::color::{Oklab, xterm_rgb};
+        use review_ui::paint::palette::STEP;
 
         let _registry = crate::graphics::alone();
         let dir = tempfile::tempdir().unwrap();
         let (mut app, receiver) = demo_in(dir.path(), Colors::Indexed);
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
-        let background = |terminal: &Terminal<TestBackend>, (x, y)| {
-            let Color::Indexed(index) = terminal.backend().buffer().cell((x, y)).unwrap().bg else {
-                panic!("an indexed background at {x},{y}");
-            };
-            index
-        };
+        let lightness = |index| Oklab::from(xterm_rgb(index)).l;
+        let visible_step = |a, b| (lightness(a) - lightness(b)).abs() >= STEP - 0.001;
 
         for theme in app.model().settings.themes.clone() {
             app.update(|model| {
@@ -1689,53 +1684,22 @@ mod tests {
             app.dispatch(Action::FocusDiff);
             settle(&mut app, &receiver, &mut terminal);
             let moved = find_cell(&terminal, 0, "pub fn render_table(");
-            let moved_fill = background(&terminal, moved);
+            let moved_fill = indexed_background(&terminal, moved);
 
-            app.update(|model| model.show_file("src/engine.rs"));
-            app.dispatch(Action::FocusTree);
-            settle(&mut app, &receiver, &mut terminal);
-            let tree = find_cell(&terminal, 0, "M engine.rs");
-            let (_, tree_y) = tree;
-            let cursor = background(&terminal, tree);
-            let pane = background(&terminal, (0, tree_y + 1));
-
-            app.dispatch(Action::FocusDiff);
-            settle(&mut app, &receiver, &mut terminal);
-            let current = background(&terminal, tree);
-            assert_ne!(cursor, current, "{} cursor vs current", theme.name);
-            assert_ne!(cursor, pane, "{} cursor vs pane", theme.name);
-            assert_ne!(current, pane, "{} current vs pane", theme.name);
-            let against_pane = |index| contrast(xterm_rgb(index).into(), xterm_rgb(pane).into());
-            assert!(
-                against_pane(cursor) > against_pane(current),
-                "{} cursor stronger than current",
-                theme.name
-            );
-
-            app.dispatch(Action::ToggleLayout);
-            settle(&mut app, &receiver, &mut terminal);
-            for name in ["legacy_flush", "reconcile"] {
-                let line = find_cell(&terminal, 0, &format!("pub fn {name}("));
-                let (_, y) = line;
-                let word = find_cell(&terminal, y, &format!("{name}("));
-                assert_ne!(
-                    background(&terminal, line),
-                    background(&terminal, word),
-                    "{} {name} mark vs line",
-                    theme.name,
-                );
-            }
-            app.dispatch(Action::ToggleLayout);
-            settle(&mut app, &receiver, &mut terminal);
+            check_indexed_tree_focus(&mut app, &receiver, &mut terminal, &theme.name);
+            check_indexed_pair(&mut app, &receiver, &mut terminal, &theme.name);
             let start = find_cell(&terminal, 0, "pub fn legacy_flush");
             let (_, edited_y) = start;
             let deleted = find_cell(&terminal, edited_y, "legacy_flushreconcile");
             let word = find_cell(&terminal, edited_y, "reconcile(&self");
             let colors = |terminal: &Terminal<TestBackend>| {
-                [background(terminal, start), background(terminal, word)]
+                [
+                    indexed_background(terminal, start),
+                    indexed_background(terminal, word),
+                ]
             };
             let [edited, mark] = colors(&terminal);
-            let removed = background(&terminal, deleted);
+            let removed = indexed_background(&terminal, deleted);
             assert_ne!(moved_fill, edited, "{} moved vs edited", theme.name);
             assert_ne!(mark, edited, "{} changed word vs line", theme.name);
             assert_ne!(removed, edited, "{} deletion vs line", theme.name);
@@ -1750,22 +1714,103 @@ mod tests {
                 (word_x + 2, word_y),
             );
             let [selected, selected_mark] = colors(&terminal);
-            assert_ne!(selected, edited, "{} selection vs line", theme.name);
-            assert_ne!(selected_mark, mark, "{} selected word vs word", theme.name);
-            assert_ne!(selected, selected_mark, "{} selection mark", theme.name);
+            assert!(
+                visible_step(selected, edited),
+                "{} selection vs line",
+                theme.name
+            );
+            assert!(
+                visible_step(selected_mark, mark),
+                "{} selected word vs word",
+                theme.name
+            );
+            assert!(
+                visible_step(selected, selected_mark),
+                "{} selection mark",
+                theme.name
+            );
 
             app.dispatch(Action::Copy);
             app.render(&mut terminal).unwrap();
             let [flash, flashed_mark] = colors(&terminal);
-            assert_ne!(flash, selected, "{} copy vs selection", theme.name);
-            assert_ne!(
-                flashed_mark, selected_mark,
+            assert!(
+                visible_step(flash, selected),
+                "{} copy vs selection",
+                theme.name
+            );
+            assert!(
+                visible_step(flashed_mark, selected_mark),
                 "{} marked copy vs selection",
                 theme.name
             );
-            assert_ne!(flash, flashed_mark, "{} copy mark", theme.name);
+            assert!(
+                visible_step(flash, flashed_mark),
+                "{} copy mark",
+                theme.name
+            );
             app.tick(app.model().flash_ends().unwrap());
         }
+    }
+
+    /// Shows the rewrite's file and checks that its row distinguishes tree and diff focus.
+    fn check_indexed_tree_focus(
+        app: &mut App,
+        receiver: &Receiver<Message>,
+        terminal: &mut Terminal<TestBackend>,
+        theme: &str,
+    ) {
+        use review_ui::color::xterm_rgb;
+        use review_ui::theme::contrast;
+
+        app.update(|model| model.show_file("src/engine.rs"));
+        app.dispatch(Action::FocusTree);
+        settle(app, receiver, terminal);
+        let tree = find_cell(terminal, 0, "M engine.rs");
+        let (_, tree_y) = tree;
+        let cursor = indexed_background(terminal, tree);
+        let pane = indexed_background(terminal, (0, tree_y + 1));
+
+        app.dispatch(Action::FocusDiff);
+        settle(app, receiver, terminal);
+        let current = indexed_background(terminal, tree);
+        assert_ne!(current, pane, "{theme} current vs pane");
+        let against_pane = |index| contrast(xterm_rgb(index).into(), xterm_rgb(pane).into());
+        assert!(
+            against_pane(cursor) > against_pane(current),
+            "{theme} cursor stronger than current"
+        );
+    }
+
+    /// Both sides of the rewrite mark the changed name on its own line fill.
+    fn check_indexed_pair(
+        app: &mut App,
+        receiver: &Receiver<Message>,
+        terminal: &mut Terminal<TestBackend>,
+        theme: &str,
+    ) {
+        app.dispatch(Action::ToggleLayout);
+        settle(app, receiver, terminal);
+        for name in ["legacy_flush", "reconcile"] {
+            let line = find_cell(terminal, 0, &format!("pub fn {name}("));
+            let (_, y) = line;
+            let word = find_cell(terminal, y, &format!("{name}("));
+            assert_ne!(
+                indexed_background(terminal, line),
+                indexed_background(terminal, word),
+                "{theme} {name} mark vs line",
+            );
+        }
+        app.dispatch(Action::ToggleLayout);
+        settle(app, receiver, terminal);
+    }
+
+    fn indexed_background(terminal: &Terminal<TestBackend>, (x, y): (u16, u16)) -> u8 {
+        let ratatui::style::Color::Indexed(index) =
+            terminal.backend().buffer().cell((x, y)).unwrap().bg
+        else {
+            panic!("an indexed background at {x},{y}");
+        };
+        index
     }
 
     /// `color` as a frame holds it, in whole bytes.

@@ -93,9 +93,10 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   `Palette::indexed` reserves the entries of fixed fills using the exact RGB bytes that
   reach the terminal. Derived line, cursor, selection and copy fills take the nearest entry
   that keeps them distinguishable where they can meet. A changed word takes a different
-  entry from its actual row fill and the selection over it. Explicit theme and user fills
-  keep their own nearest entries, so a pair of fixed colors can still share one. Text is
-  made to read on the colors the terminal actually shows.
+  entry from its actual row fill and the selection over it. The overlays and the marks
+  under them prefer a step of lightness separation where xterm has room for it. Explicit
+  theme and user fills keep their own nearest entries, so a pair of fixed colors can still
+  share one. Text is made to read on the colors the terminal actually shows.
 - **A hunk's bar is one color per state,** selected or not
   ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)).
 - **The plain style is main's:** red and green text from the `*_text` slots and no line

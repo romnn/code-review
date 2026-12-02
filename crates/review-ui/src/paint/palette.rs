@@ -2,7 +2,7 @@
 
 use review_core::{ChangeKind, FileTone};
 
-use crate::color::{Hsla, Rgba, rgb, xterm, xterm_except, xterm_rgb};
+use crate::color::{Hsla, Oklab, Rgba, rgb, xterm, xterm_except, xterm_matching, xterm_rgb};
 use crate::config::Background;
 use crate::look;
 use crate::model::Model;
@@ -295,12 +295,24 @@ impl Palette {
         }
         used.extend(tree_used);
         used.push(fill_index(palette.raised));
+        let surfaces: Vec<_> = used.iter().copied().map(indexed_lightness).collect();
         if theme.ui.selection.is_none() {
-            palette.selection = reserve_fill(palette.selection, &mut used);
+            palette.selection = reserve_overlay(
+                palette.selection,
+                &mut used,
+                [palette.background],
+                &surfaces,
+            );
         }
-        palette.copied = reserve_fill(palette.copied, &mut used);
-        palette.selection_mark = reserve_fill(palette.selection_mark, &mut used);
-        palette.copied_mark = reserve_fill(palette.copied_mark, &mut used);
+        palette.selection_mark =
+            reserve_overlay(palette.selection_mark, &mut used, [palette.selection], &[]);
+        palette.copied = reserve_overlay(palette.copied, &mut used, [palette.selection], &surfaces);
+        palette.copied_mark = reserve_overlay(
+            palette.copied_mark,
+            &mut used,
+            [palette.copied, palette.selection_mark],
+            &[],
+        );
         palette
     }
 
@@ -361,15 +373,21 @@ impl Palette {
         if !self.indexed {
             return fill;
         }
+        let behind = fill_index(behind);
+        let selected = fill_index(self.selection_mark);
+        let flashed = fill_index(self.copied_mark);
         let beside = [
             behind,
-            other.unwrap_or(behind),
-            self.selection,
-            self.selection_mark,
-            self.copied,
-            self.copied_mark,
+            other.map_or(behind, fill_index),
+            fill_index(self.selection),
+            selected,
+            fill_index(self.copied),
+            flashed,
         ];
-        xterm_except(fill_bytes(fill), &beside.map(fill_index))
+        let contrasts = [behind, selected, flashed].map(indexed_lightness);
+        let color = fill_bytes(fill);
+        visible_index(color, &beside, &contrasts)
+            .or_else(|| xterm_except(color, &beside))
             .map_or(fill, |index| xterm_rgb(index).into())
     }
 
@@ -509,6 +527,43 @@ fn fill_index(fill: Hsla) -> u8 {
     xterm(fill_bytes(fill))
 }
 
+fn indexed_lightness(index: u8) -> f32 {
+    Oklab::from(xterm_rgb(index)).l
+}
+
+/// The nearest unreserved fill at least a step from each neighboring lightness.
+fn visible_index(color: Rgba, used: &[u8], beside: &[f32]) -> Option<u8> {
+    xterm_matching(color, used, |shown| separated(shown.l, beside))
+}
+
+fn separated(lightness: f32, beside: &[f32]) -> bool {
+    beside
+        .iter()
+        .all(|&other| (lightness - other).abs() >= STEP)
+}
+
+/// Reserves an overlay that stands apart from existing fills.
+/// If the palette is crowded, give its closest neighbors priority.
+fn reserve_overlay<const N: usize>(
+    fill: Hsla,
+    used: &mut Vec<u8>,
+    neighbors: [Hsla; N],
+    surfaces: &[f32],
+) -> Hsla {
+    let color = fill_bytes(fill);
+    let neighbors = neighbors.map(|fill| indexed_lightness(fill_index(fill)));
+    let index = xterm_matching(color, used, |shown| {
+        separated(shown.l, &neighbors) && separated(shown.l, surfaces)
+    })
+    .or_else(|| visible_index(color, used, &neighbors));
+    if let Some(index) = index {
+        used.push(index);
+        xterm_rgb(index).into()
+    } else {
+        reserve_fill(fill, used)
+    }
+}
+
 /// Reserves the nearest available index and returns the exact RGB color of that entry.
 fn reserve_fill(fill: Hsla, used: &mut Vec<u8>) -> Hsla {
     let Some(index) = xterm_except(fill_bytes(fill), used) else {
@@ -528,21 +583,41 @@ mod tests {
     #[test]
     fn indexed_fills_preserve_theme_and_diff_overrides() {
         let (themes, _) = theme::all(None);
-        let mut theme = themes.into_iter().next().unwrap();
+        let mut theme = themes
+            .into_iter()
+            .find(|theme| theme.name == "one-dark")
+            .unwrap();
         let initial = Palette::new(&theme, None, None, Background::Bold);
-        theme.ui.selection = Some(initial.moved_line);
-        let removed = Some(0x0065_3233);
+        let removed = Some(0x00ff_ffff);
         let added = Some(0x0028_5538);
-        let original = Palette::new(&theme, removed, added, Background::Bold);
-        let indexed = Palette::indexed(&theme, removed, added, Background::Muted);
-        assert_eq!(indexed.removed_line, original.removed_line);
-        assert_eq!(indexed.added_line, original.added_line);
-        assert_eq!(indexed.quiet_line, original.quiet_line);
-        assert_eq!(indexed.selection, original.selection);
-        assert_ne!(
-            fill_index(indexed.moved_line),
-            fill_index(indexed.selection)
-        );
+        for selection in [
+            None,
+            Some(initial.moved_line),
+            Some(rgb(0x00ff_ffff).into()),
+        ] {
+            theme.ui.selection = selection;
+            let original = Palette::new(&theme, removed, added, Background::Bold);
+            let indexed = Palette::indexed(&theme, removed, added, Background::Muted);
+            assert_eq!(indexed.removed_line, original.removed_line);
+            assert_eq!(indexed.added_line, original.added_line);
+            assert_eq!(indexed.quiet_line, original.quiet_line);
+            if selection.is_some() {
+                assert_eq!(indexed.selection, original.selection);
+            }
+            assert_ne!(
+                fill_index(indexed.moved_line),
+                fill_index(indexed.selection)
+            );
+            let lightness = |fill| indexed_lightness(fill_index(fill));
+            for (one, other) in [
+                (indexed.selection, indexed.selection_mark),
+                (indexed.selection, indexed.copied),
+                (indexed.selection_mark, indexed.copied_mark),
+                (indexed.copied, indexed.copied_mark),
+            ] {
+                assert!((lightness(one) - lightness(other)).abs() >= STEP);
+            }
+        }
     }
 
     /// A hunk is flagged once any of it is, approved once all of it is, by a mark or

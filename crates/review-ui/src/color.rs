@@ -281,13 +281,22 @@ pub fn xterm(color: Rgba) -> u8 {
 
 /// The nearest xterm color whose index is absent from `reserved`.
 pub(crate) fn xterm_except(color: Rgba, reserved: &[u8]) -> Option<u8> {
+    xterm_matching(color, reserved, |_| true)
+}
+
+/// The nearest unreserved xterm color whose Oklab value passes `accepts`.
+pub(crate) fn xterm_matching(
+    color: Rgba,
+    reserved: &[u8],
+    accepts: impl Fn(Oklab) -> bool,
+) -> Option<u8> {
     let wanted = Oklab::from(color);
     let distance = |shown: &Oklab| {
         (shown.l - wanted.l).powi(2) + (shown.a - wanted.a).powi(2) + (shown.b - wanted.b).powi(2)
     };
     (16..=255)
         .zip(XTERM.iter())
-        .filter(|(index, _)| !reserved.contains(index))
+        .filter(|(index, (_, shown))| !reserved.contains(index) && accepts(*shown))
         .min_by(|(_, (_, one)), (_, (_, other))| distance(one).total_cmp(&distance(other)))
         .map(|(index, _)| index)
 }
