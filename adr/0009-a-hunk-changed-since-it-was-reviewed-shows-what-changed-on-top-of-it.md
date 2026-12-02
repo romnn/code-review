@@ -47,8 +47,9 @@ added, and no comparison of the two heads shows that.
 ## Consequences
 
 - What changed since a review shows in no nested rows; they remain only for a move's edits.
-- A change against a moved target branch shows whole, as a new change would, under a header that
-  says why.
+- A reopened hunk whose base entry changed shows whole under a header that says why.
+  Identical, unambiguously replayed hunks can keep their approval across a base file edit
+  under [ADR 5](0005-bare-cr-reviews-the-checkout-whatever-is-checked-out.md).
 - A file unit shows its current entries; what it was when reviewed is in `cr show --json`.
 - Highlighting is indexed per shown snapshot, so a mark another session makes on an earlier
   revision while this one shows a later one can leave a reviewed head unhighlighted until the

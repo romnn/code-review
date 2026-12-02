@@ -93,10 +93,18 @@ the work has landed.
   a mark on one branch leaves the previous revision of the other branch alone.
   Existing logs use the branch labels already recorded. When an older version recorded two
   branches at identical snapshots under one label, that label is the only one available.
-- **Correspondence is stricter** (PLAN.md, "Carrying state across revisions"): a unit keeps its
-  mark only when its file's base entry is unchanged and its context lines are equal; a file
-  whose base and head entries are identical on both sides keeps every mark, repeated edits
-  included.
+- **Marks belong to review units.**
+  Identical base and head entries keep every mark, including ones on repeated edits.
+  If the base file changed, a text chunk can keep its mark when both paths and modes agree,
+  the changes and their context are byte-for-byte equal, and the footprints map one-to-one
+  with a unique unchanged base line anchoring the match.
+  An insertion also needs the base lines between its closest unique anchors to map without gaps.
+  At a shared gap a complete JSON array element can carry at an anchored edge of the upstream
+  insertion when its parent array maps and the element includes a unique line in each head.
+  An arbitrary insertion can change meaning at the edge, such as an attribute that would now
+  attach to an upstream declaration.
+  Whole-file units still use the full base entry as evidence.
+  See [Carrying state across revisions](../PLAN.md#carrying-state-across-revisions).
 - **A capture is taken only when git is not busy** (a lock, a merge, a rebase, a cherry-pick, a
   revert, a bisect or unmerged entries), and is discarded when `HEAD`, the base or the index
   moved while it ran. A capture the watcher saw change while it ran is never markable.
@@ -126,11 +134,10 @@ the work has landed.
   recording.
 - Approvals of earlier reviews are not imported: the checkout review starts without marks, and
   earlier reviews stay openable with `--review`.
-- A file renamed or edited in the base reopens its units with the reason, even when the edit
-  itself is the same. So does a switch of base, as when the pull request is found after a
-  comparison without it: marks carry only where a file's base entry and the correspondence
-  still hold, units the new base holds leave the diff, and the marks made before stay in the
-  history.
+- Edits elsewhere in a base file can leave reviewed hunks green.
+  Repeated context or a changed base path, mode or hunk footprint can still reopen the hunk.
+  The same rule applies when finding the pull request changes the selected base.
+  Units the new base already holds leave the diff, and their marks stay in the history.
 - A pull request into a long-lived branch, such as `release/1.2`, cut from older history of
   the default branch than the checkout has, is compared with the default branch, labeled; the
   pull request's own diff is `cr <number>`'s.

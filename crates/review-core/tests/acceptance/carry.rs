@@ -497,11 +497,9 @@ fn repeated_edits() -> (String, String) {
     (base, edited)
 }
 
-/// The target branch changes a line of the file far above a reviewed edit, out of reach of its
-/// context lines, and the head is rebased with the same edit: the edit reopens, and the interdiff
-/// says the code around it changed in the base.
+/// A rebase keeps the mark when the base changed elsewhere in the file and the edit is anchored.
 #[test]
-fn changed_base_line_far_above_reopens() -> eyre::Result<()> {
+fn changed_base_line_far_above_keeps_review() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
     let base = rust_functions(10);
     repo.write("src/lib.rs", &base)?;
@@ -524,29 +522,142 @@ fn changed_base_line_far_above_reopens() -> eyre::Result<()> {
     repo.commit("rebased")?;
     let second = refresh(&review)?;
 
-    let history = review.history()?;
-    let units = summaries(&history, second)?;
+    let units = summaries(&review.history()?, second)?;
     assert_that!(units.len(), eq(1));
-    let unit = find(&units, "let value = 70;")?;
-    assert!(
-        matches!(
-            unit.state,
-            UnitState::ChangedSinceReviewed {
-                verdict: Verdict::Seen,
-                ..
-            }
-        ),
-        "{:?}",
-        unit.state
-    );
-    // Neither side of the edit changed, only the base file around it.
-    let interdiff = history
-        .view(second)?
-        .interdiff(unit.id)?
-        .ok_or_else(|| eyre::eyre!("no interdiff"))?;
-    assert!(!interdiff.base.changed);
-    assert!(!interdiff.head.changed);
-    assert!(interdiff.base_file_changed);
+    assert!(is_reviewed(find(&units, "let value = 70;")?.state));
+    Ok(())
+}
+
+/// A branch and its new base prepend entries to the same changelog array.
+#[test]
+fn changelog_insertion_keeps_review_after_base_prepends_entries() -> eyre::Result<()> {
+    let header = indoc! {r#"
+        {
+          "product": "desktop",
+          "unreleased": [
+    "#};
+    let entry = |tag, name| {
+        formatdoc! {r#"
+            {{
+              "tag": "{tag}",
+              "title": {{
+                "en": "{name}"
+              }}
+            }},
+        "#}
+    };
+    let footer = indoc! {r#"
+        {
+          "tag": "fix",
+          "title": {
+            "en": "Original"
+          }
+        }
+        ]
+        }
+    "#};
+    let reviewed = entry("feature", "Reviewed entry");
+    let upstream = entry("fix", "Upstream entry");
+    let repo = TestRepo::new()?;
+    let path = "changelog.json";
+    repo.write(path, &format!("{header}{footer}"))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{header}{reviewed}{footer}"))?;
+    repo.commit("PR prepends an entry")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &format!("{header}{upstream}{footer}"))?;
+    repo.commit("upstream prepends an entry")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{header}{reviewed}{upstream}{footer}"))?;
+    repo.commit("rebased PR prepends the same entry")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(1));
+    assert!(is_reviewed(find(&units, "Reviewed entry")?.state));
+    Ok(())
+}
+
+/// A repeated block introduced upstream can make the position of an identical edit ambiguous.
+#[test]
+fn duplicated_base_context_reopens() -> eyre::Result<()> {
+    let block = indoc! {"
+        before one
+        before two
+        before three
+        old value
+        after one
+        after two
+        after three
+    "};
+    let edited = block.replace("old value", "new value");
+    let repo = TestRepo::new()?;
+    repo.write("blocks.txt", block)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("blocks.txt", &edited)?;
+    repo.commit("edit one block")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write("blocks.txt", &format!("{block}{block}"))?;
+    repo.commit("upstream duplicates the block")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("blocks.txt", &format!("{edited}{block}"))?;
+    repo.commit("rebased PR edits one copy")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(1));
+    assert!(!is_reviewed(find(&units, "new value")?.state));
+    Ok(())
+}
+
+/// An upstream test with the same leading attributes can take over a reviewed attribute.
+#[test]
+fn shared_gap_does_not_move_an_approved_attribute_to_another_test() -> eyre::Result<()> {
+    let test = |name| {
+        formatdoc! {r#"
+            #[test]
+            #[serial]
+            #[cfg(feature = "io")]
+            fn {name}() {{}}
+        "#}
+    };
+    let header = indoc! {"
+        use crate::fixtures::setup;
+        use serial_test::serial;
+        use std::fs;
+    "};
+    let original = test("original");
+    let upstream = test("upstream");
+    let ignored = "#[ignore]\n";
+    let repo = TestRepo::new()?;
+    let path = "tests.rs";
+    repo.write(path, &format!("{header}{original}"))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{header}{ignored}{original}"))?;
+    repo.commit("ignore the original test")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &format!("{header}{upstream}{original}"))?;
+    repo.commit("upstream prepends a test")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{header}{ignored}{upstream}{original}"))?;
+    repo.commit("rebase attaches the attribute to the upstream test")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(1));
+    assert!(!is_reviewed(find(&units, "#[ignore]")?.state));
     Ok(())
 }
 

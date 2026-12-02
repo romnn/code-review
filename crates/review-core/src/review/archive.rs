@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use super::{Review, cached_analysis, revision_events};
 use crate::analysis::{ANALYSIS_FORMAT, Analysis, analyze};
-use crate::correspond::{Link, Renames, correspond_with};
+use crate::correspond::{Link, Renames, correspond_before_archive};
 use crate::error::Error;
 use crate::git::{PrivateRepo, Repo};
 use crate::history::{History, HistoryInput, HistoryOrder, Links};
@@ -116,7 +116,7 @@ pub(super) fn pin_ref(oid: &ObjectId) -> String {
 /// nothing: with the cache in `cache`, as versions before the archive derived it, the
 /// analyses and the links it holds read as they wrote them and renames found as git's
 /// configuration has them, and without, as the archive derives links.
-/// Both replays use the chronological order the legacy version showed.
+/// Both replays use the chronological order and carry rules the legacy version showed.
 fn replay(
     repo: &Repo,
     cache: Option<&ReviewDir>,
@@ -148,7 +148,7 @@ fn replay(
             };
             let links = match cached {
                 Some(cached) => cached,
-                None => correspond_with(repo, older, newer, renames)?.links,
+                None => correspond_before_archive(repo, older, newer, renames)?.links,
             };
             Ok(Arc::new(Links::new(
                 &links,

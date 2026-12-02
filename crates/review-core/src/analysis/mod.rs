@@ -16,6 +16,8 @@ use sha2::{Digest as _, Sha256};
 pub use build::analyze;
 pub use noise::NoiseCategory;
 
+pub(crate) use build::CONTEXT_LINES;
+
 use crate::error::Error;
 use crate::git::{ChangeStatus, FileMode};
 use crate::ids::{ObjectId, UnitIndex};
