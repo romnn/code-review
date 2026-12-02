@@ -326,8 +326,9 @@ processes left behind.
   expires on its own.
 - Each review leaves an empty lease file in `locks/`, also once dropped, so a drop never races
   an open over which file is the lease.
-- A pull request's refresh fetches both ends' whole history into a transient repository, which
-  is removed once the snapshots are imported: a cold fetch each time.
+- A pull request's refresh reads the remote's advertised tips before reusing local objects.
+  When those objects are unavailable, it fetches into a transient repository, which is removed
+  once the snapshots are imported.
 - The first open after the upgrade replays a review's log from the archive without a cache,
   which takes as long as analyzing every revision once; every later open lists the archive's
   pins and asks it for the commits of the log's snapshots, two git commands of a few

@@ -295,7 +295,7 @@ fn loaded(review: Review) -> Loaded {
     let history = review.history().unwrap();
     Loaded {
         review,
-        history: Some(history),
+        initial: super::InitialReview::Verified(history),
         found: None,
     }
 }
@@ -952,6 +952,61 @@ fn an_open_keeps_its_age_while_a_fetch_shows() {
     host.complete(read);
     assert!(host.model().opening_unchanged.is_none());
     assert!(!status_line(&host).starts_with("Opening"));
+}
+
+/// A reopened PR shows its saved marks before a remote sync can finish.
+#[test]
+fn a_saved_pull_request_shows_its_approvals_before_syncing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, repo) = open_checkout(dir.path());
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
+    git_in(&repo, &["commit", "-qam", "edit"]);
+    let repo_handle = review_core::Repo::discover(&repo).unwrap();
+    let base = repo_handle.resolve_commit("HEAD^").unwrap();
+    let head = repo_handle.resolve_commit("HEAD").unwrap();
+    let target = "https://example.invalid/owner/repo/pull/7";
+    let data = dir.path().join("data");
+    let review = Review::open(
+        &data,
+        repo_handle.clone(),
+        review_core::ReviewTarget::parse(target, &repo_handle).unwrap(),
+    )
+    .unwrap();
+    review
+        .record_revision(review_core::RevisionInput {
+            base: base.clone(),
+            head,
+            target: Some(base.clone()),
+            merge_bases: vec![base],
+        })
+        .unwrap();
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.unit_ids(), review_core::MarkVerdict::Accepted)
+        .unwrap();
+    let options = crate::launch::Options {
+        target: Some(target.to_owned()),
+        worktree: None,
+        repo,
+        data_dir: Some(data),
+        demo: false,
+        demo_dir: None,
+        demo_revision: None,
+        xdg_data_home: None,
+        config: None,
+        xdg_config_home: None,
+        home: None,
+    };
+    let loaded = crate::launch::open(&options, &|_| {}, crate::front_end::FrontEnd::Terminal)
+        .expect("opening the saved PR takes no network access");
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    assert_eq!(host.model().file_totals(), (1, 1));
+    assert!(host.model().sync.step().is_some(), "sync can happen now");
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().status.starts_with("Not marked while syncing"));
+    assert!(host.model().pending.is_empty());
 }
 
 /// An earlier open of a file that lands while a newer open of the same file reads it leaves

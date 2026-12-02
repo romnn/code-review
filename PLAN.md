@@ -1085,12 +1085,12 @@ the window moved on, stays until nothing holds the review and an open that has i
 compacts the archive. One capture runs at a time, so captures show in the order they were
 taken.
 
-For PR reviews, poll every 30 seconds (configurable): `git ls-remote` for the PR head and the target
-branch, and `gh pr view` for the target branch name, since a PR can be retargeted. A change of
-either side fetches into a transient repository, imports the fetched snapshots into the archive,
-records a revision and analyzes it in the background. The UI shows a banner such as "New push:
-3 new and 2 changed
-units" and applies it on request, keeping the cursor on the current unit.
+PR reviews show their last recorded revision while syncing on reopen. A sync reads the target
+branch name with `gh pr view` and both branch tips with `git ls-remote`. The archive can reuse a
+recording of those exact tips or import the required snapshots from the clone. When a fetch
+is needed, it lands in a transient repository and the review records the snapshots from that
+fetch. The app announces a newer revision as soon as it has been recorded. The reviewer
+switches to it with `R`.
 
 ### Code browsing at a revision
 

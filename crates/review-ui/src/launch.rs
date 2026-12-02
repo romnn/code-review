@@ -15,7 +15,7 @@ use review_core::{Repo, Review, ReviewTarget, RevisionNumber};
 
 use crate::config::{self, Config};
 use crate::front_end::FrontEnd;
-use crate::model::{Loaded, PaneLayout, Settings, ZOOM_RANGE};
+use crate::model::{InitialReview, Loaded, PaneLayout, Settings, ZOOM_RANGE};
 use crate::{keymap, look, theme};
 
 /// The command line that names a review and where its data and settings are.
@@ -272,7 +272,7 @@ pub fn open_checkout(data_dir: &Path, repo: Repo) -> Result<Loaded, String> {
 fn checkout(data_dir: &Path, repo: Repo, found: Option<String>) -> Result<Loaded, OpenError> {
     Ok(Loaded {
         review: Review::open_checkout(data_dir, repo)?,
-        history: None,
+        initial: InitialReview::Checkout,
         found,
     })
 }
@@ -331,6 +331,16 @@ fn open_review(
         &repo,
     )?;
     let review = Review::open(&data_dir, repo, target)?;
+    if matches!(review.target(), ReviewTarget::PullRequest { .. }) {
+        let history = review.history()?;
+        if history.current().is_some() {
+            return Ok(Loaded {
+                review,
+                initial: InitialReview::SavedPullRequest(history),
+                found: Some("showing the last synced revision".to_owned()),
+            });
+        }
+    }
     // At its limit, cr's data takes no new revision, and the review opens on its last recorded
     // one, saying why.
     let found = match review.refresh() {
@@ -347,7 +357,7 @@ fn loaded(review: Review, found: Option<String>) -> Result<Loaded, OpenError> {
     let history = review.history()?;
     Ok(Loaded {
         review,
-        history: Some(history),
+        initial: InitialReview::Verified(history),
         found,
     })
 }

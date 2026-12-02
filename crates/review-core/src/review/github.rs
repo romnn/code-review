@@ -372,37 +372,75 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::Joi
     })
 }
 
-/// Fetches a pull request's head and its target branch into a transient repository under
-/// `root` and returns the fetched commits; identity comes from the fetched objects, never an
-/// earlier observation.
-pub(crate) fn fetch(
-    repo: &Repo,
-    root: &Path,
-    url: &PullRequestUrl,
-    base_ref_name: &str,
-) -> Result<FetchedPullRequest, Error> {
-    let remote = remote_for(repo, url)?;
-    let fetched = FetchRepo::new(root, repo)?;
-    fetched.fetch(
-        &remote,
-        &[
-            format!("+refs/pull/{}/head:refs/code-review/head", url.number),
-            format!("+refs/heads/{base_ref_name}:refs/code-review/target"),
-        ],
-        &[],
-    )?;
-    Ok(FetchedPullRequest {
-        head: fetched.repo().resolve_commit("refs/code-review/head")?,
-        target: fetched.repo().resolve_commit("refs/code-review/target")?,
-        repo: fetched,
-    })
+/// The two refs of an explicit pull request review, as named on its base repository.
+pub(crate) struct PullRequestRefs {
+    remote: String,
+    head: String,
+    target: String,
+}
+
+impl PullRequestRefs {
+    pub(crate) fn new(
+        repo: &Repo,
+        url: &PullRequestUrl,
+        base_ref_name: &str,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            remote: remote_for(repo, url)?,
+            head: format!("refs/pull/{}/head", url.number),
+            target: format!("refs/heads/{base_ref_name}"),
+        })
+    }
+
+    /// Reads both current tips without transferring their objects.
+    pub(crate) fn advertised(&self, repo: &Repo) -> Result<Option<PullRequestTips>, Error> {
+        let mut head = None;
+        let mut target = None;
+        for entry in repo.advertised_refs(&self.remote, &[&self.head, &self.target])? {
+            if entry.name == self.head {
+                head = Some(entry.target);
+            } else if entry.name == self.target {
+                target = Some(entry.target);
+            }
+        }
+        Ok(head
+            .zip(target)
+            .map(|(head, target)| PullRequestTips { head, target }))
+    }
+
+    /// Fetches both refs into a transient repository under `root`.
+    ///
+    /// The returned tips come from the fetch, which may have seen refs move since discovery.
+    pub(crate) fn fetch(&self, repo: &Repo, root: &Path) -> Result<FetchedPullRequest, Error> {
+        let fetched = FetchRepo::new(root, repo)?;
+        fetched.fetch(
+            &self.remote,
+            &[
+                format!("+{}:refs/code-review/head", self.head),
+                format!("+{}:refs/code-review/target", self.target),
+            ],
+            &[],
+        )?;
+        Ok(FetchedPullRequest {
+            tips: PullRequestTips {
+                head: fetched.repo().resolve_commit("refs/code-review/head")?,
+                target: fetched.repo().resolve_commit("refs/code-review/target")?,
+            },
+            repo: fetched,
+        })
+    }
+}
+
+/// The commits of a pull request's pushed head and its target branch.
+pub(crate) struct PullRequestTips {
+    pub head: ObjectId,
+    pub target: ObjectId,
 }
 
 /// The commits fetched for a pull request, and the transient repository that holds them with
 /// their history.
 pub(crate) struct FetchedPullRequest {
-    pub head: ObjectId,
-    pub target: ObjectId,
+    pub tips: PullRequestTips,
     pub repo: FetchRepo,
 }
 
@@ -538,9 +576,15 @@ mod tests {
             repo: "repo".to_owned(),
             number: 7,
         };
-        let fetched = fetch(&repo, scratch.path(), &pull_request, "main")?;
-        assert_eq!(fetched.head.as_str(), head);
-        assert_eq!(fetched.target.as_str(), target);
+        let refs = PullRequestRefs::new(&repo, &pull_request, "main")?;
+        let listed = refs
+            .advertised(&repo)?
+            .ok_or_else(|| color_eyre::eyre::eyre!("missing PR refs"))?;
+        assert_eq!(listed.head.as_str(), head);
+        assert_eq!(listed.target.as_str(), target);
+        let fetched = refs.fetch(&repo, scratch.path())?;
+        assert_eq!(fetched.tips.head.as_str(), head);
+        assert_eq!(fetched.tips.target.as_str(), target);
         assert_eq!(state()?, before);
         assert!(!clone.path().join(".git/FETCH_HEAD").exists());
         drop(fetched);

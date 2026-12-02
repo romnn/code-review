@@ -71,6 +71,8 @@ const PROGRESS: Duration = Duration::from_millis(250);
 pub(super) enum Shows {
     /// The review, verified.
     Verified(Box<Verified>),
+    /// The saved PR review, verified, with a sync once it shows.
+    SavedPullRequest(Box<Verified>),
     /// The checkout's last recorded revision, while the review is verified behind it.
     Pending(Box<Pending>),
 }

@@ -779,24 +779,8 @@ impl Review {
                 let info = github::view(&self.repo, &url)?;
                 let parsed = github::parse_url(&info.url)
                     .ok_or_else(|| Error::InvalidTarget(info.url.clone()))?;
-                // The fetch lands in a repository of its own with the whole history of both
-                // ends, which only the snapshots outlive.
-                let github::FetchedPullRequest {
-                    head,
-                    target,
-                    repo: fetched,
-                } = github::fetch(
-                    &self.repo,
-                    &self.archive.scratch(),
-                    &parsed,
-                    &info.base_ref_name,
-                )?;
-                let merge_bases = fetched.repo().merge_bases(&target, &head)?;
-                let input = snapshot_input(target, head, merge_bases)?;
-                admit(&input.base, &input.head)?;
-                self.archive
-                    .import(fetched.repo(), &[input.base.clone(), input.head.clone()])?;
-                drop(fetched);
+                let refs = github::PullRequestRefs::new(&self.repo, &parsed, &info.base_ref_name)?;
+                let input = self.pull_request_input(&refs, last.as_ref(), &admit)?;
                 self.record_revision_reporting(
                     input,
                     RevisionMeta::default(),
@@ -804,6 +788,76 @@ impl Review {
                     progress,
                 )
             }
+        }
+    }
+
+    /// Resolves the PR against its advertised tips, obtaining any missing snapshots privately.
+    fn pull_request_input(
+        &self,
+        refs: &github::PullRequestRefs,
+        last: Option<&RevisionRecord>,
+        admit: &impl Fn(&ObjectId, &ObjectId) -> Result<(), Error>,
+    ) -> Result<RevisionInput, Error> {
+        let advertised = refs
+            .advertised(&self.repo)
+            .inspect_err(|err| tracing::debug!(%err, "could not read advertised pull request refs"))
+            .ok()
+            .flatten();
+        if let Some(tips) = advertised
+            && let Some(input) = self.local_pull_request_input(tips, last, admit)?
+        {
+            return Ok(input);
+        }
+
+        let github::FetchedPullRequest {
+            tips: github::PullRequestTips { head, target },
+            repo: fetched,
+        } = refs.fetch(&self.repo, &self.archive.scratch())?;
+        let merge_bases = fetched.repo().merge_bases(&target, &head)?;
+        let input = snapshot_input(target, head, merge_bases)?;
+        admit(&input.base, &input.head)?;
+        self.archive
+            .import(fetched.repo(), &[input.base.clone(), input.head.clone()])?;
+        Ok(input)
+    }
+
+    /// Returns snapshots already recorded for these tips or obtainable from the clone.
+    fn local_pull_request_input(
+        &self,
+        tips: github::PullRequestTips,
+        last: Option<&RevisionRecord>,
+        admit: &impl Fn(&ObjectId, &ObjectId) -> Result<(), Error>,
+    ) -> Result<Option<RevisionInput>, Error> {
+        let github::PullRequestTips { head, target } = tips;
+        if let Some(last) =
+            last.filter(|last| last.target.as_ref() == Some(&target) && last.head == head)
+        {
+            return Ok(Some(RevisionInput {
+                base: last.base.clone(),
+                head,
+                target: Some(target),
+                merge_bases: last.merge_bases.clone(),
+            }));
+        }
+
+        // A shallow or grafted graph can give a different merge base from the remote's graph.
+        if self.repo.is_shallow()? || self.repo.common_dir().join("info/grafts").exists() {
+            return Ok(None);
+        }
+        let merge_bases = match self.repo.merge_bases(&target, &head) {
+            Ok(bases) => bases,
+            Err(Error::NoMergeBase { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let input = snapshot_input(target, head, merge_bases)?;
+        admit(&input.base, &input.head)?;
+        match self
+            .archive
+            .import(&self.repo, &[input.base.clone(), input.head.clone()])
+        {
+            Ok(()) => Ok(Some(input)),
+            Err(Error::MissingObject(_)) => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
