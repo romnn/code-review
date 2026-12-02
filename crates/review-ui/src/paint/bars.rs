@@ -632,9 +632,13 @@ pub fn help_column_count(inner: f32, column: f32, gap: f32) -> usize {
 /// The `?` cheat sheet: every bound action by section, from the keymap in effect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Help {
-    /// The rows above the sections: `Keyboard shortcuts`, semibold, and how to rebind and
-    /// close and code-review's version, faint, as [`help`] lays them out.
-    pub head: Vec<HeadRow>,
+    /// `Keyboard shortcuts`, semibold.
+    pub title: Piece,
+    /// How to rebind and close, beside the title or under it when narrow.
+    pub note: Piece,
+    /// code-review's version, such as `code-review v0.0.5`, faint, on a row of its own under
+    /// the title and the note.
+    pub version: Piece,
     /// The sections, in columns.
     pub columns: Vec<Vec<HelpSection>>,
     /// The sign at the sheet's foot while more of it follows below, such as
@@ -642,24 +646,6 @@ pub struct Help {
     pub more: Piece,
     /// The dimmed editor background over the window behind the sheet.
     pub backdrop: Hsla,
-}
-
-/// A row of the cheat sheet's head.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadRow {
-    /// What shows at its left.
-    pub left: Piece,
-    /// What shows at its right edge.
-    pub right: Option<Piece>,
-}
-
-/// The room of the cheat sheet's head, in the front end's unit.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadRoom {
-    /// The sheet's width inside its padding.
-    pub width: f32,
-    /// The least space between what shows at a row's left and at its right.
-    pub gap: f32,
 }
 
 /// A section of the cheat sheet.
@@ -680,21 +666,9 @@ pub struct HelpEntry {
     pub help: Piece,
 }
 
-/// The cheat sheet in `count` columns, its head laid out in `room` where `width` measures a
-/// text.
-///
-/// The note on rebinding and closing goes beside the title with code-review's version after it
-/// where all of it fits there, else under the title.
-/// The version then goes beside the title alone where it fits there, and is left out
-/// otherwise, so it never takes the note's room.
+/// The cheat sheet in `count` columns.
 #[must_use]
-pub fn help(
-    model: &Model,
-    palette: &Palette,
-    count: usize,
-    room: HeadRoom,
-    width: impl Fn(&str) -> f32,
-) -> Help {
+pub fn help(model: &Model, palette: &Palette, count: usize) -> Help {
     let columns = keymap::columns(keymap::sheet(&model.settings.keymap), count)
         .into_iter()
         .map(|column| {
@@ -720,32 +694,10 @@ pub fn help(
         Some(hint) => format!("↓ more · {} scroll", hint.keys),
         None => "↓ more".to_owned(),
     };
-    let title = Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold);
-    let note = "[keys] in config.toml rebinds · Esc closes";
-    let version = format!("code-review {}", version());
-    let beside = |right: &str| width(&title.text) + room.gap + width(right) <= room.width;
-    let faint = |text: String| Some(Piece::new(text, palette.faint));
-    let with_version = format!("{note}{SEPARATOR}{version}");
-    let head = if beside(&with_version) {
-        vec![HeadRow {
-            left: title,
-            right: faint(with_version),
-        }]
-    } else {
-        let version = beside(&version).then_some(version);
-        vec![
-            HeadRow {
-                left: title,
-                right: version.and_then(faint),
-            },
-            HeadRow {
-                left: Piece::new(note, palette.faint),
-                right: None,
-            },
-        ]
-    };
     Help {
-        head,
+        title: Piece::new("Keyboard shortcuts", palette.text).weighted(Weight::Semibold),
+        note: Piece::new("[keys] in config.toml rebinds · Esc closes", palette.faint),
+        version: Piece::new(format!("code-review {}", version()), palette.faint),
         columns,
         more: Piece::new(more, palette.dim),
         backdrop: palette.background.alpha(0.6),

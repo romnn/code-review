@@ -29,11 +29,11 @@ state
 expect "selected":"src/engine.rs"
 expect "overlay":"Help"
 # The sheet's text selects as the panes' does: a double click copies a key whole.
-click 82 20 2
+click 82 21 2
 clipboard
 expect ^"Ctrl\+P"$
 state
-expect "selection":\{"pane":"Overlay","column":"Whole","anchor":\[19,77\],"head":\[19,83\]\}
+expect "selection":\{"pane":"Overlay","column":"Whole","anchor":\[20,77\],"head":\[20,83\]\}
 expect "status":"Copied 1 line\."
 # The sheet scrolls with the keys where it is taller than the screen, and closes with Escape.
 resize 100x24

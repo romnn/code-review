@@ -20,7 +20,7 @@ state
 expect "selected":"src/engine.rs"
 expect "overlay":"Help"
 # The sheet's text selects as the panes' does: a double click copies a key whole.
-click 845 443 2
+click 845 467 2
 state
 expect "selected_text":"Ctrl\+P"
 expect "selection":\{"pane":"Overlay"

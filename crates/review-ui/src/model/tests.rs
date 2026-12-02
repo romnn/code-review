@@ -5141,17 +5141,24 @@ fn sync_text(model: &Model, budget: f32) -> String {
 }
 
 /// The bar shows code-review's version at its left end only while every hint and its whole
-/// left side fit beside it, the time since the sync as wide as it gets; the cheat sheet shows
-/// it where it never takes the note's room.
+/// left side fit beside it, the time since the sync as wide as it gets; the cheat sheet always
+/// shows it.
 #[test]
 fn the_bar_shows_the_version_until_room_runs_out() {
-    use crate::paint::bars::{BarRoom, BottomBar, HeadRoom, bottom_bar, help, sync_label};
+    use std::time::{Duration, SystemTime};
+
+    use crate::paint::bars::{BarRoom, BottomBar, bottom_bar, help, sync_label};
 
     let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
+    let host = Host::open(demo(dir.path()));
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
     let cells = |text: &str| scroll::float(text.chars().count());
+    // Times after the demo's sync, so what the bar says of it does not follow the clock.
+    let synced = SystemTime::UNIX_EPOCH + Duration::from_secs(model.sync.synced.unwrap().at);
+    let after = |minutes: u64| synced + Duration::from_secs(minutes * 60);
     // The left side, and how many hints show and what they take of the row with the divider.
-    let bar = |model: &Model, row: f32, hints: f32| -> (String, usize, f32) {
+    let bar = |now: SystemTime, row: f32, hints: f32| -> (String, usize, f32) {
         let room = BarRoom {
             row,
             hints,
@@ -5159,9 +5166,7 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             inner_gap: 1.0,
             gap: 2.0,
         };
-        let palette = crate::paint::Palette::of(model);
-        let BottomBar { label, hints } =
-            bottom_bar(model, &palette, std::time::SystemTime::now(), room, cells);
+        let BottomBar { label, hints } = bottom_bar(model, &palette, now, room, cells);
         let taken = hints
             .iter()
             .map(|hint| cells(&hint.keys.text) + 1.0 + cells(&hint.label.text))
@@ -5171,85 +5176,41 @@ fn the_bar_shows_the_version_until_room_runs_out() {
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
     };
-    let sync = |model: &Model| -> String {
-        let palette = crate::paint::Palette::of(model);
-        sync_label(
-            model,
-            &palette,
-            std::time::SystemTime::now(),
-            f32::MAX,
-            cells,
-        )
-        .into_iter()
-        .map(|piece| piece.text)
-        .collect()
+    let sync = |now: SystemTime| -> String {
+        sync_label(model, &palette, now, f32::MAX, cells)
+            .into_iter()
+            .map(|piece| piece.text)
+            .collect()
     };
     let version = format!("v{}", env!("CARGO_PKG_VERSION"));
 
     // With room for everything, the version leads the left side.
-    let (wide, all, taken) = bar(host.model(), 1000.0, 1000.0);
-    assert_eq!(wide, format!("{version} · {}", sync(host.model())));
+    let (wide, all, taken) = bar(after(0), 1000.0, 1000.0);
+    assert!(sync(after(0)).ends_with("synced just now"));
+    assert_eq!(wide, format!("{version} · {}", sync(after(0))));
 
     // Every hint fits, but the left side has room only for itself: the version alone makes way.
-    let (tight, hints, _) = bar(host.model(), taken + cells(&sync(host.model())), 1000.0);
+    let (tight, hints, _) = bar(after(0), taken + cells(&sync(after(0))), 1000.0);
     assert_eq!(hints, all);
-    assert_eq!(tight, sync(host.model()));
+    assert_eq!(tight, sync(after(0)));
 
     // Once a hint makes way, the version does too, however much room the left side has.
-    let (narrow, hints, _) = bar(host.model(), 1000.0, 40.0);
+    let (narrow, hints, _) = bar(after(0), 1000.0, 40.0);
     assert!(hints < all, "a hint made way");
     assert!(!narrow.starts_with(&version), "{narrow}");
 
     // Minutes after the sync, the left side is narrower than `synced just now`, but the version
     // is judged against that, so it does not show at a width it would leave as time passes.
-    host.update(|model| {
-        if let Some(synced) = &mut model.sync.synced {
-            synced.at -= 300;
-        }
-    });
-    assert!(sync(host.model()).ends_with("synced 5m ago"));
-    let room = taken + cells(&format!("{version} · {}", sync(host.model())));
-    let (later, _, _) = bar(host.model(), room, 1000.0);
-    assert_eq!(later, sync(host.model()));
-    let (later, _, _) = bar(host.model(), room + 2.0, 1000.0);
+    assert!(sync(after(5)).ends_with("synced 5m ago"));
+    let room = taken + cells(&format!("{version} · {}", sync(after(5))));
+    let (later, _, _) = bar(after(5), room, 1000.0);
+    assert_eq!(later, sync(after(5)));
+    let (later, _, _) = bar(after(5), room + 2.0, 1000.0);
     assert!(later.starts_with(&version), "{later}");
 
-    // The cheat sheet's note stays whole: the version follows it where both fit beside the
-    // title, else stands beside the title alone, else is left out.
-    let palette = crate::paint::Palette::of(host.model());
-    let head = |room: f32| -> Vec<(String, Option<String>)> {
-        help(
-            host.model(),
-            &palette,
-            1,
-            HeadRoom {
-                width: room,
-                gap: 2.0,
-            },
-            cells,
-        )
-        .head
-        .into_iter()
-        .map(|row| (row.left.text, row.right.map(|right| right.text)))
-        .collect()
-    };
-    let note = "[keys] in config.toml rebinds · Esc closes";
-    let title = "Keyboard shortcuts".to_owned();
-    assert_eq!(
-        head(200.0),
-        [(
-            title.clone(),
-            Some(format!("{note} · code-review {version}"))
-        )]
-    );
-    assert_eq!(
-        head(60.0),
-        [
-            (title.clone(), Some(format!("code-review {version}"))),
-            (note.to_owned(), None)
-        ]
-    );
-    assert_eq!(head(20.0), [(title, None), (note.to_owned(), None)]);
+    // The cheat sheet shows the version on a row of its own, whatever room the bar has.
+    let sheet = help(model, &palette, 1);
+    assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a
@@ -5426,12 +5387,7 @@ fn the_cheat_sheet_says_how_to_scroll_to_the_rest() {
             },
         );
         let model = host.model();
-        let room = crate::paint::bars::HeadRoom {
-            width: 100.0,
-            gap: 2.0,
-        };
-        let cells = |text: &str| scroll::float(text.chars().count());
-        crate::paint::bars::help(model, &crate::paint::Palette::of(model), 1, room, cells)
+        crate::paint::bars::help(model, &crate::paint::Palette::of(model), 1)
             .more
             .text
     };

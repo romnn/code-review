@@ -1245,27 +1245,17 @@ impl ReviewApp {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let cell = self.sizes().ui_cell();
+        // Each line is a row of the overlay's text, after the title's and the version's,
+        // counted down one column after the other.
+        let next = std::cell::Cell::new(2);
+        let row = || next.replace(next.get() + 1);
         let piece = |row, piece| self.overlay_piece(row, piece);
         // As many columns, up to four, as leave each one its keys and room for their help.
         let (width, padding, gap) = (GRID * 360.0, GRID * 6.0, GRID * 8.0);
         let inner = width.min(f32::from(window.viewport_size().width) * 0.94) - padding * 2.0;
         let count = bars::help_column_count(inner, cell * bars::HELP_COLUMN_CELLS, gap);
         let keys_width = (cell * bars::HELP_KEYS_CELLS).round();
-        let head_gap = GRID * 4.0;
-        let help = bars::help(
-            self,
-            &colors,
-            count,
-            bars::HeadRoom {
-                width: inner,
-                gap: head_gap,
-            },
-            |text| scroll::float(display_width(text)) * cell,
-        );
-        // Each line is a row of the overlay's text: the head's rows, then the sections' lines
-        // counted down one column after the other.
-        let next = std::cell::Cell::new(help.head.len());
-        let row = || next.replace(next.get() + 1);
+        let help = bars::help(self, &colors, count);
         let sheet = v_flex()
             .id("help-sheet")
             .track_scroll(&self.help_scroll)
@@ -1275,13 +1265,17 @@ impl ReviewApp {
             .gap(px(GRID * 4.0))
             .text_size(px(small))
             .child(
-                v_flex().children(help.head.into_iter().enumerate().map(|(line, head)| {
-                    h_flex()
-                        .justify_between()
-                        .gap_x(px(head_gap))
-                        .child(piece(line, head.left).min_w_0().truncate())
-                        .children(head.right.map(|right| piece(line, right).flex_none()))
-                })),
+                v_flex()
+                    .child(
+                        // A narrow sheet puts the note under the title.
+                        h_flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_x(px(GRID * 4.0))
+                            .child(piece(0, help.title))
+                            .child(piece(0, help.note)),
+                    )
+                    .child(piece(1, help.version).truncate()),
             )
             .child(
                 h_flex()

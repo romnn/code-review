@@ -53,16 +53,7 @@ pub fn draw(
     let width = SHEET_CELLS.min(super::share(screen.width, 94));
     let inner = width.saturating_sub(2 + 2 * PAD);
     let count = bars::help_column_count(f32::from(inner), HELP_COLUMN_CELLS, f32::from(GAP));
-    let help = bars::help(
-        model,
-        palette,
-        count,
-        bars::HeadRoom {
-            width: f32::from(inner),
-            gap: 2.0,
-        },
-        |text| f32::from(super::painter::width(text)),
-    );
+    let help = bars::help(model, palette, count);
     painter.veil(screen, help.backdrop);
     let count = u16::try_from(help.columns.len().max(1)).unwrap_or(1);
     let column_width = inner.saturating_sub(GAP * (count - 1)) / count;
@@ -71,7 +62,10 @@ pub fn draw(
         .iter()
         .map(|sections| column(sections, column_width))
         .collect();
-    let title_rows = u16::try_from(help.head.len()).unwrap_or(u16::MAX);
+    // The note goes beside the title, or under it when they do not fit together; the version
+    // goes on a row of its own under them.
+    let together = width_of(&help.title) + 2 + width_of(&help.note) <= inner;
+    let title_rows: u16 = if together { 2 } else { 3 };
     let tallest = columns.iter().map(Vec::len).max().unwrap_or(0);
     let content = title_rows + 1 + u16::try_from(tallest).unwrap_or(u16::MAX);
     let height = (content + 4).min(screen.height);
@@ -95,11 +89,19 @@ pub fn draw(
         painter.piece(left, top + viewport, inner, &help.more, surface);
     }
     for (y, row) in (top..top + viewport).zip(scroll.offset..) {
-        if let Some(head) = help.head.get(usize::from(row)) {
-            painter.piece(left, y, inner, &head.left, surface);
-            if let Some(right) = &head.right {
-                let right_width = width_of(right).min(inner);
-                painter.piece(left + inner - right_width, y, right_width, right, surface);
+        if row < title_rows {
+            let piece = if row == 0 {
+                &help.title
+            } else if row + 1 == title_rows {
+                &help.version
+            } else {
+                &help.note
+            };
+            painter.piece(left, y, inner, piece, surface);
+            if row == 0 && together {
+                let note_width = width_of(&help.note);
+                let at = left + inner - note_width;
+                painter.piece(at, y, note_width, &help.note, surface);
             }
             continue;
         }
