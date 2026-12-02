@@ -65,6 +65,36 @@ pub fn highlights(runs: Vec<Run>) -> Vec<(Range<usize>, HighlightStyle)> {
         .collect()
 }
 
+/// The runs of a line `len` bytes long, its `layers` over `ink` as review-ui flattens them,
+/// each stretch's text in a color that reads on what the window draws it on, against the
+/// editor's background `editor` ([`paint::readable`]): the line's own text between the runs
+/// too.
+pub fn readable_runs(
+    len: usize,
+    layers: &[paint::Layer],
+    ink: paint::Ink,
+    editor: review_ui::color::Hsla,
+) -> Vec<Run> {
+    paint::flatten(len, layers, ink)
+        .into_iter()
+        .map(|flat| {
+            let behind = flat.background.into();
+            let color = paint::readable(flat.foreground.into(), behind, editor, |color| color);
+            Run {
+                range: flat.range,
+                style: Style {
+                    color: Some(color),
+                    background: (flat.background != ink.background).then_some(behind),
+                    bold: flat.bold,
+                    italic: flat.italic,
+                    underline: flat.underline.map(Into::into),
+                    strikethrough: flat.strikethrough,
+                },
+            }
+        })
+        .collect()
+}
+
 /// `styled`'s text with its runs.
 pub fn styled(styled: paint::Styled) -> StyledText {
     let paint::Styled { text, runs } = styled;
@@ -227,6 +257,69 @@ mod tests {
                 "{}",
                 theme.name
             );
+        }
+    }
+
+    /// In every built-in theme, the runs a line of code is drawn in read on what the window
+    /// draws each stretch on: a comment on a changed line and under the selection, and the
+    /// line's own text between the runs, each as well as its color reads on the editor's
+    /// background, counted up to 3:1, and a color that reads there keeps the theme's.
+    #[test]
+    fn code_reads_where_the_window_draws_it() {
+        use review_ui::paint::{Ink, composite};
+        use review_ui::theme::{LEGIBLE, contrast};
+        let (themes, _) = theme::all(None);
+        for theme in &themes {
+            let palette = Palette::new(theme, None, None, Background::Bold);
+            let editor = palette.background;
+            let comment = theme.syntax["comment"];
+            let line = composite(editor.to_rgb(), palette.added_line);
+            let layers: Vec<Layer> = vec![
+                vec![Run {
+                    range: 0..4,
+                    style: Style::text(comment),
+                }],
+                vec![Run {
+                    range: 2..6,
+                    style: Style::behind(palette.selection),
+                }],
+            ];
+            let ink = Ink {
+                foreground: palette.text,
+                background: line,
+            };
+            let runs = readable_runs(8, &layers, ink, editor);
+            let covered: usize = runs.iter().map(|run| run.range.len()).sum();
+            assert_eq!(covered, 8, "{}: the line's own text too", theme.name);
+            for run in runs {
+                let behind = run
+                    .style
+                    .background
+                    .map_or(line, |fill| composite(line, fill));
+                let shown = run.style.color.unwrap();
+                let wanted = if run.range.start < 4 {
+                    comment
+                } else {
+                    palette.text
+                };
+                let floor = contrast(wanted, editor).min(LEGIBLE);
+                let ratio = contrast(shown, behind.into());
+                assert!(
+                    ratio >= floor - 0.01,
+                    "{} {:?}: {ratio:.2}",
+                    theme.name,
+                    run.range
+                );
+                if contrast(wanted, behind.into()) >= floor {
+                    assert_eq!(
+                        shown.to_rgb().to_bytes(),
+                        wanted.to_rgb().to_bytes(),
+                        "{} {:?} reads as it is",
+                        theme.name,
+                        run.range
+                    );
+                }
+            }
         }
     }
 }

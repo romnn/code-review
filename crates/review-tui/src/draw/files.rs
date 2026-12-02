@@ -180,7 +180,7 @@ pub fn meter_bar(painter: &mut Painter<'_>, x: u16, y: u16, cells: u16, bar: &Ba
             bar.track
         };
         let rule = if color.a > 0.0 { "━" } else { " " };
-        painter.symbol(x + offset, y, rule, Brush::new(color, bg));
+        painter.graphic(x + offset, y, rule, Brush::new(color, bg));
     }
 }
 

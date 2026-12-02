@@ -101,7 +101,7 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
     let label_end = if hints.is_empty() {
         right
     } else {
-        painter.symbol(divider, area.y, "│", Brush::new(palette.hairline, surface));
+        painter.graphic(divider, area.y, "│", Brush::new(palette.hairline, surface));
         divider.saturating_sub(1)
     };
     let mut at = area.x + 1;

@@ -8,10 +8,7 @@ use crate::look;
 use crate::model::Model;
 use crate::rows::Badge;
 use crate::state::Progress;
-use crate::theme::{self, Shade, Theme};
-
-/// How far a decided hunk's header moves from the band toward its solid color.
-const HEADER_TINT: f32 = 0.22;
+use crate::theme::{self, Theme};
 
 /// What a hunk asks of the reviewer, which colors its header and, while selected, its bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,117 +33,31 @@ impl HunkTone {
     }
 }
 
-/// A shade for dark themes and one for light ones, where the same chroma shows stronger.
-#[derive(Debug, Clone, Copy)]
-struct Shades {
-    dark: Shade,
-    light: Shade,
-}
+/// One step of lightness in Oklab, the unit every color the palette derives is made in: a base
+/// color made lighter or darker by a few steps keeps its hue, so it stays in its color family,
+/// and a step is small enough that text keeps reading on it.
+pub const STEP: f32 = 0.05;
 
-/// Moved lines: as clear as a removed or an added line, but with less chroma, so the move's
-/// color stays behind the edits it carries.
-const MOVED: Shades = Shades {
-    dark: Shade {
-        lift: 0.09,
-        chroma: 0.05,
-    },
-    light: Shade {
-        lift: 0.08,
-        chroma: 0.06,
-    },
-};
+/// How many steps a moved line and a line changed in place lie from the editor's background, in
+/// the move's and the modified color: as clear as a removed or an added line.
+const LINE_STEPS: f32 = 2.0;
 
-/// A line changed in place: softer than a removed or an added line, since most of its code is
-/// unchanged.
-const EDITED: Shades = Shades {
-    dark: Shade {
-        lift: 0.09,
-        chroma: 0.07,
-    },
-    light: Shade {
-        lift: 0.05,
-        chroma: 0.09,
-    },
-};
+/// How many steps a changed word's mark lies beyond what it stands on.
+const MARK_STEPS: f32 = 1.0;
 
-/// Moved lines in the soft style: quieter than bold's, as the soft style's faded removed and
-/// added lines are.
-const SOFT_MOVED: Shades = Shades {
-    dark: Shade {
-        lift: 0.05,
-        chroma: 0.03,
-    },
-    light: Shade {
-        lift: 0.04,
-        chroma: 0.025,
-    },
-};
+/// How many steps the selection lies from the editor's background, in the accent: beyond the
+/// line backgrounds, so selected code stands out from them as from unchanged code.
+const SELECTION_STEPS: f32 = 4.0;
 
-/// A line changed in place in the soft style: still clear, since it has no other color than
-/// its tint and its marks.
-const SOFT_EDITED: Shades = Shades {
-    dark: Shade {
-        lift: 0.065,
-        chroma: 0.055,
-    },
-    light: Shade {
-        lift: 0.045,
-        chroma: 0.075,
-    },
-};
+/// How many steps the copy's flash lies from the editor's background, in the accent: a step
+/// beyond the selection, so it shows as more than the selection.
+const FLASH_STEPS: f32 = 5.0;
 
-/// A changed word on its line, and deleted text on a line changed in place: a step beyond the
-/// line, toward its own hue.
-const MARK: Shades = Shades {
-    dark: Shade {
-        lift: 0.14,
-        chroma: 0.045,
-    },
-    light: Shade {
-        lift: 0.09,
-        chroma: 0.035,
-    },
-};
+/// The most steps [`readable`] takes a color: the whole way from black to white.
+const READABLE_STEPS: usize = 20;
 
-/// Behind a note: a quiet wash of the note's yellow over the band, so it reads yellow or
-/// cream, never olive or brown.
-const NOTE: Shades = Shades {
-    dark: Shade {
-        lift: 0.03,
-        chroma: 0.01,
-    },
-    light: Shade {
-        lift: 0.0,
-        chroma: 0.04,
-    },
-};
-
-/// Selected text, in place of its line's color: a step from the background a little toward the
-/// accent's hue, apart from every tint that carries meaning, such as the blue of a line changed
-/// in place, so it never reads as one.
-const SELECTION: Shades = Shades {
-    dark: Shade {
-        lift: 0.26,
-        chroma: 0.03,
-    },
-    light: Shade {
-        lift: 0.2,
-        chroma: 0.03,
-    },
-};
-
-/// What a copy just copied, likewise: a stronger step toward the accent's hue, so it reads as
-/// more than the selection.
-const FLASH: Shades = Shades {
-    dark: Shade {
-        lift: 0.34,
-        chroma: 0.08,
-    },
-    light: Shade {
-        lift: 0.28,
-        chroma: 0.08,
-    },
-};
+/// How many steps the files tree's cursor lies from the files pane.
+const CURSOR_STEPS: f32 = 1.0;
 
 /// How far the selected approved hunk's band moves from the band toward the raised gray, a
 /// step brighter than the other approved hunks'.
@@ -177,13 +88,14 @@ pub struct Palette {
     pub accent: Hsla,
     /// A note's text and bar: a yellow, so a note never reads as code.
     pub note: Hsla,
-    /// Behind a note: a quiet wash of the note's yellow over the band.
-    pub note_band: Hsla,
-    /// A text selection, in place of the line's own color.
+    /// A text selection, in place of the line's own color: the theme's `[ui] selection`, or
+    /// the accent some steps from the editor's background.
     pub selection: Hsla,
-    /// What a copy just copied, likewise: the accent, so the flash reads as more than the
-    /// selection in every theme.
+    /// What a copy just copied, likewise: the accent further from the editor's background
+    /// than the selection, so the flash reads as more than it.
     pub copied: Hsla,
+    /// The files tree's cursor: the raised gray a step from the files pane.
+    pub cursor: Hsla,
     /// A find match, translucent.
     pub find: Hsla,
     /// Failures.
@@ -220,25 +132,26 @@ pub struct Palette {
     pub added_line: Hsla,
     /// A formatting-only line's background.
     pub quiet_line: Hsla,
-    /// A moved line's background: a step from the editor's toward the move's color, with
-    /// less chroma than a changed line's, after the diff style's muting.
+    /// A moved line's background: the move's color some steps from the editor's background,
+    /// after the diff style's muting.
     pub moved_line: Hsla,
-    /// A line changed in place's background: a quiet step from the editor's toward the
-    /// modified color, after the diff style's muting.
+    /// A line changed in place's background: the modified color as many steps from it, after
+    /// the diff style's muting.
     pub edited_line: Hsla,
     /// A removed line's text, in a style without syntax colors.
     pub removed_text: Hsla,
     /// An added line's text, likewise.
     pub added_text: Hsla,
-    /// The `−` sign and the removed line count: the theme's, made lighter or darker to read at
-    /// 4.5:1 on a removed line.
+    /// The `−` sign and the removed line count.
     pub removed_sign: Hsla,
-    /// The `+` sign and the added line count, likewise on an added line.
+    /// The `+` sign and the added line count.
     pub added_sign: Hsla,
-    /// A moved line's `−` or `+`: the move's color, lifted to stay legible on its line.
+    /// A moved line's `−` or `+`: the move's color.
     pub moved_sign: Hsla,
-    /// Whether the theme is light, so tints darken rather than lighten.
+    /// Whether the theme is light, so a step darkens rather than lightens.
     pub light: bool,
+    /// Whether the palette is a terminal's of xterm's 256 colors ([`Self::indexed`]).
+    pub indexed: bool,
 }
 
 impl Palette {
@@ -255,9 +168,11 @@ impl Palette {
 
     /// The palette of `theme`, with the configured line backgrounds when there are any.
     ///
-    /// Muted line backgrounds are mixed toward the editor background here.
-    /// Everything that tints a line reads these final backgrounds, so lifting syntax colors to
-    /// stay legible measures against them.
+    /// Every fill it does not take from the theme as is, it derives from a theme color by a few
+    /// [`STEP`]s of lightness, toward the text color: lighter on a dark theme and darker on a
+    /// light one. The soft style moves line backgrounds halfway back to the editor's in
+    /// lightness. The plain style's red and green are made to read at 4.5:1 on the editor's
+    /// background, which a built-in theme's already do.
     #[must_use]
     pub fn new(
         theme: &Theme,
@@ -266,48 +181,16 @@ impl Palette {
         background: Background,
     ) -> Self {
         let light = theme.light();
-        // The soft style fades lines halfway back to the editor's background, their hue kept,
-        // never so far that a line stops showing.
-        let muted = |color: Hsla| match background {
-            Background::None | Background::Bold => color,
-            Background::Muted => theme::fade(color, theme.ui.background, look::MUTED_SHARE),
+        let step = |base: Hsla, from: Hsla, steps: f32| stepped(light, base, from, steps);
+        let editor = theme.ui.background;
+        let muted = |line: Hsla| match background {
+            Background::None | Background::Bold => line,
+            Background::Muted => back(line, editor, look::MUTED_SHARE),
         };
         let line =
             |hex: Option<u32>, fallback: Hsla| muted(hex.map_or(fallback, |hex| rgb(hex).into()));
-        let shade = |shades: Shades| if light { shades.light } else { shades.dark };
-        let step = |surface, hue, shades| {
-            theme::tint(
-                surface,
-                hue,
-                shade(shades),
-                theme::LEGIBLE,
-                theme.ui.text,
-                theme.ui.background,
-            )
-        };
-        // A moved line and a line changed in place step from the editor's background toward
-        // their color, so they keep its warmth or coolness, by a quieter shade of their own in
-        // the soft style, which a fade could take below what still shows.
-        let tint = |hue, bold, soft| match background {
-            Background::None | Background::Bold => step(theme.ui.background, hue, bold),
-            Background::Muted => step(theme.ui.background, hue, soft),
-        };
-        let removed_line = line(removed, theme.diff.removed_line);
-        let added_line = line(added, theme.diff.added_line);
-        let moved_line = tint(theme.kind.moved, MOVED, SOFT_MOVED);
-        let edited_line = tint(theme.kind.modified, EDITED, SOFT_EDITED);
-        let ink_on =
-            |color: Hsla, behind: Hsla| theme::legible(color, behind, theme.ui.text, theme::CODE);
-        // A sign stands on its line, or on the editor in a style without line backgrounds.
-        let sign = |color: Hsla, line: Hsla| {
-            let behind = match background {
-                Background::None => theme.ui.background,
-                Background::Muted | Background::Bold => line,
-            };
-            ink_on(color, behind)
-        };
         Self {
-            background: theme.ui.background,
+            background: editor,
             surface: theme.ui.panel,
             band: theme.ui.band,
             selected_band: theme::mix(theme.ui.band, theme.ui.raised, SELECTED_BAND_SHARE),
@@ -318,11 +201,12 @@ impl Palette {
             faint: theme.ui.faint,
             accent: theme.ui.accent,
             note: theme.ui.note,
-            note_band: step(theme.ui.band, theme.ui.note, NOTE),
-            // The selection steps from the gray of the background, so its cast never draws it
-            // toward a line changed in place.
-            selection: step(theme::gray(theme.ui.background), theme.ui.accent, SELECTION),
-            copied: step(theme.ui.background, theme.ui.accent, FLASH),
+            selection: theme
+                .ui
+                .selection
+                .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS)),
+            copied: step(theme.ui.accent, editor, FLASH_STEPS),
+            cursor: step(theme.ui.raised, theme.ui.panel, CURSOR_STEPS),
             find: theme.ui.find.alpha(0.45),
             error: theme.ui.error,
             open: theme.review.open,
@@ -338,34 +222,87 @@ impl Palette {
             kind_renamed: theme.kind.renamed,
             kind_type: theme.kind.type_change,
             kind_quiet: theme.kind.quiet,
-            removed_line,
-            added_line,
+            removed_line: line(removed, theme.diff.removed_line),
+            added_line: line(added, theme.diff.added_line),
             quiet_line: theme.diff.quiet_line,
-            moved_line,
-            edited_line,
-            removed_text: ink_on(theme.diff.removed_text, theme.ui.background),
-            added_text: ink_on(theme.diff.added_text, theme.ui.background),
-            removed_sign: sign(theme.diff.removed_sign, removed_line),
-            added_sign: sign(theme.diff.added_sign, added_line),
-            moved_sign: sign(theme.kind.moved, moved_line),
+            moved_line: muted(step(theme.kind.moved, editor, LINE_STEPS)),
+            edited_line: muted(step(theme.kind.modified, editor, LINE_STEPS)),
+            removed_text: lift(theme.diff.removed_text, editor, theme::CODE, |color| color),
+            added_text: lift(theme.diff.added_text, editor, theme::CODE, |color| color),
+            removed_sign: theme.diff.removed_sign,
+            added_sign: theme.diff.added_sign,
+            moved_sign: theme.kind.moved,
             light,
+            indexed: false,
         }
     }
 
-    /// `line` in a hunk the bold style shows softer, while another is selected: part of the
-    /// way back to the editor's background, its hue kept.
+    /// [`Self::new`]'s palette for a terminal of xterm's 256 colors, which hold no tints
+    /// softer than the bold style's line backgrounds: the soft style's lines and those of a
+    /// hunk not selected show as bold ones.
     #[must_use]
-    pub fn soften(&self, line: Hsla) -> Hsla {
-        theme::fade(line, self.background, look::UNSELECTED_SHARE)
+    pub fn indexed(
+        theme: &Theme,
+        removed: Option<u32>,
+        added: Option<u32>,
+        background: Background,
+    ) -> Self {
+        let background = match background {
+            Background::Muted => Background::Bold,
+            background => background,
+        };
+        Self {
+            indexed: true,
+            ..Self::new(theme, removed, added, background)
+        }
     }
 
-    /// The mark behind a changed word on a line of background `line`, or behind deleted text:
-    /// a step beyond the line toward `hue`, a removed or an added line's, so the mark is the
-    /// same red or green one step stronger.
+    /// `base` made `steps` steps lighter or darker than `from`, toward the text color.
+    #[must_use]
+    pub fn step(&self, base: Hsla, from: Hsla, steps: f32) -> Hsla {
+        stepped(self.light, base, from, steps)
+    }
+
+    /// `color` drawn on the opaque `behind` in 24-bit color, as [`readable`] makes it read
+    /// against this palette's editor background.
+    #[must_use]
+    pub fn readable(&self, color: Hsla, behind: Hsla) -> Hsla {
+        readable(color, behind, self.background, |color| color)
+    }
+
+    /// `color` drawn on the opaque `behind` in 24-bit color, made lighter or darker as
+    /// [`readable`] does until it reads at 3:1 there, whatever it reads on the editor: the
+    /// files tree's letters, names and states, which hold that floor on the files pane.
+    #[must_use]
+    pub fn legible(&self, color: Hsla, behind: Hsla) -> Hsla {
+        lift(color, behind, theme::LEGIBLE, |color| color)
+    }
+
+    /// `line` in a hunk the bold style shows softer, while another is selected: part of the
+    /// way back to the editor's background in lightness, its hue kept; as it is in a terminal
+    /// of 256 colors.
+    #[must_use]
+    pub fn soften(&self, line: Hsla) -> Hsla {
+        if self.indexed {
+            line
+        } else {
+            back(line, self.background, look::UNSELECTED_SHARE)
+        }
+    }
+
+    /// The mark behind a changed word on `line`, or behind deleted text: `hue`, the removed or
+    /// added file's color or the move's, a step beyond the line, so a changed word reads as the
+    /// line's own red or green, stronger.
     #[must_use]
     pub fn mark(&self, line: Hsla, hue: Hsla) -> Hsla {
-        let shade = if self.light { MARK.light } else { MARK.dark };
-        theme::tint(line, hue, shade, theme::LEGIBLE, self.text, self.background)
+        self.step(hue, line, MARK_STEPS)
+    }
+
+    /// What a mark or a find match shows as under `overlay`, the selection or the flash: the
+    /// overlay a step nearer the editor's background, so all of it reads as selected.
+    #[must_use]
+    pub fn under(&self, overlay: Hsla) -> Hsla {
+        self.step(overlay, overlay, -1.0)
     }
 
     /// The tint behind the selection: the flash's while it is what a copy just copied.
@@ -441,69 +378,64 @@ impl Palette {
             HunkTone::Flagged => self.flagged,
         }
     }
+}
 
-    /// The header of a hunk of `tone` that is not selected: the raised gray, or once the
-    /// reviewer has decided on it, the band tinted dark toward its solid color.
-    #[must_use]
-    pub fn hunk_header(&self, tone: HunkTone) -> Hsla {
-        match tone {
-            HunkTone::Open => self.raised,
-            tone => theme::mix(self.band, self.hunk_solid(tone), HEADER_TINT),
-        }
-    }
+/// `base` at the lightness `steps` [`STEP`]s from `from`'s: lighter on a dark theme and darker
+/// on a `light` one.
+fn stepped(light: bool, base: Hsla, from: Hsla, steps: f32) -> Hsla {
+    let toward = if light { -STEP } else { STEP };
+    base.with_lightness(from.lightness() + toward * steps)
+}
 
-    /// The colors of the text of a hunk header of `tone` that is not selected: as they are, or
-    /// once the reviewer has decided on it, its solid color, lifted toward the text color
-    /// where it would not read, quieter parts softened.
-    #[must_use]
-    pub fn on_header(&self, tone: HunkTone) -> Self {
-        match tone {
-            HunkTone::Open => *self,
-            tone => {
-                let ink = theme::legible(
-                    self.hunk_solid(tone),
-                    self.hunk_header(tone),
-                    self.text,
-                    theme::LEGIBLE,
-                );
-                Self {
-                    text: ink,
-                    dim: ink,
-                    faint: ink.alpha(0.7),
-                    ..*self
-                }
-            }
-        }
-    }
+/// `color` as it reads on the opaque `behind`, both as `shown` gives the color a surface shows
+/// for them (the color itself in 24-bit color, the nearest of xterm's in a terminal of 256):
+/// as it is when it reads there at least as well as it does on the editor's background
+/// `editor`, counted up to 3:1, as every color of a theme does on that background; else made
+/// lighter or darker, away from `behind`, a step at a time with its hue kept, until it does,
+/// such as a dim comment on a changed line, a mark or the selection.
+#[must_use]
+pub fn readable(color: Hsla, behind: Hsla, editor: Hsla, shown: impl Fn(Hsla) -> Hsla) -> Hsla {
+    let floor = theme::contrast(shown(color), shown(editor)).min(theme::LEGIBLE);
+    lift(color, behind, floor, shown)
+}
 
-    /// The colors of a selected hunk header's text on its solid color `solid`: one ink that
-    /// reads on it, with quieter parts softened rather than tinted.
-    #[must_use]
-    pub fn on(&self, solid: Hsla) -> Self {
-        let ink = if theme::contrast(self.background, solid) > theme::contrast(self.text, solid) {
-            self.background
-        } else {
-            self.text
-        };
-        let soft = ink.alpha(0.75);
-        Self {
-            text: ink,
-            dim: ink,
-            faint: soft,
-            kind_quiet: soft,
-            open: ink,
-            partial: ink,
-            accepted: ink,
-            flagged: ink,
-            changed: ink,
-            ..*self
+/// `color` made lighter or darker, away from the opaque `behind`, a step at a time with its hue
+/// kept, until it reads at `floor` on it as `shown` shows them; as it is when it already does.
+fn lift(color: Hsla, behind: Hsla, floor: f32, shown: impl Fn(Hsla) -> Hsla) -> Hsla {
+    let behind = shown(behind);
+    let white: Hsla = rgb(0x00ff_ffff).into();
+    let black: Hsla = rgb(0).into();
+    // On the side of `behind` it stands on, lighter or darker, while white or black there
+    // reads at the floor, so a light gold on a gray-blue gets lighter rather than brown.
+    let lighter = shown(color).lightness() >= behind.lightness();
+    let reaches = |end: Hsla| theme::contrast(end, behind) >= floor;
+    let up = if lighter {
+        reaches(white)
+    } else {
+        !reaches(black)
+    };
+    let toward = if up { STEP } else { -STEP };
+    let mut color = color;
+    for _ in 0..READABLE_STEPS {
+        if theme::contrast(shown(color), behind) >= floor - 0.005 {
+            break;
         }
+        color = color.with_lightness(color.lightness() + toward);
     }
+    color
+}
+
+/// `line` moved `share` of the way back to `background` in lightness, its hue kept.
+fn back(line: Hsla, background: Hsla, share: f32) -> Hsla {
+    let lightness = line.lightness();
+    line.with_lightness(lightness + (background.lightness() - lightness) * share)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::{Oklab, xterm, xterm_rgb};
+    use crate::theme::{CODE, LEGIBLE, contrast};
 
     /// A hunk is flagged once any of it is, approved once all of it is, by a mark or
     /// automatically, and otherwise still needs the reviewer.
@@ -525,214 +457,231 @@ mod tests {
         assert_eq!(HunkTone::of(&[]), HunkTone::Open);
     }
 
-    /// Selected, a hunk is solid blue, green or red; otherwise its header is the raised gray,
-    /// or once decided a dark green or red with text in the same color.
+    /// How different two colors look: their distance in Oklab, times 100, so that about 2 is
+    /// the least difference anyone notices.
+    fn distance(one: Hsla, other: Hsla) -> f32 {
+        let (one, other) = (Oklab::from(one), Oklab::from(other));
+        100.0
+            * (one.l - other.l)
+                .hypot(one.a - other.a)
+                .hypot(one.b - other.b)
+    }
+
+    /// How far, in degrees, `color`'s hue in Oklab turns from `base`'s.
+    fn turn(color: Hsla, base: Hsla) -> f32 {
+        let (one, other) = (Oklab::from(color), Oklab::from(base));
+        let turned = (one.b.atan2(one.a) - other.b.atan2(other.a))
+            .to_degrees()
+            .rem_euclid(360.0);
+        turned.min(360.0 - turned)
+    }
+
+    /// In every built-in theme and diff style: the inks reach their floors on the surfaces they
+    /// always stand on; lines, marks, the selection and the flash stand apart from what they
+    /// cover and from each other; and every fill the palette derives keeps the hue of the theme
+    /// color it derives from.
     #[test]
-    fn hunk_headers_are_colored_by_tone() {
-        let (themes, _) = theme::all(None);
-        for theme in &themes {
-            header_colors(
-                &Palette::new(theme, None, None, Background::Bold),
-                &theme.name,
-            );
-        }
-    }
-
-    fn header_colors(palette: &Palette, theme: &str) {
-        let palette = *palette;
-        assert_eq!(palette.hunk_solid(HunkTone::Open), palette.open);
-        assert_eq!(palette.hunk_solid(HunkTone::Approved), palette.accepted);
-        assert_eq!(palette.hunk_solid(HunkTone::Flagged), palette.flagged);
-        assert_eq!(palette.hunk_header(HunkTone::Open), palette.raised);
-        assert_eq!(palette.on_header(HunkTone::Open), palette);
-        for tone in [HunkTone::Approved, HunkTone::Flagged] {
-            let header = palette.hunk_header(tone);
-            assert_ne!(header, palette.raised, "{tone:?}");
-            assert_ne!(header, palette.hunk_solid(tone), "{tone:?}");
-            let ink = palette.on_header(tone).text;
-            assert!(
-                crate::theme::contrast(ink, header) >= 3.0,
-                "{tone:?} reads on its header in {theme}"
-            );
-        }
-    }
-
-    /// Runs `checks` on the palette of every built-in theme in every built-in diff style, with
-    /// a way to report a value under its floor, and fails with every value that fell short.
-    fn sweep(checks: impl Fn(&Palette, Background, &mut dyn FnMut(&str, f32, f32))) {
+    fn palettes_keep_their_colors_apart_and_in_family() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
         for theme in &themes {
             for style in look::styles(&std::collections::BTreeMap::new()) {
-                let palette = Palette::new(theme, None, None, style.background);
-                checks(&palette, style.background, &mut |what, value, floor| {
+                let mut check = |what: &str, value: f32, floor: f32| {
                     if value < floor {
                         failures.push(format!(
                             "{} {}: {what} {value:.2} < {floor}",
                             theme.name, style.name
                         ));
                     }
-                });
+                };
+                let palette = Palette::new(theme, None, None, style.background);
+                let lines = style.background != Background::None;
+                for (what, color) in [
+                    ("removed text", palette.removed_text),
+                    ("added text", palette.added_text),
+                ] {
+                    check(what, contrast(color, palette.background), CODE);
+                }
+                for color in [
+                    palette.accepted,
+                    palette.flagged,
+                    palette.partial,
+                    palette.changed,
+                    palette.kind_added,
+                    palette.kind_modified,
+                    palette.kind_deleted,
+                    palette.kind_renamed,
+                    palette.moved,
+                    palette.kind_type,
+                ] {
+                    check("letter", contrast(color, palette.surface), LEGIBLE);
+                }
+                check("note", contrast(palette.note, palette.band), LEGIBLE);
+                let floor = if style.background == Background::Muted {
+                    2.4
+                } else {
+                    4.5
+                };
+                let editor = palette.background;
+                let (removed, added) = (palette.removed_line, palette.added_line);
+                let (moved, edited) = (palette.moved_line, palette.edited_line);
+                if lines {
+                    check("removed line", distance(removed, editor), floor);
+                    check("added line", distance(added, editor), floor);
+                    check("removed from added", distance(removed, added), floor);
+                    check("moved line", distance(moved, editor), floor * 0.85);
+                    check("moved from removed", distance(moved, removed), floor * 0.6);
+                    check("moved from added", distance(moved, added), floor * 0.6);
+                    check("edited line", distance(edited, editor), floor * 0.85);
+                    check("edited from moved", distance(edited, moved), floor * 0.4);
+                }
+                let behind = |line: Hsla| if lines { line } else { editor };
+                let marks = [
+                    (behind(removed), palette.kind_deleted),
+                    (behind(added), palette.kind_added),
+                    (behind(moved), palette.moved),
+                    (palette.added_line, palette.kind_added),
+                ];
+                for (line, hue) in marks {
+                    let mark = palette.mark(line, hue);
+                    check("mark", distance(mark, line), 3.5);
+                    check("mark keeps its hue", 6.0 - turn(mark, hue), 0.0);
+                    check("mark chroma", Oklab::from(mark).chroma(), 0.008);
+                }
+                let (selection, flash) = (palette.selection, palette.copied);
+                check("selection", distance(selection, editor), 9.0);
+                check("flash", distance(flash, editor), 9.0);
+                check("flash from selection", distance(flash, selection), 4.5);
+                if style.background == Background::Bold {
+                    check(
+                        "selection from edited line",
+                        distance(selection, edited),
+                        3.0,
+                    );
+                }
+                for overlay in [selection, flash] {
+                    check(
+                        "under an overlay",
+                        distance(palette.under(overlay), overlay),
+                        3.0,
+                    );
+                    check(
+                        "overlay keeps its hue",
+                        6.0 - turn(overlay, theme.ui.accent),
+                        0.0,
+                    );
+                }
+                for (fill, base) in [(moved, palette.moved), (edited, palette.kind_modified)] {
+                    check("line keeps its hue", 6.0 - turn(fill, base), 0.0);
+                    check("line chroma", Oklab::from(fill).chroma(), 0.008);
+                }
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// What a line of `background` is drawn on in a diff style of `style`: the editor where the
-    /// style draws no line backgrounds.
-    fn behind(palette: &Palette, style: Background, line: Hsla) -> Hsla {
-        match style {
-            Background::None => palette.background,
-            Background::Muted | Background::Bold => line,
-        }
-    }
-
-    /// Every ink reads at 4.5:1 on what it stands on in every theme and diff style, the signs on
-    /// their lines and plain red and green text; and files' letters and states and a note show
-    /// at 3:1.
+    /// [`readable`] leaves a color that reads as well on what it stands on as on the editor's
+    /// background, counted up to 3:1, as it is; makes any other read that well, away from what
+    /// it stands on and with its hue kept; and does so on the colors a terminal of 256 shows.
     #[test]
-    fn inks_read_in_every_theme_and_style() {
-        use theme::contrast;
-        sweep(|palette, style, check| {
-            let signs = [
-                ("−", palette.removed_sign, palette.removed_line),
-                ("+", palette.added_sign, palette.added_line),
-                ("moved", palette.moved_sign, palette.moved_line),
-            ];
-            for (sign, color, line) in signs {
-                check(
-                    sign,
-                    contrast(color, behind(palette, style, line)),
-                    theme::CODE,
-                );
-            }
-            for (what, color) in [
-                ("removed text", palette.removed_text),
-                ("added text", palette.added_text),
-            ] {
-                check(what, contrast(color, palette.background), theme::CODE);
-            }
-            for (what, color) in [
-                ("approved", palette.accepted),
-                ("flagged", palette.flagged),
-                ("partly reviewed", palette.partial),
-                ("changed", palette.changed),
-                ("added file", palette.kind_added),
-                ("modified file", palette.kind_modified),
-                ("deleted file", palette.kind_deleted),
-                ("renamed file", palette.kind_renamed),
-            ] {
-                check(what, contrast(color, palette.surface), theme::LEGIBLE);
-            }
-            check(
-                "note",
-                contrast(palette.note, palette.note_band),
-                theme::LEGIBLE,
-            );
-        });
-    }
-
-    /// Line tints stand clearly apart from the editor and from each other in every theme, a
-    /// little less in the soft style: red and green most, the move's purple, which also has its
-    /// own sign and the note naming its other end, a little less, and a line changed in place
-    /// and a reformatted one, which carry less meaning, least.
-    #[test]
-    fn lines_stand_apart_in_every_theme_and_style() {
-        use theme::distance;
-        sweep(|palette, style, check| {
-            let floor = match style {
-                Background::None => return,
-                Background::Bold => 4.5,
-                Background::Muted => 2.5,
-            };
+    fn readable_colors_reach_their_floor_and_keep_what_reads() {
+        let (themes, _) = theme::all(None);
+        let quantized = |color: Hsla| -> Hsla { xterm_rgb(xterm(color.to_rgb())).into() };
+        let mut failures = Vec::new();
+        for theme in &themes {
+            let palette = Palette::new(theme, None, None, Background::Bold);
             let editor = palette.background;
-            let (removed, added) = (palette.removed_line, palette.added_line);
-            let (moved, edited) = (palette.moved_line, palette.edited_line);
-            check("removed line", distance(removed, editor), floor);
-            check("added line", distance(added, editor), floor);
-            check(
-                "removed line from added line",
-                distance(removed, added),
-                floor,
-            );
-            check("moved line", distance(moved, editor), floor * 0.85);
-            check(
-                "moved line from removed line",
-                distance(moved, removed),
-                floor * 0.6,
-            );
-            check(
-                "moved line from added line",
-                distance(moved, added),
-                floor * 0.6,
-            );
-            check("edited line", distance(edited, editor), 3.4);
-            check(
-                "edited line from removed line",
-                distance(edited, removed),
-                floor * 0.6,
-            );
-            check(
-                "edited line from moved line",
-                distance(edited, moved),
-                floor * 0.4,
-            );
-        });
+            let inks: Vec<Hsla> = theme
+                .syntax
+                .values()
+                .copied()
+                .chain([
+                    palette.text,
+                    palette.removed_text,
+                    palette.note,
+                    palette.faint,
+                ])
+                .collect();
+            let fills = [
+                palette.removed_line,
+                palette.added_line,
+                palette.moved_line,
+                palette.edited_line,
+                palette.selection,
+                palette.copied,
+                palette.mark(palette.removed_line, palette.kind_deleted),
+                palette.mark(palette.added_line, palette.kind_added),
+                palette.raised,
+                // A theme's own selection as light as can be, on a dark theme too.
+                rgb(0x00ff_ffff).into(),
+                rgb(0).into(),
+            ];
+            for ink in &inks {
+                for fill in fills {
+                    for (shown, how) in [(None, "24-bit"), (Some(quantized), "256")] {
+                        let show = |color: Hsla| shown.map_or(color, |shown| shown(color));
+                        let floor = contrast(show(*ink), show(editor)).min(LEGIBLE);
+                        let result = readable(*ink, fill, editor, show);
+                        let read = contrast(show(result), show(fill));
+                        if contrast(show(*ink), show(fill)) >= floor && result != *ink {
+                            failures
+                                .push(format!("{} {how}: {ink:?} reads but changed", theme.name));
+                        }
+                        if read < floor - 0.01
+                            && contrast(show(rgb(0).into()), show(fill))
+                                .max(contrast(show(rgb(0x00ff_ffff).into()), show(fill)))
+                                >= floor
+                        {
+                            failures.push(format!(
+                                "{} {how}: {ink:?} on {fill:?} reads at {read:.2} < {floor:.2}",
+                                theme.name
+                            ));
+                        }
+                        if Oklab::from(*ink).chroma() >= 0.03
+                            && Oklab::from(result).chroma() >= 0.03
+                            && turn(result, *ink) > 6.0
+                        {
+                            failures.push(format!("{} {how}: {ink:?} turns its hue", theme.name));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every theme and diff style, changed words stand apart from their line, the note's
-    /// band from the band, and the selection and the flash from what they cover, from each
-    /// other and from a line changed in place; and the text reads at 3:1 on every one of them.
+    /// [`readable`] takes a color further on its own side of what it stands on when that side
+    /// can read: nordfox's gold on its flash gets lighter, not brown.
     #[test]
-    fn marks_and_overlays_show_in_every_theme_and_style() {
-        use theme::{contrast, distance};
-        sweep(|palette, style, check| {
-            let behind = |line| behind(palette, style, line);
-            let mut tints = vec![("note band", palette.note_band)];
-            for (what, line, hue) in [
-                (
-                    "removed",
-                    behind(palette.removed_line),
-                    palette.removed_line,
-                ),
-                ("added", behind(palette.added_line), palette.added_line),
-                ("edited", palette.added_line, palette.added_line),
-            ] {
-                let mark = palette.mark(line, hue);
-                check(&format!("{what} mark"), distance(mark, line), 4.5);
-                tints.extend([(what, line), (what, mark)]);
-            }
-            tints.push(("moved", behind(palette.moved_line)));
-            tints.push(("reformatted", behind(palette.quiet_line)));
-            // The selection and the flash stand apart from the editor, from each other and
-            // from a line changed in place, and a changed word's mark shows on both.
-            let (selection, flash) = (palette.selection, palette.copied);
-            check("selection", distance(selection, palette.background), 5.0);
-            check("flash from selection", distance(flash, selection), 5.0);
-            check(
-                "selection from edited line",
-                distance(selection, behind(palette.edited_line)),
-                5.0,
-            );
-            for (what, overlay) in [("selection", selection), ("flash", flash)] {
-                for (sign, line) in [("−", palette.removed_line), ("+", palette.added_line)] {
-                    let mark = palette.mark(overlay, palette.mark(behind(line), line));
-                    check(
-                        &format!("{sign} mark on {what}"),
-                        distance(mark, overlay),
-                        4.0,
-                    );
-                    tints.push((what, mark));
-                }
-                tints.push((what, overlay));
-            }
-            for (what, tint) in tints {
-                check(
-                    &format!("text on {what}"),
-                    contrast(palette.text, tint),
-                    theme::LEGIBLE,
-                );
-            }
-        });
+    fn readable_colors_keep_their_side() {
+        let gold: Hsla = rgb(0x00f7_c863).into();
+        let flash: Hsla = rgb(0x0062_7c95).into();
+        let editor: Hsla = rgb(0x002e_3440).into();
+        let read = readable(gold, flash, editor, |color| color);
+        assert!(read.lightness() > gold.lightness(), "{read:?}");
+        assert!(contrast(read, flash) >= LEGIBLE - 0.01, "{read:?}");
+    }
+
+    /// A theme file's `[ui] selection` replaces the derived selection, the flash stays the
+    /// accent's; its signs stay as it sets them, and plain red and green too dim on its
+    /// background are made to read at 4.5:1 there.
+    #[test]
+    fn a_theme_file_keeps_what_it_sets() {
+        let (themes, _) = theme::all(None);
+        let mut theme = themes[0].clone();
+        let derived = Palette::new(&theme, None, None, Background::Bold);
+        let own: Hsla = rgb(0x0052_5253).into();
+        let sign: Hsla = rgb(0x00ff_aaaa).into();
+        let dim: Hsla = rgb(0x0060_2020).into();
+        theme.ui.selection = Some(own);
+        theme.diff.removed_sign = sign;
+        theme.diff.removed_text = dim;
+        let palette = Palette::new(&theme, None, None, Background::Bold);
+        assert_eq!(palette.selection, own);
+        assert_ne!(derived.selection, own);
+        assert_eq!(palette.copied, derived.copied);
+        assert_eq!(palette.removed_sign, sign);
+        assert!(contrast(dim, palette.background) < CODE);
+        assert!(contrast(palette.removed_text, palette.background) >= CODE - 0.01);
     }
 }

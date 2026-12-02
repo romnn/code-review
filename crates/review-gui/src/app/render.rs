@@ -139,8 +139,9 @@ pub(super) struct CellParts {
     pub blank: Option<Div>,
     /// The line's background, for changed lines in a style with line backgrounds.
     pub background: Option<Hsla>,
-    /// The same background in review-ui's colors, for compositing what lies over it.
-    pub painted_background: Option<review_ui::color::Hsla>,
+    /// The opaque color behind the line's text: its background over its row's band and the
+    /// editor's background.
+    pub behind: review_ui::color::Hsla,
     /// The text color, for changed lines in a style without syntax colors.
     pub text_color: Option<Hsla>,
     /// The changes the line shows, which decide its clip markers.
@@ -171,6 +172,10 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
         .text_color(to_gpui(number.color))
         .child(number.text)
 }
+
+/// The group a files tree's row is, so the inks in it change with the fill a pointer over it
+/// shows.
+const TREE_ROW: &str = "tree-row";
 
 impl ReviewApp {
     /// The palette of the look on screen.
@@ -217,14 +222,16 @@ impl ReviewApp {
         rows
     }
 
-    /// A line of code's parts, painted in `column`: the gutter, the sign, the highlighted text
-    /// and the line's colors; and the text's layout, for mapping the mouse to it.
+    /// A line of code's parts, painted in `column` on its row's `band`, if any: the gutter,
+    /// the sign, the highlighted text and the line's colors, every text in a color that reads
+    /// on what it is drawn on; and the text's layout, for mapping the mouse to it.
     pub(super) fn code_cell(
         &self,
         index: usize,
         file: usize,
         cell: &Cell,
         column: Column,
+        band: Option<review_ui::color::Hsla>,
         colors: &Palette,
     ) -> (CellParts, super::PaintedLine) {
         let painted = code::code_cell(
@@ -238,7 +245,21 @@ impl ReviewApp {
             cell,
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
-        let (styled, line) = ink::code(shown, paint::merge(shown.len(), &painted.layers));
+        // The line's own background lies over its hunk's band.
+        let behind = super::pairs::line_background(colors, &[band, painted.background]);
+        let readable = |piece: Piece| Piece {
+            color: colors.readable(
+                paint::composite(behind.to_rgb(), piece.color).into(),
+                behind,
+            ),
+            ..piece
+        };
+        let ink = paint::Ink {
+            foreground: painted.text_color.unwrap_or(colors.text),
+            background: behind.to_rgb(),
+        };
+        let runs = ink::readable_runs(shown.len(), &painted.layers, ink, colors.background);
+        let (styled, line) = ink::code(shown, runs);
         let layout = super::PaintedLine {
             layout: styled.layout().clone(),
             line: Rc::clone(&line),
@@ -253,21 +274,23 @@ impl ReviewApp {
             selected,
             &self.selected_regions,
         );
-        let blank = painted
-            .blank
-            .map(|blank| div().text_color(to_gpui(blank.color)).child(blank.text));
+        let blank = painted.blank.map(|blank| {
+            let blank = readable(blank);
+            div().text_color(to_gpui(blank.color)).child(blank.text)
+        });
+        let (number, sign) = (readable(painted.number), readable(painted.sign));
         let code_cell = self.sizes().code_cell();
         let parts = CellParts {
-            gutter: gutter(painted.number, painted.bar.map(to_gpui), code_cell),
+            gutter: gutter(number, painted.bar.map(to_gpui), code_cell),
             sign: div()
                 .w(px(super::measure::sign(code_cell)))
                 .flex_none()
-                .text_color(to_gpui(painted.sign.color))
-                .child(painted.sign.text),
+                .text_color(to_gpui(sign.color))
+                .child(sign.text),
             text,
             blank,
             background: painted.background.map(to_gpui),
-            painted_background: painted.background,
+            behind,
             text_color: painted.text_color.map(to_gpui),
             changes: painted.changes,
         };
@@ -284,16 +307,13 @@ impl ReviewApp {
         frame: Frame,
         colors: &Palette,
     ) -> Div {
-        let (parts, layout) = self.code_cell(index, file, cell, Column::Whole, colors);
+        let (parts, layout) =
+            self.code_cell(index, file, cell, Column::Whole, frame.band(colors), colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()
             .insert((Pane::Diff, Column::Whole, index), layout);
-        // The line's own background replaces its hunk's band, as the later `bg` does below.
-        let behind = super::pairs::line_background(
-            colors,
-            &[parts.painted_background.or(frame.band(colors))],
-        );
+        let behind = parts.behind;
         // Exactly the list's width, however long the line: the code pans inside it, and the
         // clip marker sits at the list's right edge rather than past the line's end.
         h_flex()
@@ -670,6 +690,19 @@ impl ReviewApp {
         range
             .filter_map(|position| {
                 let row = files::tree_row(self, &colors, position)?;
+                // A row under the pointer shows the hairline, its inks made to read on it too,
+                // and on the selection's tint where the selection paints over it.
+                let hovered = |piece: &Piece| {
+                    let hover = paint::composite(colors.surface.to_rgb(), colors.hairline);
+                    let color = paint::composite(hover, piece.color).into();
+                    let ink = colors.legible(color, hover.into());
+                    to_gpui(self.selected_ink(Pane::Tree, position, ink))
+                };
+                let (marker_hover, name_hover, glyph_hover) = (
+                    hovered(&row.marker),
+                    hovered(&row.name),
+                    hovered(&row.glyph),
+                );
                 let index = row.index;
                 let left = TREE_ROW_LEFT + (scroll::float(row.depth) * indent).round();
                 // The name cut in its middle to the whole cells it has, so its end shows too, as
@@ -685,12 +718,16 @@ impl ReviewApp {
                         .pr(px(TREE_ROW_RIGHT))
                         .pl(px(left))
                         .cursor_pointer()
+                        .group(TREE_ROW)
                         .when_some(row.background.map(to_gpui), gpui::Styled::bg)
                         .hover(|hovered| hovered.bg(to_gpui(colors.hairline)))
                         .child(self.around_row(Pane::Tree, position))
                         .child(
                             div().w(px(marker_room)).flex_none().child(
                                 self.around_piece(Pane::Tree, position, row.marker)
+                                    .group_hover(TREE_ROW, move |hover| {
+                                        hover.text_color(marker_hover)
+                                    })
                                     .w(px(marker)),
                             ),
                         )
@@ -704,6 +741,7 @@ impl ReviewApp {
                                 },
                                 Some(&row.whole_name),
                             )
+                            .group_hover(TREE_ROW, move |hover| hover.text_color(name_hover))
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -711,6 +749,7 @@ impl ReviewApp {
                         )
                         .child(
                             self.around_piece(Pane::Tree, position, row.glyph)
+                                .group_hover(TREE_ROW, move |hover| hover.text_color(glyph_hover))
                                 .w(px(column))
                                 .flex_none()
                                 .text_center(),
@@ -957,15 +996,25 @@ impl ReviewApp {
         let offset = scroll::narrow(pan * f64::from(code_cell));
         // Before the list's first layout there is no room to measure.
         let room = Some(self.buffer_room()).filter(|&room| room > 0.0);
-        let added = to_gpui(colors.added_sign);
-        let removed = to_gpui(colors.removed_sign);
         uniform_list("buffer", text.lines.len(), move |range, _, _| {
             range
                 .filter_map(|index| {
                     let content = text.lines.get(index)?;
                     let line = lines.line(index)?;
-                    let (styled, shown) =
-                        ink::code(content, paint::merge(content.len(), &line.layers));
+                    let behind = super::pairs::line_background(&colors, &[line.background]);
+                    let ink = paint::Ink {
+                        foreground: colors.text,
+                        background: behind.to_rgb(),
+                    };
+                    let runs =
+                        ink::readable_runs(content.len(), &line.layers, ink, colors.background);
+                    // The marker and the number read on the line's background, as a diff's do.
+                    let readable =
+                        |color: review_ui::color::Hsla| to_gpui(colors.readable(color, behind));
+                    let (added, removed) =
+                        (readable(colors.added_sign), readable(colors.removed_sign));
+                    let number = readable(line.number.color);
+                    let (styled, shown) = ink::code(content, runs);
                     painted.borrow_mut().insert(
                         (Pane::Source, Column::Whole, index),
                         super::PaintedLine {
@@ -986,7 +1035,6 @@ impl ReviewApp {
                         left: None,
                         right: cut.then(|| code::ClipMark::quiet(&colors)),
                     };
-                    let behind = super::pairs::line_background(&colors, &[line.background]);
                     Some(
                         // Exactly the list's width, as a diff's code row is.
                         h_flex()
@@ -1012,14 +1060,14 @@ impl ReviewApp {
                                     .flex_none()
                                     .pr(px(number_pad))
                                     .text_right()
-                                    .text_color(to_gpui(line.number.color))
+                                    .text_color(number)
                                     .child(line.number.text),
                             )
                             .child(super::pairs::before_markers(
                                 div().relative().flex_1().min_w_0().h_full(),
                                 h_flex().ml(px(-offset)).child(styled),
                                 if cut { code_cell.round() } else { 0.0 },
-                                behind,
+                                [behind, colors.background],
                                 code_cell,
                                 Rc::clone(&regions),
                                 move |_, _| clips,

@@ -1,5 +1,5 @@
 //! Colors as themes store them: HSLA, with the sRGB conversions themes mix and measure in, and
-//! Oklab, the perceptual space the palette tints and lifts colors in.
+//! Oklab, the perceptual space the palette makes colors lighter or darker in.
 //!
 //! The types and conversions are ported from gpui-pre 0.3.9 (`src/color.rs`) and compute the
 //! same bits, so a front end that draws with gpui converts field by field without changing a
@@ -57,6 +57,53 @@ impl Hsla {
     #[must_use]
     pub fn alpha(self, a: f32) -> Self {
         Self { a, ..self }
+    }
+
+    /// The color's lightness in Oklab, from 0 for black to 1 for white.
+    #[must_use]
+    pub fn lightness(self) -> f32 {
+        Oklab::from(self).l
+    }
+
+    /// The color made lighter or darker to the Oklab lightness `lightness`, its hue kept: a
+    /// shade of it, as if mixed with black, when darker, and a tint, as if mixed with white,
+    /// when lighter, so its chroma shrinks with the way it goes and it stays in its color
+    /// family. A tint of a vivid color that sRGB cannot show keeps less chroma, never another
+    /// hue or lightness. Its alpha is kept.
+    #[must_use]
+    pub fn with_lightness(self, lightness: f32) -> Self {
+        let lab = Oklab::from(self);
+        let lightness = lightness.clamp(0.0, 1.0);
+        // The share of its chroma the color keeps: what is left of its way to black or white.
+        let kept = if lightness < lab.l {
+            lightness / lab.l
+        } else if lab.l < 1.0 {
+            (1.0 - lightness) / (1.0 - lab.l)
+        } else {
+            0.0
+        };
+        let at = |share: f32| Oklab {
+            l: lightness,
+            a: lab.a * share,
+            b: lab.b * share,
+        };
+        // A shade always fits sRGB; where a tint does not, the most of its chroma that fits, to
+        // within a hundredth of it.
+        let (mut fits, mut over) = (0.0_f32, kept);
+        if at(kept).in_gamut() {
+            fits = kept;
+        } else {
+            for _ in 0..8 {
+                let middle = f32::midpoint(fits, over);
+                if at(middle).in_gamut() {
+                    fits = middle;
+                } else {
+                    over = middle;
+                }
+            }
+        }
+        let Rgba { r, g, b, .. } = at(fits).to_rgb();
+        Rgba { r, g, b, a: self.a }.into()
     }
 
     /// `other` laid over this color as far as `other`'s alpha reaches, keeping this color's
@@ -204,6 +251,58 @@ impl From<Rgba> for Hsla {
     }
 }
 
+/// The channel levels of xterm's 6×6×6 color cube.
+const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
+
+/// xterm's colors from 16 to 255, the color cube's and the gray ramp's, in order, as sRGB and
+/// as Oklab.
+static XTERM: std::sync::LazyLock<Vec<(Rgba, Oklab)>> = std::sync::LazyLock::new(|| {
+    let cube = CUBE.iter().flat_map(|&red| {
+        CUBE.iter()
+            .flat_map(move |&green| CUBE.iter().map(move |&blue| [red, green, blue]))
+    });
+    // The gray ramp runs from 8 to 238 in steps of 10.
+    let ramp = (0..24_u8).map(|step| [8 + step * 10; 3]);
+    cube.chain(ramp)
+        .map(|[red, green, blue]| {
+            let color = rgb(u32::from_be_bytes([0, red, green, blue]));
+            (color, Oklab::from(color))
+        })
+        .collect()
+});
+
+/// The xterm color, from 16 to 255, that looks nearest to `color`: the color cube's or the
+/// gray ramp's nearest in Oklab, where equal distances look about equally different. The first
+/// sixteen are left out, since each terminal's theme redefines them.
+#[must_use]
+pub fn xterm(color: Rgba) -> u8 {
+    let wanted = Oklab::from(color);
+    let distance = |(_, shown): &&(Rgba, Oklab)| {
+        (shown.l - wanted.l).powi(2) + (shown.a - wanted.a).powi(2) + (shown.b - wanted.b).powi(2)
+    };
+    let nearest = XTERM
+        .iter()
+        .enumerate()
+        .min_by(|(_, one), (_, other)| distance(one).total_cmp(&distance(other)))
+        .map_or(0, |(index, _)| index);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "an index into xterm's 240 colors, so 16 more fits a byte"
+    )]
+    let index = 16 + nearest as u8;
+    index
+}
+
+/// The sRGB color of xterm's color `index`, from 16 to 255; black for the first sixteen,
+/// which [`xterm`] never gives.
+#[must_use]
+pub fn xterm_rgb(index: u8) -> Rgba {
+    index
+        .checked_sub(16)
+        .and_then(|at| XTERM.get(usize::from(at)))
+        .map_or(rgb(0), |(color, _)| *color)
+}
+
 /// A color in [Oklab], Björn Ottosson's perceptual space.
 ///
 /// It has a lightness from 0 to 1 and two opponent axes, green to red and blue to yellow, so
@@ -224,10 +323,6 @@ impl Oklab {
     /// The opaque sRGB color, each channel clamped to the gamut.
     #[must_use]
     pub fn to_rgb(self) -> Rgba {
-        let l = self.l + 0.396_337_78 * self.a + 0.215_803_76 * self.b;
-        let m = self.l - 0.105_561_346 * self.a - 0.063_854_17 * self.b;
-        let s = self.l - 0.089_484_18 * self.a - 1.291_485_5 * self.b;
-        let (l, m, s) = (l.powi(3), m.powi(3), s.powi(3));
         let encode = |linear: f32| {
             let linear = linear.clamp(0.0, 1.0);
             if linear <= 0.003_130_8 {
@@ -236,41 +331,29 @@ impl Oklab {
                 1.055 * linear.powf(1.0 / 2.4) - 0.055
             }
         };
-        Rgba {
-            r: encode(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
-            g: encode(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
-            b: encode(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
-            a: 1.0,
-        }
+        let [r, g, b] = self.linear().map(encode);
+        Rgba { r, g, b, a: 1.0 }
     }
 
-    /// The opaque sRGB color of this lightness and hue, with as much of this chroma as the
-    /// gamut holds: clamping the channels instead would turn the hue.
-    #[must_use]
-    pub fn fitted(self) -> Rgba {
-        let scaled = |share: f32| Self {
-            a: self.a * share,
-            b: self.b * share,
-            ..self
-        };
-        let fits = |share: f32| {
-            let (wanted, shown) = (scaled(share), Self::from(scaled(share).to_rgb()));
-            (wanted.l - shown.l).abs() + (wanted.a - shown.a).abs() + (wanted.b - shown.b).abs()
-                < 1e-3
-        };
-        if fits(1.0) {
-            return self.to_rgb();
-        }
-        let (mut low, mut high) = (0.0_f32, 1.0_f32);
-        for _ in 0..16 {
-            let middle = f32::midpoint(low, high);
-            if fits(middle) {
-                low = middle;
-            } else {
-                high = middle;
-            }
-        }
-        scaled(low).to_rgb()
+    /// Whether sRGB shows the color as it is, each linear channel within a rounding error of
+    /// 0 to 1.
+    fn in_gamut(self) -> bool {
+        self.linear()
+            .iter()
+            .all(|channel| (-1e-4..=1.0 + 1e-4).contains(channel))
+    }
+
+    /// The linear sRGB channels, unclamped.
+    fn linear(self) -> [f32; 3] {
+        let l = self.l + 0.396_337_78 * self.a + 0.215_803_76 * self.b;
+        let m = self.l - 0.105_561_346 * self.a - 0.063_854_17 * self.b;
+        let s = self.l - 0.089_484_18 * self.a - 1.291_485_5 * self.b;
+        let (l, m, s) = (l.powi(3), m.powi(3), s.powi(3));
+        [
+            4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+            -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+            -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+        ]
     }
 
     /// The chroma: how far the color is from the gray of its lightness.
@@ -375,5 +458,63 @@ mod tests {
             "{white:?}"
         );
         assert!(Oklab::from(rgb(0)).l.abs() < 1e-6);
+    }
+
+    /// A color made lighter or darker reaches the lightness asked for, keeps its hue, and its
+    /// chroma shrinks toward black or white.
+    #[test]
+    fn lightness_keeps_the_hue() {
+        for hex in [
+            0x00fa_4d56,
+            0x0025_be6a,
+            0x0078_a9ff,
+            0x00f1_c21b,
+            0x00be_95ff,
+        ] {
+            let color = Hsla::from(rgb(hex));
+            let lab = Oklab::from(color);
+            let hue = lab.b.atan2(lab.a);
+            for lightness in [0.2, 0.35, 0.9, 0.97] {
+                let shown = Oklab::from(color.with_lightness(lightness));
+                assert!(
+                    (shown.l - lightness).abs() < 0.01,
+                    "{hex:#08x} at {lightness}"
+                );
+                assert!(
+                    shown.chroma() <= lab.chroma() + 1e-3,
+                    "{hex:#08x} at {lightness}"
+                );
+                let turned = (shown.b.atan2(shown.a) - hue).abs().to_degrees();
+                assert!(turned < 3.0, "{hex:#08x} at {lightness} turns {turned:.1}°");
+            }
+        }
+        let gray = Hsla::from(rgb(0x0080_8080)).with_lightness(0.3);
+        assert!(Oklab::from(gray).chroma() < 1e-3);
+        // A tint sRGB cannot show at full chroma keeps less of it, never another lightness or
+        // hue.
+        let red = Hsla::from(rgb(0x00ff_0000));
+        let lab = Oklab::from(red);
+        let tint = Oklab::from(red.with_lightness(0.8));
+        assert!((tint.l - 0.8).abs() < 0.005, "{tint:?}");
+        let turned = (tint.b.atan2(tint.a) - lab.b.atan2(lab.a))
+            .abs()
+            .to_degrees();
+        assert!(turned < 1.0, "turns {turned:.1}°");
+    }
+
+    /// Colors on xterm's cube map to their cube entry, grays to the ramp, and nothing maps into
+    /// the first sixteen.
+    #[test]
+    fn xterm_colors_are_the_nearest() {
+        assert_eq!(xterm(rgb(0)), 16);
+        assert_eq!(xterm(rgb(0x00ff_ffff)), 231);
+        assert_eq!(xterm(rgb(0x00ff_0000)), 196);
+        assert_eq!(xterm(rgb(0x005f_87af)), 16 + 36 + 2 * 6 + 3);
+        assert_eq!(xterm(rgb(0x0080_8080)), 244);
+        assert_eq!(xterm(rgb(0x0016_1616)), 233);
+        assert_eq!(xterm_rgb(196), rgb(0x00ff_0000));
+        for value in 0..=255_u32 {
+            assert!(xterm(rgb((value << 16) | ((value / 2) << 8) | (255 - value))) >= 16);
+        }
     }
 }

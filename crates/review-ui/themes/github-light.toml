@@ -13,7 +13,6 @@ text = "#1f2328"
 dim = "#59636e"
 faint = "#6e7781"
 accent = "#0969da"
-selection = "#ddf4ff"
 find = "#fae17d"
 error = "#d1242f"
 # Primer's yellow 4, #bf8700, the deepest yellow at 3:1 on the panel.

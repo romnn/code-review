@@ -241,21 +241,34 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     // still needs the reviewer (bright, red when flagged) tell apart at a glance; its letter
     // keeps its change kind's color alone, so a reviewed, moved or reformatted `M` never reads
     // as anything but an `M`.
-    let name_color = palette.progress(progress);
-    let folder_color = name_color.alpha(0.8);
-    let marker = match (&node.change, directory) {
-        (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
-        (Some(change), false) => {
-            Piece::new(change.kind.letter().to_string(), palette.kind(change.kind))
-        }
-        (None, false) => Piece::new(" ", palette.faint),
-    };
     let background = if on_cursor {
-        Some(palette.raised)
+        Some(palette.cursor)
     } else if shown {
-        Some(palette.raised.alpha(0.5))
+        Some(palette.cursor.alpha(0.5))
     } else {
         None
+    };
+    // Every ink reads at 3:1 on the fill the row has, as on the files pane.
+    let behind: Hsla = background
+        .map_or(palette.surface.to_rgb(), |fill| {
+            super::composite(palette.surface.to_rgb(), fill)
+        })
+        .into();
+    let ink = |color: Hsla| {
+        let opaque = super::composite(behind.to_rgb(), color).into();
+        palette.legible(opaque, behind)
+    };
+    let name_color = palette.progress(progress);
+    // A folder's name is a little quieter than a file's.
+    let folder_color = ink(name_color.alpha(0.8));
+    let name_color = ink(name_color);
+    let marker = match (&node.change, directory) {
+        (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
+        (Some(change), false) => Piece::new(
+            change.kind.letter().to_string(),
+            ink(palette.kind(change.kind)),
+        ),
+        (None, false) => Piece::new(" ", palette.faint),
     };
     Some(TreeRow {
         index,

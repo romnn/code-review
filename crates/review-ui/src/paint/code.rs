@@ -15,7 +15,7 @@ use crate::model::{Mode, Model};
 use crate::rows::{Cell, FullText, RowKind};
 use crate::syntax::{SideSyntax, Span, Tone};
 use crate::text::{Column, Pane, Selection, TextPos};
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 
 /// Where a diff row is relative to the hunks, for its band and the bar along its left edge,
 /// alike in either view, so the code reads as one file.
@@ -355,7 +355,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     let syntax = if faded {
         Vec::new()
     } else {
-        syntax_layer(model, palette, at.file, cell, mark, &bounds)
+        syntax_layer(model, at.file, cell, &bounds)
     };
     let mut layers = vec![syntax];
     if !approved {
@@ -383,13 +383,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     layers.push(selected_layer(
         model, palette, cell, line, at.column, &layers,
     ));
-    let blank = (first
-        && cell.text.is_empty()
-        && matches!(
-            cell.kind,
-            RowKind::Removed | RowKind::Added | RowKind::Edited
-        ))
-    .then(|| Piece::new("⏎", palette.faint));
+    let blank = (first && blank(cell)).then(|| Piece::new("⏎", palette.faint));
     let (number, sign) = match &shown {
         _ if first => (
             gutter(cell, at.column, frame.selected(), palette),
@@ -438,6 +432,16 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         shown,
         changes,
     }
+}
+
+/// Whether `cell` is a blank changed line, which shows a quiet `⏎` so it never reads as an empty
+/// bar.
+fn blank(cell: &Cell) -> bool {
+    cell.text.is_empty()
+        && matches!(
+            cell.kind,
+            RowKind::Removed | RowKind::Added | RowKind::Edited
+        )
 }
 
 /// The selection's runs over line `line`, of `cell` in `column`, as they show over `layers`,
@@ -653,22 +657,15 @@ pub fn syntax_runs(theme: &Theme, spans: &[Span], len: usize) -> Layer {
         .collect()
 }
 
-/// The syntax colors of a line of code, in a style with syntax colors, lifted to stay readable
-/// on the line and on the `mark` its changed words show on, if they show one.
+/// The syntax colors of a line of code, in a style with syntax colors, as the theme gives them;
+/// the front end makes one that would not read where it is drawn lighter or darker
+/// ([`super::readable`]).
 ///
 /// A style without them, as lazygit draws a diff, has none anywhere, only red and green
 /// changed lines.
 /// A line of the head takes the head's colors, any other line of the base the base's.
-fn syntax_layer(
-    model: &Model,
-    palette: &Palette,
-    file: usize,
-    cell: &Cell,
-    mark: Option<Style>,
-    bounds: &Range<usize>,
-) -> Layer {
-    let style = &model.look().style;
-    if !style.syntax {
+fn syntax_layer(model: &Model, file: usize, cell: &Cell, bounds: &Range<usize>) -> Layer {
+    if !model.look().style.syntax {
         return Vec::new();
     }
     let Some(syntax) = model
@@ -703,42 +700,7 @@ fn syntax_layer(
         .iter()
         .map(shift)
         .collect();
-    let mut layer = syntax_runs(model.theme(), &spans, cell.content_len);
-    // On a tinted line or a mark, colors too close to what is behind them, the line's final
-    // background or the mark behind a changed word, turn lighter or darker until they read.
-    let tint = match cell.kind {
-        _ if style.background == Background::None => None,
-        _ if cell.quiet => Some(palette.quiet_line),
-        RowKind::Removed | RowKind::Added | RowKind::NestedSame if cell.moved => {
-            Some(palette.moved_line)
-        }
-        RowKind::Removed | RowKind::NestedOld => Some(palette.removed_line),
-        RowKind::Added | RowKind::NestedNew => Some(palette.added_line),
-        _ => None,
-    };
-    let lift = |run: &mut Run, behind: Option<Hsla>| {
-        if let Some(behind) = behind {
-            run.style.color = run
-                .style
-                .color
-                .map(|color| theme::legible(color, behind, palette.text, theme::LEGIBLE));
-        }
-    };
-    let mark = mark.and_then(|mark| mark.background);
-    let marked = match mark {
-        Some(_) => overlapping(&cell.highlights, bounds, Range::clone),
-        None => &[],
-    };
-    if marked.is_empty() {
-        for run in &mut layer {
-            lift(run, tint);
-        }
-        return layer;
-    }
-    cut(layer, marked, |mut run, in_mark| {
-        lift(&mut run, if in_mark { mark } else { tint });
-        Some(run)
-    })
+    syntax_runs(model.theme(), &spans, cell.content_len)
 }
 
 /// The words a move's edit changed, behind a mark of a removed or an added line's hue, as delta marks
@@ -763,35 +725,32 @@ fn moved_edit_layer(cell: &Cell, palette: &Palette, ink: &CellInk, bounds: &Rang
 }
 
 /// The mark of a word `cell` changed, or of a token it inserted in place, whether or not it is
-/// painted: [`Palette::mark`]'s step from what the line's code stands on, as `ink` draws it,
-/// toward its removed or added line's red or green, or for a line a move kept, the move's color
-/// faded; a line changed in place marks on an added line's green, and approved code on gray.
+/// painted: [`Palette::mark`]'s step from what the line's code stands on, as `ink` draws it, in
+/// the red of a deleted file or the green of an added one, or for a line a move kept, the
+/// move's; a line changed in place marks on an added line in green, and approved code in gray.
 fn word_mark(cell: &Cell, palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
     let behind = ink.background.unwrap_or(palette.background);
     match cell.kind {
         _ if approved => palette.mark(behind, palette.faint),
-        RowKind::Edited => palette.mark(palette.added_line, palette.added_line),
-        RowKind::NestedSame => theme::fade(palette.mark(behind, palette.moved), behind, 0.3),
-        RowKind::Removed | RowKind::NestedOld => palette.mark(behind, palette.removed_line),
-        _ => palette.mark(behind, palette.added_line),
+        RowKind::Edited => palette.mark(palette.added_line, palette.kind_added),
+        RowKind::NestedSame => palette.mark(behind, palette.moved),
+        RowKind::Removed | RowKind::NestedOld => palette.mark(behind, palette.kind_deleted),
+        _ => palette.mark(behind, palette.kind_added),
     }
 }
 
-/// The mark of the deleted text a line changed in place shows: a removed line's red, or once
+/// The mark of the deleted text a line changed in place shows: a removed line's, or once
 /// approved, gray.
 fn deleted_mark(palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
     if approved {
         palette.mark(ink.background.unwrap_or(palette.background), palette.faint)
     } else {
-        palette.mark(palette.removed_line, palette.removed_line)
+        palette.mark(palette.removed_line, palette.kind_deleted)
     }
 }
 
-/// How the words a line changed show, as delta marks them, or `None` when they show no marks.
-/// Their mark is [`Palette::mark`]'s step from what the line's code stands on, as `ink` draws
-/// it, toward its removed or added line's red or green, and the words a line changed in place
-/// inserted take an added line's mark; in a style without syntax colors, the line's text color
-/// turns lighter or darker to read on it.
+/// How the words a line changed show, as delta marks them, or `None` when they show no marks:
+/// on [`word_mark`]'s mark, their text as the line colors it.
 /// An edited line always marks the tokens it inserted until it is approved; a removed or an
 /// added line marks its changed words when the look emphasizes them.
 fn mark_style(
@@ -808,16 +767,7 @@ fn mark_style(
         }
         _ => false,
     };
-    if approved || !marked {
-        return None;
-    }
-    let mark = word_mark(cell, palette, false, ink);
-    Some(Style {
-        color: ink
-            .text_color
-            .map(|color| theme::legible(color, mark, palette.text, theme::CODE)),
-        ..Style::behind(mark)
-    })
+    (marked && !approved).then(|| Style::behind(word_mark(cell, palette, false, ink)))
 }
 
 /// The words a line changed, in their `mark` style, and an edited line's deleted text, struck
@@ -843,10 +793,9 @@ fn marks_layer(
         } else {
             palette.removed_text
         };
-        let behind = deleted_mark(palette, approved, ink);
         let deleted = Style {
-            color: Some(theme::legible(color, behind, palette.text, theme::CODE)),
-            background: Some(behind),
+            color: Some(color),
+            background: Some(deleted_mark(palette, approved, ink)),
             strikethrough: true,
             ..Style::default()
         };
@@ -889,10 +838,10 @@ fn overlapping<'a, T>(
     rest.get(..end).unwrap_or_default()
 }
 
-/// The selection over the bytes `range` of a line on `behind`, or the flash while `flashing`:
-/// one color in place of the line's, whatever it is, with the marks that `layers` draw there
-/// a mark's step beyond it, so a changed word still shows, and the colors they give the text
-/// lifted to read on it, so a comment's gray stays legible under the selection and the flash.
+/// The selection over the bytes `range` of a line, or the flash while `flashing`: one color in
+/// place of the line's, whatever it is, and a step nearer the editor's background where
+/// `layers` draw a mark or a find match, so a changed word still shows and all of it reads as
+/// selected.
 fn selection_layer(
     layers: &[Layer],
     range: Range<usize>,
@@ -904,7 +853,8 @@ fn selection_layer(
     } else {
         palette.selection
     };
-    let over = |below: Option<Hsla>| below.map_or(tint, |below| palette.mark(tint, below));
+    let marked = palette.under(tint);
+    let over = |below: Option<Hsla>| if below.is_some() { marked } else { tint };
     let plain = |range: Range<usize>| Run {
         range,
         style: Style::behind(over(None)),
@@ -919,16 +869,9 @@ fn selection_layer(
         if start > at {
             layer.push(plain(at..start));
         }
-        let background = over(run.style.background);
         layer.push(Run {
             range: start..run.range.end,
-            style: Style {
-                color: run
-                    .style
-                    .color
-                    .map(|color| theme::legible(color, background, palette.text, theme::LEGIBLE)),
-                ..Style::behind(background)
-            },
+            style: Style::behind(over(run.style.background)),
         });
         at = run.range.end;
     }

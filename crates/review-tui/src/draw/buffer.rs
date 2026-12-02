@@ -46,7 +46,8 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
             .background
             .map_or(background, |color| over(background, color));
         painter.fill(Rect::new(list.x, y, list.width, 1), bg);
-        // An added line's bar, or a rule over the line where lines were removed.
+        // An added line's bar, or a rule over the line where lines were removed, made to read
+        // on the line as a diff's signs are.
         match line.marker {
             Some(Marker::Added(_)) => {
                 painter.symbol(list.x, y, "▎", Brush::new(palette.added_sign, bg));

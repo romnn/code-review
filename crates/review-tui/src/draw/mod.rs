@@ -149,8 +149,17 @@ pub fn frame(
         comparison,
         images,
     } = scene;
-    let palette = Palette::of(model);
+    let palette = match colors {
+        Colors::TrueColor => Palette::of(model),
+        Colors::Indexed => Palette::indexed(
+            model.theme(),
+            model.settings.removed,
+            model.settings.added,
+            model.look().style.background,
+        ),
+    };
     let mut painter = Painter::new(buffer, colors);
+    painter.read_against(palette.background.to_rgb());
     if let Some(selection) = model.selection() {
         painter.track(selection);
     }
@@ -294,6 +303,6 @@ fn around(
 fn divider_line(painter: &mut Painter<'_>, palette: &Palette, area: Rect) {
     let surface = opaque(palette.surface);
     for y in area.top()..area.bottom() {
-        painter.symbol(area.x, y, "│", Brush::new(palette.hairline, surface));
+        painter.graphic(area.x, y, "│", Brush::new(palette.hairline, surface));
     }
 }

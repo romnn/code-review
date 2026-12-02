@@ -13,7 +13,6 @@ text = "#586e75"
 dim = "#657b83"
 faint = "#93a1a1"
 accent = "#268bd2"
-selection = "#eee8d5"
 find = "#e7d59f"
 error = "#dc322f"
 # Solarized yellow, #b58900, the deepest yellow at 3:1 on the panel.

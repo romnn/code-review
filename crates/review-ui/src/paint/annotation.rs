@@ -26,8 +26,8 @@ pub enum Annotation {
     },
     /// A hunk's header.
     Header(HunkHeader),
-    /// A note: italic yellow text with a yellow bar along its left, on a block tinted toward
-    /// the yellow, so it never reads as code.
+    /// A note: italic yellow text with a yellow bar along its left, on the band, so it never
+    /// reads as code.
     Note {
         /// The note.
         text: Piece,
@@ -155,7 +155,7 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
                 .as_ref()
                 .map(|tag| Piece::new(tag.clone(), palette.dim)),
             accent: palette.note,
-            background: palette.note_band,
+            background: palette.band,
         },
         // A file's path in a folder's diff stands out from the quiet lines within its section.
         RowKind::FileHeader => Annotation::File {

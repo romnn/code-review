@@ -188,9 +188,32 @@ impl ReviewApp {
             italic,
         } = piece;
         self.around_text(pane, row, StyledText::new(text), whole)
-            .text_color(to_gpui(color))
+            .text_color(to_gpui(self.selected_ink(pane, row, color)))
             .when_some(super::ink::weight(weight), gpui::Styled::font_weight)
             .when(italic, gpui::Styled::italic)
+    }
+
+    /// `color`, the ink of a piece on row `row` of `pane`, made to read on the selection's tint
+    /// where the selection takes part of the row, since the selected part of it shows there.
+    pub(super) fn selected_ink(
+        &self,
+        pane: Pane,
+        row: usize,
+        color: review_ui::color::Hsla,
+    ) -> review_ui::color::Hsla {
+        let selected = self.selection().is_some_and(|selection| {
+            let (start, end) = selection.ordered();
+            selection.pane == pane
+                && start != end
+                && (pane != Pane::Diff || start.row == end.row)
+                && (start.row..=end.row).contains(&row)
+        });
+        if selected {
+            let palette = self.palette();
+            palette.readable(color, palette.selection_tint(self))
+        } else {
+            color
+        }
     }
 
     /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a

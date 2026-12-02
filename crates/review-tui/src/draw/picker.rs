@@ -74,32 +74,32 @@ fn frame(painter: &mut Painter<'_>, at: &PickerPanes, colors: [Hsla; 2], bg: Rgb
     let rules = [top + 2, bottom - 2];
     for x in left + 1..right {
         for y in [top, bottom] {
-            painter.symbol(x, y, "─", brush);
+            painter.graphic(x, y, "─", brush);
         }
     }
     for y in top + 1..bottom {
         let rule = rules.contains(&y);
-        painter.symbol(left, y, if rule { "├" } else { "│" }, brush);
-        painter.symbol(right, y, if rule { "┤" } else { "│" }, brush);
+        painter.graphic(left, y, if rule { "├" } else { "│" }, brush);
+        painter.graphic(right, y, if rule { "┤" } else { "│" }, brush);
     }
     // The rules inside are hairlines, as the panes' own are.
     let hairline = Brush::new(rule, bg);
     for y in rules {
         for x in left + 1..right {
-            painter.symbol(x, y, "─", hairline);
+            painter.graphic(x, y, "─", hairline);
         }
     }
-    painter.symbol(left, top, "┌", brush);
-    painter.symbol(right, top, "┐", brush);
-    painter.symbol(left, bottom, "└", brush);
-    painter.symbol(right, bottom, "┘", brush);
+    painter.graphic(left, top, "┌", brush);
+    painter.graphic(right, top, "┐", brush);
+    painter.graphic(left, bottom, "└", brush);
+    painter.graphic(right, bottom, "┘", brush);
     if let Some(preview) = at.preview {
         let x = preview.x.saturating_sub(1);
         for y in preview.top()..preview.bottom() {
-            painter.symbol(x, y, "│", hairline);
+            painter.graphic(x, y, "│", hairline);
         }
-        painter.symbol(x, rules[0], "┬", hairline);
-        painter.symbol(x, rules[1], "┴", hairline);
+        painter.graphic(x, rules[0], "┬", hairline);
+        painter.graphic(x, rules[1], "┴", hairline);
     }
 }
 

@@ -13,7 +13,6 @@ text = "#abb2bf"
 dim = "#9da5b4"
 faint = "#5c6370"
 accent = "#61afef"
-selection = "#3e4451"
 find = "#5c6370"
 error = "#e06c75"
 # One Dark's yellow, #e5c07b, made clearer so it reads yellow rather than khaki.

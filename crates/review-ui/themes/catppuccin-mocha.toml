@@ -12,7 +12,6 @@ text = "#cdd6f4"
 dim = "#bac2de"
 faint = "#6c7086"
 accent = "#89b4fa"
-selection = "#45475a"
 find = "#585b70"
 error = "#f38ba8"
 # Mocha's yellow, #f9e2af, given the chroma of a clear yellow rather than a pale cream.

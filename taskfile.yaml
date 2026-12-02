@@ -95,7 +95,7 @@ tasks:
             - scripts/screenshots/run.sh {{.CLI_ARGS}}
 
     docs:screenshots:gallery:
-        desc: "render one scene in every theme and diff style, in both front ends, under target/screenshots/gallery/"
+        desc: "render the files in every theme, and a diff and a selection in every theme and diff style, in both front ends, under target/screenshots/gallery/"
         aliases: ["screenshots:gallery"]
         sources: *screenshot-sources
         generates:

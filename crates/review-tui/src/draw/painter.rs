@@ -3,9 +3,11 @@
 //! as control characters, and every cell gets an opaque foreground and background.
 //!
 //! Cells are drawn in 24-bit colors, so a translucent layer drawn later, such as an overlay's
-//! backdrop, composites over what is under it; [`Painter::finish`] then gives a terminal
-//! without 24-bit color its nearest 256 colors.
+//! backdrop, composites over what is under it; [`Painter::finish`] then makes each glyph read
+//! on the background it ended up on, as the terminal shows them both, and gives a terminal
+//! without 24-bit color its 256.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use ratatui::buffer::{Buffer, CellWidth as _};
@@ -171,6 +173,12 @@ pub struct Painter<'a> {
     marks: Vec<Mark>,
     /// The lines of code written.
     code: Vec<CodeLine>,
+    /// The editor's background, against which [`Self::finish`] makes glyphs read, once
+    /// [`Self::read_against`] names it.
+    editor: Option<Rgba>,
+    /// The cells whose colors [`Self::finish`] keeps as drawn, row by row: graphics, such as a
+    /// hunk's bar or a swatch, and those a veil dimmed, whose text stays dim.
+    kept: Vec<bool>,
 }
 
 impl<'a> Painter<'a> {
@@ -183,6 +191,23 @@ impl<'a> Painter<'a> {
             selection: None,
             marks: vec![Mark::default(); cells],
             code: Vec::new(),
+            editor: None,
+            kept: vec![false; cells],
+        }
+    }
+
+    /// Makes [`Self::finish`] give every glyph that would not read on its background, as the
+    /// terminal shows them, a color that does, against the editor's background `editor`.
+    pub fn read_against(&mut self, editor: Rgba) {
+        self.editor = Some(editor);
+    }
+
+    /// Records whether [`Self::finish`] keeps the colors of the cell at `x`, `y` as drawn.
+    fn set_kept(&mut self, x: u16, y: u16, kept: bool) {
+        if let Some(slot) =
+            index(self.buffer.area, Position::new(x, y)).and_then(|index| self.kept.get_mut(index))
+        {
+            *slot = kept;
         }
     }
 
@@ -240,6 +265,7 @@ impl<'a> Painter<'a> {
                 cell.fg = composite(cell.fg, color);
                 cell.bg = composite(cell.bg, color);
                 cell.underline_color = composite(cell.underline_color, color);
+                self.set_kept(x, y, true);
             }
         }
     }
@@ -301,8 +327,9 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn,
-    /// and returns what each cell shows.
+    /// Gives every cell the terminal's own colors for its 24-bit ones, once the frame is drawn,
+    /// each glyph of text's made to read on the background it ended up on, as the terminal
+    /// shows them both, but under a veil; and returns what each cell shows.
     pub fn finish(self) -> Painted {
         let painted = Painted {
             area: self.buffer.area,
@@ -310,19 +337,28 @@ impl<'a> Painter<'a> {
             code: self.code,
             selection: self.selection,
         };
-        if self.colors == Colors::TrueColor {
-            return painted;
-        }
-        let colors = self.colors;
-        let terminal = |color: Color| match color {
-            Color::Rgb(red, green, blue) => {
-                colors.of(rgb(u32::from_be_bytes([0, red, green, blue])))
-            }
+        let (colors, editor) = (self.colors, self.editor);
+        let mut texts: HashMap<(Color, Color), (Color, Color)> = HashMap::new();
+        let mut shown: HashMap<Color, Color> = HashMap::new();
+        let mut terminal = |color: Color| match color {
+            Color::Rgb(red, green, blue) => *shown
+                .entry(color)
+                .or_insert_with(|| colors.of(rgb(u32::from_be_bytes([0, red, green, blue])))),
             other => other,
         };
-        for cell in &mut self.buffer.content {
-            cell.fg = terminal(cell.fg);
-            cell.bg = terminal(cell.bg);
+        for (cell, kept) in self.buffer.content.iter_mut().zip(&self.kept) {
+            let text =
+                match (cell.fg, cell.bg, editor) {
+                    (Color::Rgb(..), Color::Rgb(..), Some(editor))
+                        if !kept && !cell.symbol().trim().is_empty() =>
+                    {
+                        Some(*texts.entry((cell.fg, cell.bg)).or_insert_with(|| {
+                            colors.text(opaque(cell.fg), opaque(cell.bg), editor)
+                        }))
+                    }
+                    _ => None,
+                };
+            (cell.fg, cell.bg) = text.unwrap_or_else(|| (terminal(cell.fg), terminal(cell.bg)));
             cell.underline_color = terminal(cell.underline_color);
         }
         painted
@@ -345,6 +381,7 @@ impl<'a> Painter<'a> {
                     cell.reset();
                     cell.set_symbol(" ").set_style(style);
                 }
+                self.set_kept(x, y, false);
                 if let Some(mark) = self.mark_mut(x, y) {
                     *mark = Mark::default();
                 }
@@ -359,12 +396,20 @@ impl<'a> Painter<'a> {
             cell.reset();
             cell.set_symbol(symbol).set_style(style);
         }
+        self.set_kept(x, y, false);
         if let Some(mark) = self.mark_mut(x, y) {
             *mark = Mark {
                 holds: Holds::Text,
                 selected: None,
             };
         }
+    }
+
+    /// Writes one graphic symbol, a cell wide, at `x`, `y`, such as a bar, a rule or a swatch,
+    /// whose colors [`Self::finish`] keeps as `brush` gives them.
+    pub fn graphic(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
+        self.symbol(x, y, symbol, brush);
+        self.set_kept(x, y, true);
     }
 
     /// Writes `text` from `x` on row `y`, at most `width` cells of it, in `brush`; returns the
@@ -445,6 +490,7 @@ impl<'a> Painter<'a> {
                     (true, false) => Holds::Text,
                     (true, true) => Holds::Glyph(glyph.bytes.clone()),
                 };
+                self.set_kept(column, y, false);
                 if let Some(mark) = self.mark_mut(column, y) {
                     *mark = Mark {
                         holds,
@@ -507,6 +553,7 @@ impl<'a> Painter<'a> {
                 .filter(|_| !cut && !continued)
                 .cloned()
                 .unwrap_or_default();
+            self.set_kept(column, y, false);
             if let Some(slot) = self.mark_mut(column, y) {
                 *slot = mark;
             }
@@ -644,6 +691,14 @@ fn composite(below: Color, color: Hsla) -> Color {
             true_color(over(below, color))
         }
         other => other,
+    }
+}
+
+/// The opaque color of a 24-bit terminal color; black for any other.
+fn opaque(color: Color) -> Rgba {
+    match color {
+        Color::Rgb(red, green, blue) => rgb(u32::from_be_bytes([0, red, green, blue])),
+        _ => rgb(0),
     }
 }
 
@@ -1017,6 +1072,61 @@ mod tests {
             6
         );
         assert_eq!(row(&buffer, 0), "lib.rs  ");
+    }
+
+    /// [`Painter::finish`] makes a glyph that would not read on the background it ended up on
+    /// read there, as the terminal shows them both, as well as its color does on the editor's
+    /// background, counted up to 3:1; away from whatever that background is, a white one under
+    /// a dark theme's text too. A glyph that reads, as every one does on the editor's own
+    /// background, one under a veil and a graphic keep their colors.
+    #[test]
+    fn finish_makes_text_read_where_it_ended_up() {
+        use review_ui::color::xterm_rgb;
+        use review_ui::theme::contrast;
+        let editor = rgb(0x0016_1616);
+        // Carbonfox's comment, at 3.6:1 on the editor's background.
+        let comment: Hsla = rgb(0x006e_6f70).into();
+        let changed = rgb(0x0014_471f);
+        let fills = [changed, white(), editor];
+        for colors in [Colors::TrueColor, Colors::Indexed] {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 5, 1));
+            let mut painter = Painter::new(&mut buffer, colors);
+            painter.read_against(editor);
+            for (x, fill) in (0..).zip(fills) {
+                painter.text(x, 0, 1, "a", Brush::new(comment, fill));
+            }
+            painter.text(3, 0, 1, "v", Brush::new(comment, changed));
+            painter.veil(Rect::new(3, 0, 1, 1), Hsla::from(black()).alpha(0.5));
+            painter.graphic(4, 0, "▌", Brush::new(comment, changed));
+            painter.finish();
+            let shown = |color: Color| -> Hsla {
+                match color {
+                    Color::Rgb(red, green, blue) => rgb(u32::from_be_bytes([0, red, green, blue])),
+                    Color::Indexed(index) => xterm_rgb(index),
+                    other => panic!("an opaque color, not {other:?}"),
+                }
+                .into()
+            };
+            let floor =
+                contrast(shown(colors.of(comment.to_rgb())), shown(colors.of(editor))).min(3.0);
+            for x in 0..3 {
+                let cell = buffer.cell((x, 0)).unwrap();
+                let ratio = contrast(shown(cell.fg), shown(cell.bg));
+                assert!(
+                    ratio >= floor - 0.01,
+                    "{colors:?} on {x}: {ratio:.2} < {floor:.2}"
+                );
+            }
+            let on_editor = buffer.cell((2, 0)).unwrap();
+            assert_eq!(on_editor.fg, colors.of(comment.to_rgb()), "{colors:?}");
+            let veiled = buffer.cell((3, 0)).unwrap();
+            assert!(
+                contrast(shown(veiled.fg), shown(veiled.bg)) < floor,
+                "{colors:?}"
+            );
+            let graphic = buffer.cell((4, 0)).unwrap();
+            assert_eq!(graphic.fg, colors.of(comment.to_rgb()), "{colors:?}");
+        }
     }
 
     /// A veil composites over the text and the background under it, as a backdrop dims a
