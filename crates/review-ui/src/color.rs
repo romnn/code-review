@@ -276,21 +276,20 @@ static XTERM: std::sync::LazyLock<Vec<(Rgba, Oklab)>> = std::sync::LazyLock::new
 /// sixteen are left out, since each terminal's theme redefines them.
 #[must_use]
 pub fn xterm(color: Rgba) -> u8 {
+    xterm_except(color, &[]).unwrap_or(16)
+}
+
+/// The nearest xterm color whose index is absent from `reserved`.
+pub(crate) fn xterm_except(color: Rgba, reserved: &[u8]) -> Option<u8> {
     let wanted = Oklab::from(color);
-    let distance = |(_, shown): &&(Rgba, Oklab)| {
+    let distance = |shown: &Oklab| {
         (shown.l - wanted.l).powi(2) + (shown.a - wanted.a).powi(2) + (shown.b - wanted.b).powi(2)
     };
-    let nearest = XTERM
-        .iter()
-        .enumerate()
-        .min_by(|(_, one), (_, other)| distance(one).total_cmp(&distance(other)))
-        .map_or(0, |(index, _)| index);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "an index into xterm's 240 colors, so 16 more fits a byte"
-    )]
-    let index = 16 + nearest as u8;
-    index
+    (16..=255)
+        .zip(XTERM.iter())
+        .filter(|(index, _)| !reserved.contains(index))
+        .min_by(|(_, (_, one)), (_, (_, other))| distance(one).total_cmp(&distance(other)))
+        .map(|(index, _)| index)
 }
 
 /// The sRGB color of xterm's color `index`, from 16 to 255; black for the first sixteen,

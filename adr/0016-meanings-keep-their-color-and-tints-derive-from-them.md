@@ -88,13 +88,14 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   theme's gold, already at its 3:1 floor, below it or lands on the editor's own background.
 - **A theme file may set `[ui] selection`,** which replaces the derived selection; no built-in
   theme does, and no other derived color can be set.
-- **A terminal of 256 colors** maps each color to the nearest of xterm's in Oklab
-  (`color::xterm`) and draws the soft style and a hunk not selected as bold, since its
-  palette holds no softer tints (`Palette::indexed`). Text is made to read on the pair of
-  colors the terminal shows. Derived fills are not kept apart there: two that lie a step or
-  two apart, such as a moved and an edited line, the selection and the flash, or a mark and
-  its line, can show as the same xterm color, and the files tree's 3:1 floor holds only as
-  far as the nearest xterm colors keep it.
+- **A terminal of 256 colors** uses the nearest xterm entries in Oklab
+  (`color::xterm`) and draws the soft style and unselected hunks with the bold fills.
+  `Palette::indexed` reserves the entries of fixed fills using the exact RGB bytes that
+  reach the terminal. Derived line, cursor, selection and copy fills take the nearest entry
+  that keeps them distinguishable where they can meet. A changed word takes a different
+  entry from its actual row fill and the selection over it. Explicit theme and user fills
+  keep their own nearest entries, so a pair of fixed colors can still share one. Text is
+  made to read on the colors the terminal actually shows.
 - **A hunk's bar is one color per state,** selected or not
   ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)).
 - **The plain style is main's:** red and green text from the `*_text` slots and no line
@@ -115,7 +116,8 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   model's tests check that the painter keeps the theme's colors under marks, the selection
   and the flash and that the files tree reads on every fill; review-tui's tests check every
   glyph of text in rendered frames, in 24-bit color each at its own color's floor and in 256
-  at the theme's weakest text's, and review-gui's the runs it draws a line of code in.
+  at the theme's weakest text's, and verify distinct fills in rendered indexed frames.
+  review-gui's tests check the runs it draws a line of code in.
 - The meanings no longer follow each palette's naming where it names a teal green or a pink red.
 
 ## Alternatives

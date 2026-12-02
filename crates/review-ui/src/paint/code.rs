@@ -2,6 +2,7 @@
 //! selection and the cursor), how the diff style inks them, their gutters, and the bar along a
 //! hunk's rows.
 
+use std::cell::LazyCell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -348,19 +349,28 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         hunk_at(model, at.row).is_some_and(|hunk| hunk_tone(model, hunk) == HunkTone::Approved);
     let faded = approved && matches!(cell.kind, RowKind::Removed | RowKind::NestedOld);
     let mut ink = ink_at(model, palette, at.column, cell, frame, approved);
+    let from = ink.background.unwrap_or(palette.background);
+    let behind = ink
+        .background
+        .or_else(|| frame.band(palette))
+        .unwrap_or(palette.background);
+    let word = LazyCell::new(|| {
+        palette.distinct_mark(word_mark(cell, palette, approved, from), behind, None)
+    });
+    let deleted = LazyCell::new(|| {
+        let other = (palette.indexed && !cell.highlights.is_empty()).then(|| *word);
+        palette.distinct_mark(deleted_mark(palette, approved, from), behind, other)
+    });
     // Only the runs within what the screen row shows are built, so a long line that wraps
     // onto many screen rows is not styled whole for each of them.
     let bounds = shown.clone().unwrap_or(cell.text.len()..cell.text.len());
-    let mark = mark_style(model, cell, palette, approved, &ink);
+    let mark = mark_words(model, cell, approved).then(|| Style::behind(*word));
     let syntax = if faded {
         Vec::new()
     } else {
         syntax_layer(model, at.file, cell, &bounds)
     };
     let mut layers = vec![syntax];
-    if !approved {
-        layers.push(moved_edit_layer(cell, palette, &ink, &bounds));
-    }
     // Under the find matches and the selection, which tint behind the text and leave deleted
     // text its red and its line.
     layers.push(marks_layer(
@@ -368,7 +378,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         cell,
         palette,
         approved,
-        &ink,
+        || *deleted,
         mark,
         &bounds,
     ));
@@ -413,13 +423,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         .flatten()
         .map(|run| run.range.clone())
         .collect();
-    let changes = Changes::new(
-        cell,
-        &shown,
-        || word_mark(cell, palette, approved, &ink),
-        || deleted_mark(palette, approved, &ink),
-        palette,
-    );
+    let changes = Changes::new(cell, &shown, || *word, || *deleted, palette);
     CodeCell {
         number,
         bar: ink.bar,
@@ -703,71 +707,41 @@ fn syntax_layer(model: &Model, file: usize, cell: &Cell, bounds: &Range<usize>) 
     syntax_runs(model.theme(), &spans, cell.content_len)
 }
 
-/// The words a move's edit changed, behind a mark of a removed or an added line's hue, as delta marks
-/// them, so what the move edited stands out within the code it carried; and the indentation a
-/// re-indented line gained, a little less far toward the move's color, since it is no code.
-fn moved_edit_layer(cell: &Cell, palette: &Palette, ink: &CellInk, bounds: &Range<usize>) -> Layer {
-    if !cell.moved
-        || !matches!(
-            cell.kind,
-            RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame
-        )
-    {
-        return Vec::new();
-    }
-    let mark = word_mark(cell, palette, false, ink);
-    within_bounds(&cell.highlights, bounds)
-        .map(|range| Run {
-            range: range.clone(),
-            style: Style::behind(mark),
-        })
-        .collect()
-}
-
 /// The mark of a word `cell` changed, or of a token it inserted in place, whether or not it is
-/// painted: [`Palette::mark`]'s step from what the line's code stands on, as `ink` draws it, in
-/// the red of a deleted file or the green of an added one, or for a line a move kept, the
-/// move's; a line changed in place marks on an added line in green, and approved code in gray.
-fn word_mark(cell: &Cell, palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
-    let behind = ink.background.unwrap_or(palette.background);
+/// painted: a step from `from` in the color of the change, or gray once approved.
+/// A line changed in place takes the added line's green mark.
+fn word_mark(cell: &Cell, palette: &Palette, approved: bool, from: Hsla) -> Hsla {
     match cell.kind {
-        _ if approved => palette.mark(behind, palette.faint),
+        _ if approved => palette.mark(from, palette.faint),
         RowKind::Edited => palette.mark(palette.added_line, palette.kind_added),
-        RowKind::NestedSame => palette.mark(behind, palette.moved),
-        RowKind::Removed | RowKind::NestedOld => palette.mark(behind, palette.kind_deleted),
-        _ => palette.mark(behind, palette.kind_added),
+        RowKind::NestedSame => palette.mark(from, palette.moved),
+        RowKind::Removed | RowKind::NestedOld => palette.mark(from, palette.kind_deleted),
+        _ => palette.mark(from, palette.kind_added),
     }
 }
 
 /// The mark of the deleted text a line changed in place shows: a removed line's, or once
 /// approved, gray.
-fn deleted_mark(palette: &Palette, approved: bool, ink: &CellInk) -> Hsla {
+fn deleted_mark(palette: &Palette, approved: bool, from: Hsla) -> Hsla {
     if approved {
-        palette.mark(ink.background.unwrap_or(palette.background), palette.faint)
+        palette.mark(from, palette.faint)
     } else {
         palette.mark(palette.removed_line, palette.kind_deleted)
     }
 }
 
-/// How the words a line changed show, as delta marks them, or `None` when they show no marks:
-/// on [`word_mark`]'s mark, their text as the line colors it.
-/// An edited line always marks the tokens it inserted until it is approved; a removed or an
-/// added line marks its changed words when the look emphasizes them.
-fn mark_style(
-    model: &Model,
-    cell: &Cell,
-    palette: &Palette,
-    approved: bool,
-    ink: &CellInk,
-) -> Option<Style> {
+/// Whether to mark the unapproved words a line changed.
+/// An edited line and a move's edit show their marks in every look.
+fn mark_words(model: &Model, cell: &Cell, approved: bool) -> bool {
     let marked = match cell.kind {
         RowKind::Edited => true,
         RowKind::Removed | RowKind::Added => {
             !cell.quiet && !cell.moved && model.look().token_emphasis
         }
+        RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame => cell.moved,
         _ => false,
     };
-    (marked && !approved).then(|| Style::behind(word_mark(cell, palette, false, ink)))
+    marked && !approved
 }
 
 /// The words a line changed, in their `mark` style, and an edited line's deleted text, struck
@@ -778,7 +752,7 @@ fn marks_layer(
     cell: &Cell,
     palette: &Palette,
     approved: bool,
-    ink: &CellInk,
+    deleted_mark: impl FnOnce() -> Hsla,
     mark: Option<Style>,
     bounds: &Range<usize>,
 ) -> Layer {
@@ -795,7 +769,7 @@ fn marks_layer(
         };
         let deleted = Style {
             color: Some(color),
-            background: Some(deleted_mark(palette, approved, ink)),
+            background: Some(deleted_mark()),
             strikethrough: true,
             ..Style::default()
         };
@@ -853,7 +827,7 @@ fn selection_layer(
     } else {
         palette.selection
     };
-    let marked = palette.under(tint);
+    let marked = palette.marked_selection(flashing);
     let over = |below: Option<Hsla>| if below.is_some() { marked } else { tint };
     let plain = |range: Range<usize>| Run {
         range,
