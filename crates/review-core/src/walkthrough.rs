@@ -288,8 +288,8 @@ enum Origin {
     New,
 }
 
-/// Partitions the units of `view` using the newest walkthrough written for it or an earlier
-/// revision, or the default order when there is none.
+/// Partitions the units of `view` using the newest walkthrough on its chain of predecessors,
+/// or the default order when there is none.
 #[must_use]
 pub fn partition(view: &RevisionView<'_>) -> Partition {
     let walkthrough = view
@@ -297,9 +297,12 @@ pub fn partition(view: &RevisionView<'_>) -> Partition {
         .walkthroughs()
         .iter()
         .rev()
-        .find(|walkthrough| walkthrough.revision <= view.number());
+        .find_map(|walkthrough| {
+            let path = view.history().path(walkthrough.revision, view.number())?;
+            Some((walkthrough, path))
+        });
     match walkthrough {
-        Some(walkthrough) => carried_partition(view, walkthrough),
+        Some((walkthrough, path)) => carried_partition(view, walkthrough, &path),
         None => default_partition(view),
     }
 }
@@ -363,14 +366,9 @@ fn assign_steps(
 fn carry_forward(
     history: &History,
     mut origins: Vec<Origin>,
-    from: RevisionNumber,
-    to: RevisionNumber,
+    path: &[RevisionNumber],
 ) -> Vec<Origin> {
-    let mut revision = from;
-    while revision < to {
-        let Some(next) = revision.next() else {
-            break;
-        };
+    for &next in path {
         let Ok(next_view) = history.view(next) else {
             break;
         };
@@ -395,12 +393,15 @@ fn carry_forward(
                 }
             })
             .collect();
-        revision = next;
     }
     origins
 }
 
-fn carried_partition(view: &RevisionView<'_>, walkthrough: &WalkthroughEvent) -> Partition {
+fn carried_partition(
+    view: &RevisionView<'_>,
+    walkthrough: &WalkthroughEvent,
+    path: &[RevisionNumber],
+) -> Partition {
     let history = view.history();
     let mut warnings = Vec::new();
     let Ok(written) = history.view(walkthrough.revision) else {
@@ -410,12 +411,12 @@ fn carried_partition(view: &RevisionView<'_>, walkthrough: &WalkthroughEvent) ->
         origins,
         referenced,
     } = assign_steps(walkthrough, &written, &mut warnings);
-    let origins = carry_forward(history, origins, walkthrough.revision, view.number());
+    let origins = carry_forward(history, origins, path);
 
     // Report walkthrough units that no longer reach this revision.
     for StepUnit { step, unit } in referenced {
         let start = UnitId::new(walkthrough.revision, unit);
-        if !reaches(history, start, view.number()) {
+        if !reaches(history, start, path) {
             let title = walkthrough
                 .steps
                 .get(step)
@@ -471,17 +472,13 @@ fn carried_partition(view: &RevisionView<'_>, walkthrough: &WalkthroughEvent) ->
     }
 }
 
-/// Returns whether any chain of successor links leads from `start` to revision `target`.
-fn reaches(history: &History, start: UnitId, target: RevisionNumber) -> bool {
+/// Returns whether any chain of successor links leads from `start` through `path`.
+fn reaches(history: &History, start: UnitId, path: &[RevisionNumber]) -> bool {
     let mut current = vec![start];
-    let mut revision = start.revision();
-    while revision < target {
-        let Some(next) = revision.next() else {
-            return false;
-        };
+    for &next in path {
         let mut successors: Vec<UnitId> = current
             .iter()
-            .flat_map(|&unit| history.successors(unit))
+            .flat_map(|&unit| history.successors(unit, next))
             .map(|link| UnitId::new(next, link.newer))
             .collect();
         successors.sort();
@@ -490,7 +487,6 @@ fn reaches(history: &History, start: UnitId, target: RevisionNumber) -> bool {
             return false;
         }
         current = successors;
-        revision = next;
     }
     true
 }

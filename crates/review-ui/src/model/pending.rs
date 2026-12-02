@@ -27,13 +27,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use review_core::analysis::Analysis;
 use review_core::tree::NodeKind;
 use review_core::{
-    BranchIdentity, Capture, Changes, FileStatus, History, LiveCapture, ObjectId, Replay, Review,
-    RevisionNumber, RevisionRecord,
+    BranchIdentity, Busy, Capture, Changes, FileStatus, History, LiveCapture, ObjectId, Replay,
+    Review, RevisionNumber, RevisionRecord,
 };
 
 use super::buffer::Origin;
@@ -60,9 +60,8 @@ pub(super) const WAITS: &str = "The review state is still being checked; this wo
 /// How many times the opening capture is taken again when git moved while it was taken.
 const ATTEMPTS: u32 = 5;
 
-/// How long the opening waits for git to finish what it is busy with, when the review has no
-/// revision to show meanwhile.
-const BUSY_WAIT: Duration = Duration::from_secs(10);
+/// How long to wait before retrying an opening capture with no recorded revision to show.
+const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// How often a frame shows the count of revisions replayed while nothing else draws one.
 const PROGRESS: Duration = Duration::from_millis(250);
@@ -220,6 +219,8 @@ pub(super) enum Unverified {
     /// The capture found the checkout on another branch or upstream than the pull request was
     /// looked up for, this one, so it is taken again once that is looked up.
     Moved(Option<BranchIdentity>),
+    /// There is nothing recorded yet and the checkout cannot be captured right now.
+    Retry(Option<Busy>),
     /// It failed, for this reason.
     Failed(String),
 }
@@ -383,7 +384,7 @@ fn replay(review: &Review, progress: &dyn Fn(Replay)) -> Result<(), Unverified> 
 ///
 /// No watch tells the opening of a change made while it captures, so the capture looks twice.
 /// While git is busy in the checkout or cr's data is full, the review shows its last recorded
-/// revision, which takes marks; without one, it waits a moment for git.
+/// revision, which takes marks.
 ///
 /// # Errors
 ///
@@ -395,7 +396,6 @@ fn confirm(
     known: &HashSet<ObjectId>,
     given: &Given,
 ) -> Result<Verified, Unverified> {
-    let started = Instant::now();
     let mut moved = 0;
     let recorded = |busy| {
         let history = review.history().map_err(|err| Unverified::of(&err))?;
@@ -431,10 +431,11 @@ fn confirm(
             Capture::Moved => {
                 moved += 1;
                 if moved >= ATTEMPTS {
-                    return Err(Unverified::Failed(
-                        "git kept changing the checkout while it was captured; open it again"
-                            .to_owned(),
-                    ));
+                    let (history, opening) = recorded(None)?;
+                    if history.current().is_none() {
+                        return Err(Unverified::Retry(None));
+                    }
+                    break (history, opening);
                 }
             }
             Capture::Busy(busy) => {
@@ -442,12 +443,7 @@ fn confirm(
                 if history.current().is_some() {
                     break (history, opening);
                 }
-                if started.elapsed() >= BUSY_WAIT {
-                    return Err(Unverified::Failed(format!(
-                        "git is busy in this checkout ({busy}); open it again once that is done"
-                    )));
-                }
-                std::thread::sleep(Duration::from_millis(250));
+                return Err(Unverified::Retry(Some(busy)));
             }
             Capture::Replaced => return Err(Unverified::Replaced(Replaced::Clone)),
         }
@@ -676,8 +672,32 @@ impl Model {
                 self.associate(association);
                 self.confirm_opening();
             }
+            Err(Unverified::Retry(busy)) => {
+                let message = busy.map_or_else(
+                    || "Waiting for the checkout to settle…".to_owned(),
+                    |busy| format!("Waiting for Git ({busy})…"),
+                );
+                self.set_status(message);
+                self.after(
+                    RETRY_DELAY,
+                    Subject::Always(Because::Clock),
+                    Outcome::Tick(Tick::RetryOpening(request)),
+                );
+            }
             verified => checking.arrived = Some(Arrived::Verified(verified)),
         }
+    }
+
+    pub(super) fn retry_opening(&mut self, request: u64) {
+        let Some(checking) = self
+            .checking
+            .as_mut()
+            .filter(|checking| checking.request == request && checking.verifying())
+        else {
+            return;
+        };
+        checking.comparing = None;
+        self.confirm_opening();
     }
 
     /// Whether what a job brought for the pending view waits for the next frame.
@@ -724,7 +744,7 @@ impl Model {
                 replaced.message().to_owned()
             }
             // Taken again as it lands, never kept to show.
-            Unverified::Moved(_) => return,
+            Unverified::Moved(_) | Unverified::Retry(_) => return,
             Unverified::Failed(why) => {
                 self.effect(Effect::Log(format!(
                     "could not check the review state: {why}"
@@ -811,7 +831,7 @@ impl Model {
             self.reopen_buffer(buffer);
         }
         let found = match &opening {
-            Some(opening) => opening.describe(),
+            Some(opening) => opening.describe(self.view().and_then(|view| view.record())),
             None => found,
         };
         self.say_opened(found.as_deref(), &self.summary());

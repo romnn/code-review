@@ -54,7 +54,7 @@ the work has landed.
   A `--worktree` review is keyed `<checkout>:<base>..WORKTREE`, which a range ending at a branch
   named `WORKTREE` would share, so opening one over the other fails with `KeyConflict`, checked
   under `review.lock`.
-- **The subject is observed on every capture, never stored as identity**: the branch, the real
+- **The subject is observed on every capture:** the branch, the real
   `HEAD`, the branch's pull request from a bounded background lookup, and the base.
   Revisions record the branch, `HEAD` and pull request number as labels.
 - **The base is what the checkout is built on.** While the branch's pull request is open, it is
@@ -74,12 +74,18 @@ the work has landed.
   on an unborn or unrelated `HEAD`, the empty tree. The snapshot base is its merge base with
   the capture, so a retarget that leaves that pair as it was changes the label, not the
   revision.
-- **History stays linear.**
-  Marks carry from each revision to the next along correspondences, so committing, `checkout -b`,
-  renaming, pushing and opening a pull request keep every approval.
-  Work on another branch shows new except an edit identical in bytes, position, surroundings and
-  base file.
-  Switching back to a branch after marking elsewhere reopens its units rather than resuming them.
+- **Review state follows the branch.**
+  Revision numbers still follow observation order.
+  A checkout capture continues the last recorded revision of its branch, even if other branches
+  have been recorded since.
+  A branch without a recorded revision or a detached HEAD continues from the latest recording,
+  so creating or renaming the branch in the checkout can carry its unchanged edits.
+  The branch selects the earlier revision to compare with.
+  Each unit still needs an unchanged correspondence to keep its mark.
+  Captures of different branches get separate revisions even when both snapshot IDs match, so
+  a mark on one branch leaves the previous revision of the other branch alone.
+  Existing logs use the branch labels already recorded. When an older version recorded two
+  branches at identical snapshots under one label, that label is the only one available.
 - **Correspondence is stricter** (PLAN.md, "Carrying state across revisions"): a unit keeps its
   mark only when its file's base entry is unchanged and its context lines are equal; a file
   whose base and head entries are identical on both sides keeps every mark, repeated edits
@@ -105,9 +111,12 @@ the work has landed.
 - Unpushed commits on `main` stay in the diff until the remote-tracking ref has them, so a squash
   merged locally shows until fetched. Without a remote, a commit to the local default branch
   lands its work at once and leaves the diff.
-- A reviewer who juggles branches in one checkout re-reviews what reopens on return; a git
-  worktree per branch avoids that. Resuming a branch's own history needs an identity for a line
-  of work that branch names and ancestry cannot give.
+- Switching back to a branch resumes its review automatically.
+  After a rebase, its unchanged units stay reviewed and its new or changed units still need
+  review.
+  Renaming a branch while a different branch is being reviewed can leave the renamed branch
+  without a matching recorded label. In that case the capture compares against the latest
+  recording.
 - Approvals of earlier reviews are not imported: the checkout review starts without marks, and
   earlier reviews stay openable with `--review`.
 - A file renamed or edited in the base reopens its units with the reason, even when the edit

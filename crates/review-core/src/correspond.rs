@@ -66,7 +66,7 @@ pub enum LinkKind {
     Ambiguous,
 }
 
-/// One link between consecutive revisions.
+/// One link between a revision and its predecessor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     /// The unit in the older revision.
@@ -77,7 +77,7 @@ pub struct Link {
     pub kind: LinkKind,
 }
 
-/// The links between two consecutive revisions.
+/// The links between a revision and its predecessor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Correspondence {
     /// The [`CORRESPONDENCE_FORMAT`] this was computed with.

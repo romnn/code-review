@@ -37,7 +37,7 @@ use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
 use crate::git::{IgnoreRules, PrivateRepo, Repo};
-use crate::history::{History, HistoryInput, Links, RevisionRecord};
+use crate::history::{History, HistoryInput, HistoryOrder, Links, RevisionRecord};
 use crate::ids::{MoveId, ObjectId, ReviewKey, RevisionNumber, UnitId};
 use crate::store::events::{
     Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent, RevisionEvent,
@@ -943,13 +943,11 @@ impl Review {
         Ok(merge_bases)
     }
 
-    /// Records the revision `(base, head)` as the new current revision, unless it already is the
-    /// current one.
+    /// Records the supplied snapshots as the current revision unless they already are.
     ///
-    /// Revisions form a linear chain in observation order: a snapshot pair seen before, such as
-    /// after a force-push back to an earlier head, gets a new number, and its analysis is reused
-    /// from the cache.
-    /// Review state therefore always flows forward in time.
+    /// Revision numbers follow observation order.
+    /// A snapshot pair seen again after a force-push back to an earlier head gets a new number
+    /// and reuses the cached analysis.
     ///
     /// A revision that is not the current one already is an addition, which the data
     /// directory's limit may refuse; see [`Error::StorageFull`].
@@ -994,10 +992,14 @@ impl Review {
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let mut log = self.open_log(&lock, None)?;
         let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
-        if let Some(existing) = revisions
-            .last()
-            .filter(|revision| revision.base == input.base && revision.head == input.head)
-        {
+        if let Some(existing) = revisions.last().filter(|revision| {
+            revision.base == input.base
+                && revision.head == input.head
+                && (after == After::Anything
+                    || self
+                        .history_order()
+                        .same_branch(revision.branch.as_deref(), meta.branch.as_deref()))
+        }) {
             return Ok(Recorded {
                 number: existing.number,
                 created: false,
@@ -1044,6 +1046,13 @@ impl Review {
             subject: None,
             filtered: Vec::new(),
         })
+    }
+
+    fn history_order(&self) -> HistoryOrder {
+        match self.target() {
+            ReviewTarget::Checkout { .. } => HistoryOrder::Checkout,
+            _ => HistoryOrder::Recorded,
+        }
     }
 
     /// The number of the revision after `last`, or the first one.
@@ -1166,12 +1175,12 @@ impl Review {
             (Some(kept), _) => (Replayed::clone(&kept), Vec::new()),
             (None, Some(read)) => (
                 Replayed {
-                    history: History::empty(),
+                    history: History::empty(self.history_order()),
                     tail: read.tail.clone(),
                 },
                 read.events.clone(),
             ),
-            (None, None) => (Replayed::start(&self.dir), Vec::new()),
+            (None, None) => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
         };
         events.extend(self.memo.note_replaced(replayed.tail.poll())?);
         if events.is_empty() {
@@ -1228,7 +1237,7 @@ impl Review {
     /// followed by the provisional revision `live` when there is one, telling `progress` how
     /// many of their revisions it replayed as [`Self::history_reporting`] says.
     ///
-    /// Analyses and the links between consecutive revisions come from the memo when a history
+    /// Analyses and correspondence links come from the memo when a history
     /// it keeps has them, then from the cache; a provisional revision's are computed but never
     /// written, since nothing may refer to a revision that is not recorded.
     #[tracing::instrument(name = "history", skip_all, fields(records = events.len()))]
@@ -1284,8 +1293,7 @@ impl Review {
         Ok(extended)
     }
 
-    /// Returns the links between consecutive revisions analyzed as `older` and `newer`, from
-    /// the memo, or else from their correspondence.
+    /// Returns the links between the analyses, from the memo or their correspondence.
     fn links(
         &self,
         older: &Analysis,
@@ -1388,7 +1396,7 @@ impl Review {
         // capture itself, so a refused approval records nothing, not even the capture.
         let capture = self.unsettled(&log, view, true)?;
         let history = self.extend_history(
-            &History::empty(),
+            &History::empty(self.history_order()),
             log.events().to_vec(),
             opened,
             capture.clone(),

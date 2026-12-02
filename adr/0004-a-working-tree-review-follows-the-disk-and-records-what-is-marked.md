@@ -225,12 +225,12 @@ processes left behind.
   It shows as the revision after the last recorded one, but is not recorded: no event, no
   `refs/snap/` pin, nothing in the caches.
   Marking it, or noting on it, records it first, under the same `review.lock`, and only when the
-  log still ends at the revision it was compared with; otherwise the mark fails as on any
+  log still ends at the revision that was current when it was captured; otherwise the mark fails as on any
   revision that is no longer current.
   `R`, `cr open` and opening the review record captures as before.
 - **Only recorded revisions take part in review state.**
-  Marks carry from the last recorded revision to the capture along the correspondence between
-  the two, as between any consecutive revisions.
+  Marks carry from the capture's recorded predecessor along the correspondence between the two.
+  For checkout reviews that predecessor is normally the last revision of the captured branch.
   A change that went away and came back with no mark in between therefore reads as reviewed:
   an unchanged link requires the change byte-for-byte equal at a trusted position, so it is
   exactly a change the reviewer marked.

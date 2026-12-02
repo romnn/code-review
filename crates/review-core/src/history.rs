@@ -1,5 +1,5 @@
-//! The full history of a review: every revision with its analysis, the correspondences between
-//! consecutive revisions, and the marks, notes and walkthroughs from the event log.
+//! The full history of a review: revisions with their analyses and correspondences, and the
+//! marks, notes and walkthroughs from the event log.
 //!
 //! Review state is derived here.
 //! Correspondences chain across revisions, so each unit knows its last reviewed predecessor even
@@ -154,7 +154,7 @@ impl From<&RevisionRecord> for RevisionEvent {
     }
 }
 
-/// The links between two consecutive revisions, by unit on either side.
+/// The links between a revision and its predecessor, by unit on either side.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Links {
     /// For each unit of the older revision, its links to the newer one.
@@ -183,11 +183,19 @@ impl Links {
     }
 }
 
+/// A revision's predecessor and the correspondence into the revision.
+#[derive(Debug, Clone, PartialEq)]
+struct Predecessor {
+    number: RevisionNumber,
+    links: Arc<Links>,
+}
+
 /// One revision's data within a [`History`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RevisionData {
     pub record: RevisionRecord,
     pub analysis: Arc<Analysis>,
+    predecessor: Option<Predecessor>,
     /// The latest valid review action on each unit that has one: a later mark replaces a
     /// partial approval and the other way around.
     actions: HashMap<UnitIndex, Action>,
@@ -206,14 +214,35 @@ pub(crate) struct RevisionData {
 #[derive(Debug, Clone, PartialEq)]
 pub struct History {
     revisions: Vec<Arc<RevisionData>>,
-    /// The links between each revision and the next.
-    links: Vec<Arc<Links>>,
+    order: HistoryOrder,
     notes: Arc<Vec<NoteEvent>>,
     walkthroughs: Arc<Vec<WalkthroughEvent>>,
     warnings: Arc<Vec<String>>,
     /// The part of the log this history was read from.
     prefix: Prefix,
     provisional: bool,
+}
+
+/// Which recorded revision a capture continues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryOrder {
+    /// Continue the last revision recorded.
+    Recorded,
+    /// Resume the most recent revision of the captured branch when there is one.
+    Checkout,
+}
+
+impl HistoryOrder {
+    pub(crate) fn same_branch(self, before: Option<&str>, after: Option<&str>) -> bool {
+        self == Self::Recorded || before == after
+    }
+
+    pub(crate) fn same_revision(self, before: &RevisionRecord, after: &RevisionRecord) -> bool {
+        before.number == after.number
+            && before.base == after.base
+            && before.head == after.head
+            && self.same_branch(before.branch.as_deref(), after.branch.as_deref())
+    }
 }
 
 /// What extends a [`History`]: the records appended to the log since it was read, or a
@@ -227,21 +256,20 @@ pub(crate) struct HistoryInput<'a> {
     pub provisional: bool,
     /// Returns the analysis of a revision.
     pub analysis: &'a dyn Fn(&RevisionEvent) -> Result<Arc<Analysis>, Error>,
-    /// Returns the links into a revision from the revision before it.
+    /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
 }
 
-/// Returns the links into a revision from the revision before it, given the revision, the
-/// analysis of the one before and its own.
+/// Returns the links into a revision given its event and the two analyses, older first.
 pub(crate) type LinksInto<'a> =
     dyn Fn(&RevisionEvent, &Analysis, &Analysis) -> Result<Arc<Links>, Error> + 'a;
 
 impl History {
     /// Returns the history of a review that recorded nothing.
-    pub(crate) fn empty() -> Self {
+    pub(crate) fn empty(order: HistoryOrder) -> Self {
         Self {
             revisions: Vec::new(),
-            links: Vec::new(),
+            order,
             notes: Arc::default(),
             walkthroughs: Arc::default(),
             warnings: Arc::default(),
@@ -280,13 +308,17 @@ impl History {
             let acted_on = match event {
                 Event::Revision(revision) => {
                     let analysis = analysis(&revision)?;
-                    if let Some(older) = history.revisions.last() {
-                        let links = links(&revision, &older.analysis, &analysis)?;
-                        history.links.push(links);
-                    }
+                    let predecessor = match history.preceding(&revision) {
+                        Some(older) => Some(Predecessor {
+                            number: older.record.number,
+                            links: links(&revision, &older.analysis, &analysis)?,
+                        }),
+                        None => None,
+                    };
                     history.revisions.push(Arc::new(RevisionData {
                         record: RevisionRecord::from(&revision),
                         analysis,
+                        predecessor,
                         actions: HashMap::new(),
                         states: Vec::new(),
                     }));
@@ -326,6 +358,19 @@ impl History {
         }
         history.derive_states(from);
         Ok(history)
+    }
+
+    fn preceding(&self, revision: &RevisionEvent) -> Option<&RevisionData> {
+        let same_branch = match (self.order, &revision.branch) {
+            (HistoryOrder::Checkout, Some(branch)) => self
+                .revisions
+                .iter()
+                .rfind(|older| older.record.branch.as_ref() == Some(branch)),
+            _ => None,
+        };
+        same_branch
+            .or_else(|| self.revisions.last())
+            .map(AsRef::as_ref)
     }
 
     /// Applies a review action recorded in the log to unit `unit` of revision `revision`, once
@@ -390,13 +435,16 @@ impl History {
             let Some(revision) = later.first_mut() else {
                 continue;
             };
-            let previous = earlier
-                .last()
-                .map_or(&[][..], |previous| previous.states.as_slice());
-            let links = index
-                .checked_sub(1)
-                .and_then(|previous| self.links.get(previous));
             let revision = Arc::make_mut(revision);
+            let links = revision
+                .predecessor
+                .as_ref()
+                .map(|previous| &previous.links);
+            let previous = revision
+                .predecessor
+                .as_ref()
+                .and_then(|previous| earlier.get(previous.number.index()))
+                .map_or(&[][..], |previous| previous.states.as_slice());
             let states = (0..revision.analysis.units.len())
                 .map(|unit| {
                     let unit = UnitIndex::new(unit);
@@ -423,11 +471,25 @@ impl History {
     /// Returns the current revision: the last one recorded, which is what the target pointed at
     /// when it was last observed.
     ///
-    /// Revisions form a linear chain in observation order, so only the current revision accepts
-    /// marks and review state always flows forward in time.
+    /// Only the current revision accepts marks, and review state always flows forward in time.
     #[must_use]
     pub fn current(&self) -> Option<RevisionNumber> {
         RevisionNumber::from_index(self.revisions.len().checked_sub(1)?)
+    }
+
+    /// Returns whether `revision` identifies the same capture in two readings of this review.
+    ///
+    /// Provisional captures of a checkout can have the same number and snapshots on different
+    /// branches.
+    #[must_use]
+    pub fn same_revision(&self, other: &Self, revision: RevisionNumber) -> bool {
+        self.order == other.order
+            && self
+                .revision(revision)
+                .zip(other.revision(revision))
+                .is_some_and(|(before, after)| {
+                    self.order.same_revision(&before.record, &after.record)
+                })
     }
 
     /// Returns how much of the review's log this history was read from: the log's length in
@@ -540,21 +602,45 @@ impl History {
         }
     }
 
+    /// Returns the revision whose correspondence leads to `number`.
+    pub(crate) fn predecessor(&self, number: RevisionNumber) -> Option<RevisionNumber> {
+        Some(self.revision(number)?.predecessor.as_ref()?.number)
+    }
+
+    /// Returns the successive revisions after `from` through `to` on their chain, if any.
+    pub(crate) fn path(
+        &self,
+        from: RevisionNumber,
+        to: RevisionNumber,
+    ) -> Option<Vec<RevisionNumber>> {
+        let mut path = Vec::new();
+        for number in std::iter::successors(Some(to), |&number| self.predecessor(number)) {
+            if number == from {
+                path.reverse();
+                return Some(path);
+            }
+            if number < from {
+                break;
+            }
+            path.push(number);
+        }
+        None
+    }
+
     /// Returns the predecessor links of a unit.
     pub(crate) fn predecessors(&self, unit: UnitId) -> &[Link] {
-        unit.revision()
-            .index()
-            .checked_sub(1)
-            .and_then(|older| self.links.get(older))
-            .and_then(|links| links.predecessors.get(unit.index().get()))
+        self.revision(unit.revision())
+            .and_then(|revision| revision.predecessor.as_ref())
+            .and_then(|previous| previous.links.predecessors.get(unit.index().get()))
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Returns the successor links of a unit.
-    pub(crate) fn successors(&self, unit: UnitId) -> &[Link] {
-        self.links
-            .get(unit.revision().index())
-            .and_then(|links| links.successors.get(unit.index().get()))
+    /// Returns the successor links of a unit into `next` on its chain.
+    pub(crate) fn successors(&self, unit: UnitId, next: RevisionNumber) -> &[Link] {
+        self.revision(next)
+            .and_then(|revision| revision.predecessor.as_ref())
+            .filter(|previous| previous.number == unit.revision())
+            .and_then(|previous| previous.links.successors.get(unit.index().get()))
             .map_or(&[], Vec::as_slice)
     }
 
@@ -566,8 +652,7 @@ impl History {
             .find(|analysis| &analysis.base == base && &analysis.head == head)
     }
 
-    /// Returns the links between a revision analyzed as `older` and the next one, analyzed as
-    /// `newer`, if the history has two such.
+    /// Returns the links between the two analyses if the history links them.
     pub(crate) fn links_between(&self, older: &Analysis, newer: &Analysis) -> Option<&Arc<Links>> {
         // Links index the units of the very analyses they were proven between.
         let same = |revision: &RevisionData, analysis: &Analysis| {
@@ -576,11 +661,12 @@ impl History {
                 && revision.analysis.digest == analysis.digest
         };
         self.revisions
-            .windows(2)
-            .zip(&self.links)
-            .find_map(|(window, links)| match window {
-                [before, after] if same(before, older) && same(after, newer) => Some(links),
-                _ => None,
+            .iter()
+            .filter(|after| same(after, newer))
+            .find_map(|after| {
+                let previous = after.predecessor.as_ref()?;
+                let before = self.revision(previous.number)?;
+                same(before, older).then_some(&previous.links)
             })
     }
 }
@@ -595,11 +681,17 @@ impl History {
             .collect()
     }
 
-    /// Returns the numbers of the revisions whose links from the revision before them this
-    /// history shares with `other`, rather than proving its own.
+    /// Returns the numbers of the revisions whose predecessor links this history shares with
+    /// `other`.
     pub(crate) fn shared_links(&self, other: &Self) -> Vec<usize> {
-        shared(&self.links, &other.links)
-            .map(|index| index + 2)
+        self.revisions
+            .iter()
+            .zip(&other.revisions)
+            .filter_map(|(ours, theirs)| {
+                let ours_links = &ours.predecessor.as_ref()?.links;
+                let theirs_links = &theirs.predecessor.as_ref()?.links;
+                Arc::ptr_eq(ours_links, theirs_links).then_some(ours.record.number.index() + 1)
+            })
             .collect()
     }
 
@@ -770,7 +862,7 @@ mod tests {
             analysis: &analysis,
             links: &links,
         };
-        let history = History::empty()
+        let history = History::empty(HistoryOrder::Recorded)
             .extended(input(vec![revision(1)?, revision(2)?]))?
             .extended(input(vec![revision(3)?]))?;
 

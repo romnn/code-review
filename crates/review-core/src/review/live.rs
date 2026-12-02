@@ -3,8 +3,8 @@
 //!
 //! A capture becomes a revision only when something refers to it, so a working tree an agent
 //! edits for an hour leaves one revision per reviewed state, not one per save.
-//! Review state carries from the last recorded revision to the provisional one along the
-//! correspondence between the two, as it does between any consecutive revisions.
+//! A checkout capture inherits review state from its branch's last recorded revision when
+//! one exists.
 
 use std::sync::Arc;
 
@@ -130,8 +130,13 @@ impl Review {
             return Ok(Capture::Moved);
         }
         let last = recorded.revisions().last().copied();
-        let history = if last.is_some_and(|last| last.base == input.base && last.head == input.head)
-        {
+        let history = if last.is_some_and(|last| {
+            last.base == input.base
+                && last.head == input.head
+                && self
+                    .history_order()
+                    .same_branch(last.branch.as_deref(), subject.branch.as_deref())
+        }) {
             recorded
         } else {
             let RevisionMeta {
@@ -247,6 +252,10 @@ impl Review {
             return Ok(None);
         }
         let record = view.record().ok_or(Error::UnknownRevision(view.number()))?;
+        let same = |event: &RevisionEvent, record: &RevisionRecord| {
+            self.history_order()
+                .same_revision(&RevisionRecord::from(event), record)
+        };
         if last.is_some_and(|last| same(last, record)) {
             return Ok(None);
         }
@@ -269,11 +278,6 @@ impl Review {
             ..RevisionEvent::from(record)
         }))
     }
-}
-
-/// Whether the recorded `event` is the revision `record`: the same number and snapshots.
-fn same(event: &RevisionEvent, record: &RevisionRecord) -> bool {
-    event.number == record.number && event.base == record.base && event.head == record.head
 }
 
 #[cfg(test)]
@@ -391,7 +395,13 @@ mod tests {
             .ok()
             .filter(RevisionView::is_provisional)
             .and_then(|view| view.record().map(RevisionEvent::from));
-        Ok(fresh.extend_history(&History::empty(), events, tail.prefix(), live, &|_| {})?)
+        Ok(fresh.extend_history(
+            &History::empty(fresh.history_order()),
+            events,
+            tail.prefix(),
+            live,
+            &|_| {},
+        )?)
     }
 
     /// A checkout of one commit on `main` with `a.rs` edited, and the review of it, with the

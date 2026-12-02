@@ -1207,12 +1207,12 @@ impl<'h> RevisionView<'h> {
             let [link] = self.history.predecessors(current) else {
                 return false;
             };
-            let Some(revision) = current.revision().previous() else {
+            let Some(revision) = self.history.predecessor(current.revision()) else {
                 return false;
             };
             let older = UnitId::new(revision, link.older);
             if !matches!(link.kind, LinkKind::Unchanged | LinkKind::Changed)
-                || self.history.successors(older).len() != 1
+                || self.history.successors(older, current.revision()).len() != 1
                 || revision < reviewed.revision()
             {
                 return false;
@@ -1222,36 +1222,35 @@ impl<'h> RevisionView<'h> {
         true
     }
 
-    /// Returns every note written on this revision or earlier, resolved for this revision.
+    /// Returns the notes written on this revision or its predecessors, resolved here.
     #[must_use]
     pub fn notes(&self) -> Vec<ResolvedNote> {
         self.history
             .notes()
             .iter()
-            .filter(|note| note.revision <= self.number)
-            .map(|note| {
+            .filter_map(|note| {
+                let path = self.history.path(note.revision, self.number)?;
                 let written_on = UnitId::new(note.revision, note.unit);
-                ResolvedNote {
+                Some(ResolvedNote {
                     text: note.text.clone(),
                     written_on,
-                    attached: self.follow_note(written_on),
+                    attached: self.follow_note(written_on, &path),
                     at: note.at,
-                }
+                })
             })
             .collect()
     }
 
     /// Follows a note's unit forward along one-to-one, unambiguous links.
-    fn follow_note(&self, origin: UnitId) -> NoteAttachment {
+    fn follow_note(&self, origin: UnitId, path: &[RevisionNumber]) -> NoteAttachment {
         let mut current = origin;
-        while current.revision() < self.number {
-            let successors = self.history.successors(current);
+        for &revision in path {
+            let successors = self.history.successors(current, revision);
             let next = match successors {
-                [link] if link.kind != LinkKind::Ambiguous => current
-                    .revision()
-                    .next()
-                    .map(|revision| UnitId::new(revision, link.newer))
-                    .filter(|next| self.history.predecessors(*next).len() == 1),
+                [link] if link.kind != LinkKind::Ambiguous => {
+                    Some(UnitId::new(revision, link.newer))
+                        .filter(|next| self.history.predecessors(*next).len() == 1)
+                }
                 _ => None,
             };
             let Some(next) = next else {

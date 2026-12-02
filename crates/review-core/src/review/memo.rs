@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analysis::Analysis;
 use crate::error::Error;
-use crate::history::{History, Links};
+use crate::history::{History, HistoryOrder, Links};
 use crate::ids::ObjectId;
 use crate::store::ReviewDir;
 use crate::store::events::Event;
@@ -22,9 +22,9 @@ pub(super) struct Replayed {
 impl Replayed {
     /// The history of nothing recorded, with a reader at the start of the log of the review in
     /// `dir`.
-    pub(super) fn start(dir: &ReviewDir) -> Self {
+    pub(super) fn start(dir: &ReviewDir, order: HistoryOrder) -> Self {
         Self {
-            history: History::empty(),
+            history: History::empty(order),
             tail: LogTail::new(dir),
         }
     }
@@ -139,7 +139,7 @@ impl Memo {
             .map(Arc::clone)
     }
 
-    /// Returns the links between consecutive revisions analyzed as `older` and `newer` that a
+    /// Returns the links between revisions analyzed as `older` and `newer` that a
     /// kept history has.
     pub(super) fn links(&self, older: &Analysis, newer: &Analysis) -> Option<Arc<Links>> {
         let kept = self.lock().clone();

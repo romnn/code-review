@@ -224,11 +224,20 @@ impl Opening {
 
 impl Opening {
     /// How the review opened, for the status line: what it follows, or that git is busy.
-    pub(super) fn describe(&self) -> Option<String> {
+    pub(super) fn describe(&self, record: Option<&review_core::RevisionRecord>) -> Option<String> {
         if let Some(busy) = self.busy {
-            return Some(format!(
-                "git is busy ({busy}); the last recorded revision shows until it finishes"
-            ));
+            return Some(match record {
+                Some(record) => {
+                    let number = record.number;
+                    match &record.branch {
+                        Some(branch) => {
+                            format!("Git is busy ({busy}). Showing revision {number} on {branch}.")
+                        }
+                        None => format!("Git is busy ({busy}). Showing revision {number}."),
+                    }
+                }
+                None => format!("Git is busy ({busy})."),
+            });
         }
         let subject = self.subject.as_ref()?;
         Some(format!(
@@ -886,8 +895,8 @@ impl Model {
             .live
             .as_mut()
             .is_some_and(|live| std::mem::take(&mut live.asked));
-        if links.is_empty() && same_snapshot(&old.history, &history, old.revision, tip) {
-            // The same snapshot read again, such as after a mark recorded it, or with marks or
+        if links.is_empty() && old.revision == tip && old.history.same_revision(&history, tip) {
+            // The same revision read again, such as after a mark recorded it, or with marks or
             // trust another window saved since: what shows is derived again, and its trust is
             // read again.
             self.read_trust();
@@ -944,7 +953,11 @@ impl Model {
         self.next_epoch();
         self.read_trust();
         self.request_syntax();
-        let changed = self.what_changed(&view, moved_to.filter(|_| same_code));
+        let changed = if same_code && news.is_some() {
+            None
+        } else {
+            self.what_changed(&view, moved_to.filter(|_| same_code))
+        };
         self.announce_capture(news, changed, asked);
     }
 
@@ -1367,7 +1380,7 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
     let tip = history
         .current()
         .ok_or_else(|| missing("the review has no revision"))?;
-    let links = if same_snapshot(&input.shown.history, &history, input.shown.revision, tip) {
+    let links = if input.shown.revision == tip && input.shown.history.same_revision(&history, tip) {
         Vec::new()
     } else {
         let shown = input
@@ -1469,23 +1482,6 @@ pub(super) fn read_new_texts(
             })
         },
     )
-}
-
-/// Whether revision `old` of `before` and revision `new` of `after` are the same snapshot:
-/// the same number, base and head.
-pub(super) fn same_snapshot(
-    before: &History,
-    after: &History,
-    old: review_core::RevisionNumber,
-    new: review_core::RevisionNumber,
-) -> bool {
-    let record = |history: &History, number| {
-        history.view(number).ok().and_then(|view| {
-            view.record()
-                .map(|record| (record.base.clone(), record.head.clone()))
-        })
-    };
-    old == new && record(before, old).is_some() && record(before, old) == record(after, new)
 }
 
 /// Whether revision `tip` of `history`, whose tree is `tree`, holds the same code as the

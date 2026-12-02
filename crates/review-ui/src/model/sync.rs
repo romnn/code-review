@@ -52,6 +52,8 @@ pub(super) enum Tick {
     /// A frame for the count of revisions replayed while the review state is checked; it keeps
     /// itself going until the verification lands.
     Checking,
+    /// A retry of the opening capture while there is no recorded revision to show.
+    RetryOpening(u64),
 }
 
 /// The review's freshness.
@@ -180,6 +182,7 @@ impl Model {
             Tick::Guard => self.guard_due(),
             Tick::Loading(at) => self.loading_woke(at),
             Tick::Checking => self.checking_ticked(),
+            Tick::RetryOpening(request) => self.retry_opening(request),
             Tick::Spin | Tick::Recovered => {}
         }
     }
