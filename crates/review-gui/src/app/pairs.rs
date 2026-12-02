@@ -15,8 +15,10 @@
 //! how far it can go.
 
 use gpui::prelude::*;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 use gpui::{
     AnyElement, App, Bounds, Div, Pixels, TextAlign, TextRun, Window, canvas, div, fill,
@@ -24,10 +26,11 @@ use gpui::{
 };
 use gpui_component::h_flex;
 use review_ui::color::Hsla;
+use review_ui::frame::CodeWidths;
 use review_ui::paint::Palette;
 use review_ui::paint::annotation::NotePan;
 use review_ui::paint::code::{CLIP, Changes, ClipMark, Clips, Frame};
-use review_ui::rows::{Cell, Pair};
+use review_ui::rows::{Cell as RowCell, Layout, Pair};
 use review_ui::text::{Column, Pane};
 
 use super::measure::DIVIDER;
@@ -35,6 +38,71 @@ use super::render::frame_bar;
 use super::select::{CutOff, SLACK, SelectedRegions, cut_off};
 use super::{PaintedLine, ReviewApp};
 use crate::color::to_gpui;
+
+/// Code widths observed as the virtual list paints the current rows and font.
+#[derive(Default)]
+pub(super) struct WidthCache {
+    rows: Weak<Layout>,
+    code_size: f32,
+    syntax: bool,
+    pub widest: Rc<Cell<CodeWidths>>,
+}
+
+impl WidthCache {
+    fn matches(&self, rows: &Arc<Layout>, size: f32, syntax: bool) -> bool {
+        std::ptr::eq(self.rows.as_ptr(), Arc::as_ptr(rows))
+            && self.code_size.to_bits() == size.to_bits()
+            && self.syntax == syntax
+    }
+
+    pub(super) fn widths(&self, rows: &Arc<Layout>, size: f32, syntax: bool) -> CodeWidths {
+        if self.matches(rows, size, syntax) {
+            self.widest.get()
+        } else {
+            CodeWidths::default()
+        }
+    }
+
+    pub(super) fn follow(&mut self, rows: &Arc<Layout>, size: f32, syntax: bool) {
+        if !self.matches(rows, size, syntax) {
+            self.rows = Arc::downgrade(rows);
+            self.code_size = size;
+            self.syntax = syntax;
+            self.widest = Rc::default();
+        }
+    }
+
+    pub(super) fn probe(&self, column: Column, estimate: f32) -> WidthProbe {
+        WidthProbe {
+            widest: Rc::clone(&self.widest),
+            column,
+            estimate,
+        }
+    }
+}
+
+/// An observation of a line that has actually been laid out.
+#[derive(Clone)]
+pub(super) struct WidthProbe {
+    widest: Rc<Cell<CodeWidths>>,
+    column: Column,
+    estimate: f32,
+}
+
+impl WidthProbe {
+    pub(super) fn observe(&self, width: Pixels) {
+        let width = f32::from(width);
+        let mut widest = self.widest.get();
+        let column = match self.column {
+            Column::Whole => &mut widest.full,
+            Column::Left | Column::Right => &mut widest.half,
+        };
+        if width > self.estimate.max(*column) {
+            *column = width;
+            self.widest.set(widest);
+        }
+    }
+}
 
 impl ReviewApp {
     /// How far the diff's code has moved left, in pixels.
@@ -123,7 +191,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> AnyElement {
         let half =
-            |cell: Option<&Cell>, column| self.half(index, file, cell, column, frame, colors);
+            |cell: Option<&RowCell>, column| self.half(index, file, cell, column, frame, colors);
         let left = half(pair.left.as_ref(), Column::Left);
         let right = half(pair.right.as_ref(), Column::Right);
         h_flex()
@@ -150,7 +218,7 @@ impl ReviewApp {
         &self,
         index: usize,
         file: usize,
-        cell: Option<&Cell>,
+        cell: Option<&RowCell>,
         column: Column,
         frame: Frame,
         colors: &Palette,
@@ -255,6 +323,9 @@ fn measured_clips(
     let width = lines
         .first()
         .map_or(px(0.0), |line| line.unwrapped_layout.width);
+    if let Some(probe) = &painted.width_probe {
+        probe.observe(width);
+    }
     if origin.x >= room.left() - SLACK && origin.x + width <= room.right() + SLACK {
         return Clips::default();
     }
@@ -303,4 +374,42 @@ fn paint_marker(
     glyph
         .paint(origin, at.size.height, TextAlign::Left, None, window, cx)
         .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observed_widths_follow_the_rows_and_font() {
+        let rows = Arc::new(Layout::default());
+        let mut cache = WidthCache::default();
+        cache.follow(&rows, 17.0, true);
+        let full = cache.probe(Column::Whole, 200.0);
+        full.observe(Pixels::from(180.0));
+        assert_eq!(cache.widest.get(), CodeWidths::default());
+        full.observe(Pixels::from(240.0));
+        cache
+            .probe(Column::Left, 100.0)
+            .observe(Pixels::from(125.0));
+        cache
+            .probe(Column::Right, 100.0)
+            .observe(Pixels::from(106.0));
+        cache.follow(&rows, 17.0, true);
+        assert_eq!(
+            cache.widths(&rows, 17.0, true),
+            CodeWidths {
+                full: 240.0,
+                half: 125.0
+            }
+        );
+        assert_eq!(cache.widths(&rows, 20.0, true), CodeWidths::default());
+        assert_eq!(cache.widths(&rows, 17.0, false), CodeWidths::default());
+
+        let other = Arc::new(Layout::default());
+        assert_eq!(cache.widths(&other, 17.0, true), CodeWidths::default());
+        cache.follow(&other, 17.0, true);
+        full.observe(Pixels::from(300.0));
+        assert_eq!(cache.widths(&other, 17.0, true), CodeWidths::default());
+    }
 }

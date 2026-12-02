@@ -144,6 +144,7 @@ impl LaidOut {
 struct PaintedLine {
     /// Its shown text as gpui laid it out.
     layout: TextLayout,
+    width_probe: Option<pairs::WidthProbe>,
     /// How its shown text maps back to the bytes of the line.
     line: Rc<review_ui::paint::display::DisplayLine>,
 }
@@ -189,6 +190,7 @@ pub struct ReviewApp {
     /// The text the last frame painted as selected, where a right click copies.
     selected_regions: select::SelectedRegions,
     fonts: Fonts,
+    code_widths: pairs::WidthCache,
     /// The gpui handles of the scrolled lists, which mirror the model's offsets each frame.
     lists: Lists,
     /// The comparison's and the page viewer's rasters as gpui draws them.
@@ -199,10 +201,6 @@ pub struct ReviewApp {
     diff_width: f32,
     /// The code size the lists were last laid out at, which their bounds reflect.
     lists_code_size: f32,
-    /// The code cell width in pixels the side-by-side text's extent was last worked out in,
-    /// which turns the extent the model keeps in cells back into pixels for QA mode; the extent
-    /// stays as it was while the diff shows unified.
-    extent_cell: f32,
     /// What the last frame's layout phase ran against.
     laid_out: Option<LaidOut>,
     /// Whether gpui laid the last frame out in other viewports than the layout phase expected,
@@ -269,12 +267,12 @@ impl ReviewApp {
             around: AroundRows::default(),
             selected_regions: select::SelectedRegions::default(),
             fonts,
+            code_widths: pairs::WidthCache::default(),
             lists,
             images: images::Images::default(),
             pages_measured: pages::Measured::default(),
             diff_width,
             lists_code_size,
-            extent_cell: 0.0,
             laid_out: None,
             relayout: false,
             settings_width: Cell::new(0.0),

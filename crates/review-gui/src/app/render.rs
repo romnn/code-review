@@ -260,8 +260,17 @@ impl ReviewApp {
         };
         let runs = ink::readable_runs(shown.len(), &painted.layers, ink, colors.background);
         let (styled, line) = ink::code(shown, runs);
+        let code_cell = self.sizes().code_cell();
         let layout = super::PaintedLine {
             layout: styled.layout().clone(),
+            width_probe: self.rows.wrapped.is_none().then(|| {
+                let cells = match column {
+                    Column::Whole => self.rows.widest_code.map_or(0, |(_, cells)| cells),
+                    Column::Left | Column::Right => self.rows.widest_half,
+                };
+                self.code_widths
+                    .probe(column, scroll::float(cells) * code_cell)
+            }),
             line: Rc::clone(&line),
         };
         let selected = self
@@ -279,7 +288,6 @@ impl ReviewApp {
             div().text_color(to_gpui(blank.color)).child(blank.text)
         });
         let (number, sign) = (readable(painted.number), readable(painted.sign));
-        let code_cell = self.sizes().code_cell();
         let parts = CellParts {
             gutter: gutter(number, painted.bar.map(to_gpui), code_cell),
             sign: div()
@@ -1019,6 +1027,7 @@ impl ReviewApp {
                         (Pane::Source, Column::Whole, index),
                         super::PaintedLine {
                             layout: styled.layout().clone(),
+                            width_probe: None,
                             line: Rc::clone(&shown),
                         },
                     );
@@ -1561,7 +1570,11 @@ impl ReviewApp {
             let Updated { effects, .. } = self.driver.update(|model| model.measure_pages(viewport));
             self.run(effects, window, cx);
         }
-        let geometry = measure::measure(&self.lists.handles, self.lists_code_size, self.diff_width);
+        let mut geometry =
+            measure::measure(&self.lists.handles, self.lists_code_size, self.diff_width);
+        geometry.drawn_code =
+            self.code_widths
+                .widths(&self.rows, self.code_size, self.look().style.syntax);
         let now = Instant::now();
         // Once the app closes, the frame keeps the last layout.
         let Updated {
@@ -1574,10 +1587,9 @@ impl ReviewApp {
         self.publish_with_next_frame(window, cx);
         self.lists_code_size = self.code_size;
         self.laid_out = Some(LaidOut::of(self.grid(), &geometry, pages));
-        // The model worked out the side-by-side text's extent at this code cell.
-        if self.list_shown(List::Diff) && self.side_by_side() {
-            self.extent_cell = self.sizes().code_cell();
-        }
+        let model = self.driver.model();
+        self.code_widths
+            .follow(&model.rows, model.code_size, model.look().style.syntax);
         self.mirror_lists();
         running
     }
@@ -1589,9 +1601,13 @@ impl ReviewApp {
     /// next frame lays out again.
     ///
     /// gpui lays the lists out only after the frame is built, so the layout phase can only
-    /// run in the geometry of the frame before; this is the second pass for when that changed.
-    fn relayout_check(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// run in the geometry of the frame before; this is the second pass for when that changed
+    /// or painting revealed a wider line of code.
+    fn relayout_check(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
+        let after_paint = this.clone();
+        let widest = Rc::clone(&self.code_widths.widest);
+        let before = widest.get();
         canvas(
             move |_, window, cx| {
                 let stale = this
@@ -1611,7 +1627,12 @@ impl ReviewApp {
                     window.request_animation_frame();
                 }
             },
-            |_, (), _, _| {},
+            move |_, (), window, cx| {
+                if widest.get() != before {
+                    after_paint.update(cx, |this, _| this.relayout = true).ok();
+                    window.request_animation_frame();
+                }
+            },
         )
         .absolute()
     }
@@ -1761,7 +1782,7 @@ impl Render for ReviewApp {
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
-            .child(Self::relayout_check(cx))
+            .child(self.relayout_check(cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

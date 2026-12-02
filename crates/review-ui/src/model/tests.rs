@@ -18,7 +18,7 @@ use super::loading::Progress;
 use super::picker::{Found, PreviewText, Unchanged};
 use super::*;
 use crate::config::HunkPosition;
-use crate::frame::{Chrome, Geometry, Heights, List, Scale, Sizes, Wheel};
+use crate::frame::{Chrome, CodeWidths, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::paint::code::{ClipMark, Clips};
 use crate::rows::Presentation;
@@ -58,6 +58,7 @@ fn fixed_window() -> Geometry {
         diff_width: 200.0,
         diff_list: 40.0,
         diff_half: 100.0,
+        drawn_code: CodeWidths::default(),
         // Room for forty cells after the four digits of a short file's line numbers.
         buffer_list: 44.0,
         heights: Heights {
@@ -4781,7 +4782,7 @@ fn the_pan_keys_move_code_half_its_room() {
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
     let (_, widest) = host.model().rows.widest_code.unwrap();
-    let extent = crate::frame::pan_extent(widest, CODE_ROOM);
+    let extent = crate::frame::pan_extent(scroll::rows(widest), CODE_ROOM);
     // The fixed window's room of 40 cells takes the file's widest line well past its end.
     assert!(extent > CODE_ROOM, "{extent}");
     let offset = |host: &Host| host.model().unified_text.offset();
@@ -4805,6 +4806,44 @@ fn the_pan_keys_move_code_half_its_room() {
 
     host.update(|model| model.show_file("src/parser.rs"));
     assert_eq!(offset(&host), 0.0, "another file starts at its left edge");
+}
+
+#[test]
+fn the_diff_can_pan_past_its_cell_estimates_to_drawn_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), marks_only());
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let nominal = host.model().diff_text().extent();
+    let geometry = Geometry {
+        drawn_code: CodeWidths {
+            full: 230.5,
+            half: 390.5,
+        },
+        ..fixed_window()
+    };
+    let end = |host: &mut Host, geometry| {
+        host.update(|model| {
+            model.layout(geometry, Instant::now());
+            model.set_text_offset(f64::MAX);
+        });
+        host.model().diff_text().offset()
+    };
+    assert_eq!(
+        end(&mut host, geometry),
+        230.5 - CODE_ROOM + crate::frame::PAN_SLACK
+    );
+    host.dispatch(Action::ToggleLayout);
+    assert!(host.model().side_by_side());
+    assert_eq!(end(&mut host, geometry), 390.5 - 100.0);
+
+    let narrower = Geometry {
+        diff_width: 60.0,
+        ..geometry
+    };
+    assert_eq!(end(&mut host, narrower), nominal);
+    assert!(!host.model().side_by_side());
 }
 
 /// The buffer's code follows its cursor sideways, keeping cells beside it, and the pan keys

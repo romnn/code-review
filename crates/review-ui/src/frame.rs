@@ -99,10 +99,21 @@ pub struct Geometry {
     pub diff_list: f32,
     /// The narrower half of the diff list's side-by-side rows, gutter and sign included.
     pub diff_half: f32,
+    /// Widths of code the front end has drawn in this diff.
+    pub drawn_code: CodeWidths,
     /// The buffer list's width, 0 before its first layout.
     pub buffer_list: f32,
     /// Each list's height.
     pub heights: Heights,
+}
+
+/// The widest code drawn so far, in the front end's units, without gutters or offsets.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CodeWidths {
+    /// A line across the whole diff.
+    pub full: f32,
+    /// A line in either half of a side-by-side pair.
+    pub half: f32,
 }
 
 /// Each list's height as last laid out, in the front end's units, `None` before its first
@@ -295,14 +306,17 @@ impl Geometry {
         sizes: &Sizes,
         widest_half: usize,
         widest_code: Option<usize>,
+        drawn: CodeWidths,
     ) -> f64 {
         let code_cell = sizes.code_cell;
         let columns = sizes.gutter + sizes.sign;
         let half = self.diff_half - columns;
         let full = self.diff_list - (sizes.frame + columns);
-        let overflow = |cells: usize, room: f32| scroll::float(cells) * code_cell - room;
-        let halves = overflow(widest_half, half);
-        let code = widest_code.map_or(0.0, |cells| overflow(cells, full));
+        let overflow = |cells: usize, drawn: f32, room: f32| {
+            (scroll::float(cells) * code_cell).max(drawn) - room
+        };
+        let halves = overflow(widest_half, drawn.half, half);
+        let code = widest_code.map_or(0.0, |cells| overflow(cells, drawn.full, full));
         // A little room past the longest line, as an editor leaves it.
         let extent = (halves.max(code) + sizes.half_slack).max(0.0);
         f64::from(extent) / f64::from(code_cell)
@@ -684,8 +698,8 @@ pub const PAN_SLACK: f64 = 2.0;
 /// How far code `widest` cells wide can move left in `room` cells: past its end by
 /// [`PAN_SLACK`], or not at all when it fits.
 #[must_use]
-pub fn pan_extent(widest: usize, room: f64) -> f64 {
-    let overflow = scroll::rows(widest) - room;
+pub fn pan_extent(widest: f64, room: f64) -> f64 {
+    let overflow = widest - room;
     if overflow > 0.0 {
         overflow + PAN_SLACK
     } else {
@@ -1005,9 +1019,9 @@ mod tests {
     /// does not pan at all.
     #[test]
     fn pans_reach_past_the_longest_line() {
-        assert_eq!(pan_extent(90, 60.0), 30.0 + PAN_SLACK);
-        assert_eq!(pan_extent(60, 60.0), 0.0);
-        assert_eq!(pan_extent(10, 60.0), 0.0);
+        assert_eq!(pan_extent(90.0, 60.0), 30.0 + PAN_SLACK);
+        assert_eq!(pan_extent(60.0, 60.0), 0.0);
+        assert_eq!(pan_extent(10.0, 60.0), 0.0);
     }
 
     /// Following a cell moves the code the least that shows it with its margin: right when

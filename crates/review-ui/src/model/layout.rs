@@ -73,7 +73,8 @@ impl Model {
         let grid = self.grid();
         // A resize, the sidebar or the screen mode can make the diff too narrow for side by
         // side, or wide enough again.
-        if self.presentation_in(&grid) != self.presented {
+        let presentation_changed = self.presentation_in(&grid) != self.presented;
+        if presentation_changed {
             self.transition(|_| {});
         }
         self.follow_wrap();
@@ -83,6 +84,11 @@ impl Model {
             let sizes = self.sizes();
             // Wrapped code never runs past its room; only the tool's own rows still pan.
             let wrapped = self.rows.wrapped.is_some();
+            let drawn = if wrapped || presentation_changed {
+                frame::CodeWidths::default()
+            } else {
+                self.geometry.drawn_code
+            };
             let widest_code = self
                 .rows
                 .widest_code
@@ -94,12 +100,16 @@ impl Model {
             });
             let notes = if notes > 0.0 { notes + PAN_SLACK } else { 0.0 };
             if self.side_by_side() {
-                let extent = self.geometry.text_extent(&sizes, widest_half, widest_code);
+                let extent = self
+                    .geometry
+                    .text_extent(&sizes, widest_half, widest_code, drawn);
                 self.text.set_extent(extent.max(notes));
             } else {
                 let room = self.code_room();
+                let drawn = f64::from(drawn.full) / f64::from(sizes.code_cell);
+                let widest = widest_code.map_or(0.0, scroll::rows).max(drawn);
                 self.unified_text
-                    .set_extent(pan_extent(widest_code.unwrap_or(0), room).max(notes));
+                    .set_extent(pan_extent(widest, room).max(notes));
             }
         }
         if self.list_shown(List::Buffer) {
@@ -424,6 +434,7 @@ impl Model {
             .and_then(|buffer| buffer.lines.lines.get(buffer.lines.longest))
             .map_or(0, |line| display_width(line));
         let room = self.buffer_room();
-        self.buffer_text.set_extent(pan_extent(widest, room));
+        self.buffer_text
+            .set_extent(pan_extent(scroll::rows(widest), room));
     }
 }
