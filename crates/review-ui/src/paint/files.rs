@@ -208,16 +208,15 @@ pub struct TreeRow {
     pub marker: Piece,
     /// Whether the file was deleted, which strikes its name through.
     pub deleted: bool,
-    /// The name, colored by review state; a folder's is a little quieter and, as in lazygit,
-    /// has no trailing `/`.
+    /// The name, colored by review state and bold while its diff shows.
+    /// A folder's is a little quieter and, as in lazygit, has no trailing `/`.
     pub name: Piece,
     /// The name whole, which `name` stands for even where it shows shortened, as a folder
     /// chain's; a front end hands it over with the row, so a double click on the row copies it.
     pub whole_name: String,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,
-    /// The row's background: the cursor's while the tree has the keys, a fainter one on the
-    /// file whose diff shows.
+    /// The row's background, strongest on the tree's active cursor.
     pub background: Option<Hsla>,
 }
 
@@ -243,10 +242,8 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     // as anything but an `M`.
     let background = if on_cursor {
         Some(palette.cursor)
-    } else if shown {
-        Some(palette.cursor.alpha(0.5))
     } else {
-        None
+        shown.then_some(palette.cursor.alpha(0.75))
     };
     // Every ink reads at 3:1 on the fill the row has, as on the files pane.
     let behind: Hsla = background
@@ -281,7 +278,8 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         name: Piece::new(
             tree_name(node, model.settings.shorten_chains),
             if directory { folder_color } else { name_color },
-        ),
+        )
+        .weighted(if shown { Weight::Bold } else { Weight::Regular }),
         whole_name: node.name.clone(),
         glyph: Piece::new(progress_glyph(progress), name_color),
         background,

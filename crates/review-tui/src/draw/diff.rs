@@ -1,7 +1,7 @@
 //! The diff pane: the selected file's header, its rows, and the card of its loading, empty and
 //! error states.
 //!
-//! A code row is review-gui's: the bar along a hunk's left edge (`▌` in the selected hunk, `▎`
+//! A code row is review-gui's: the bar along a hunk's left edge (`█` in the selected hunk, `▋`
 //! in the others), the line number, the sign and the code, on the line's background.
 //! Side by side, each half has its own gutter and sign, a `│` divides them, padding is hatched,
 //! and the code of every row moves by the model's text offset while gutters and the tool's own
@@ -186,10 +186,10 @@ pub fn note_text_at(model: &Model, screen: usize, area: Rect) -> Option<u16> {
 }
 
 /// The bar along a hunk's rows at the row's left edge, in its state's color: the whole cell in
-/// the selected hunk, half of it in the others; nothing between hunks.
+/// the selected hunk and five eighths of it in the others, with no bar between hunks.
 fn frame_bar(painter: &mut Painter<'_>, palette: &Palette, frame: Frame, x: u16, y: u16, bg: Rgba) {
     if let Some(color) = frame.bar(palette) {
-        let symbol = if frame.selected() { "█" } else { "▌" };
+        let symbol = if frame.selected() { "█" } else { "▋" };
         painter.graphic(x, y, symbol, Brush::new(color, bg));
     }
 }

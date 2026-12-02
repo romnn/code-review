@@ -2199,9 +2199,8 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
 }
 
 /// The files tree's letters, names and review states read at 3:1 on every fill a row of the
-/// tree is drawn on, in every built-in theme: the cursor's while the tree has the keys, the
-/// fainter one of the file shown while it does not, the pane's, and the hairline a window's
-/// pointer shows over a row, as review-gui makes them read there.
+/// tree is drawn on, in every built-in theme: the cursor's, the shown row's, the pane's, and
+/// the hairline a window's pointer shows over a row, as review-gui makes them read there.
 #[test]
 fn the_tree_reads_on_every_fill() {
     use crate::paint::files::tree_row;
@@ -2909,6 +2908,43 @@ fn change_letters_take_their_kind_color() {
     // `hash.rs` is moved and `parser.rs` reformatted only.
     assert_eq!(row("hash.rs").marker.color, palette.kind_added);
     assert_eq!(row("parser.rs").marker.color, palette.kind_modified);
+}
+
+/// The bold name and row fill follow the file whose diff shows when the tree loses focus.
+#[test]
+fn the_current_file_stands_out_in_the_tree_while_reviewing_its_diff() {
+    use crate::paint::files::tree_row;
+    use crate::paint::{Palette, Weight};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    lay_out(&mut host);
+
+    let row = |model: &Model, path: &str| {
+        let position = model
+            .visible_tree()
+            .iter()
+            .position(|&index| model.tree[index].path == path)
+            .unwrap();
+        tree_row(model, &Palette::of(model), position).unwrap()
+    };
+    let cursor = Palette::of(host.model()).cursor;
+    assert_eq!(row(host.model(), "src/engine.rs").background, Some(cursor));
+    host.dispatch(Action::FocusDiff);
+    assert_eq!(host.model().mode, Mode::Diff);
+
+    let engine = row(host.model(), "src/engine.rs");
+    assert_eq!(engine.name.weight, Weight::Bold);
+    assert_eq!(engine.background, Some(cursor.alpha(0.75)));
+    assert_eq!(row(host.model(), "src/lib.rs").background, None);
+
+    host.update(|model| model.show_file("src/lib.rs"));
+    let model = host.model();
+    let previous = row(model, "src/engine.rs");
+    assert_eq!(previous.name.weight, Weight::Regular);
+    assert_eq!(previous.background, None);
+    assert_eq!(row(model, "src/lib.rs").name.weight, Weight::Bold);
 }
 
 /// The tree's rows as a front end draws them from the top: the indent, the marker and the name.

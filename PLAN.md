@@ -1450,7 +1450,9 @@ it, muted, so it never reads as code.
   confirms done carries a glyph (`✓` done, `◐` partly reviewed, `!` flagged, `↻` changed since
   reviewed), so unreviewed files are just bright names. A partly reviewed file or folder is
   yellow, as lazygit marks a partly staged file (`[review] partial`, the theme's note yellow
-  unless it sets one), a folded folder included, since its color sums up the files in it. Change details and counts live in the diff's header. Moves
+  unless it sets one), a folded folder included, since its color sums up the files in it. The
+  row whose diff shows has a bold name and a filled background, even while the diff has focus.
+  Change details and counts live in the diff's header. Moves
   are one quiet line naming the other end (Enter follows it); a move with edits also shows its edits
   where the code arrives. The file buffer's header names the scopes around the cursor
   (`src/engine.rs › impl Ledger › fn balance`). Each front end makes a glyph that would not
