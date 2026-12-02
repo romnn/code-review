@@ -76,7 +76,7 @@ pub fn draw(painter: &mut Painter<'_>, model: &Model, palette: &Palette, panes: 
         let pan = review_ui::scroll::rows(skip);
         let cut = room > 0 && code::clipped(shown.width(), pan, f64::from(room));
         let text_room = room - u16::from(cut);
-        painter.layered(code_at, y, text_room, skip, content, &line.layers, ink);
+        painter.code(code_at, y, text_room, skip, content, &line.layers, ink);
         for bytes in line.selected {
             painter.select_line(code_at, y, text_room, skip, &shown, bytes, Column::Whole);
         }

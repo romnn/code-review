@@ -31,7 +31,7 @@ use review_ui::keys::{KeyDown, Keystroke, Matcher, Outcome, Replay, Resolution, 
 use review_ui::line_edit::{Edited, LineEdit};
 use review_ui::model::{
     Action, Clickable, Completion, Driver, Effect, Field, Hit, Mode, Model, Opener, Overlay, Phase,
-    Pointer, QuitKind, Settings, TextPress, Updated, list_of,
+    Pointer, QuitKind, Reach, Settings, TextPress, Updated, list_of,
 };
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
@@ -724,29 +724,36 @@ impl App {
         let press = TextPress {
             pane,
             column,
-            pos: self.press_pos(pane, spot, shift),
+            pos: spot.place(),
             screen,
             extend: shift,
             target: None,
             pointer: pointer(position),
         };
-        self.update(|model| model.press_text(press));
+        self.press_on(spot, press);
     }
 
-    /// Where a press on `spot` in `pane` puts the selection's end: extending a selection when
-    /// `shift`, as far as a drag from its anchor reaching `spot` selects; otherwise where a click
-    /// there acts, keeping `spot` for a drag from there.
-    fn press_pos(&mut self, pane: Pane, spot: Spot, shift: bool) -> TextPos {
+    /// Makes `press` on `spot`, at the place a click there acts on, where navigating goes.
+    ///
+    /// A press that extends a selection then ends it as far as a drag from its start reaching
+    /// `spot` selects; any other keeps `spot`, which a drag from there selects from.
+    fn press_on(&mut self, spot: Spot, press: TextPress) {
         let extends = self
             .model()
             .selection()
-            .filter(|selection| shift && selection.pane == pane);
-        if let Some(selection) = extends {
-            return drag_ends(&Spot::at(selection.anchor), &spot).head;
+            .filter(|selection| press.extend && selection.pane == press.pane);
+        let reach =
+            extends.map(|selection| Reach::to(drag_ends(&Spot::at(selection.anchor), &spot).head));
+        if reach.is_none() {
+            self.pressed = Some(spot);
         }
-        let pos = spot.place();
-        self.pressed = Some(spot);
-        pos
+        let at = press.pointer;
+        self.update(|model| {
+            model.press_text(press);
+            if reach.is_some() {
+                model.drag_text(at, reach);
+            }
+        });
     }
 
     /// The pointer dragged to `position` with the button down: the divider follows it, or the
@@ -800,15 +807,16 @@ impl App {
             let selection = self.model().selection()?;
             Some(Spot::at(selection.anchor))
         });
-        let ends = spot.zip(from).map(|(to, from)| drag_ends(&from, &to));
-        // A selection a press extended keeps its anchor.
+        // A selection a press extended keeps its start.
         let turns = self.pressed.is_some();
-        self.update(|model| {
-            model.drag_text(pointer(position), ends.map(|ends| ends.head));
-            if let Some(ends) = ends.filter(|_| turns) {
-                model.anchor_drag(ends.anchor);
+        let reach = spot.zip(from).map(|(to, from)| {
+            let Ends { anchor, head } = drag_ends(&from, &to);
+            Reach {
+                head,
+                anchor: turns.then_some(anchor),
             }
         });
+        self.update(|model| model.drag_text(pointer(position), reach));
     }
 
     /// The column of the diff at `x`: a half of the side-by-side diff, or the whole width.
@@ -901,13 +909,13 @@ impl App {
         let press = TextPress {
             pane,
             column: Column::Whole,
-            pos: self.press_pos(pane, spot, shift),
+            pos: spot.place(),
             screen,
             extend: shift,
             target,
             pointer: pointer(position),
         };
-        self.update(|model| model.press_text(press));
+        self.press_on(spot, press);
     }
 
     /// What the last frame drew at `position` that a click acts on.
@@ -938,8 +946,10 @@ impl App {
         } else if position.y >= area.bottom() || pointed > last {
             Spot::at(pos(text.len()))
         } else {
+            let glyphs = glyph_cells(text);
+            let glyph = |cell: usize| glyphs.get(cell)?.as_ref();
             let at = position.x.checked_sub(area.x).map(usize::from);
-            spot_in(&glyph_cells(text), text.len(), at, pos)
+            spot_in(glyph, glyphs.len(), text.len(), at, pos)
         };
         Some((spot, pointed))
     }
@@ -959,20 +969,11 @@ impl App {
     ) -> Option<Spot> {
         let model = self.model();
         let area = panes.list;
-        let drawn = |cells: Range<u16>| -> Vec<Option<Range<usize>>> {
-            cells
-                .map(|x| self.painted.glyph(Position::new(x, position.y)))
-                .collect()
-        };
-        let (glyphs, len, code_at) = match pane {
+        let (text, cells) = match pane {
             Pane::Source => {
                 let buffer = model.buffer.as_ref()?;
                 let code_at = area.x + MARKER + buffer_numbers(buffer.lines.lines.len());
-                (
-                    drawn(code_at..area.right()),
-                    buffer.line(row).len(),
-                    code_at,
-                )
+                (buffer.line(row), code_at..area.right())
             }
             Pane::Diff => {
                 let (left, _) = halves(area.width);
@@ -992,19 +993,28 @@ impl App {
                         let at = position.x.checked_sub(text_at)?;
                         let text = model.diff_shown(row, column)?;
                         let glyphs = glyph_cells(text);
-                        return Some(spot_in(&glyphs, text.len(), Some(usize::from(at)), pos));
+                        let glyph = |cell: usize| glyphs.get(cell)?.as_ref();
+                        let at = Some(usize::from(at));
+                        return Some(spot_in(glyph, glyphs.len(), text.len(), at, pos));
                     }
                 };
-                let code_at = lead + GUTTER + SIGN;
-                let len = model.diff_shown(row, column)?.len();
-                (drawn(code_at..end), len, code_at)
+                (model.diff_shown(row, column)?, lead + GUTTER + SIGN..end)
             }
             Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
                 return None;
             }
         };
-        let at = position.x.checked_sub(code_at).map(usize::from);
-        Some(spot_in(&glyphs, len, at, pos))
+        // The cells hold bytes of the text the frame drew there, which a change since, such as
+        // another file shown, makes another text.
+        if !self.painted.drew(position.y, &cells, text) {
+            return None;
+        }
+        let glyph = |cell: usize| {
+            let x = cells.start.checked_add(u16::try_from(cell).ok()?)?;
+            self.painted.glyph(Position::new(x, position.y))
+        };
+        let at = position.x.checked_sub(cells.start).map(usize::from);
+        Some(spot_in(glyph, cells.len(), text.len(), at, pos))
     }
 
     /// Runs the timers due at `now`, oldest first, and replays keys whose sequence timed out.
@@ -1303,37 +1313,34 @@ fn drag_ends(from: &Spot, to: &Spot) -> Ends {
     }
 }
 
-/// What cell `at` shows of a row's text `len` bytes long, of the row's `glyphs`, the bytes of
-/// the glyph each cell shows from where the text may start, with `pos` placing a byte of the
+/// What cell `at` shows of a row's text `len` bytes long, of the `cells` cells from where the
+/// text may start, whose glyphs `glyph` gives by their bytes, with `pos` placing a byte of the
 /// text; `at` is `None` left of those cells.
 ///
 /// A cell that shows no glyph, such as a clip marker's, the blanks of a glyph cut by an edge
 /// or the cells past the text, stands for the text between the glyphs beside it, from the
 /// text's start or to its end where it has none on that side.
-fn spot_in(
-    glyphs: &[Option<Range<usize>>],
+fn spot_in<'a>(
+    glyph: impl Fn(usize) -> Option<&'a Range<usize>>,
+    cells: usize,
     len: usize,
     at: Option<usize>,
     pos: impl Fn(usize) -> TextPos,
 ) -> Spot {
+    let glyph = |cell: usize| if cell < cells { glyph(cell) } else { None };
     if let Some(index) = at
-        && let Some(Some(bytes)) = glyphs.get(index)
+        && let Some(bytes) = glyph(index)
     {
-        let shows = |other: Option<usize>| {
-            other
-                .and_then(|other| glyphs.get(other))
-                .is_some_and(|glyph| glyph.as_ref() == Some(bytes))
-        };
+        let shows = |other: Option<usize>| other.and_then(glyph) == Some(bytes);
         return Spot::Glyph {
             bytes: pos(bytes.start)..pos(bytes.end),
             first: !shows(index.checked_sub(1)),
             last: !shows(index.checked_add(1)),
         };
     }
-    let split = at.map_or(0, |index| index.min(glyphs.len()));
-    let (left, right) = glyphs.split_at(split);
-    let before = left.iter().rev().flatten().next();
-    let after = right.iter().flatten().next();
+    let split = at.map_or(0, |index| index.min(cells));
+    let before = (0..split).rev().find_map(glyph);
+    let after = (split..cells).find_map(glyph);
     let start = before.map_or(0, |glyph| glyph.end);
     let end = after.map_or(len, |glyph| glyph.start).max(start);
     // A click on text the cell does not show acts on the glyph beside it, the one before it
@@ -2598,6 +2605,168 @@ mod tests {
         let cursor = app.model().buffer.as_ref().unwrap().cursor;
         assert_eq!(cursor.row, 1);
         assert_eq!(cursor.col, usize::from(marker - 1 - x));
+    }
+
+    /// A tab or a control character shown by its code counts as drawn only once all of its
+    /// cells are: cut by the clip marker after one of them, it is no glyph, so a drag onto that
+    /// cell or onto the marker takes only what shows before it.
+    #[test]
+    fn a_tab_or_a_code_cut_by_the_clip_marker_is_never_taken() {
+        const ROOM: u16 = 5;
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let code = indoc::indoc! {"
+            abc\tZZ_hidden
+            abc\u{1b}ZZ_hidden
+        "};
+        let (mut app, receiver) = scratch(dir.path(), &[("edge.txt", code)]);
+        let width = FRAME + GUTTER + SIGN + ROOM;
+        let mut terminal = Terminal::new(TestBackend::new(width, 16)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::ToggleSidebar);
+        app.update(|model| model.show_file("edge.txt"));
+        settle(&mut app, &receiver, &mut terminal);
+        let list = app.panes.unwrap().list;
+        let code_at = list.x + FRAME + GUTTER + SIGN;
+        assert_eq!(list.right() - code_at, ROOM, "the code's room");
+        let marker = code_at + ROOM - 1;
+        let rows: Vec<u16> = (list.top()..list.bottom())
+            .filter(|&y| cell_at(&terminal, marker, y) == "…")
+            .collect();
+        assert_eq!(rows.len(), 2, "both lines are cut");
+        for y in rows {
+            for to in [code_at + 3, marker] {
+                for (from, to) in [(code_at, to), (to, code_at)] {
+                    assert_eq!(
+                        drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                        Some("abc"),
+                        "row {y}: {from} → {to}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A Shift+click that extends a selection in the buffer onto the last character a cut line
+    /// shows selects it, and puts the cursor on it rather than on the character the clip marker
+    /// hides.
+    #[test]
+    fn a_shift_click_on_a_cut_line_s_last_character_selects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let code = indoc::indoc! {"
+            fn edge() {}
+            abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+        "};
+        let (mut app, receiver) = scratch(dir.path(), &[("src/edge.rs", code)]);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::ToggleSidebar);
+        app.update(|model| model.show_file("src/edge.rs"));
+        app.dispatch(Action::ToggleBuffer);
+        settle(&mut app, &receiver, &mut terminal);
+        let list = app.panes.unwrap().list;
+        let (x, y) = find_cell(&terminal, list.y, "abcdef");
+        let edge = list.right() - 2;
+        assert_eq!(cell_at(&terminal, edge + 1, y), "…");
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
+        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.mouse(MouseEvent {
+                kind,
+                column: edge,
+                row: y,
+                modifiers: KeyModifiers::SHIFT,
+            });
+        }
+        let shown = usize::from(edge - x) + 1;
+        let line = code.lines().nth(1).unwrap();
+        assert_eq!(app.model().selected_text().as_deref(), line.get(..shown));
+        let cursor = app.model().buffer.as_ref().unwrap().cursor;
+        assert_eq!(
+            cursor,
+            TextPos {
+                row: 1,
+                col: shown - 1
+            }
+        );
+    }
+
+    /// A drag that arrives after another file's diff replaced the one the last frame drew,
+    /// before a frame shows it, lands in none of its text, rather than at the drawn text's
+    /// bytes, which may fall inside a character of the new text.
+    #[test]
+    fn a_drag_after_a_file_switch_lands_in_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let wide = "é".repeat(20);
+        let (mut app, receiver) = scratch(
+            dir.path(),
+            &[
+                ("a.txt", "abcdefghijklmnopqrst\n"),
+                ("b.txt", &format!("{wide}\n")),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("a.txt"));
+        settle(&mut app, &receiver, &mut terminal);
+        let (x, y) = find_cell(&terminal, 0, "abcdef");
+        app.update(|model| model.show_file("b.txt"));
+        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x + 1, y);
+        mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 2, y);
+        let selection = app.model().selection().unwrap();
+        for end in [selection.anchor, selection.head] {
+            assert!(wide.is_char_boundary(end.col), "{end:?}");
+        }
+        assert_eq!(app.model().selected_text(), None, "nothing is selected");
+    }
+
+    /// A path in a folder's diff cut by the pane's edge copies, from a drag over part of it, what
+    /// shows up to the edge, whichever way the drag goes, and from one over all of it the path
+    /// whole.
+    #[test]
+    fn a_path_cut_by_the_pane_copies_what_shows_or_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let folder = "docs/a_rather_long_folder_name/another_long_folder";
+        let (mut app, receiver) = scratch(
+            dir.path(),
+            &[
+                (&format!("{folder}/a.md"), "a\n"),
+                (&format!("{folder}/b.md"), "b\n"),
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(38, 16)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file(&format!("{folder}/a.md")));
+        press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().folder(), Some(folder));
+        let panes = app.panes.unwrap();
+        let (x, y) = find_cell(&terminal, panes.list.y, "docs/a_rather");
+        let last = panes.list.right() - 1;
+        let row = screen(&terminal).swap_remove(usize::from(y));
+        let shown: String = row.chars().skip(usize::from(x)).collect();
+        assert!(
+            folder.starts_with(shown.as_str()) && shown.len() < folder.len(),
+            "the edge cuts the path: {shown:?}"
+        );
+        let part = shown.get(5..).unwrap();
+        for (from, to) in [(x + 5, last), (last, x + 5)] {
+            assert_eq!(
+                drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                Some(part),
+                "{from} → {to}"
+            );
+        }
+        assert_eq!(
+            drag_and_copy(&mut app, (x, y), (last, y)).as_deref(),
+            Some(format!("{folder}/a.md").as_str())
+        );
     }
 
     /// A drag that arrives after the diff scrolled, before a frame shows the scroll, selects in

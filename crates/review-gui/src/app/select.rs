@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::model::{
-    Clickable, DrawnRow, DrawnText, Hit, Model, Pointer, TextPress, Updated, list_of,
+    Clickable, DrawnRow, DrawnText, Hit, Model, Pointer, Reach, TextPress, Updated, list_of,
 };
 use review_ui::paint::Piece;
 use review_ui::paint::display::DisplayLine;
@@ -569,7 +569,8 @@ impl ReviewApp {
             None => self.around_pos(pane, event.position, true),
         };
         let at = pointer(event.position);
-        self.update_model(window, cx, |model| model.drag_text(at, found));
+        let reach = found.map(Reach::to);
+        self.update_model(window, cx, |model| model.drag_text(at, reach));
     }
 
     /// The button came up: an edge's drag is remembered, and the press on text ends, as a

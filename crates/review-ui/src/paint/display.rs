@@ -137,6 +137,9 @@ pub struct Glyph<'a> {
     /// The bytes of the source line it shows: a cluster's, or the character's a placeholder
     /// or a tab stands for, which each cell of them shows.
     pub bytes: Range<usize>,
+    /// The cells of all that shows those bytes: a cluster's own, or every cell of a
+    /// placeholder or a tab, which shows them only once all of it is drawn.
+    pub whole: Range<usize>,
 }
 
 impl DisplayLine {
@@ -206,6 +209,7 @@ impl DisplayLine {
                             next.cell - part.cell
                         },
                         bytes: part.byte..next.byte,
+                        whole: part.cell..next.cell,
                     }
                 })
             })

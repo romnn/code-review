@@ -92,9 +92,20 @@ enum Holds {
     Blank,
     /// Text of no line a press lands in, such as a label, a number or a clip marker.
     Text,
-    /// A glyph of a line laid out with its layers, as code is, by the bytes of the line it
-    /// shows, which every cell of the glyph holds.
+    /// A glyph of a line of code, by the bytes of the line it shows, which every cell of the
+    /// glyph holds once all of it is drawn.
     Glyph(Range<usize>),
+}
+
+/// A line of code a frame drew: the text whose bytes its cells hold, and where.
+#[derive(Debug, Clone, PartialEq)]
+struct CodeLine {
+    /// The row.
+    y: u16,
+    /// The cells it may take.
+    cells: Range<u16>,
+    /// The text.
+    text: String,
 }
 
 /// What a frame drew in each cell: the glyphs of code, where a press lands in its text as the
@@ -105,6 +116,8 @@ pub struct Painted {
     area: Rect,
     /// What each of them holds, row by row.
     marks: Vec<Mark>,
+    /// The lines of code drawn, whose bytes their glyphs hold.
+    code: Vec<CodeLine>,
     /// The selection the frame painted.
     selection: Option<Selection>,
 }
@@ -115,12 +128,24 @@ impl Painted {
         self.marks.get(index(self.area, at)?)
     }
 
-    /// The bytes of the line laid out there, as code is, whose glyph the cell at `at` shows;
-    /// `None` on a cell that shows none, as a blank, a gutter or a clip marker.
+    /// Whether the frame drew `text` as the line of code on row `y` in some of the cells
+    /// `cells`, so the bytes [`Self::glyph`] gives there are bytes of `text`.
     #[must_use]
-    pub fn glyph(&self, at: Position) -> Option<Range<usize>> {
+    pub fn drew(&self, y: u16, cells: &Range<u16>, text: &str) -> bool {
+        self.code.iter().any(|line| {
+            line.y == y
+                && line.cells.start < cells.end
+                && cells.start < line.cells.end
+                && line.text == text
+        })
+    }
+
+    /// The bytes of the line of code whose glyph the cell at `at` shows; `None` on a cell that
+    /// shows none whole, as a blank, a gutter, a clip marker or part of a tab.
+    #[must_use]
+    pub fn glyph(&self, at: Position) -> Option<&Range<usize>> {
         match &self.mark(at)?.holds {
-            Holds::Glyph(bytes) => Some(bytes.clone()),
+            Holds::Glyph(bytes) => Some(bytes),
             Holds::Blank | Holds::Text => None,
         }
     }
@@ -144,6 +169,8 @@ pub struct Painter<'a> {
     selection: Option<Selection>,
     /// What each cell of the buffer holds, row by row.
     marks: Vec<Mark>,
+    /// The lines of code written.
+    code: Vec<CodeLine>,
 }
 
 impl<'a> Painter<'a> {
@@ -155,6 +182,7 @@ impl<'a> Painter<'a> {
             colors,
             selection: None,
             marks: vec![Mark::default(); cells],
+            code: Vec::new(),
         }
     }
 
@@ -279,6 +307,7 @@ impl<'a> Painter<'a> {
         let painted = Painted {
             area: self.buffer.area,
             marks: self.marks,
+            code: self.code,
             selection: self.selection,
         };
         if self.colors == Colors::TrueColor {
@@ -367,8 +396,9 @@ impl<'a> Painter<'a> {
         self.glyphs(x, y, width, skip, line, brush, false)
     }
 
-    /// Writes `line` as [`Self::line`] does; where `lands`, each cell of a glyph holds the
-    /// glyph's bytes of the line, for a press there to land on.
+    /// Writes `line` as [`Self::line`] does; where `lands`, each cell of a glyph drawn whole,
+    /// with all of the tab or placeholder it is part of, holds the glyph's bytes of the line,
+    /// for a press there to land on.
     #[expect(
         clippy::too_many_arguments,
         reason = "where the line goes, which part of it shows, and how it is drawn, none a concept of its own"
@@ -409,7 +439,8 @@ impl<'a> Painter<'a> {
                     target.set_symbol(glyph.text);
                 }
                 target.set_style(style);
-                let holds = match (whole, lands) {
+                let all = glyph.whole.start >= skip && glyph.whole.end <= end;
+                let holds = match (whole, lands && all) {
                     (false, _) => Holds::Blank,
                     (true, false) => Holds::Text,
                     (true, true) => Holds::Glyph(glyph.bytes.clone()),
@@ -499,6 +530,49 @@ impl<'a> Painter<'a> {
         layers: &[Layer],
         ink: Ink,
     ) -> u16 {
+        self.inked(x, y, width, skip, text, layers, ink, false)
+    }
+
+    /// Writes a line of code as [`Self::layered`] does, its cells holding the bytes of `text`
+    /// their glyphs show, for a press there to land on.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the code goes, which part of it shows, and how it is inked, none a concept of its own"
+    )]
+    pub fn code(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        text: &str,
+        layers: &[Layer],
+        ink: Ink,
+    ) -> u16 {
+        self.code.push(CodeLine {
+            y,
+            cells: x..x.saturating_add(width),
+            text: text.to_owned(),
+        });
+        self.inked(x, y, width, skip, text, layers, ink, true)
+    }
+
+    /// Writes `text` as [`Self::layered`] does, its glyphs holding their bytes where `lands`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the text goes, which part of it shows, and how it is inked, none a concept of its own"
+    )]
+    fn inked(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        text: &str,
+        layers: &[Layer],
+        ink: Ink,
+        lands: bool,
+    ) -> u16 {
         let line = DisplayLine::new(text);
         let plain = Brush {
             fg: over(ink.background, ink.foreground),
@@ -519,7 +593,7 @@ impl<'a> Painter<'a> {
             }
         }
         let brush = |cell: usize| brushes.get(cell).copied().unwrap_or(plain);
-        self.glyphs(x, y, width, skip, &line, brush, true)
+        self.glyphs(x, y, width, skip, &line, brush, lands)
     }
 
     /// Writes `styled` from `x` on row `y`, at most `width` cells of it, in `color` with its runs
