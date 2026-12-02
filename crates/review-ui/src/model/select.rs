@@ -217,6 +217,26 @@ impl PartialEq for Clickable {
     }
 }
 
+/// Where a drag reaches in the text of the pane pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reach {
+    /// Where the selection ends now.
+    pub head: TextPos,
+    /// Where it starts now, where the drag moves that; `None` keeps where the press put it.
+    ///
+    /// A drag over a terminal's cells selects the character of the cell it began on whichever
+    /// way it goes, so its start lies before that character or after it as the drag turns.
+    pub anchor: Option<TextPos>,
+}
+
+impl Reach {
+    /// A drag that reaches `head`, keeping the selection's start.
+    #[must_use]
+    pub fn to(head: TextPos) -> Self {
+        Self { head, anchor: None }
+    }
+}
+
 /// A press of the main button on text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextPress {
@@ -730,10 +750,11 @@ impl Model {
         }
     }
 
-    /// The pointer moved to `pointer` with the button down, over `pos` of the pane pressed, if
-    /// over its text at all. Once it goes away from where the button went down, the press is a
-    /// drag to its end, which extends the selection and never clicks, even back where it began.
-    pub fn drag_text(&mut self, pointer: Pointer, pos: Option<TextPos>) {
+    /// The pointer moved to `pointer` with the button down, reaching as `reach` says in the
+    /// text of the pane pressed, if over its text at all. Once it goes away from where the
+    /// button went down, the press is a drag to its end, which extends the selection and never
+    /// clicks, even back where it began.
+    pub fn drag_text(&mut self, pointer: Pointer, reach: Option<Reach>) {
         if let Gesture::Pressed { pane, at, .. } = self.selecting.gesture
             && !self.stays(at, pointer)
         {
@@ -742,10 +763,12 @@ impl Model {
         let Gesture::Dragging { pane } = self.selecting.gesture else {
             return;
         };
-        if let (Some(selection), Some(pos)) = (&mut self.selecting.selection, pos)
+        if let (Some(selection), Some(Reach { head, anchor })) =
+            (&mut self.selecting.selection, reach)
             && selection.pane == pane
         {
-            selection.head = pos;
+            selection.head = head;
+            selection.anchor = anchor.unwrap_or(selection.anchor);
         }
     }
 

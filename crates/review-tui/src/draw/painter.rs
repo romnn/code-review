@@ -14,7 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
-use review_ui::text::{Column, Selection};
+use review_ui::text::{Column, SelectedText, Selection};
 
 use crate::color::{Colors, over};
 
@@ -73,26 +73,92 @@ impl Brush {
     }
 }
 
-/// What the frame last wrote into a cell, so a right click finds the text the selection
-/// painted: never a blank, padding or a gap between pieces, only text as it was written.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Mark {
-    /// A blank, as a fill or a glyph cut by an edge leaves.
-    Blank,
-    /// Text.
-    Text,
-    /// Text painted as selected, on a row in this column.
-    Selected(Column),
+/// What the frame last wrote into a cell, where a press finds the text under it and a right
+/// click the text the selection painted.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Mark {
+    /// What it shows.
+    holds: Holds,
+    /// The column of the row it is on, once it is painted as selected: only text is, never a
+    /// blank, padding or a gap between pieces.
+    selected: Option<Column>,
 }
 
-/// The text a frame painted as selected, where a right click copies: the selection, and each
-/// of its cells with the column of its row.
+/// What a cell shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Holds {
+    /// A blank, as a fill or a glyph cut by an edge leaves.
+    #[default]
+    Blank,
+    /// Text of no line a press lands in, such as a label, a number or a clip marker.
+    Text,
+    /// A glyph of a line of code, by the bytes of the line it shows, which every cell of the
+    /// glyph holds once all of it is drawn.
+    Glyph(Range<usize>),
+}
+
+/// A line of code a frame drew: the text whose bytes its cells hold, and where.
 #[derive(Debug, Clone, PartialEq)]
+struct CodeLine {
+    /// The row.
+    y: u16,
+    /// The cells it may take.
+    cells: Range<u16>,
+    /// The text.
+    text: String,
+}
+
+/// What a frame drew in each cell: the glyphs of code, where a press lands in its text as the
+/// frame showed it, and the text it painted as selected, where a right click copies.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Painted {
-    /// The selection.
-    pub selection: Selection,
-    /// The cells.
-    pub cells: Vec<(Position, Column)>,
+    /// The cells drawn.
+    area: Rect,
+    /// What each of them holds, row by row.
+    marks: Vec<Mark>,
+    /// The lines of code drawn, whose bytes their glyphs hold.
+    code: Vec<CodeLine>,
+    /// The selection the frame painted.
+    selection: Option<Selection>,
+}
+
+impl Painted {
+    /// What the cell at `at` holds.
+    fn mark(&self, at: Position) -> Option<&Mark> {
+        self.marks.get(index(self.area, at)?)
+    }
+
+    /// Whether the frame drew `text` as the line of code on row `y` in some of the cells
+    /// `cells`, so the bytes [`Self::glyph`] gives there are bytes of `text`.
+    #[must_use]
+    pub fn drew(&self, y: u16, cells: &Range<u16>, text: &str) -> bool {
+        self.code.iter().any(|line| {
+            line.y == y
+                && line.cells.start < cells.end
+                && cells.start < line.cells.end
+                && line.text == text
+        })
+    }
+
+    /// The bytes of the line of code whose glyph the cell at `at` shows; `None` on a cell that
+    /// shows none whole, as a blank, a gutter, a clip marker or part of a tab.
+    #[must_use]
+    pub fn glyph(&self, at: Position) -> Option<&Range<usize>> {
+        match &self.mark(at)?.holds {
+            Holds::Glyph(bytes) => Some(bytes),
+            Holds::Blank | Holds::Text => None,
+        }
+    }
+
+    /// The selection painted at `at`, with the column of the cell's row, where a right click
+    /// copies it.
+    #[must_use]
+    pub fn selected(&self, at: Position) -> Option<SelectedText> {
+        Some(SelectedText {
+            selection: self.selection?,
+            column: self.mark(at)?.selected?,
+        })
+    }
 }
 
 /// Writes into a frame's cells in the terminal's colors.
@@ -101,35 +167,33 @@ pub struct Painter<'a> {
     colors: Colors,
     /// The selection the frame paints, once [`Self::track`] says so.
     selection: Option<Selection>,
-    /// What each cell of the buffer holds, row by row, while a selection is tracked.
+    /// What each cell of the buffer holds, row by row.
     marks: Vec<Mark>,
+    /// The lines of code written.
+    code: Vec<CodeLine>,
 }
 
 impl<'a> Painter<'a> {
     /// A painter of `buffer` in `colors`.
     pub fn new(buffer: &'a mut Buffer, colors: Colors) -> Self {
+        let cells = usize::from(buffer.area.width) * usize::from(buffer.area.height);
         Self {
             buffer,
             colors,
             selection: None,
-            marks: Vec::new(),
+            marks: vec![Mark::default(); cells],
+            code: Vec::new(),
         }
     }
 
     /// Keeps track from here on of the text `selection` paints, which [`Self::finish`] returns.
     pub fn track(&mut self, selection: Selection) {
-        let cells = usize::from(self.buffer.area.width) * usize::from(self.buffer.area.height);
         self.selection = Some(selection);
-        self.marks = vec![Mark::Blank; cells];
     }
 
     /// What the cell at `x`, `y` holds, within the buffer.
     fn mark_mut(&mut self, x: u16, y: u16) -> Option<&mut Mark> {
-        let area = self.buffer.area;
-        if !area.contains(Position::new(x, y)) {
-            return None;
-        }
-        let index = usize::from(y - area.y) * usize::from(area.width) + usize::from(x - area.x);
+        let index = index(self.buffer.area, Position::new(x, y))?;
         self.marks.get_mut(index)
     }
 
@@ -140,9 +204,9 @@ impl<'a> Painter<'a> {
         for y in area.top()..area.bottom() {
             for x in area.left()..area.right() {
                 if let Some(mark) = self.mark_mut(x, y)
-                    && *mark == Mark::Text
+                    && mark.holds != Holds::Blank
                 {
-                    *mark = Mark::Selected(column);
+                    mark.selected = Some(column);
                 }
             }
         }
@@ -238,20 +302,14 @@ impl<'a> Painter<'a> {
     }
 
     /// Gives every cell the terminal's own color for its 24-bit one, once the frame is drawn,
-    /// and returns the text painted as selected, while a selection is tracked.
-    pub fn finish(self) -> Option<Painted> {
-        let area = self.buffer.area;
-        let painted = self.selection.map(|selection| Painted {
-            selection,
-            cells: (area.top()..area.bottom())
-                .flat_map(|y| (area.left()..area.right()).map(move |x| Position::new(x, y)))
-                .zip(&self.marks)
-                .filter_map(|(at, mark)| match mark {
-                    Mark::Selected(column) => Some((at, *column)),
-                    Mark::Blank | Mark::Text => None,
-                })
-                .collect(),
-        });
+    /// and returns what each cell shows.
+    pub fn finish(self) -> Painted {
+        let painted = Painted {
+            area: self.buffer.area,
+            marks: self.marks,
+            code: self.code,
+            selection: self.selection,
+        };
         if self.colors == Colors::TrueColor {
             return painted;
         }
@@ -288,7 +346,7 @@ impl<'a> Painter<'a> {
                     cell.set_symbol(" ").set_style(style);
                 }
                 if let Some(mark) = self.mark_mut(x, y) {
-                    *mark = Mark::Blank;
+                    *mark = Mark::default();
                 }
             }
         }
@@ -302,7 +360,10 @@ impl<'a> Painter<'a> {
             cell.set_symbol(symbol).set_style(style);
         }
         if let Some(mark) = self.mark_mut(x, y) {
-            *mark = Mark::Text;
+            *mark = Mark {
+                holds: Holds::Text,
+                selected: None,
+            };
         }
     }
 
@@ -332,6 +393,26 @@ impl<'a> Painter<'a> {
         line: &DisplayLine,
         brush: impl Fn(usize) -> Brush,
     ) -> u16 {
+        self.glyphs(x, y, width, skip, line, brush, false)
+    }
+
+    /// Writes `line` as [`Self::line`] does; where `lands`, each cell of a glyph drawn whole,
+    /// with all of the tab or placeholder it is part of, holds the glyph's bytes of the line,
+    /// for a press there to land on.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the line goes, which part of it shows, and how it is drawn, none a concept of its own"
+    )]
+    fn glyphs(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        line: &DisplayLine,
+        brush: impl Fn(usize) -> Brush,
+        lands: bool,
+    ) -> u16 {
         let end = skip + usize::from(width);
         for glyph in line.glyphs() {
             let start = glyph.cell;
@@ -358,8 +439,17 @@ impl<'a> Painter<'a> {
                     target.set_symbol(glyph.text);
                 }
                 target.set_style(style);
+                let all = glyph.whole.start >= skip && glyph.whole.end <= end;
+                let holds = match (whole, lands && all) {
+                    (false, _) => Holds::Blank,
+                    (true, false) => Holds::Text,
+                    (true, true) => Holds::Glyph(glyph.bytes.clone()),
+                };
                 if let Some(mark) = self.mark_mut(column, y) {
-                    *mark = if whole { Mark::Text } else { Mark::Blank };
+                    *mark = Mark {
+                        holds,
+                        selected: None,
+                    };
                 }
             }
         }
@@ -414,9 +504,9 @@ impl<'a> Painter<'a> {
                     .is_some_and(|cell| cell.cell_width() > 1);
             let mark = marks
                 .get(usize::from(skip + offset))
-                .copied()
                 .filter(|_| !cut && !continued)
-                .unwrap_or(Mark::Blank);
+                .cloned()
+                .unwrap_or_default();
             if let Some(slot) = self.mark_mut(column, y) {
                 *slot = mark;
             }
@@ -440,6 +530,49 @@ impl<'a> Painter<'a> {
         layers: &[Layer],
         ink: Ink,
     ) -> u16 {
+        self.inked(x, y, width, skip, text, layers, ink, false)
+    }
+
+    /// Writes a line of code as [`Self::layered`] does, its cells holding the bytes of `text`
+    /// their glyphs show, for a press there to land on.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the code goes, which part of it shows, and how it is inked, none a concept of its own"
+    )]
+    pub fn code(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        text: &str,
+        layers: &[Layer],
+        ink: Ink,
+    ) -> u16 {
+        self.code.push(CodeLine {
+            y,
+            cells: x..x.saturating_add(width),
+            text: text.to_owned(),
+        });
+        self.inked(x, y, width, skip, text, layers, ink, true)
+    }
+
+    /// Writes `text` as [`Self::layered`] does, its glyphs holding their bytes where `lands`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "where the text goes, which part of it shows, and how it is inked, none a concept of its own"
+    )]
+    fn inked(
+        &mut self,
+        x: u16,
+        y: u16,
+        width: u16,
+        skip: usize,
+        text: &str,
+        layers: &[Layer],
+        ink: Ink,
+        lands: bool,
+    ) -> u16 {
         let line = DisplayLine::new(text);
         let plain = Brush {
             fg: over(ink.background, ink.foreground),
@@ -459,9 +592,8 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        self.line(x, y, width, skip, &line, |cell| {
-            brushes.get(cell).copied().unwrap_or(plain)
-        })
+        let brush = |cell: usize| brushes.get(cell).copied().unwrap_or(plain);
+        self.glyphs(x, y, width, skip, &line, brush, lands)
     }
 
     /// Writes `styled` from `x` on row `y`, at most `width` cells of it, in `color` with its runs
@@ -496,6 +628,12 @@ impl<'a> Painter<'a> {
         }
         taken
     }
+}
+
+/// Where the cell at `at` is among the cells of `area`, row by row, when it lies in it.
+fn index(area: Rect, at: Position) -> Option<usize> {
+    area.contains(at)
+        .then(|| usize::from(at.y - area.y) * usize::from(area.width) + usize::from(at.x - area.x))
 }
 
 /// The 24-bit `below` with the translucent `color` laid over it; any other color as it is.
@@ -706,8 +844,11 @@ mod tests {
         });
         painter.select(Rect::new(0, 0, 6, 1), Column::Whole);
         painter.symbol(2, 0, "…", brush);
-        let cells = painter.finish().unwrap().cells;
-        assert_eq!(cells, [(Position::new(1, 0), Column::Whole)]);
+        let frame = painter.finish();
+        let cells: Vec<(u16, Column)> = (0..6)
+            .filter_map(|x| Some((x, frame.selected(Position::new(x, 0))?.column)))
+            .collect();
+        assert_eq!(cells, [(1, Column::Whole)]);
     }
 
     /// A cluster wider than its characters, such as a sign with an emoji presentation

@@ -83,7 +83,7 @@ expect "row_count":47,
 # copy-on-select is off by default, and `y`, as Ctrl+C, copies it to the clipboard and the
 # primary selection; a press on a hunk's header selects that hunk, and one on a rule of
 # unchanged lines shows more of them.
-drag 44 8 59 10
+drag 44 8 58 10
 state
 expect "selection":\{"pane":"Diff","column":"Whole","anchor":\[7,4\],"head":\[9,19\]\}
 # Still the sheet's key copied above.
@@ -195,6 +195,21 @@ key 0
 state
 expect "text_offset":0\.0,"text_extent":[1-9]
 shot 17-clipped
+# A drag takes the characters of the cells it starts and ends on, whichever way it goes, up to
+# the last one shown before the clip marker; the copy between puts other text on the clipboard,
+# so the second copy is a copy of its own.
+drag 34 26 97 26
+key y
+clipboard
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
+drag 42 26 45 26
+key y
+clipboard
+expect ^"\*sel"$
+drag 97 26 34 26
+key y
+clipboard
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
 key shift-right
 state
 expect "text_offset":2[0-9]\.0,
@@ -378,7 +393,7 @@ expect "overlay":null
 expect "status":"src/engine.rs:44"
 key ctrl-p
 key l i b
-drag 24 5 34 5
+drag 24 5 33 5
 key ctrl-c
 clipboard
 expect ^"src/lib.rs"$
@@ -653,11 +668,11 @@ expect ^"deployment\.yaml"$
 click 29 0 2
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
-drag 35 0 50 0
+drag 35 0 49 0
 key ctrl-c
 clipboard
 expect ^"deployment\.yaml"$
-drag 25 0 50 0
+drag 25 0 49 0
 key ctrl-c
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$

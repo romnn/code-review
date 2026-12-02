@@ -86,7 +86,7 @@ pub use pending::{Checking, Step};
 use pool::Lane;
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
-pub use select::{Clickable, DrawnRow, DrawnText, Hit, Pointer, TextPress, list_of};
+pub use select::{Clickable, DrawnRow, DrawnText, Hit, Pointer, Reach, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
 pub use viewer::Viewport;

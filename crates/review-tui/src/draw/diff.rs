@@ -328,7 +328,7 @@ fn code_cell(
     );
     let lead = u16::from(clips.left.is_some()).min(room);
     let (code_at, room, skip) = (text_at + lead, room - lead, skip + usize::from(lead));
-    let taken = painter.layered(code_at, y, room, skip, text, &parts.layers, ink);
+    let taken = painter.code(code_at, y, room, skip, text, &parts.layers, ink);
     for bytes in &parts.selected {
         painter.select_line(code_at, y, room, skip, &line, bytes.clone(), column);
     }

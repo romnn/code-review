@@ -2653,7 +2653,7 @@ fn pointer_at(row: usize, col: usize) -> Pointer {
 
 /// The pointer moves to `pos` with the button down.
 fn drag_to(model: &mut Model, pos: TextPos) {
-    model.drag_text(pointer_at(pos.row, pos.col), Some(pos));
+    model.drag_text(pointer_at(pos.row, pos.col), Some(Reach::to(pos)));
 }
 
 /// The button comes up where the pointer is, at the head of the selection the press made, over

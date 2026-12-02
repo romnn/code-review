@@ -120,8 +120,9 @@ pub struct Scene<'a> {
     pub sheet: &'a mut SheetScroll,
     /// What the frame draws that a click acts on, and where, which it fills.
     pub clickables: &'a mut Vec<(Rect, Clickable)>,
-    /// The text the frame paints as selected, where a right click copies, which it sets.
-    pub selected: &'a mut Option<Painted>,
+    /// What the frame draws in each cell, where a press lands and a right click copies, which
+    /// it sets.
+    pub painted: &'a mut Painted,
     /// A changed image's comparison, which [`Panes::comparison`] places.
     pub comparison: Option<&'a ComparisonPaint>,
     /// Its images, once they are prepared.
@@ -144,7 +145,7 @@ pub fn frame(
         editor,
         sheet,
         clickables,
-        selected,
+        painted,
         comparison,
         images,
     } = scene;
@@ -225,7 +226,7 @@ pub fn frame(
         overlay,
         &[],
     ));
-    *selected = painter.finish();
+    *painted = painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
