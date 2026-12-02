@@ -71,7 +71,7 @@ pub struct Ui {
     /// The accent, such as a selected hunk header.
     pub accent: Hsla,
     /// Selected text, when the theme file sets it; otherwise the palette derives it from
-    /// `raised`.
+    /// `accent`.
     pub selection: Option<Hsla>,
     /// Find matches.
     pub find: Hsla,

@@ -1851,16 +1851,15 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
     }
 }
 
-/// The words the demo's rewrite of `legacy_flush` changed show on a mark, as a terminal draws
-/// it, in every built-in theme and diff style, and the text on it reads at 3:1: the syntax
-/// colors on the selected hunk's lines and on the softer ones of a hunk not selected, and the
-/// red and green text of a style without syntax colors. A removed or added line's mark steps
-/// from the background its line is drawn on, the softer one too.
+/// The words the demo's rewrite of `legacy_flush` changed show on a mark, in every built-in
+/// theme and diff style, in the theme's own colors, which the front end makes read where they
+/// are drawn: the syntax colors on the selected hunk's lines and on the softer ones of a hunk
+/// not selected, and the red and green text of a style without syntax colors. A removed or
+/// added line's mark steps from the background its line is drawn on, the softer one too.
 #[test]
-fn marked_words_stay_readable() {
+fn marked_words_show_on_marks_in_the_themes_colors() {
     use crate::paint::code::{At, code_cell};
     use crate::paint::{Ink, Palette, composite, flatten};
-    use crate::theme::{LEGIBLE, contrast};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), whole_file());
     host.update(|model| model.show_file("src/engine.rs"));
@@ -1927,9 +1926,14 @@ fn marked_words_stay_readable() {
                                 style.name,
                                 cell.text,
                             );
+                            let own = theme
+                                .syntax
+                                .values()
+                                .chain([&palette.text, &palette.removed_text, &palette.added_text])
+                                .any(|own| same(*own, text));
                             assert!(
-                                contrast(text, mark.into()) >= LEGIBLE - 0.01,
-                                "{} {}: {:?} in {:?}",
+                                own,
+                                "{} {}: {:?} in {:?} keeps the theme's color",
                                 theme.name,
                                 style.name,
                                 cell.text.get(stretch.range.clone()),
@@ -1949,14 +1953,12 @@ fn marked_words_stay_readable() {
     }
 }
 
-/// Selecting the demo's rewrite of `legacy_flush`, and copying it, changes what its text
-/// stands on, as a terminal draws it, in every built-in theme and diff style, and every
-/// character reads at 3:1 on the selection and on the flash, keeping the color it has
-/// unselected wherever that reads there.
+/// Selecting the demo's rewrite of `legacy_flush`, and copying it, changes only what its text
+/// stands on, in every built-in theme and diff style: every character keeps the color the
+/// theme gives it, which the front end makes read where it is drawn.
 #[test]
-fn selection_and_flash_keep_code_readable() {
+fn selection_and_flash_change_only_backgrounds() {
     use crate::color::Hsla;
-    use crate::theme::{LEGIBLE, contrast};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), whole_file());
     host.update(|model| model.show_file("src/engine.rs"));
@@ -2000,37 +2002,15 @@ fn selection_and_flash_keep_code_readable() {
             for shown in [&selected, &flashed] {
                 let pairs = plain.iter().flatten().zip(shown.iter().flatten());
                 for ((color, under), (shown_color, behind)) in pairs {
-                    let (color, behind): (Hsla, Hsla) = ((*color).into(), (*behind).into());
-                    let shown_color: Hsla = (*shown_color).into();
-                    if same((*under).into(), behind) {
-                        continue;
-                    }
-                    // A theme's color that reads on the selection stays as it is; one made to
-                    // read on its line is made to read anew.
-                    let own = theme
-                        .syntax
-                        .values()
-                        .chain([
-                            &theme.ui.text,
-                            &theme.diff.removed_text,
-                            &theme.diff.added_text,
-                        ])
-                        .any(|own| same(*own, color));
+                    let (color, shown_color): (Hsla, Hsla) =
+                        ((*color).into(), (*shown_color).into());
                     assert!(
-                        !own || contrast(color, behind) < LEGIBLE || same(color, shown_color),
-                        "{} {}: a character that reads keeps its color",
+                        same(color, shown_color),
+                        "{} {}: a selected character keeps its color",
                         theme.name,
                         style.name,
                     );
-                    assert!(
-                        contrast(shown_color, behind) >= LEGIBLE - 0.01,
-                        "{} {}: {:?} on {:?}",
-                        theme.name,
-                        style.name,
-                        color.to_rgb().to_bytes(),
-                        behind.to_rgb().to_bytes(),
-                    );
-                    checked += 1;
+                    checked += usize::from(under != behind);
                 }
             }
         }
@@ -2081,9 +2061,7 @@ fn painted_bytes(
 }
 
 /// In the whole-file buffer, selected code and a copy's flash keep the syntax colors the theme
-/// gives them, in every built-in theme, but for those [`Palette::readable`] makes read there.
-///
-/// [`Palette::readable`]: crate::paint::Palette::readable
+/// gives them, in every built-in theme; the front end makes them read where they are drawn.
 #[test]
 fn the_buffer_keeps_syntax_colors_under_the_selection() {
     use crate::paint::code::BufferLines;
@@ -2125,43 +2103,20 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
         host.update(|model| model.press_text(press(0)));
         host.update(|model| drag_to(model, TextPos { row: 39, col: 80 }));
         host.update(release);
-        // The colors of `plain` on `tint`: as they are where they read.
-        let palette = Palette::of(host.model());
-        let readable = |plain: &[Option<[u8; 3]>], tint| -> Vec<Option<[u8; 3]>> {
-            plain
-                .iter()
-                .map(|color| {
-                    let shown = color.map_or(palette.text, |[red, green, blue]| {
-                        crate::color::rgb(u32::from_be_bytes([0, red, green, blue])).into()
-                    });
-                    let lifted = palette.readable(shown, tint);
-                    if lifted == shown {
-                        *color
-                    } else {
-                        Some(lifted.to_rgb().to_bytes())
-                    }
-                })
-                .collect()
-        };
-        // Line 0 holds the cursor's block, where the press left it, and line 39 is selected in
-        // part.
-        let tint = palette.selection;
-        for (line, plain) in plain.iter().enumerate().take(39).skip(1) {
-            let wanted = readable(plain, tint);
+        // Line 0 holds the cursor's block, where the press left it.
+        for (line, plain) in plain.iter().enumerate().skip(1) {
             assert_eq!(
-                colors(host.model(), line),
-                wanted,
+                &colors(host.model(), line),
+                plain,
                 "{} line {line}",
                 theme.name
             );
         }
         host.dispatch(Action::Copy);
-        let tint = palette.copied;
-        for (line, plain) in plain.iter().enumerate().take(39).skip(1) {
-            let wanted = readable(plain, tint);
+        for (line, plain) in plain.iter().enumerate().skip(1) {
             assert_eq!(
-                colors(host.model(), line),
-                wanted,
+                &colors(host.model(), line),
+                plain,
                 "{} line {line}",
                 theme.name
             );
@@ -2171,48 +2126,66 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
     }
 }
 
-/// The files tree's letters, names and review states read at 3:1 on its cursor in every
-/// built-in theme, as a terminal draws them, and the files pane's row of the file shown too.
+/// The files tree's letters, names and review states read at 3:1 on every fill a row of the
+/// tree is drawn on, in every built-in theme: the cursor's while the tree has the keys, the
+/// fainter one of the file shown while it does not, the pane's, and the hairline a window's
+/// pointer shows over a row, as review-gui makes them read there.
 #[test]
-fn the_tree_reads_on_its_cursor() {
+fn the_tree_reads_on_every_fill() {
     use crate::paint::files::tree_row;
     use crate::paint::{Palette, Piece, composite};
     use crate::theme::{LEGIBLE, contrast};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
-    host.dispatch(Action::FocusTree);
     lay_out(&mut host);
     let themes = host.model().settings.themes.clone();
     let mut failures = Vec::new();
+    let mut fills = std::collections::BTreeSet::new();
     for theme in themes {
         host.update(|model| {
             model.settings.appearance.applied.theme = Arc::new(theme.clone());
         });
-        let count = host.model().visible_tree().len();
-        for position in 0..count {
-            host.update(|model| model.tree_cursor = position);
-            let model = host.model();
-            let palette = Palette::of(model);
-            let row = tree_row(model, &palette, position).unwrap();
-            let panel = palette.surface.to_rgb();
-            let behind = row
-                .background
-                .map_or(panel, |color| composite(panel, color));
-            let pieces: [&Piece; 3] = [&row.marker, &row.name, &row.glyph];
-            for piece in pieces
-                .into_iter()
-                .filter(|piece| !piece.text.trim().is_empty())
-            {
-                let shown = composite(behind, piece.color);
-                let ratio = contrast(shown.into(), behind.into());
-                if ratio < LEGIBLE - 0.01 {
-                    failures.push(format!("{} {:?}: {ratio:.2}", theme.name, piece.text));
+        for focus in [Action::FocusTree, Action::FocusDiff] {
+            host.dispatch(focus);
+            let count = host.model().visible_tree().len();
+            for position in 0..count {
+                host.update(|model| model.tree_cursor = position);
+                let model = host.model();
+                let palette = Palette::of(model);
+                let row = tree_row(model, &palette, position).unwrap();
+                let panel = palette.surface.to_rgb();
+                let behind = row
+                    .background
+                    .map_or(panel, |color| composite(panel, color));
+                fills.insert(format!("{focus:?} {:?}", row.background.map(|_| ())));
+                let hover = composite(panel, palette.hairline);
+                let pieces: [&Piece; 3] = [&row.marker, &row.name, &row.glyph];
+                for piece in pieces
+                    .into_iter()
+                    .filter(|piece| !piece.text.trim().is_empty())
+                {
+                    let shown = composite(behind, piece.color);
+                    let ratio = contrast(shown.into(), behind.into());
+                    let hovered =
+                        palette.legible(composite(hover, piece.color).into(), hover.into());
+                    let on_hover = contrast(hovered, hover.into());
+                    for (what, ratio) in [("", ratio), ("hovered ", on_hover)] {
+                        if ratio < LEGIBLE - 0.01 {
+                            failures
+                                .push(format!("{} {what}{:?}: {ratio:.2}", theme.name, piece.text));
+                        }
+                    }
                 }
             }
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(
+        fills.len(),
+        3,
+        "the cursor, the file shown and the pane: {fills:?}"
+    );
 }
 
 /// The demo's `src/engine.rs` in the whole-file view, its diff focused and laid out.

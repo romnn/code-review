@@ -159,6 +159,7 @@ pub fn frame(
         ),
     };
     let mut painter = Painter::new(buffer, colors);
+    painter.read_against(palette.background.to_rgb());
     if let Some(selection) = model.selection() {
         painter.track(selection);
     }

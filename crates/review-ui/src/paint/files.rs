@@ -241,22 +241,27 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     // still needs the reviewer (bright, red when flagged) tell apart at a glance; its letter
     // keeps its change kind's color alone, so a reviewed, moved or reformatted `M` never reads
     // as anything but an `M`.
-    // On the cursor every ink is a step beyond its own, as the cursor is beyond the pane, so
-    // it reads there as well.
-    let ink = |color: Hsla| {
-        if on_cursor {
-            palette.cursor_ink(color)
-        } else {
-            color
-        }
-    };
-    let name_color = ink(palette.progress(progress));
-    // A folder's name is a little quieter than a file's, but on the cursor.
-    let folder_color = if on_cursor {
-        name_color
+    let background = if on_cursor {
+        Some(palette.cursor)
+    } else if shown {
+        Some(palette.cursor.alpha(0.5))
     } else {
-        name_color.alpha(0.8)
+        None
     };
+    // Every ink reads at 3:1 on the fill the row has, as on the files pane.
+    let behind: Hsla = background
+        .map_or(palette.surface.to_rgb(), |fill| {
+            super::composite(palette.surface.to_rgb(), fill)
+        })
+        .into();
+    let ink = |color: Hsla| {
+        let opaque = super::composite(behind.to_rgb(), color).into();
+        palette.legible(opaque, behind)
+    };
+    let name_color = palette.progress(progress);
+    // A folder's name is a little quieter than a file's.
+    let folder_color = ink(name_color.alpha(0.8));
+    let name_color = ink(name_color);
     let marker = match (&node.change, directory) {
         (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
         (Some(change), false) => Piece::new(
@@ -264,13 +269,6 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
             ink(palette.kind(change.kind)),
         ),
         (None, false) => Piece::new(" ", palette.faint),
-    };
-    let background = if on_cursor {
-        Some(palette.cursor)
-    } else if shown {
-        Some(palette.cursor.alpha(0.5))
-    } else {
-        None
     };
     Some(TreeRow {
         index,

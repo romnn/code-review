@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::palette::HunkTone;
-use super::{Layer, Palette, Piece, Run, Style, composite, merge};
+use super::{Layer, Palette, Piece, Run, Style, merge};
 use crate::color::Hsla;
 use crate::config::Background;
 use crate::find::Match;
@@ -383,13 +383,6 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     layers.push(selected_layer(
         model, palette, cell, line, at.column, &layers,
     ));
-    layers.push(readable_layer(
-        &layers,
-        bounds.end,
-        ink.text_color,
-        ink.background,
-        palette,
-    ));
     let blank = (first && blank(cell)).then(|| Piece::new("⏎", palette.faint));
     let (number, sign) = match &shown {
         _ if first => (
@@ -665,8 +658,8 @@ pub fn syntax_runs(theme: &Theme, spans: &[Span], len: usize) -> Layer {
 }
 
 /// The syntax colors of a line of code, in a style with syntax colors, as the theme gives them;
-/// [`readable_layer`] makes those that would not read on the line or its marks lighter or
-/// darker.
+/// the front end makes one that would not read where it is drawn lighter or darker
+/// ([`super::readable`]).
 ///
 /// A style without them, as lazygit draws a diff, has none anywhere, only red and green
 /// changed lines.
@@ -860,7 +853,7 @@ fn selection_layer(
     } else {
         palette.selection
     };
-    let marked = palette.step(tint, tint, -1.0);
+    let marked = palette.under(tint);
     let over = |below: Option<Hsla>| if below.is_some() { marked } else { tint };
     let plain = |range: Range<usize>| Run {
         range,
@@ -878,10 +871,7 @@ fn selection_layer(
         }
         layer.push(Run {
             range: start..run.range.end,
-            style: Style {
-                color: run.style.color,
-                ..Style::behind(over(run.style.background))
-            },
+            style: Style::behind(over(run.style.background)),
         });
         at = run.range.end;
     }
@@ -889,40 +879,6 @@ fn selection_layer(
         layer.push(plain(at..range.end));
     }
     layer
-}
-
-/// The colors of the text of `layers`, over a line `len` bytes long whose text is `foreground`
-/// on `line`, or the text color on the editor's background, that [`Palette::readable`] makes
-/// read on what they stand on, where that is not the editor's own background: comments on a
-/// changed line, a mark, the selection or the flash. A color that reads keeps the theme's.
-fn readable_layer(
-    layers: &[Layer],
-    len: usize,
-    foreground: Option<Hsla>,
-    line: Option<Hsla>,
-    palette: &Palette,
-) -> Layer {
-    let editor = palette.background.to_rgb();
-    let foreground = foreground.unwrap_or(palette.text);
-    let line = line.map_or(editor, |line| composite(editor, line));
-    merge(len, layers)
-        .into_iter()
-        .filter_map(|run| {
-            let behind = run
-                .style
-                .background
-                .map_or(line, |background| composite(line, background));
-            if behind.to_bytes() == editor.to_bytes() {
-                return None;
-            }
-            let color = composite(behind, run.style.color.unwrap_or(foreground)).into();
-            let shown = palette.readable(color, behind.into());
-            (shown != color).then(|| Run {
-                range: run.range,
-                style: Style::text(shown),
-            })
-        })
-        .collect()
 }
 
 /// `layer` apart from an edited line's `deleted` text, which is no code to find or select, so
@@ -1117,7 +1073,6 @@ impl BufferLines {
         if let Some(range) = selected.clone() {
             layers.push(selection_layer(&layers, range, self.flashes, palette));
         }
-        layers.push(readable_layer(&layers, line.len(), None, None, palette));
         let on_cursor = index == self.cursor.row;
         if on_cursor {
             let col = self.cursor.col;

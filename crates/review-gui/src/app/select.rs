@@ -187,6 +187,21 @@ impl ReviewApp {
             weight,
             italic,
         } = piece;
+        // On a row the selection takes part of, the piece reads on the selection's tint, where
+        // the selected part of it shows.
+        let selected = self.selection().is_some_and(|selection| {
+            let (start, end) = selection.ordered();
+            selection.pane == pane
+                && start != end
+                && (pane != Pane::Diff || start.row == end.row)
+                && (start.row..=end.row).contains(&row)
+        });
+        let color = if selected {
+            let palette = self.palette();
+            palette.readable(color, palette.selection_tint(self))
+        } else {
+            color
+        };
         self.around_text(pane, row, StyledText::new(text), whole)
             .text_color(to_gpui(color))
             .when_some(super::ink::weight(weight), gpui::Styled::font_weight)

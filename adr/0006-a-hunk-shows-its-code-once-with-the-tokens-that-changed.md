@@ -108,9 +108,9 @@ and the front ends paint it.
 - **A mark is a step beyond its line.** It is the deleted or added file color at one step of
   lightness beyond the line's background, as the diff style and a soft unselected hunk leave
   it ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)), so it reads as
-  the line's own red or green, stronger. The code on it keeps its colors where they read at
-  3:1; one that would not, such as a dim comment, is made lighter or darker, its hue kept,
-  until it does. Deleted text stands on a removed line's mark.
+  the line's own red or green, stronger. The code on it keeps its colors where they read
+  there as well as on the editor's background, counted up to 3:1; the front end makes one
+  that would not, such as a dim comment, lighter or darker, its hue kept, until it does. Deleted text stands on a removed line's mark.
 - **Nothing changed is hidden.** Two checks hold: the edit script accounts for every byte of both
   sides in order, and, for every chunk of every demo revision, reading its rows back gives both
   sides byte for byte but the proven layout (leaving out what a line shown once inserted gives

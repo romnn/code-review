@@ -1446,9 +1446,10 @@ it, muted, so it never reads as code.
   unless it sets one), a folded folder included, since its color sums up the files in it. Change details and counts live in the diff's header. Moves
   are one quiet line naming the other end (Enter follows it); a move with edits also shows its edits
   where the code arrives. The file buffer's header names the scopes around the cursor
-  (`src/engine.rs › impl Ledger › fn balance`). On tinted lines, marks and the selection,
-  syntax colors too dim to read are made lighter or darker, their hue kept, until they reach
-  a 3:1 contrast.
+  (`src/engine.rs › impl Ledger › fn balance`). Each front end makes a glyph that would not
+  read on the background it ends up on (a tinted line, a mark, the selection, a cursor row, in
+  the terminal's own colors) lighter or darker, its hue kept, until it reads there as well as
+  its color does on the editor, counted up to 3:1.
 - **Diff styles.** How a diff is colored is independent of the theme: a diff style is a named
   bundle of syntax colors (on or off), what changed lines are drawn on (`none`, `muted`, faded
   toward the editor background, or `bold`), and whether a change bar marks changed lines in
@@ -1625,9 +1626,9 @@ it, muted, so it never reads as code.
   GitHub Light, One Light, Catppuccin Latte, Solarized Light and Rosé Pine Dawn. Light themes whose
   source defines no diff backgrounds derive them by blending the base a fifth of the way to red
   and green, as nightfox's light palettes do. Every meaning keeps one color family in every
-  theme, and every color the theme file does not name, such as a mark, a moved line, the
-  selection or a sign, is one of its colors made a few fixed steps lighter or darker, its hue
-  kept ([ADR 16](adr/0016-meanings-keep-their-color-and-tints-derive-from-them.md)). Files in
+  theme, and every fill the theme file does not name that carries a meaning, such as a mark,
+  a moved line or the selection, is one of its colors made a few fixed steps lighter or darker,
+  its hue kept ([ADR 16](adr/0016-meanings-keep-their-color-and-tints-derive-from-them.md)). Files in
   `$XDG_CONFIG_HOME/code-review/themes/` add themes or replace a built-in one of the same name.
   `[theme] name` picks one, and the settings list previews and applies them. `[ui] note`, the
   theme's yellow, colors notes: italic text and a bar on the band, so a note

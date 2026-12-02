@@ -56,11 +56,12 @@ impl ReviewApp {
         let content = content.h_full().ml(px(-self.text_offset_px()));
         let code_cell = self.sizes().code_cell();
         let regions = Rc::clone(&self.selected_regions);
+        let editor = self.palette().background;
         before_markers(
             room,
             content,
             0.0,
-            background,
+            [background, editor],
             code_cell,
             regions,
             move |room, marker| measured_clips(&changes, &painted, room, marker),
@@ -91,7 +92,7 @@ impl ReviewApp {
             room,
             content,
             kept,
-            background,
+            [background, colors.background],
             code_cell,
             regions,
             move |_, _| clips,
@@ -158,13 +159,12 @@ impl ReviewApp {
         let Some(cell) = cell else {
             return base.bg(pattern_slash(to_gpui(colors.hairline), 1.0, 6.0));
         };
-        let (parts, layout) = self.code_cell(index, file, cell, column, colors);
+        let (parts, layout) = self.code_cell(index, file, cell, column, frame.band(colors), colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()
             .insert((Pane::Diff, column, index), layout);
-        // The half's own background lies over the row's band.
-        let behind = line_background(colors, &[frame.band(colors), parts.painted_background]);
+        let behind = parts.behind;
         base.when_some(parts.background, gpui::Styled::bg)
             .when_some(parts.text_color, gpui::Styled::text_color)
             .child(parts.gutter)
@@ -193,7 +193,8 @@ pub(super) fn line_background(colors: &Palette, layers: &[Option<Hsla>]) -> Hsla
 /// `content` in `room`, centered across its height and clipped short of the right edge by
 /// `kept` pixels, with the clip markers `clips` decides from the room's bounds once gpui placed
 /// it, and the width of a marker, code cells being `code_cell` pixels wide: over the room's
-/// edges, on the line's opaque `background` or the mark of the change they hide.
+/// edges, on the line's opaque `background` or the mark of the change they hide, in a color that
+/// reads there against the editor's background `editor`.
 ///
 /// A marker decided before layout keeps its cell clear of the content, so the text under it
 /// never counts as shown; one decided from the laid out text covers it, and takes its cell out
@@ -202,7 +203,7 @@ pub(super) fn before_markers(
     room: Div,
     content: impl IntoElement,
     kept: f32,
-    background: Hsla,
+    [background, editor]: [Hsla; 2],
     code_cell: f32,
     regions: SelectedRegions,
     clips: impl FnOnce(Bounds<Pixels>, Pixels) -> Clips + 'static,
@@ -217,7 +218,7 @@ pub(super) fn before_markers(
                 if let Some(marker) = marker {
                     let at = Bounds::new(point(left, room.top()), size);
                     super::select::uncover(&regions, at);
-                    paint_marker(window, cx, at, marker, background);
+                    paint_marker(window, cx, at, marker, [background, editor]);
                 }
             }
         },
@@ -269,23 +270,26 @@ fn measured_clips(
     changes.clips(&bytes(left), &bytes(right))
 }
 
-/// Paints `marker` over the cell `at`, on the opaque `background` or the mark it stands on.
+/// Paints `marker` over the cell `at`, on the opaque `background` or the mark it stands on, in a
+/// color that reads there against the editor's background `editor`.
 fn paint_marker(
     window: &mut Window,
     cx: &mut App,
     at: Bounds<Pixels>,
     marker: ClipMark,
-    background: Hsla,
+    [background, editor]: [Hsla; 2],
 ) {
     let background = marker.mark.map_or(background, |mark| {
         review_ui::paint::composite(background.to_rgb(), mark).into()
     });
+    let color = review_ui::paint::composite(background.to_rgb(), marker.color).into();
+    let color = review_ui::paint::readable(color, background, editor, |color| color);
     window.paint_quad(fill(at, to_gpui(background)));
     let style = window.text_style();
     let run = TextRun {
         len: CLIP.len(),
         font: style.font(),
-        color: to_gpui(marker.color),
+        color: to_gpui(color),
         background_color: None,
         underline: None,
         strikethrough: None,

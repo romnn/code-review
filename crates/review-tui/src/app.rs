@@ -1423,12 +1423,22 @@ mod tests {
     /// A test that draws it takes [`crate::graphics::alone`] first, since the app registers the
     /// images it uploads where every drawing test would see them.
     fn demo(dir: &std::path::Path) -> (App, Receiver<Message>) {
+        demo_in(dir, Colors::TrueColor)
+    }
+
+    /// The app over a fresh demo review in `dir`, as [`demo`] opens it, in `colors`.
+    fn demo_in(dir: &std::path::Path, colors: Colors) -> (App, Receiver<Message>) {
         let review = prepare(&DemoPaths::under(dir), &fixture_dir(), DemoRequest::Fresh).unwrap();
-        app_over(review)
+        app_in(review, colors)
     }
 
     /// The app over `review`, as [`demo`] opens it.
     fn app_over(review: review_core::Review) -> (App, Receiver<Message>) {
+        app_in(review, Colors::TrueColor)
+    }
+
+    /// The app over `review`, as [`demo`] opens it, in `colors`.
+    fn app_in(review: review_core::Review, colors: Colors) -> (App, Receiver<Message>) {
         let history = review.history().unwrap();
         let settings = launch::settings(
             Configured {
@@ -1451,7 +1461,7 @@ mod tests {
             }),
             Rect::new(0, 0, 160, 50),
             sender,
-            Colors::TrueColor,
+            colors,
             Log::direct(),
         );
         (app, receiver)
@@ -1567,6 +1577,90 @@ mod tests {
     }
 
     /// The screen's rows as text, wide symbols once.
+    /// In every built-in theme, in 24-bit color and in xterm's 256, every letter, digit and
+    /// mark of punctuation the screen shows in the files and the diff, with the demo's rewrite
+    /// selected and then flashing as copied, reads on what it ended up on as the terminal shows
+    /// both at least as well as the theme's own least readable text does on its editor
+    /// background, counted up to 3:1.
+    #[test]
+    fn every_glyph_reads_where_it_is_drawn() {
+        use review_ui::color::{Hsla, rgb, xterm_rgb};
+        use review_ui::theme::{LEGIBLE, contrast};
+        let _registry = crate::graphics::alone();
+        let mut failures = Vec::new();
+        for colors in [Colors::TrueColor, Colors::Indexed] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, receiver) = demo_in(dir.path(), colors);
+            let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+            settle(&mut app, &receiver, &mut terminal);
+            let themes = app.model().settings.themes.clone();
+            for theme in themes {
+                app.update(|model| {
+                    model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
+                    model.show_file("src/engine.rs");
+                });
+                app.dispatch(Action::FocusDiff);
+                settle(&mut app, &receiver, &mut terminal);
+                let shown = |color: Hsla| -> Hsla { colors.shown(color.to_rgb()).into() };
+                let editor = shown(theme.ui.background);
+                let floor = theme
+                    .syntax
+                    .values()
+                    .chain([&theme.ui.text, &theme.ui.dim, &theme.ui.faint])
+                    .chain([&theme.diff.removed_text, &theme.diff.added_text])
+                    .map(|color| contrast(shown(*color), editor).min(LEGIBLE))
+                    .fold(LEGIBLE, f32::min);
+                let rows = screen(&terminal);
+                let top = rows
+                    .iter()
+                    .position(|row| row.contains("legacy_flush"))
+                    .and_then(|top| u16::try_from(top).ok())
+                    .unwrap_or_else(|| panic!("{} shows the rewrite", theme.name));
+                select_cells(&mut app, &receiver, &mut terminal, (40, top), (90, top + 4));
+                for flashing in [false, true] {
+                    if flashing {
+                        app.dispatch(Action::Copy);
+                        app.render(&mut terminal).unwrap();
+                    }
+                    let buffer = terminal.backend().buffer();
+                    let color = |color: ratatui::style::Color| -> Option<Hsla> {
+                        match color {
+                            ratatui::style::Color::Rgb(red, green, blue) => {
+                                Some(rgb(u32::from_be_bytes([0, red, green, blue])).into())
+                            }
+                            ratatui::style::Color::Indexed(index) => Some(xterm_rgb(index).into()),
+                            _ => None,
+                        }
+                    };
+                    for cell in &buffer.content {
+                        let glyph = cell.symbol().chars().next().unwrap_or(' ');
+                        if !glyph.is_ascii_alphanumeric() && !glyph.is_ascii_punctuation() {
+                            continue;
+                        }
+                        let (Some(fg), Some(bg)) = (color(cell.fg), color(cell.bg)) else {
+                            continue;
+                        };
+                        let ratio = contrast(fg, bg);
+                        if ratio < floor - 0.01 {
+                            failures.push(format!(
+                                "{} {colors:?} {}: {glyph:?} {ratio:.2} < {floor:.2}",
+                                theme.name,
+                                if flashing { "flash" } else { "selection" },
+                            ));
+                        }
+                    }
+                }
+                let ends = app.model().flash_ends();
+                if let Some(ends) = ends {
+                    app.tick(ends);
+                }
+                settle(&mut app, &receiver, &mut terminal);
+            }
+        }
+        failures.dedup();
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
     fn screen(terminal: &Terminal<TestBackend>) -> Vec<String> {
         let buffer = terminal.backend().buffer();
         (0..buffer.area.height)
