@@ -5,8 +5,8 @@
 //!
 //! build.rs checks the manifest, finds each fetched grammar's sources and Helix's queries
 //! (prepared, cached under `_cache/` or fetched with `git`) at the revisions the manifest pins,
-//! compiles the grammars, and generates one [`LanguageFn`] constant per grammar, such as `BASH`
-//! and `MARKDOWN_INLINE`, the table, [`LICENSES`], [`HELIX`], the commit the rows were last
+//! compiles the grammars, and generates one [`LanguageFn`] constant per grammar, such as `BASH`,
+//! the table, [`LICENSES`], [`HELIX`], the commit the rows were last
 //! synced to, [`QUERIES`], and [`QUERIES_LICENSE`].
 //! `task grammars:fetch` fills the cache ahead of an offline build.
 //!
@@ -137,7 +137,7 @@ mod tests {
     /// errors.
     #[test]
     fn every_grammar_parses() {
-        let samples: [(&str, LanguageFn, &str); 21] = [
+        let samples = [
             ("bash", BASH, "echo hi\n"),
             ("c", C, "int main(void) { return 0; }\n"),
             ("cpp", CPP, "class A { int f(); };\n"),
@@ -184,13 +184,12 @@ mod tests {
                     \techo hi
                 "},
             ),
-            ("markdown", MARKDOWN, "# Title\n"),
-            ("markdown_inline", MARKDOWN_INLINE, "*soft*"),
             ("powershell", POWERSHELL, "Write-Host hi\n"),
             ("ruby", RUBY, "puts 1\n"),
             ("twig", TWIG, "<p>{{ user.name|upper }}</p>\n"),
             ("yaml", YAML, "a: 1\n"),
         ];
+        assert_eq!(LICENSES.len(), samples.len());
         for (name, language, sample) in samples {
             let mut parser = tree_sitter::Parser::new();
             parser.set_language(&language.into()).unwrap();
@@ -201,7 +200,6 @@ mod tests {
                 tree.root_node().to_sexp()
             );
         }
-        assert_eq!(LICENSES.len(), 21);
         assert!(
             LICENSES
                 .iter()

@@ -211,6 +211,7 @@ license = "MIT"
 name = "markdown"
 tier = "tree-house"
 queries = "markdown"
+proof = "markdown"
 injection-regex = "md|markdown"
 extensions = [
   "md", "livemd", "markdown", "mdx", "mkd", "mkdn", "mdwn", "mdown", "markdn", "mdtxt", "mdtext",
@@ -218,26 +219,12 @@ extensions = [
 ]
 filenames = ["PULLREQ_EDITMSG"]
 
-[language.grammar]
-git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown"
-rev = "f969cd3ae3f9fbd4e43205431d0ae286014c05b5"
-subpath = "tree-sitter-markdown"
-sources = ["parser.c", "scanner.c"]
-license = "MIT"
-
 [[language]]
 name = "markdown.inline"
 tier = "tree-house"
 queries = "markdown.inline"
+proof = "markdown.inline"
 injection-regex = "markdown\\.inline"
-
-[language.grammar]
-name = "markdown_inline"
-git = "https://github.com/tree-sitter-grammars/tree-sitter-markdown"
-rev = "f969cd3ae3f9fbd4e43205431d0ae286014c05b5"
-subpath = "tree-sitter-markdown-inline"
-sources = ["parser.c", "scanner.c"]
-license = "MIT"
 
 [[language]]
 name = "yaml"

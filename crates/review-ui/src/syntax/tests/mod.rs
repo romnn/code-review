@@ -1481,6 +1481,21 @@ fn third_party_syntaxes() -> String {
     }
     let _ = writedoc! {text, "
 
+        The Markdown block and inline grammars come from the tree-sitter-md crate.
+        cr uses them for both highlighting and the formatting proof.
+    "};
+    acknowledge(
+        &mut text,
+        &review_languages::License {
+            name: "markdown and markdown.inline",
+            git: "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+            rev: "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+            spdx: "MIT",
+            text: include_str!("../../../../review-core/licenses/tree-sitter-md.txt"),
+        },
+    );
+    let _ = writedoc! {text, "
+
         Every other file is highlighted with the syntax definitions the bat project curates
         (https://github.com/sharkdp/bat), as two-face bundles them. Their licenses follow, each
         under the path of its syntax in bat's repository.

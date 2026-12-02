@@ -55,6 +55,7 @@ pub mod export;
 pub mod git;
 mod history;
 mod ids;
+mod markdown;
 mod random;
 mod review;
 pub mod scope;

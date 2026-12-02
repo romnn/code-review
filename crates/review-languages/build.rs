@@ -330,7 +330,7 @@ fn module(
     })
 }
 
-/// The name of the `LanguageFn` constant of `grammar`, such as `MARKDOWN_INLINE`.
+/// The name of the `LanguageFn` constant of `grammar`, such as `DOCKERFILE`.
 fn constant(grammar: &Grammar) -> Ident {
     format_ident!("{}", grammar.name.to_uppercase())
 }

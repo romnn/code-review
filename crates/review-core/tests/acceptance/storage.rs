@@ -417,9 +417,10 @@ fn stale_analysis_cache_format_is_replaced() -> eyre::Result<()> {
         .dir()
         .analysis(&ObjectId::parse(&base_commit)?, &ObjectId::parse(&head)?);
 
-    // Rewrite the cache as format 2 with its units removed: trusting it would hide the change.
+    // Rewrite the cache in the previous format with its units removed.
+    // Trusting it would hide the change.
     let mut cached: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-    cached["format"] = serde_json::json!(2);
+    cached["format"] = serde_json::json!(review_core::analysis::ANALYSIS_FORMAT - 1);
     cached["units"] = serde_json::json!([]);
     cached["moves"] = serde_json::json!([]);
     std::fs::write(&path, serde_json::to_vec(&cached)?)?;
@@ -431,8 +432,6 @@ fn stale_analysis_cache_format_is_replaced() -> eyre::Result<()> {
         rewritten["format"],
         eq(&serde_json::json!(review_core::analysis::ANALYSIS_FORMAT))
     );
-    // Format 14 left behind the analyses that read an all-ASCII PDF as lines of text.
-    assert_that!(review_core::analysis::ANALYSIS_FORMAT, eq(14));
     assert_that!(rewritten["units"].as_array().map(Vec::len), some(eq(1)));
     Ok(())
 }

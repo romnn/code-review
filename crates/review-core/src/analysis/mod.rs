@@ -24,8 +24,8 @@ use crate::syntax::Language;
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.
 ///
-/// Version 14 makes a PDF that earlier versions read as text one binary unit.
-pub const ANALYSIS_FORMAT: u32 = 14;
+/// Version 15 proves Markdown paragraph reflow.
+pub const ANALYSIS_FORMAT: u32 = 15;
 
 /// Units within this many lines of each other are shown together as one hunk.
 pub const HUNK_MERGE_DISTANCE: usize = 3;
