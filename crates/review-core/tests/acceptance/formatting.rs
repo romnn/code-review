@@ -3,6 +3,7 @@
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::indoc;
+use review_core::ReviewPolicy;
 
 use crate::common::{TestRepo, latest_analysis, refresh};
 
@@ -30,6 +31,84 @@ fn formatting_flags(analysis: &review_core::analysis::Analysis) -> Vec<bool> {
         .iter()
         .map(|unit| unit.formatting_only)
         .collect()
+}
+
+/// A wrapped Markdown paragraph follows automatic approval policy beside an edited paragraph.
+#[test]
+fn markdown_reflow_is_proven_beside_an_edit() -> eyre::Result<()> {
+    let (repo, analysis) = analyze_change(
+        "guide.md",
+        indoc! {"
+            Keep the cached [index](index.md) available while the service starts.
+
+            ## Limits
+
+            The service retries twice.
+        "},
+        indoc! {"
+            Keep the cached [index](index.md) available while the
+            service starts.
+
+            ## Limits
+
+            The service retries three times.
+        "},
+    )?;
+    assert_that!(
+        formatting_flags(&analysis),
+        elements_are![eq(&true), eq(&false)]
+    );
+    let review = repo.review()?;
+    let history = review.history()?;
+    let policy = ReviewPolicy {
+        auto_approve_formatting: true,
+    };
+    assert_that!(
+        history
+            .current_view_under(policy)?
+            .status()
+            .total
+            .auto_approved,
+        eq(1)
+    );
+    assert_that!(history.current_view()?.status().total.auto_approved, eq(0));
+    Ok(())
+}
+
+/// A list paragraph rewrapped on its own makes the whole Markdown file formatting-only.
+#[test]
+fn markdown_list_reflow_is_formatting_only() -> eyre::Result<()> {
+    let (_repo, analysis) = analyze_change(
+        "guide.md",
+        indoc! {"
+            - Keep the local index available while the service starts.
+        "},
+        indoc! {"
+            - Keep the local index available
+              while the service starts.
+        "},
+    )?;
+    assert!(analysis.files[0].formatting_only);
+    assert_that!(formatting_flags(&analysis), elements_are![eq(&true)]);
+    Ok(())
+}
+
+/// A hard break is still reviewed when a formatter replaces it with a soft break.
+#[test]
+fn markdown_hard_break_is_not_formatting_only() -> eyre::Result<()> {
+    let (_repo, analysis) = analyze_change(
+        "guide.md",
+        indoc! {"
+            Keep this break.\x20\x20
+            Start here on a new line.
+        "},
+        indoc! {"
+            Keep this break.
+            Start here on a new line.
+        "},
+    )?;
+    assert_that!(formatting_flags(&analysis), elements_are![eq(&false)]);
+    Ok(())
 }
 
 /// Re-wrapping a Rust call is formatting-only, although `git diff -w` shows it.

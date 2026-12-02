@@ -259,6 +259,7 @@ fn scope_of(language: Language, node: Node<'_>, text: &str) -> Option<(ScopeKind
             }
             _ => None,
         },
+        Language::Markdown => None,
     }
 }
 

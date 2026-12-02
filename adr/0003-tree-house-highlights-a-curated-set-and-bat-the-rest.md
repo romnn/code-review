@@ -35,8 +35,9 @@ the project whose work it uses: `tree-house` and `bat`.
 
 - **The tree-house tier** is parsed by tree-house with each language's tree-sitter grammar and
   highlighted with Helix's queries, injections and locals included.
-  It has 33 languages: review-core's eight, JSON with comments and JSON-LD on JSON's grammar,
-  then JSON5, Bash, Markdown and its inline grammar, YAML, C, C++, CSS, HTML, diff, Dockerfile,
+  Its 33 rows cover review-core's grammars including Markdown and its inline grammar,
+  JSON with comments and JSON-LD on JSON's grammar, then JSON5, Bash, YAML, C, C++, CSS, HTML,
+  diff, Dockerfile,
   Make, Just, Lua, Ruby, Java and PowerShell, and the template languages Go templates, Helm,
   Jinja, ERB, EJS and Twig.
   A language bat has a fitting syntax for goes to the bat tier, and one it has none for takes a

@@ -42,6 +42,8 @@ pub enum Language {
     Json,
     /// TOML.
     Toml,
+    /// Markdown prose.
+    Markdown,
 }
 
 impl Language {
@@ -59,6 +61,7 @@ impl Language {
             "go" => Self::Go,
             "json" => Self::Json,
             "toml" => Self::Toml,
+            "md" | "markdown" | "mdown" | "mkd" | "mkdn" => Self::Markdown,
             _ => return None,
         })
     }
@@ -75,6 +78,7 @@ impl Language {
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Json => tree_sitter_json::LANGUAGE.into(),
             Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            Self::Markdown => tree_sitter_md::LANGUAGE.into(),
         }
     }
 
@@ -115,6 +119,7 @@ impl Language {
             Self::Go => &GO,
             Self::Json => &JSON,
             Self::Toml => &TOML,
+            Self::Markdown => &MARKDOWN,
         }
     }
 
@@ -150,6 +155,7 @@ impl Language {
                 Self::Json => matches!(character, ' ' | '\t'),
                 // TOML 1.0.0: tab and space.
                 Self::Toml => matches!(character, ' ' | '\t'),
+                Self::Markdown => false,
             }
     }
 
@@ -157,7 +163,9 @@ impl Language {
     fn is_break(self, character: char) -> bool {
         match self {
             Self::Rust | Self::Go => character == '\n',
-            Self::Python | Self::Json | Self::Toml => matches!(character, '\n' | '\r'),
+            Self::Python | Self::Json | Self::Toml | Self::Markdown => {
+                matches!(character, '\n' | '\r')
+            }
             Self::JavaScript | Self::TypeScript | Self::Tsx => {
                 matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
             }
@@ -351,6 +359,15 @@ const TOML: Table = Table {
     unclassified_anonymous: &["\"", "\"\"\"", "'", "\'\'\'"],
 };
 
+// Markdown uses its own paragraph proof and leaves program token classes unclassified.
+static MARKDOWN: Table = Table {
+    literals: &[],
+    comments: &[],
+    named_tokens: &[],
+    odd_tokens: &[],
+    unclassified_anonymous: &[],
+};
+
 /// A parsed file: its canonical form for the equivalence proof, and its leaf tokens.
 pub(crate) struct ParsedFile {
     /// The canonical serialization, or `None` when the file has a parse error or holds
@@ -396,11 +413,18 @@ pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
     let mut parser = Parser::new();
     parser.set_language(&language.grammar()).ok()?;
     let tree = parser.parse(source, None)?;
+    if language == Language::Markdown {
+        return Some(ParsedFile {
+            canonical: crate::markdown::canonical(source, &tree),
+            tokens: crate::text::generic_tokens(source),
+            gaps: Vec::new(),
+        });
+    }
     Some(serialize(language, &tree, source))
 }
 
 /// Appends a length-prefixed byte string, so field boundaries are unambiguous.
-fn push_field(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+pub(crate) fn push_field(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
     out.push(tag);
     out.extend_from_slice(&u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
     out.extend_from_slice(bytes);
@@ -687,7 +711,11 @@ impl<'a> Serializer<'a> {
                             | "type_identifier"
                     ) || matches!(before, "this" | "super"))
             }
-            Language::Python | Language::Go | Language::Json | Language::Toml => false,
+            Language::Python
+            | Language::Go
+            | Language::Json
+            | Language::Toml
+            | Language::Markdown => false,
         }
     }
 
@@ -782,6 +810,7 @@ impl<'a> Serializer<'a> {
             }
             // Arrays span lines between their own elements, commas and brackets.
             Language::Toml => split.is_some_and(|(frame, _)| frame.kind == "array"),
+            Language::Markdown => false,
         }
     }
 
@@ -1271,6 +1300,7 @@ mod tests {
             ],
             Language::Json => &["escape_sequence", "string_content"],
             Language::Toml => &["escape_sequence"],
+            Language::Markdown => &[],
         }
     }
 
@@ -1952,6 +1982,71 @@ mod tests {
     #[test]
     fn parse_errors_are_never_equivalent() {
         assert!(!equivalent(Language::Rust, "fn f( {", "fn f( {"));
+    }
+
+    #[test]
+    fn markdown_soft_breaks_in_quoted_prose_are_equivalent() {
+        assert!(equivalent(
+            Language::Markdown,
+            indoc! {"
+                > Use `--local` for the established workflow.
+            "},
+            indoc! {"
+                > Use `--local` for
+                > the established workflow.
+            "},
+        ));
+    }
+
+    #[test]
+    fn markdown_preserves_markup_and_paragraph_boundaries() {
+        for (before, after) in [
+            (
+                indoc! {"
+                    The first sentence. The second sentence.
+                "},
+                indoc! {"
+                    The first sentence.
+
+                    The second sentence.
+                "},
+            ),
+            (
+                "Read this ---",
+                indoc! {"
+                Read this
+                ---
+            "},
+            ),
+            (
+                indoc! {"
+                    ```text
+                    Keep these words together.
+                    ```
+                "},
+                indoc! {"
+                    ```text
+                    Keep these words
+                    together.
+                    ```
+                "},
+            ),
+            ("Use the [guide](before.md)", "Use the [guide](after.md)"),
+            (
+                indoc! {r#"
+                    <span style="white-space: pre">Two words.</span>
+                "#},
+                indoc! {r#"
+                    <span style="white-space: pre">Two
+                    words.</span>
+                "#},
+            ),
+        ] {
+            assert!(
+                !equivalent(Language::Markdown, before, after),
+                "{before:?} -> {after:?}"
+            );
+        }
     }
 
     #[test]

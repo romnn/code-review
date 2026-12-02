@@ -6587,6 +6587,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-go",
  "tree-sitter-json",
+ "tree-sitter-md",
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
@@ -6697,6 +6698,7 @@ dependencies = [
  "tree-sitter-go",
  "tree-sitter-json",
  "tree-sitter-language",
+ "tree-sitter-md",
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
@@ -8371,6 +8373,16 @@ dependencies = [
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "git+https://github.com/romnn/tree-sitter?branch=main#093870af4771d42537163edf7f0241ecfcdfb232"
+
+[[package]]
+name = "tree-sitter-md"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "tree-sitter-python"

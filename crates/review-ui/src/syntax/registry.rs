@@ -72,16 +72,23 @@ pub(super) fn rows() -> Vec<Row> {
 
 /// The row of `spec`, or `None` when it lacks what its tier needs.
 fn row(spec: &LanguageSpec) -> Option<Row> {
-    let scopes = match spec.grammar {
-        Some(GrammarSpec::Proof(name)) => Some(proof(name)?),
-        Some(GrammarSpec::Compiled(_)) | None => None,
+    let (scopes, grammar) = match spec.grammar {
+        Some(GrammarSpec::Proof("markdown.inline")) => {
+            (None, Some(tree_sitter_md::INLINE_LANGUAGE))
+        }
+        Some(GrammarSpec::Proof(name)) => {
+            let language = proof(name)?;
+            (
+                (language != Proof::Markdown).then_some(language),
+                Some(proof_grammar(language)),
+            )
+        }
+        Some(GrammarSpec::Compiled(grammar)) => (None, Some(grammar)),
+        None => (None, None),
     };
     let engine = match spec.tier {
         Tier::TreeHouse => Engine::TreeHouse {
-            grammar: match spec.grammar? {
-                GrammarSpec::Proof(_) => proof_grammar(scopes?),
-                GrammarSpec::Compiled(grammar) => grammar,
-            },
+            grammar: grammar?,
             queries: spec.queries?,
         },
         Tier::Bat => Engine::Bat { syntax: spec.bat? },
@@ -108,6 +115,7 @@ fn proof(name: &str) -> Option<Proof> {
         "go" => Proof::Go,
         "json" => Proof::Json,
         "toml" => Proof::Toml,
+        "markdown" => Proof::Markdown,
         _ => return None,
     })
 }
@@ -123,6 +131,7 @@ fn proof_grammar(language: Proof) -> LanguageFn {
         Proof::Go => tree_sitter_go::LANGUAGE,
         Proof::Json => tree_sitter_json::LANGUAGE,
         Proof::Toml => tree_sitter_toml_ng::LANGUAGE,
+        Proof::Markdown => tree_sitter_md::LANGUAGE,
     }
 }
 
