@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::{PipeReader, PipeWriter, Read as _, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -753,9 +753,10 @@ fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
 
 /// The demo's review under `dir` with an approval waiting to be saved: the demo opens on
 /// .github/workflows/ci.yaml, whose four hunks Space approves, while the returned file holds
-/// the review's lock, as another process would, until it is dropped.
-fn approval_waiting(dir: &Path) -> eyre::Result<(Session, File)> {
-    let mut session = Session::start(dir, dir, &["--demo"], &[])?;
+/// the review's lock, as another process would, until it is dropped; the app writes where
+/// `outputs` says.
+fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File)> {
+    let mut session = Session::start_with(dir, dir, &["--demo"], &[], outputs)?;
     session.wait_for("15/297")?;
     let lock = File::open(review_lock(dir)?)?;
     lock.lock()?;
@@ -786,7 +787,7 @@ fn wait_for_log(dir: &Path, wanted: impl Fn(&str) -> bool) -> eyre::Result<Strin
 #[test]
 fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut session, lock) = approval_waiting(dir.path())?;
+    let (mut session, lock) = approval_waiting(dir.path(), Outputs::default())?;
     session.hang_up();
 
     // The app notices that its terminal is gone, and waits for the approval.
@@ -815,13 +816,46 @@ const QUIT_DEADLINE: Duration = Duration::from_secs(3);
 /// terminal and the log, and the time a loaded machine takes to run it.
 const EXIT_MARGIN: Duration = Duration::from_secs(2);
 
-/// Writes to `writer` until the pipe is full, on a thread that stays blocked until the reading
-/// end goes away, so every later write to the pipe blocks too.
-fn fill(mut writer: std::io::PipeWriter) {
+/// Fills the pipe `writer` writes to, from a thread that stays blocked writing to it until its
+/// reading end goes away; returns once the pipe has no page left free, so that any write of
+/// more than what is left of its last page blocks.
+fn fill(writer: &PipeWriter) -> eyre::Result<()> {
+    let mut filler = writer.try_clone()?;
     std::thread::spawn(move || {
         // A write fails only once the reading end went away, at the test's end.
-        while writer.write_all(&[b'.'; 4096]).is_ok() {}
+        while filler.write_all(&[b'.'; 4096]).is_ok() {}
     });
+    // A pipe polls as writable while a page of it is free.
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let mut fds = [PollFd::new(writer.as_fd(), PollFlags::POLLOUT)];
+        if nix::poll::poll(&mut fds, PollTimeout::ZERO)? == 0 {
+            return Ok(());
+        }
+        eyre::ensure!(Instant::now() < deadline, "the pipe never filled");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Reads `output` on a thread of its own until it holds `text`, and returns it, still open.
+fn read_until(mut output: PipeReader, text: &[u8]) -> eyre::Result<PipeReader> {
+    let text = text.to_vec();
+    let (read, reading) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut seen, mut chunk) = (Vec::new(), [0; 4096]);
+        while let Ok(count @ 1..) = output.read(&mut chunk) {
+            seen.extend_from_slice(chunk.get(..count).unwrap_or_default());
+            if contains(&seen, &text) {
+                // Nobody may wait for this any more.
+                read.send(output).ok();
+                return;
+            }
+        }
+    });
+    // The thread ends without sending once the output ends without the text.
+    reading
+        .recv_timeout(DEADLINE)
+        .map_err(|err| eyre::eyre!("the output never held the text: {err}"))
 }
 
 /// Sends the app a hang-up and, once it took that in, a termination, as a supervisor that
@@ -841,7 +875,7 @@ fn signal_twice(session: &Session, dir: &Path) -> eyre::Result<Instant> {
 #[test]
 fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut session, lock) = approval_waiting(dir.path())?;
+    let (mut session, lock) = approval_waiting(dir.path(), Outputs::default())?;
     signal_twice(&session, dir.path())?;
     wait_for_log(dir.path(), |line| {
         line == "cr: SIGTERM received; exiting in 3 s at the latest"
@@ -870,7 +904,7 @@ fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> 
 #[test]
 fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut session, lock) = approval_waiting(dir.path())?;
+    let (mut session, lock) = approval_waiting(dir.path(), Outputs::default())?;
     let signaled = signal_twice(&session, dir.path())?;
     let Ended { status, written } = session.end()?;
     let waited = signaled.elapsed();
@@ -899,7 +933,7 @@ fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()>
 #[test]
 fn a_third_signal_exits_at_once() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut session, _lock) = approval_waiting(dir.path())?;
+    let (mut session, _lock) = approval_waiting(dir.path(), Outputs::default())?;
     signal_twice(&session, dir.path())?;
     // The termination is taken in before the interrupt, which would otherwise come first:
     // waiting signals are handed over in no particular order.
@@ -925,7 +959,7 @@ fn a_third_signal_exits_at_once() -> eyre::Result<()> {
 fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let (errors, app_errors) = std::io::pipe()?;
-    fill(app_errors.try_clone()?);
+    fill(&app_errors)?;
     let mut session = Session::start_with(
         dir.path(),
         dir.path(),
@@ -963,8 +997,8 @@ fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
 #[test]
 fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut output, app_output) = std::io::pipe()?;
-    let filler = app_output.try_clone()?;
+    let (output, app_output) = std::io::pipe()?;
+    let probe = app_output.try_clone()?;
     let mut session = Session::start_with(
         dir.path(),
         dir.path(),
@@ -977,15 +1011,16 @@ fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     )?;
     // Standard output is read until the review shows, so the app watches its signals, and is
     // then left full.
-    let mut read = Vec::new();
-    let mut chunk = [0; 4096];
-    while !contains(&read, b"15/297") {
-        let count = output.read(&mut chunk)?;
-        eyre::ensure!(count > 0, "standard output ended before the review showed");
-        read.extend_from_slice(chunk.get(..count).unwrap_or_default());
-    }
-    fill(filler);
+    let output = read_until(output, b"15/297")?;
+    fill(&probe)?;
+    drop(probe);
     assert!(session.raw()?, "the app never took the terminal over");
+    // The keys' sheet, opened and closed, gets frames far larger than what is left of the
+    // pipe's last page, each in a batch of its own.
+    for _ in 0..6 {
+        session.send(b"?")?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     // The main loop, held in a frame, takes in neither signal, so nothing logs the first; the
     // pause lets the signal thread see it before the second.
@@ -1003,12 +1038,51 @@ fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A resume after a forced exit claimed the exit, while that exit is held giving the log to
+/// standard error that takes nothing, never takes the terminal again: the app ends with the
+/// third signal's status and the terminal out of raw mode.
+#[test]
+fn a_resume_after_a_forced_exit_leaves_the_terminal_given_back() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (errors, app_errors) = std::io::pipe()?;
+    fill(&app_errors)?;
+    let (mut session, _lock) = approval_waiting(
+        dir.path(),
+        Outputs {
+            stdout: None,
+            stderr: Some(app_errors.into()),
+        },
+    )?;
+    signal_twice(&session, dir.path())?;
+    wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    session.signal(Signal::SIGINT)?;
+    // The forced exit gives raw mode back first, and then waits half a second on standard
+    // error, while the main loop still waits for the approval and takes in the resume.
+    wait_for_log(dir.path(), |line| {
+        line == "cr: SIGINT received; exiting now"
+    })?;
+    let deadline = Instant::now() + DEADLINE;
+    while session.raw()? {
+        eyre::ensure!(
+            Instant::now() < deadline,
+            "the forced exit never gave raw mode back"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    session.signal(Signal::SIGCONT)?;
+    let Ended { status, .. } = session.end()?;
+    assert_eq!(status.code(), Some(128 + 2), "{status}");
+    assert!(!session.raw()?, "the resume took the terminal again");
+    drop(errors);
+    Ok(())
+}
+
 /// Standard output going away while the terminal stays, as when the program that read it
 /// ended, ends the app as a quit does, and the terminal is out of raw mode again.
 #[test]
 fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
-    let (mut output, app_output) = std::io::pipe()?;
+    let (output, app_output) = std::io::pipe()?;
     let mut session = Session::start_with(
         dir.path(),
         dir.path(),
@@ -1021,19 +1095,7 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
     )?;
     // Standard output is read until the review shows, and handed back open, so the app keeps
     // the terminal until the test has seen it in raw mode.
-    let (shown, showing) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut read, mut chunk) = (Vec::new(), [0; 4096]);
-        while let Ok(count @ 1..) = output.read(&mut chunk) {
-            read.extend_from_slice(chunk.get(..count).unwrap_or_default());
-            if contains(&read, b"15/297") {
-                break;
-            }
-        }
-        // Nobody may wait for this any more.
-        shown.send(output).ok();
-    });
-    let output = showing.recv_timeout(DEADLINE)?;
+    let output = read_until(output, b"15/297")?;
     assert!(session.raw()?, "the app never took the terminal over");
 
     // Closed, standard output fails the next frame.

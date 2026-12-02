@@ -76,10 +76,10 @@ static TITLE: AtomicBool = AtomicBool::new(false);
 /// nothing more is written there.
 static GONE: AtomicBool = AtomicBool::new(false);
 
-/// How far the app got toward its exit: [`QUITTING`], [`QUIT`] or [`EXITING`].
+/// How far the app got toward its exit: [`QUITTING`], [`QUIT`], [`FORCED`] or [`LEFT`].
 ///
-/// The normal way out and a forced exit each claim the exit by setting [`EXITING`]; whichever
-/// does first ends the process, and the other does nothing.
+/// The normal way out and a forced exit each claim the exit, once for the process; whichever
+/// does first ends it, and the other does nothing.
 static ENDING: AtomicU8 = AtomicU8::new(QUITTING);
 
 /// The app runs or quits, and marks may still wait to be saved.
@@ -88,33 +88,28 @@ const QUITTING: u8 = 0;
 /// The main loop ended, so quitting finished: nothing waits to be saved any more.
 const QUIT: u8 = 1;
 
-/// A way out claimed the exit.
-const EXITING: u8 = 2;
+/// A forced exit claimed the exit: it gave the terminal back or does so, for good, and ends
+/// the process.
+const FORCED: u8 = 2;
 
-/// How a forced exit found the app when it claimed the exit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Claimed {
-    /// Marks may still have waited to be saved.
-    Quitting,
-    /// Quitting had finished; only giving the terminal back and the log were left.
-    Quit,
-}
+/// The normal way out claimed the exit, so no forced exit comes any more.
+const LEFT: u8 = 3;
 
-/// Claims the exit, and says how far the app had got; `None` when the other way out claimed it
-/// first.
-fn claim_exit() -> Option<Claimed> {
-    match ENDING.swap(EXITING, Ordering::SeqCst) {
-        EXITING => None,
-        QUIT => Some(Claimed::Quit),
-        _ => Some(Claimed::Quitting),
-    }
+/// Whether a forced exit claimed the exit, after which nothing takes the terminal again.
+fn forced() -> bool {
+    ENDING.load(Ordering::SeqCst) == FORCED
 }
 
 /// Claims the exit for the normal way out, once everything after the main loop is done; when a
 /// forced exit claimed it first, waits for that exit, which ends the process within its own
 /// deadline.
+///
+/// The claim holds for the rest of the process: a later run in it has no forced exit.
 pub fn finish_exit() {
-    if claim_exit().is_none() {
+    let left = ENDING.try_update(Ordering::SeqCst, Ordering::SeqCst, |ending| {
+        (ending != FORCED).then_some(LEFT)
+    });
+    if left.is_err() {
         loop {
             std::thread::park();
         }
@@ -135,13 +130,24 @@ const POP_TITLE: &str = "\x1b[23;0t";
 ///
 /// It takes the terminal again when the app continues after a stop, setting raw mode and the
 /// screen's modes anew, since the shell may have put its own modes back meanwhile.
+/// Returns whether it took the terminal, which it never does once a forced exit gave it back
+/// for good.
 #[tracing::instrument(skip_all)]
-fn take_over(stdout: &mut Output) -> io::Result<()> {
+fn take_over(stdout: &mut Output) -> io::Result<bool> {
+    if forced() {
+        return Ok(false);
+    }
     // crossterm counts raw mode as on even when a shell turned it off during a stop.
     if RAW.swap(true, Ordering::SeqCst) {
         disable_raw_mode()?;
     }
     enable_raw_mode()?;
+    // A forced exit that began meanwhile may have given raw mode back before it was set again.
+    if forced() {
+        RAW.store(false, Ordering::SeqCst);
+        disable_raw_mode()?;
+        return Ok(false);
+    }
     SCREEN.store(true, Ordering::SeqCst);
     // Focus reports tell the app when another tmux client may have attached.
     execute!(
@@ -167,7 +173,8 @@ fn take_over(stdout: &mut Output) -> io::Result<()> {
     if !TITLE.swap(true, Ordering::SeqCst) {
         write!(stdout, "{PUSH_TITLE}")?;
     }
-    stdout.flush()
+    stdout.flush()?;
+    Ok(true)
 }
 
 /// Standard output, which marks it [`GONE`] when a write to it fails because the terminal
@@ -523,7 +530,7 @@ fn show(
         app.tick(Instant::now());
     }
     // Quitting finished, so a forced exit from now on cuts short only what follows; the
-    // exchange fails only once one claimed the exit, and the process ends with it.
+    // exchange fails only once a way out claimed the exit.
     ENDING
         .compare_exchange(QUITTING, QUIT, Ordering::SeqCst, Ordering::SeqCst)
         .ok();
@@ -563,6 +570,7 @@ fn cell_size() -> Option<CellSize> {
 #[cfg(unix)]
 mod signals {
     use std::io;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
@@ -575,9 +583,33 @@ mod signals {
     use signal_hook::iterator::Signals;
     use signal_hook::low_level::signal_name;
 
-    use super::{Claimed, Output, claim_exit, give_back, take_over};
+    use super::{ENDING, FORCED, Output, QUIT, QUITTING, give_back, take_over};
     use crate::app::{App, Message, Signal};
     use crate::log::Log;
+
+    /// How a forced exit found the app when it claimed the exit.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Claimed {
+        /// Marks may still have waited to be saved.
+        Quitting,
+        /// Quitting had finished; only giving the terminal back and the log were left.
+        Quit,
+    }
+
+    /// Claims the exit for a forced exit, and says how far the app had got; `None` when the
+    /// normal way out claimed it first.
+    fn claim_forced_exit() -> Option<Claimed> {
+        let prior = ENDING
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |ending| {
+                matches!(ending, QUITTING | QUIT).then_some(FORCED)
+            })
+            .ok()?;
+        Some(if prior == QUIT {
+            Claimed::Quit
+        } else {
+            Claimed::Quitting
+        })
+    }
 
     /// How long after a second signal the app exits, however far it got.
     const QUIT_DEADLINE: Duration = Duration::from_secs(3);
@@ -654,7 +686,7 @@ mod signals {
         std::thread::spawn(move || {
             // The signal thread, which holds the sender, lives as long as the process.
             let signal = sooner.recv_timeout(QUIT_DEADLINE).unwrap_or(signal);
-            let Some(claimed) = claim_exit() else {
+            let Some(claimed) = claim_forced_exit() else {
                 return;
             };
             log.write(match claimed {
@@ -709,7 +741,9 @@ mod signals {
             // The shell may have reset the terminal's modes and drawn over the screen while the
             // app was stopped.
             Signal::Continue if drawing => {
-                if let Err(err) = take_over(&mut Output).and_then(|()| redraw_whole(terminal)) {
+                let taken = take_over(&mut Output)
+                    .and_then(|taken| taken.then(|| redraw_whole(terminal)).transpose());
+                if let Err(err) = taken {
                     log.write(&format!("cannot take the terminal again: {err}"));
                 }
             }

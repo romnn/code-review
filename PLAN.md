@@ -1949,7 +1949,8 @@ tools copy through XWayland with a window that never shows.
   the signal thread sees them, since the system merges repeats and hands waiting ones over in
   no fixed order. The normal way out and the forced one claim the exit once, and the first to
   claim it exits; the forced one logs whether marks were left unsaved. Raw mode comes back
-  first on every way out, before anything is written to the terminal. The signal thread never
+  first on every way out, before anything is written to the terminal, and once a forced
+  exit claimed the exit nothing takes the terminal again, not even a resume. The signal thread never
   writes to the terminal itself: to exit, it gives the terminal back and replays the log on a
   thread of its own and exits after at most half a second whether or not they finished,
   without flushing. The app has no suspend of its own: stopping a program from inside it freezes
