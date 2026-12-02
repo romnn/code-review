@@ -808,6 +808,32 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
     Ok(())
 }
 
+/// How long after a second signal the app exits at the latest, however far it got.
+const QUIT_DEADLINE: Duration = Duration::from_secs(3);
+
+/// How much later than its deadline a forced exit may come: the half second it gives the
+/// terminal and the log, and the time a loaded machine takes to run it.
+const EXIT_MARGIN: Duration = Duration::from_secs(2);
+
+/// Writes to `writer` until the pipe is full, on a thread that stays blocked until the reading
+/// end goes away, so every later write to the pipe blocks too.
+fn fill(mut writer: std::io::PipeWriter) {
+    std::thread::spawn(move || {
+        // A write fails only once the reading end went away, at the test's end.
+        while writer.write_all(&[b'.'; 4096]).is_ok() {}
+    });
+}
+
+/// Sends the app a hang-up and, once it took that in, a termination, as a supervisor that
+/// gives up waiting does; returns when the second went out.
+fn signal_twice(session: &Session, dir: &Path) -> eyre::Result<Instant> {
+    session.signal(Signal::SIGHUP)?;
+    wait_for_log(dir, |line| line == "cr: SIGHUP received; quitting")?;
+    let signaled = Instant::now();
+    session.signal(Signal::SIGTERM)?;
+    Ok(signaled)
+}
+
 /// A second signal while an approval waits for the review's lock, as from a supervisor that
 /// sends a termination after a hang-up, still lets the approval be saved once the lock is free
 /// again within the few seconds it allows, and the app then exits as the first signal asked,
@@ -816,12 +842,10 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
 fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut session, lock) = approval_waiting(dir.path())?;
-    session.signal(Signal::SIGHUP)?;
-    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
-    session.signal(Signal::SIGTERM)?;
-    // The log says what is still to save when the second signal comes.
-    let log = wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
-    assert!(log.contains("Saving 1 change"), "{log}");
+    signal_twice(&session, dir.path())?;
+    wait_for_log(dir.path(), |line| {
+        line == "cr: SIGTERM received; exiting in 3 s at the latest"
+    })?;
     assert!(
         session.app.try_wait()?.is_none(),
         "the app ended before the approval was saved"
@@ -831,8 +855,8 @@ fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> 
     let Ended { status, written } = session.end()?;
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(
-        !contains(&written, b"did not finish"),
-        "the app exited without the approval"
+        !contains(&written, b"exiting before"),
+        "the app was forced to exit"
     );
     assert!(!session.raw()?, "the terminal is left in raw mode");
     let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
@@ -840,34 +864,29 @@ fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> 
     Ok(())
 }
 
-/// A second signal while an approval waits for a lock that is never freed exits within a few
-/// seconds anyway, with the second signal's status, gives the terminal back, and says that it
+/// A second signal while an approval waits for a lock that is never freed exits at its
+/// deadline anyway, with the second signal's status, gives the terminal back, and says that it
 /// exited without the approval, which the review then does not record.
 #[test]
 fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut session, lock) = approval_waiting(dir.path())?;
-    session.signal(Signal::SIGHUP)?;
-    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
-    let signaled = Instant::now();
-    session.signal(Signal::SIGTERM)?;
+    let signaled = signal_twice(&session, dir.path())?;
     let Ended { status, written } = session.end()?;
     let waited = signaled.elapsed();
 
-    // The app waited the three seconds it allows the save, and no longer than the test's own
-    // deadline.
+    // Neither before the deadline nor long after it.
     assert_eq!(status.code(), Some(128 + 15), "{status}");
-    assert!(waited >= Duration::from_secs(3), "{waited:?}");
+    assert!(waited >= QUIT_DEADLINE, "{waited:?}");
+    assert!(waited < QUIT_DEADLINE + EXIT_MARGIN, "{waited:?}");
     assert!(
         contains(
             &written,
-            b"quitting did not finish within 3 s; exiting without it"
+            b"exiting before quitting finished; the marks still waiting are not saved"
         ),
         "the app never said it exited without the approval"
     );
     assert!(!session.raw()?, "the terminal is left in raw mode");
-    let log = wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
-    assert!(log.contains("Saving 1 change"), "{log}");
 
     drop(lock);
     let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
@@ -881,18 +900,106 @@ fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()>
 fn a_third_signal_exits_at_once() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut session, _lock) = approval_waiting(dir.path())?;
-    // Each signal waits for the app to take in the one before: pending signals come in the
-    // order of their numbers, not as sent.
-    session.signal(Signal::SIGHUP)?;
-    wait_for_log(dir.path(), |line| line == "cr: SIGHUP received; quitting")?;
-    session.signal(Signal::SIGTERM)?;
+    signal_twice(&session, dir.path())?;
+    // The termination is taken in before the interrupt, which would otherwise come first:
+    // waiting signals are handed over in no particular order.
     wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    let signaled = Instant::now();
     session.signal(Signal::SIGINT)?;
     let Ended { status, written } = session.end()?;
-    // The interrupt's status, which the second signal's exit would not have.
+    let waited = signaled.elapsed();
+
+    // The interrupt's status, which the second signal's exit would not have, well before the
+    // second signal's deadline.
     assert_eq!(status.code(), Some(128 + 2), "{status}");
-    assert!(!contains(&written, b"did not finish"));
+    assert!(waited < EXIT_MARGIN, "{waited:?}");
+    assert!(contains(&written, b"SIGINT received; exiting now"));
     assert!(!session.raw()?, "the terminal is left in raw mode");
+    Ok(())
+}
+
+/// Standard error that takes nothing, as a pipe nobody reads, holds the app once it quit, as
+/// it replays the log there; a second signal still ends it at its deadline, as one that quit
+/// before.
+#[test]
+fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (errors, app_errors) = std::io::pipe()?;
+    fill(app_errors.try_clone()?);
+    let mut session = Session::start_with(
+        dir.path(),
+        dir.path(),
+        &["--demo"],
+        &[],
+        Outputs {
+            stdout: None,
+            stderr: Some(app_errors.into()),
+        },
+    )?;
+    session.wait_for("15/297")?;
+    session.signal(Signal::SIGHUP)?;
+    // The app quit and gave the terminal back, and stays, held by standard error.
+    session.wait_for("\x1b[?1049l")?;
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(session.app.try_wait()?.is_none(), "the app was not held");
+
+    let signaled = Instant::now();
+    session.signal(Signal::SIGTERM)?;
+    let Ended { status, .. } = session.end()?;
+    let waited = signaled.elapsed();
+    assert_eq!(status.code(), Some(128 + 15), "{status}");
+    assert!(waited >= QUIT_DEADLINE, "{waited:?}");
+    assert!(waited < QUIT_DEADLINE + EXIT_MARGIN, "{waited:?}");
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    // Quitting had finished, so the forced exit lost nothing.
+    wait_for_log(dir.path(), |line| line.contains("quitting had finished"))?;
+    drop(errors);
+    Ok(())
+}
+
+/// Standard output that takes nothing, as a pipe nobody reads, holds the main loop in a frame;
+/// two signals still end the app at the second one's deadline, and the terminal is out of raw
+/// mode again, although nothing more could be written to it.
+#[test]
+fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut output, app_output) = std::io::pipe()?;
+    let filler = app_output.try_clone()?;
+    let mut session = Session::start_with(
+        dir.path(),
+        dir.path(),
+        &["--demo"],
+        &[],
+        Outputs {
+            stdout: Some(app_output.into()),
+            stderr: None,
+        },
+    )?;
+    // Standard output is read until the review shows, so the app watches its signals, and is
+    // then left full.
+    let mut read = Vec::new();
+    let mut chunk = [0; 4096];
+    while !contains(&read, b"15/297") {
+        let count = output.read(&mut chunk)?;
+        eyre::ensure!(count > 0, "standard output ended before the review showed");
+        read.extend_from_slice(chunk.get(..count).unwrap_or_default());
+    }
+    fill(filler);
+    assert!(session.raw()?, "the app never took the terminal over");
+
+    // The main loop, held in a frame, takes in neither signal, so nothing logs the first; the
+    // pause lets the signal thread see it before the second.
+    session.signal(Signal::SIGHUP)?;
+    std::thread::sleep(Duration::from_millis(200));
+    let signaled = Instant::now();
+    session.signal(Signal::SIGTERM)?;
+    let Ended { status, .. } = session.end()?;
+    let waited = signaled.elapsed();
+    assert_eq!(status.code(), Some(128 + 15), "{status}");
+    assert!(waited >= QUIT_DEADLINE, "{waited:?}");
+    assert!(waited < QUIT_DEADLINE + EXIT_MARGIN, "{waited:?}");
+    assert!(!session.raw()?, "the terminal is left in raw mode");
+    drop(output);
     Ok(())
 }
 

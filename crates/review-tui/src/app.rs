@@ -90,9 +90,6 @@ pub enum Signal {
     /// A hang-up, an interrupt or a termination, by its name: the app quits once the marks are
     /// saved, which nobody may be there to see.
     End(&'static str),
-    /// A second one, by its name: the app exits soon, whether or not the marks are saved by
-    /// then.
-    Leave(&'static str),
     /// The app continues after a stop: it takes the terminal again and draws it whole.
     Continue,
 }
