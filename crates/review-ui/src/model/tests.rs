@@ -180,6 +180,7 @@ impl Host {
                                 | super::sync::Tick::Reconcile
                                 | super::sync::Tick::PullRequest
                                 | super::sync::Tick::Guard
+                                | super::sync::Tick::RetryOpening(_)
                         )
                     ) =>
                 {
@@ -8648,8 +8649,7 @@ fn a_clean_checkout_opens_empty_and_shows_an_edit() {
     assert_eq!(card(model), None);
 }
 
-/// A branch made from the checkout, then renamed, shows in the header and the title, and is
-/// announced, while the files stay as they are: the code did not change.
+/// A new branch and a rename keep the same files on screen and direct marks to the new branch.
 #[test]
 fn a_new_branch_is_announced_and_moves_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -8657,13 +8657,11 @@ fn a_new_branch_is_announced_and_moves_nothing() {
     std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
     host.update(Model::changed);
     host.settle();
-    let shown = host.model().shown;
-
     git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
     host.update(Model::changed);
     host.settle();
     let model = host.model();
-    assert_eq!(model.shown, shown, "the same snapshot stays");
+    assert_eq!(file_paths(&model.tree), ["a.rs"]);
     assert_eq!(header(model), "feat → origin/main");
     assert_eq!(model.title(), "repo · feat");
     assert_eq!(model.status, "Now on feat.");
@@ -8673,6 +8671,16 @@ fn a_new_branch_is_announced_and_moves_nothing() {
     host.settle();
     assert_eq!(header(host.model()), "feat/renamed → origin/main");
     assert_eq!(host.model().status, "Now on feat/renamed.");
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.key(Action::ToggleApprove, false);
+    host.settle();
+    let history = host.review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        view.record().unwrap().branch.as_deref(),
+        Some("feat/renamed")
+    );
 }
 
 /// A capture taken before the watch saw another change never shows: the view on screen stays,
@@ -8755,6 +8763,59 @@ fn a_busy_checkout_keeps_the_view_and_takes_marks() {
     assert!(model.shown > shown);
     assert!(model.live.as_ref().unwrap().busy().is_none());
     assert!(bar(model).contains("live"));
+}
+
+/// Opening during a stopped rebase waits and shows the branch as soon as Git finishes.
+#[test]
+fn opening_a_checkout_during_a_rebase_recovers_without_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded, repo) = open_checkout(dir.path());
+    git_in(&repo, &["checkout", "-qb", "feature"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("feature", "2")).unwrap();
+    git_in(&repo, &["commit", "-qam", "feature"]);
+    git_in(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("upstream", "2")).unwrap();
+    git_in(&repo, &["commit", "-qam", "upstream"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&repo, &["checkout", "-q", "feature"]);
+    let result = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rebase", "origin/main"])
+        .envs(crate::testing::GIT_ENV)
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "the rebase stops at a conflict");
+
+    let mut host = Host::opening(loaded, settings());
+    host.settle();
+    assert!(host.model().view().is_none());
+    assert_eq!(host.model().status, "Waiting for Git (rebase in progress)…");
+    assert!(host.review.history().unwrap().current().is_none());
+    let retry = host
+        .clocks
+        .iter()
+        .position(|clock| {
+            matches!(
+                *clock.outcome,
+                Outcome::Tick(super::sync::Tick::RetryOpening(_))
+            )
+        })
+        .expect("the opening will try again");
+
+    std::fs::write(repo.join("a.rs"), two_hunks("resolution", "2")).unwrap();
+    git_in(&repo, &["add", "a.rs"]);
+    git_in(&repo, &["-c", "core.editor=true", "rebase", "--continue"]);
+    let retry = host.clocks.remove(retry);
+    host.complete(retry);
+    host.settle();
+
+    let model = host.model();
+    assert_eq!(header(model), "feature → origin/main");
+    let view = model.view().unwrap();
+    assert!(view.is_provisional());
+    assert_eq!(view.record().unwrap().branch.as_deref(), Some("feature"));
+    assert_eq!(file_paths(&model.tree), ["a.rs"]);
 }
 
 /// A checkout replaced by another clone stops being captured and says to reopen.

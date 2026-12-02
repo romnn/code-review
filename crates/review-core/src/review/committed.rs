@@ -61,7 +61,7 @@ impl Review {
         // capture itself, so a mark saved since the view was read stays.
         let capture = self.unsettled(&log, view, true)?;
         let history = self.extend_history(
-            &History::empty(),
+            &History::empty(self.history_order()),
             log.events().to_vec(),
             opened,
             capture.clone(),

@@ -661,9 +661,10 @@ impl Model {
         self.rebuild_in_place();
     }
 
-    /// Installs a freshly read history that has the snapshot on screen, the same revision of
-    /// the same base and head; a newer revision is announced, never switched to, or, for a live
-    /// review, captured and shown with the reviewer's place kept.
+    /// Installs a freshly read history that has the revision on screen.
+    /// Announces a newer revision or, for a live review, captures and shows it with the
+    /// reviewer's place kept.
+    ///
     ///
     /// A history read before the one installed knows less, such as a mark saved since, and one
     /// without the snapshot on screen would change what its rows mean, so neither is installed.
@@ -674,12 +675,7 @@ impl Model {
         if history.version() < self.version {
             return;
         }
-        let shown = live::same_snapshot(
-            &snapshot.history,
-            &history,
-            snapshot.revision,
-            snapshot.revision,
-        );
+        let shown = snapshot.history.same_revision(&history, snapshot.revision);
         if !shown {
             if self.following() {
                 self.capture(false);

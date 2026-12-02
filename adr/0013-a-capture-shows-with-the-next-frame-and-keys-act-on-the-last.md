@@ -55,8 +55,11 @@ read no unit may show as reviewed.
   base and no view jumps from one base to another. A capture that finds the checkout on
   another branch or upstream than the lookup was for is dropped, that branch is looked up, and
   the capture is taken again. While git is busy in the checkout or cr's data is full, the
-  capture verifies the last recorded revision, which then takes marks. A failure says why over
-  the pending view, which stays. The replay and the capture run behind what the reviewer looks
+  capture verifies the last recorded revision, which then takes marks. During a Git operation
+  the status line names that revision and its recorded branch. With nothing recorded yet, an
+  opening that finds Git busy or the checkout changing waits and retries until it can capture
+  the checkout. Other failures say why over the pending view, which stays.
+  The replay and the capture run behind what the reviewer looks
   at, in the background lane of the app's pool
   ([ADR 14](0014-only-background-work-reaches-the-engine.md)), and the lookup, which waits for
   `gh`, on a thread of its own. A lookup that lands with other news before that capture shows,

@@ -62,13 +62,12 @@ in full rather than guessing.
   directory and therefore its review.
 - **Snapshot**: an immutable commit. Either a real commit, or a synthetic commit capturing the
   working tree (see "Snapshots of uncommitted work").
-- **Revision**: one observed version of a review, identified by its `(base, head)` snapshot IDs,
-  where `base` is the merge base of the target and the head. A new revision is recorded whenever
-  either changes. Revisions are numbered from 1 in observation order and never forgotten; they form
-  a linear chain. An observation is deduplicated only against the **current** revision, the last
-  one: a snapshot pair seen earlier, such as after a force-push back to an earlier head, becomes a
-  new revision (its content-addressed analysis is reused), so A, B, then A again are revisions 1,
-  2 and 3. Every command and front end defaults to the current revision.
+- **Revision**: one observed version of a review with `(base, head)` snapshot IDs, where
+  `base` is the merge base of the target and the head. Revisions are numbered from 1 in
+  observation order. An observation is deduplicated against the last recording if both snapshots
+  match and, for the checkout review, the branch matches too. Returning to an earlier snapshot
+  pair creates another revision and reuses the content-addressed analysis.
+  Every command and front end defaults to the current revision.
 - **Review unit**: the atomic unit of review state, local to one revision. Either a **chunk** (a
   maximal run of changed lines in one file with zero context lines) or a **file unit** for a change
   that is not a line change: mode change, type change, submodule update, binary or oversized
@@ -651,8 +650,9 @@ mark a whole category, and every category stays visible as a count.
 
 ### Carrying state across revisions
 
-Review state never moves by content hash alone. For each pair of consecutive revisions the engine
-computes a correspondence between their units:
+Review state never moves by content hash alone. The engine computes a correspondence between
+each revision and its predecessor. In a checkout review this is the last recording of the same
+branch when one exists. Otherwise it is the last revision recorded.
 
 1. **Map files**: renames between the two heads and between the two bases, from
    `git diff-tree -M`. A rename is ambiguous when another file has equal similarity for the same
@@ -773,7 +773,7 @@ Per review, under `$XDG_DATA_HOME/code-review/reviews/<review-key>/`:
 - `analysis/<base>-<head>.json`: the analysis of a revision (units, evidence, classifications,
   moves), content-addressed by its snapshot IDs, written atomically (temporary file and rename) and
   recomputable from git, with a digest of itself; and `<base>-<head>--<base>-<head>.json`, the
-  correspondence between two consecutive revisions, which records the digests of the two
+  correspondence between a revision and its predecessor, which records the digests of the two
   analyses whose units it links and is used only with those.
 - `review.lock`: serializes state transitions (held exclusively) and log reads (held shared).
 - `synced.json`: when the review last read its target's state and which revision was current
@@ -828,10 +828,10 @@ checkout does. The old refs and session files stay in the reviewed repository un
 removes them, and windows of older versions are closed when upgrading: a window of this version
 fails on a revision an older one records meanwhile until it is opened again.
 
-A revision event of a capture of a working tree also records the branch checked out, the commit
-`HEAD` was at and the number of the branch's pull request, when there were ones. They describe the
-revision and are never its identity: the snapshot pair is, so the same pair seen on two branches
-is one revision, which keeps the branch it was first recorded on.
+A revision event of a working-tree capture also records the checked-out branch, the commit
+`HEAD` was at and the number of the branch's pull request, when available. Checkout reviews use
+the recorded branch to resume its review state. They record separate revisions for different
+branches at the same snapshot pair.
 
 Rules:
 

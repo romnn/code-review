@@ -13,7 +13,7 @@
 //!   tree holds; [`Review::live_history`] shows a capture of it as a provisional revision, with
 //!   the [`Subject`] it was taken of.
 //! - [`Review::history`] loads a [`History`]: every revision with its [`analysis`], the
-//!   [`correspond`]ences between consecutive revisions, and derived unit states.
+//!   [`correspond`]ences between revisions and their predecessors, and derived unit states.
 //! - [`History::view`] gives a [`RevisionView`] with unit states, interdiffs, notes, moves and
 //!   progress counts; under its [`ReviewPolicy`], a unit's [`Standing`] says whether it still
 //!   needs the reviewer.

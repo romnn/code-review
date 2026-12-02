@@ -8,8 +8,10 @@ use color_eyre::eyre::{self, WrapErr as _};
 use googletest::prelude::*;
 use indoc::formatdoc;
 use review_core::github::{BranchPullRequest, CheckoutPullRequest, PullRequestState, Repository};
+use review_core::walkthrough::partition;
 use review_core::{
-    BaseRef, Busy, Capture, Error, LiveCapture, MarkVerdict, ObjectId, Repo, Review, UnitState,
+    BaseRef, Busy, Capture, Error, LiveCapture, MarkVerdict, NoteAttachment, ObjectId, Repo,
+    Review, SinceReviewed, UnitState,
 };
 
 use crate::common::{GIT_ENV, TestRepo, find, summaries};
@@ -117,6 +119,147 @@ fn unit_count(captured: &LiveCapture) -> eyre::Result<usize> {
 fn accept_all(review: &Review, captured: &LiveCapture) -> eyre::Result<()> {
     let view = captured.history.current_view()?;
     review.mark(&view, &view.unit_ids(), MarkVerdict::Accepted)?;
+    Ok(())
+}
+
+/// A rebase while another branch was being reviewed resumes the first branch's marks and notes.
+#[gtest]
+fn returning_to_a_rebased_branch_resumes_its_review() -> eyre::Result<()> {
+    let (test, _forge) = with_remote()?;
+    test.git(&["checkout", "-qb", "feature"])?;
+    test.write("lib.rs", &three_functions("one();", "", "old();"))?;
+    test.commit("feature")?;
+    let review = open(&test)?;
+    let annotate = |needle: &str, title: &str| -> eyre::Result<()> {
+        let history = review.history()?;
+        let view = history.current_view()?;
+        let unit = find(&summaries(&history, view.number())?, needle)?.id;
+        review.note(&view, unit, title)?;
+        let walkthrough = serde_json::json!({
+            "version": 1,
+            "review": review.key().as_str(),
+            "revision": view.number().get(),
+            "title": title,
+            "steps": [{"title": "Review this change", "why": "It changes behavior", "units": [unit.to_string()]}],
+        });
+        review.import_walkthrough(&history, &walkthrough.to_string())?;
+        Ok(())
+    };
+    let first = capture(&review)?;
+    accept_all(&review, &first)?;
+    annotate("old();", "reviewed on feature")?;
+
+    test.git(&["checkout", "-qb", "other", "origin/main"])?;
+    test.write("other.rs", "fn other() {}\n")?;
+    test.commit("other")?;
+    let other = capture(&review)?;
+    accept_all(&review, &other)?;
+    annotate("fn other()", "reviewed on other")?;
+
+    test.git(&["checkout", "-q", "main"])?;
+    test.write("upstream.rs", "fn upstream() {}\n")?;
+    test.commit("advance the base")?;
+    test.git(&["push", "-q", "origin", "main"])?;
+    test.git(&["checkout", "-q", "feature"])?;
+    expect_that!(
+        test.git(&[
+            "-c",
+            "rebase.rescheduleFailedExec=false",
+            "rebase",
+            "-q",
+            "--exec",
+            "false",
+            "origin/main",
+        ]),
+        err(anything())
+    );
+    drop(review);
+    let review = open(&test)?;
+    expect_true!(matches!(
+        review.live_history(&[])?,
+        Capture::Busy(Busy::Rebase)
+    ));
+    expect_that!(review.history()?.current(), eq(other.history.current()));
+    test.git(&["rebase", "--continue"])?;
+    test.write("lib.rs", &three_functions("one();", "", "updated();"))?;
+    test.commit("update one reviewed hunk")?;
+    test.write("new.rs", "fn new() {}\n")?;
+    test.commit("new hunk")?;
+
+    let current = review.refresh_with(None, &mut |_| {})?.number;
+    drop(review);
+    let history = open(&test)?.history()?;
+    let view = history.view(current)?;
+    let units = summaries(&history, current)?;
+    let unchanged = find(&units, "one();")?;
+    let edited = find(&units, "updated();")?;
+    expect_that!(
+        unchanged.state,
+        matches_pattern!(UnitState::Reviewed {
+            inherited: eq(true),
+            ..
+        })
+    );
+    expect_that!(
+        view.since_reviewed(edited.id)?,
+        some(matches_pattern!(SinceReviewed::Delta(_)))
+    );
+    expect_that!(find(&units, "fn new()")?.state, eq(UnitState::New));
+    let notes = view.notes();
+    let [note] = notes.as_slice() else {
+        eyre::bail!("expected the feature's note, got {notes:?}");
+    };
+    expect_that!(note.text.as_str(), eq("reviewed on feature"));
+    expect_that!(note.attached, eq(&NoteAttachment::Unit { unit: edited.id }));
+    let parts = partition(&view);
+    expect_that!(parts.title.as_deref(), some(eq("reviewed on feature")));
+    expect_that!(parts.steps[0].units, elements_are![eq(&edited.id)]);
+    Ok(())
+}
+
+/// Two branches at the same commit keep their own latest verdict after the first visit.
+#[gtest]
+fn identical_snapshots_on_two_branches_keep_separate_marks() -> eyre::Result<()> {
+    let (test, _forge) = with_remote()?;
+    test.git(&["checkout", "-qb", "first"])?;
+    test.write("lib.rs", &three_functions("one();", "", ""))?;
+    test.commit("shared change")?;
+    let review = open(&test)?;
+    let first = capture(&review)?;
+    accept_all(&review, &first)?;
+
+    test.git(&["checkout", "-qb", "second"])?;
+    let second = capture(&review)?;
+    let view = second.history.current_view()?;
+    expect_that!(view.is_provisional(), eq(true));
+    test.git(&["checkout", "-qb", "third"])?;
+    let recorded = review.refresh_with(None, &mut |_| {})?;
+    expect_that!(recorded.number, eq(view.number()));
+    expect_that!(
+        review.mark(&view, &view.unit_ids(), MarkVerdict::Unseen),
+        err(matches_pattern!(Error::NotCurrentRevision { .. }))
+    );
+
+    test.git(&["checkout", "-q", "second"])?;
+    let second = capture(&review)?;
+    let view = second.history.current_view()?;
+    review.mark(&view, &view.unit_ids(), MarkVerdict::Unseen)?;
+
+    test.git(&["checkout", "-q", "first"])?;
+    let first_again = capture(&review)?;
+    expect_that!(
+        state_of(&first_again, "one();")?,
+        matches_pattern!(UnitState::Reviewed { .. })
+    );
+    let recorded = review.refresh_with(None, &mut |_| {})?;
+    expect_that!(recorded.created, eq(true));
+
+    test.git(&["checkout", "-q", "second"])?;
+    let second_again = capture(&review)?;
+    expect_that!(
+        state_of(&second_again, "one();")?,
+        matches_pattern!(UnitState::Unseen { .. })
+    );
     Ok(())
 }
 

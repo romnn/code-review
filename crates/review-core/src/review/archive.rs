@@ -22,7 +22,7 @@ use crate::analysis::{ANALYSIS_FORMAT, Analysis, analyze};
 use crate::correspond::{Link, Renames, correspond_with};
 use crate::error::Error;
 use crate::git::{PrivateRepo, Repo};
-use crate::history::{History, HistoryInput, Links};
+use crate::history::{History, HistoryInput, HistoryOrder, Links};
 use crate::ids::ObjectId;
 use crate::store::events::Event;
 use crate::store::log::{self, LockGuard, Prefix};
@@ -115,14 +115,15 @@ pub(super) fn pin_ref(oid: &ObjectId) -> String {
 /// Derives the history of `events`, read up to `prefix`, from `repo`'s objects, writing
 /// nothing: with the cache in `cache`, as versions before the archive derived it, the
 /// analyses and the links it holds read as they wrote them and renames found as git's
-/// configuration has them, and without, as a review derives it from its archive.
+/// configuration has them, and without, as the archive derives links.
+/// Both replays use the chronological order the legacy version showed.
 fn replay(
     repo: &Repo,
     cache: Option<&ReviewDir>,
     events: Vec<Event>,
     prefix: Prefix,
 ) -> Result<History, Error> {
-    History::empty().extended(HistoryInput {
+    History::empty(HistoryOrder::Recorded).extended(HistoryInput {
         events,
         prefix,
         provisional: false,

@@ -80,9 +80,7 @@ pub struct RevisionEvent {
     pub recorded_at: u64,
     /// The branch checked out when a capture of a working tree was taken, if one was.
     ///
-    /// Like [`Self::head_commit`] and [`Self::pull_request`], it only describes the revision:
-    /// the snapshot pair is its identity, so the same pair seen on another branch is the same
-    /// revision, and keeps the branch it was first recorded on.
+    /// Checkout reviews use the branch to resume the last revision recorded for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// The commit `HEAD` was at when a capture of a working tree was taken, if it had one.
