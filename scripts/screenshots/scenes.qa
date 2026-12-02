@@ -6,15 +6,19 @@
 # clock's time and would change every image on every run.
 # Each scene that README.md shows runs review-tui in a smaller terminal than the run's, only as
 # large as the scene needs, so that its text still reads where README.md shows it at the column's
-# width. It still shows its diff whole, with at least one row that is not part of the diff, such as
-# unchanged code or a blank row, between the diff and the header above it and the status bar below
-# it. A scene that shows one feature of the diff also widens the diff over the files with `+`, as
-# the hero already shows them.
+# width.
+# Its diff shows whole, with exactly one blank row under the header and exactly one blank row above
+# the status bar: the rows next to those are code or a hunk's header, never another blank row or a
+# gap rule (`── N unchanged lines`).
+# A scene gets there by its terminal's height and, where the hunk does not land so, by `tui scroll`,
+# so that both edges fall on the blank row that starts the file or one that sets blocks apart.
+# A scene that shows one feature of the diff also widens the diff over the files with `+`, as the
+# hero already shows them.
 
 # The hero: the files with their progress, a diff with an approved hunk and its note, a
 # reformatted-only hunk approved automatically and folded, and a hunk flagged for follow-up.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 150x44
+tui resize 150x49
 file src/engine.rs
 key 0
 key !
@@ -57,7 +61,7 @@ shot approved-folded
 # A hunk flagged for follow-up, with the note that says why. `!` twice unflags and flags it again,
 # which names it in the status line.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 100x11
+tui resize 100x15
 file tools/stats.py
 key 0
 key +
@@ -85,6 +89,7 @@ tui resize 106x18
 file src/parser.rs
 key 0
 key +
+tui scroll 3
 state
 expect "screen":"Full"
 expect "tag":"reformatted only · auto-approved"
@@ -103,11 +108,12 @@ shot move
 
 # Side by side: the base's lines beside the head's, on a Go file the hero does not show.
 launch --demo --config target/screenshots/config/side-by-side.toml
-tui resize 110x20
+tui resize 110x26
 file server.go
 key 0
 key +
 find readTimeout
+tui scroll -9
 state
 expect "effective_layout":"side-by-side"
 shot side-by-side
@@ -135,13 +141,15 @@ shot file-finder
 
 # The settings list over the diff, previewing the theme after the current one: themes, diff
 # styles, density and the rest.
+# It scrolls after the preview, which lays the diff out again and moves a blank top row off the top.
 launch --demo --config target/screenshots/config/folded.toml
-tui resize 100x24
+tui resize 100x26
 file server.go
 key 0
 find readTimeout
 key shift-t
 key j
+tui scroll -9
 state
 expect "overlay":"Settings"
 shot settings
@@ -160,11 +168,12 @@ shot help
 # that changed since it was approved shows how, with its note from revision 1.
 launch --demo --config target/screenshots/config/folded.toml
 launch --demo-revision 2 --config target/screenshots/config/folded.toml
-tui resize 100x10
+tui resize 100x19
 file src/engine.rs
 key 0
 key +
 find pub const LIMIT
+tui scroll -5
 state
 expect "revision":"2"
 expect "hunk_badges":\["Changed"\]
