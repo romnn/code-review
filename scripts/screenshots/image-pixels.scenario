@@ -1,0 +1,11 @@
+wait "feature/reconcile"
+key ctrl+p
+type "chart.png"
+settle
+key enter
+key +
+wait "o tints them"
+key o
+wait "o hides them"
+settle
+shot image-pixels

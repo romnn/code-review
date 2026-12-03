@@ -1,0 +1,12 @@
+wait "feature/reconcile"
+key ctrl+p
+type "manual.pdf"
+settle
+key enter
+key +
+wait "P hides the pages"
+wait "o tints them"
+key o
+wait "o hides them"
+settle
+shot pdf-pages
