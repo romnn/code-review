@@ -255,7 +255,7 @@ pub(crate) struct HistoryInput<'a> {
     /// Whether the last revision is provisional.
     pub provisional: bool,
     /// Returns the analysis of a revision.
-    pub analysis: &'a dyn Fn(&RevisionEvent) -> Result<Arc<Analysis>, Error>,
+    pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<Arc<Analysis>, Error>,
     /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
 }
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn each_revision_gets_its_own_analysis_and_links_from_the_one_before() -> eyre::Result<()> {
         let linked = RefCell::new(Vec::new());
-        let analysis = |revision: &RevisionEvent| {
+        let mut analysis = |revision: &RevisionEvent| {
             Ok(Arc::new(Analysis {
                 format: ANALYSIS_FORMAT,
                 base: revision.base.clone(),
@@ -855,16 +855,20 @@ mod tests {
             });
             Ok(Arc::new(Links::default()))
         };
-        let input = |events| HistoryInput {
-            events,
-            prefix: Prefix::empty(),
-            provisional: false,
-            analysis: &analysis,
-            links: &links,
+        let mut extend = |history: &History, events| {
+            history.extended(HistoryInput {
+                events,
+                prefix: Prefix::empty(),
+                provisional: false,
+                analysis: &mut analysis,
+                links: &links,
+            })
         };
-        let history = History::empty(HistoryOrder::Recorded)
-            .extended(input(vec![revision(1)?, revision(2)?]))?
-            .extended(input(vec![revision(3)?]))?;
+        let history = extend(
+            &History::empty(HistoryOrder::Recorded),
+            vec![revision(1)?, revision(2)?],
+        )?;
+        let history = extend(&history, vec![revision(3)?])?;
 
         for record in history.revisions() {
             assert_eq!(history.view(record.number)?.analysis().head, record.head);

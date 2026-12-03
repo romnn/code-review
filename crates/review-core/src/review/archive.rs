@@ -127,7 +127,7 @@ fn replay(
         events,
         prefix,
         provisional: false,
-        analysis: &|revision| {
+        analysis: &mut |revision| {
             let span = tracing::info_span!("analysis", cached = tracing::field::Empty);
             let _entered = span.enter();
             let cached = cache.and_then(|dir| cached_analysis(dir, &revision.base, &revision.head));
