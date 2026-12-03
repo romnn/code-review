@@ -80,7 +80,7 @@ gpui-component = { version = "0.9.0", default-features = false }
 # Hands review-gui the completion of a job that runs on a thread of its own; the version gpui
 # links.
 futures-channel = "0.3.34"
-parking_lot = "0.12"
+parking_lot = "0.13.0"
 # Fuzzy matching for the file finder.
 nucleo-matcher = "0.3"
 # Watches a reviewed working tree, so the review follows the disk; the version gpui links.
