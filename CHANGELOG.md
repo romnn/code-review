@@ -1,0 +1,54 @@
+# Changelog
+
+## Unreleased
+
+- **Breaking:** `cr` and `cr open` now default to reviewing the checkout. The terminal review
+  follows edits and branch switches. Pass a pull request number or URL to review it.
+- **Breaking:** Review commands use the IDs printed by `cr show`. Scripts using bare IDs must
+  supply `--review`, and file and category marks require `--revision`.
+- **Breaking:** The `cr worktree` subcommand has been removed. Press `=` to browse the full file
+  in an open review.
+- **Breaking:** The default diff shows the whole file around its changes. Press `v` to see separate
+  hunks again. Use `|` to switch between unified and side-by-side layouts and `S` to cycle styles.
+- **Navigate and approve changes faster.** Review whole folders, hide fully reviewed files,
+  wrap long lines and approve the checkout's committed changes in one step.
+- **Focus on what's changed since approval.** Review new edits to approved hunks on their own,
+  keep approvals for identifiable edits after a rebase and auto-approve proven Markdown prose
+  reflow.
+- **Compare changed images and PDFs.** Supported terminals show both versions side by side.
+  PDF builds also show a page-by-page text diff.
+- **Review storage stays outside the reviewed repository.** Existing reviews migrate on first
+  open, and `cr drop` removes saved reviews.
+- **Select and copy text throughout the review.** Use the mouse in diffs, lists and overlays.
+- **Saved pull request reviews reopen before syncing.**
+
+## v0.0.5
+
+- **The file pane fits its tree.** It adjusts automatically as files change.
+- **Deep folder trees are easier to scan.** Single-child folder chains collapse into one row,
+  and long names shorten in the middle so file extensions remain visible.
+
+## v0.0.4
+
+- **Working-tree reviews update live.** Edits appear as files change, and the review keeps your
+  place.
+- **File navigation is more responsive.** Diffs appear as you move through the tree, with syntax
+  highlighting loading in the background.
+
+## v0.0.3
+
+- **Breaking:** The `cr` binary now opens the terminal app and replaces `review-tui` in releases.
+  Subcommands still drive reviews from scripts.
+- **Review uncommitted work against the default branch.** With no pull request to open, `cr`
+  automatically includes local edits.
+- **Syntax highlighting covers common file types and templates.** A template highlights both
+  its template syntax and the language it generates.
+
+## v0.0.2
+
+- **Review GitHub pull requests and local diffs with `review-tui`.** Browse changes in a file
+  tree with unified or side-by-side diffs.
+- **Keep hunk approvals and notes across revisions.** Code moves are shown with their edits,
+  and changes proven to be formatting only are auto-approved.
+- **Use the separate `cr` CLI for scripts.** Inspect review progress, mark changes and export
+  flagged or annotated hunks as Markdown or JSON.

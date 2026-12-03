@@ -132,3 +132,9 @@ widening a related one.
 
 - Follow the `rust-style`, `rust-comments` and `rust-lint` skills.
 - Commit subjects use `type(scope): subject`, with the crate name as scope where it fits.
+- Every pull request with a user-facing change adds one bullet under `## Unreleased` in
+  [CHANGELOG.md](CHANGELOG.md). Start breaking entries with `**Breaking:**` and say how to adapt.
+  Move the entries under the new version heading when preparing a release.
+- A patch preserves `cr`'s commands, flags, machine-readable output, documented configuration
+  and default workflows, and access to saved reviews. The supporting crates have no separate
+  release compatibility policy.
