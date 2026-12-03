@@ -30,6 +30,20 @@ pub(crate) const CONTEXT_LINES: usize = 3;
 ///
 /// Returns an error when git fails or an object is missing.
 pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis, Error> {
+    analyze_with_cache(repo, base, head, None)
+}
+
+/// Computes an analysis, reusing file chunks from this history replay when a cache is available.
+///
+/// # Errors
+///
+/// Returns the errors of [`analyze`].
+pub(crate) fn analyze_with_cache(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    chunk_cache: Option<&mut FileChunkCache>,
+) -> Result<Analysis, Error> {
     let mut changes = repo.diff_tree(base, head)?;
     changes.sort_by(|left, right| display_path(left).cmp(display_path(right)));
 
@@ -50,6 +64,7 @@ pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis
         files: Vec::with_capacity(changes.len()),
         units: Vec::new(),
         regions: HashMap::new(),
+        chunk_cache,
     };
     for change in changes {
         let is_generated = generated
@@ -63,6 +78,7 @@ pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis
         mut units,
         mut blobs,
         regions,
+        ..
     } = builder;
     let mut proof = MoveProof {
         blobs: &mut blobs,
@@ -93,24 +109,25 @@ fn display_path(change: &RawChange) -> &str {
 }
 
 /// The content of one side of an entry, as far as analysis can use it.
-enum SideContent {
-    Text(String),
+enum SideContent<'a> {
+    Text(FileText<'a>),
     Opaque(FileUnit),
     Submodule,
     /// A symlink and its target.
     Symlink(String),
 }
 
-struct Builder {
+struct Builder<'a> {
     blobs: BlobReader,
     files: Vec<FileChange>,
     units: Vec<Unit>,
     /// Each chunk unit's region in its file, see [`regions`].
     regions: HashMap<UnitIndex, usize>,
+    chunk_cache: Option<&'a mut FileChunkCache>,
 }
 
-impl Builder {
-    fn read_side(&mut self, side: &RawSide) -> Result<SideContent, Error> {
+impl Builder<'_> {
+    fn read_side<'a>(&mut self, side: &'a RawSide) -> Result<SideContent<'a>, Error> {
         match side.mode.entry_type() {
             EntryType::Submodule => return Ok(SideContent::Submodule),
             EntryType::Symlink => {
@@ -130,7 +147,10 @@ impl Builder {
                     SideContent::Opaque(FileUnit::Binary)
                 } else {
                     match String::from_utf8(bytes) {
-                        Ok(text) => SideContent::Text(text),
+                        Ok(text) => SideContent::Text(FileText {
+                            oid: &side.oid,
+                            text,
+                        }),
                         Err(_) => SideContent::Opaque(FileUnit::NotUtf8),
                     }
                 }
@@ -154,7 +174,7 @@ impl Builder {
         let old_type = old.as_ref().map(|side| side.mode.entry_type());
         let new_type = new.as_ref().map(|side| side.mode.entry_type());
         let oids_differ = old.as_ref().map(|side| &side.oid) != new.as_ref().map(|side| &side.oid);
-        let mut texts: Option<FileTexts> = None;
+        let mut texts = None;
         let type_changed =
             matches!((old_type, new_type), (Some(before), Some(after)) if before != after);
         if type_changed {
@@ -173,7 +193,7 @@ impl Builder {
             // A side that is a regular file is diffed against an empty other side, so introduced or
             // removed code is always shown, while symlink targets and submodule commits appear in
             // the type unit's description.
-            let regular = |content: Option<SideContent>| {
+            let regular = |content: Option<_>| {
                 content.filter(|content| {
                     !matches!(content, SideContent::Submodule | SideContent::Symlink(_))
                 })
@@ -189,7 +209,7 @@ impl Builder {
 
         let head_text = texts
             .as_ref()
-            .and_then(|file_texts| file_texts.new.as_deref());
+            .and_then(|file_texts| file_texts.new.as_ref().map(|side| side.text.as_str()));
         let noise = noise::classify(path, is_generated, head_text);
         let mut indices = Vec::new();
         for kind in &file_units {
@@ -197,11 +217,7 @@ impl Builder {
         }
         let mut formatting_only = false;
         if let Some(file_texts) = &texts {
-            let file_chunks = chunks(
-                language,
-                file_texts.old.as_deref(),
-                file_texts.new.as_deref(),
-            );
+            let file_chunks = file_texts.chunks(language, self.chunk_cache.as_deref_mut());
             formatting_only = file_chunks.formatting_only;
             for FileChunk {
                 chunk,
@@ -280,32 +296,63 @@ pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
     escaped
 }
 
-fn link_target(content: Option<&SideContent>) -> Option<String> {
+fn link_target(content: Option<&SideContent<'_>>) -> Option<String> {
     match content {
         Some(SideContent::Symlink(target)) => Some(target.clone()),
         _ => None,
     }
 }
 
-/// The text of both sides of an entry; a side is absent for an addition or deletion.
-struct FileTexts {
-    old: Option<String>,
-    new: Option<String>,
+struct FileText<'a> {
+    oid: &'a ObjectId,
+    text: String,
 }
 
-enum ContentChange {
+/// The text of both sides of an entry.
+struct FileTexts<'a> {
+    old: Option<FileText<'a>>,
+    new: Option<FileText<'a>>,
+}
+
+impl FileTexts<'_> {
+    fn chunks(&self, language: Option<Language>, cache: Option<&mut FileChunkCache>) -> FileChunks {
+        let analyze = || {
+            chunks(
+                language,
+                self.old.as_ref().map(|side| side.text.as_str()),
+                self.new.as_ref().map(|side| side.text.as_str()),
+            )
+        };
+        let Some(cache) = cache else {
+            return analyze();
+        };
+        let key = FileChunkKey {
+            language,
+            old: self.old.as_ref().map(|side| side.oid.clone()),
+            new: self.new.as_ref().map(|side| side.oid.clone()),
+        };
+        if let Some(chunks) = cache.files.get(&key) {
+            return chunks.clone();
+        }
+        let chunks = analyze();
+        cache.keep(key, &chunks);
+        chunks
+    }
+}
+
+enum ContentChange<'a> {
     None,
     Unit(FileUnit),
-    Text(FileTexts),
+    Text(FileTexts<'a>),
 }
 
 /// Decides how the content of an entry changed, given both sides (absent for an addition or
 /// deletion).
-fn content_change(
-    old: Option<SideContent>,
-    new: Option<SideContent>,
+fn content_change<'a>(
+    old: Option<SideContent<'a>>,
+    new: Option<SideContent<'a>>,
     oids_differ: bool,
-) -> ContentChange {
+) -> ContentChange<'a> {
     use SideContent::{Opaque, Submodule, Symlink, Text};
 
     let opaque = |unit: FileUnit| {
@@ -320,8 +367,10 @@ fn content_change(
         (Some(Submodule), _) | (_, Some(Submodule)) => opaque(FileUnit::Submodule),
         (Some(Symlink(_)), _) | (_, Some(Symlink(_))) => opaque(FileUnit::Symlink),
         (Some(Opaque(unit)), _) | (_, Some(Opaque(unit))) => opaque(unit),
-        (None, Some(Text(new))) if new.is_empty() => ContentChange::Unit(FileUnit::EmptyAdded),
-        (Some(Text(old)), None) if old.is_empty() => ContentChange::Unit(FileUnit::EmptyDeleted),
+        (None, Some(Text(new))) if new.text.is_empty() => ContentChange::Unit(FileUnit::EmptyAdded),
+        (Some(Text(old)), None) if old.text.is_empty() => {
+            ContentChange::Unit(FileUnit::EmptyDeleted)
+        }
         // A PDF is one document, so a change that would show one's bytes as lines of text is
         // one binary unit instead. Only such a change is classified anew: every other outcome
         // stays what earlier formats made it, so its review state carries.
@@ -329,7 +378,7 @@ fn content_change(
             ContentChange::Unit(FileUnit::Binary)
         }
         (old, new) if oids_differ => {
-            let text = |content: Option<SideContent>| match content {
+            let text = |content| match content {
                 Some(Text(text)) => Some(text),
                 _ => None,
             };
@@ -343,10 +392,56 @@ fn content_change(
 }
 
 /// Whether `content` is the text of a PDF.
-fn is_pdf_text(content: Option<&SideContent>) -> bool {
-    matches!(content, Some(SideContent::Text(text)) if text.as_bytes().starts_with(PDF_HEADER))
+fn is_pdf_text(content: Option<&SideContent<'_>>) -> bool {
+    matches!(content, Some(SideContent::Text(side)) if side.text.as_bytes().starts_with(PDF_HEADER))
 }
 
+/// Cached file chunks by the language and the exact blobs supplying their text.
+#[derive(Default)]
+pub(crate) struct FileChunkCache {
+    files: HashMap<FileChunkKey, FileChunks>,
+    retained_bytes: usize,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct FileChunkKey {
+    language: Option<Language>,
+    old: Option<ObjectId>,
+    new: Option<ObjectId>,
+}
+
+/// How much file chunk data one history replay may retain.
+const FILE_CHUNK_CACHE_LIMIT: usize = 16 << 20;
+
+impl FileChunkCache {
+    fn keep(&mut self, key: FileChunkKey, chunks: &FileChunks) {
+        let key_bytes = key
+            .old
+            .iter()
+            .chain(&key.new)
+            .map(|oid| oid.as_str().len())
+            .sum::<usize>();
+        let chunk_bytes = chunks
+            .chunks
+            .iter()
+            .map(|file_chunk| {
+                let chunk = &file_chunk.chunk;
+                size_of::<FileChunk>()
+                    + chunk.added.len()
+                    + chunk.removed.len()
+                    + chunk.context.len()
+                    + size_of_val(chunk.edits.as_slice())
+            })
+            .sum::<usize>();
+        let bytes = size_of::<FileChunkKey>() + size_of::<FileChunks>() + key_bytes + chunk_bytes;
+        if bytes <= FILE_CHUNK_CACHE_LIMIT - self.retained_bytes {
+            self.retained_bytes += bytes;
+            self.files.insert(key, chunks.clone());
+        }
+    }
+}
+
+#[derive(Clone)]
 struct FileChunks {
     chunks: Vec<FileChunk>,
     /// Whether the whole file is proven formatting-only.
@@ -354,6 +449,7 @@ struct FileChunks {
 }
 
 /// A chunk, with what the analysis learns of it that the chunk does not keep.
+#[derive(Clone)]
 struct FileChunk {
     chunk: Chunk,
     /// Whether it is proven formatting-only, by the whole-file proof or its own.
@@ -767,13 +863,47 @@ fn clip_tokens<'a>(
 
 #[cfg(test)]
 mod tests {
+    use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
-    use super::{Chunk, Side, chunk_is_formatting_only, chunks, escape_bytes};
+    use super::{
+        Chunk, FileChunkCache, FileText, FileTexts, Side, chunk_is_formatting_only, chunks,
+        escape_bytes,
+    };
     use crate::analysis::EditKind;
+    use crate::ids::ObjectId;
     use crate::syntax::{self, Language};
     use crate::text;
 
+    #[test]
+    fn file_chunk_cache_keeps_language_in_the_evidence() -> eyre::Result<()> {
+        let old_oid = ObjectId::parse(&"1".repeat(40))?;
+        let new_oid = ObjectId::parse(&"2".repeat(40))?;
+        let texts = FileTexts {
+            old: Some(FileText {
+                oid: &old_oid,
+                text: "{\"value\":1}\n".to_owned(),
+            }),
+            new: Some(FileText {
+                oid: &new_oid,
+                text: "{ \"value\": 1 }\n".to_owned(),
+            }),
+        };
+        let mut cache = FileChunkCache::default();
+        assert!(
+            texts
+                .chunks(Some(Language::Json), Some(&mut cache))
+                .formatting_only
+        );
+        assert!(!texts.chunks(None, Some(&mut cache)).formatting_only);
+        assert!(
+            texts
+                .chunks(Some(Language::Json), Some(&mut cache))
+                .formatting_only
+        );
+        assert_eq!(cache.files.len(), 2);
+        Ok(())
+    }
     /// Only an unchanged line of code that occurs once in each version separates regions: a
     /// repeated one, such as Ruby's `end`, marks no place.
     #[test]

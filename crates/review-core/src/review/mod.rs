@@ -32,7 +32,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{ANALYSIS_FORMAT, Analysis, analyze};
+use crate::analysis::build::{FileChunkCache, analyze_with_cache};
+use crate::analysis::{ANALYSIS_FORMAT, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
@@ -938,7 +939,8 @@ impl Review {
     /// Returns an error when the analysis cannot be computed.
     #[tracing::instrument(skip_all)]
     pub fn analyze_recorded(&self, record: &RevisionRecord) -> Result<Arc<Analysis>, Error> {
-        let analysis = self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {})?;
+        let analysis =
+            self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {}, None)?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Ok(analysis)
     }
@@ -1042,7 +1044,8 @@ impl Review {
         // the caller has them in the reviewed repository.
         self.archive
             .import(&self.repo, &[input.base.clone(), input.head.clone()])?;
-        let analysis = self.analysis(&input.base, &input.head, Publish::Recorded, progress)?;
+        let analysis =
+            self.analysis(&input.base, &input.head, Publish::Recorded, progress, None)?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let mut log = self.open_log(&lock, None)?;
         let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
@@ -1163,6 +1166,7 @@ impl Review {
         head: &ObjectId,
         publish: Publish,
         progress: &mut dyn FnMut(RefreshStep),
+        chunk_cache: Option<&mut FileChunkCache>,
     ) -> Result<Arc<Analysis>, Error> {
         if let Some(remembered) = self.memo.analysis(base, head) {
             return Ok(remembered);
@@ -1171,7 +1175,7 @@ impl Review {
             return Ok(Arc::new(cached));
         }
         progress(RefreshStep::Analyzing);
-        let analysis = analyze(self.archive.repo(), base, head)?;
+        let analysis = analyze_with_cache(self.archive.repo(), base, head, chunk_cache)?;
         if publish == Publish::Now {
             cache::install(&self.dir, &self.dir.analysis(base, head), &analysis);
         }
@@ -1315,23 +1319,22 @@ impl Review {
         };
         // A revision's analysis is asked for once the revision before it is linked, so each
         // ask counts every revision before it as replayed.
-        let replayed = std::cell::Cell::new(0);
+        let mut replayed = 0;
+        let mut chunk_cache = (total > 1).then(FileChunkCache::default);
         let extended = history.extended(HistoryInput {
             events,
             prefix,
             provisional: provisional.is_some(),
-            analysis: &|revision| {
-                progress(Replay {
-                    replayed: replayed.get(),
-                    total,
-                });
-                replayed.set(replayed.get() + 1);
+            analysis: &mut |revision| {
+                progress(Replay { replayed, total });
+                replayed += 1;
                 tracing::info_span!("analysis").in_scope(|| {
                     self.analysis(
                         &revision.base,
                         &revision.head,
                         publish(revision),
                         &mut |_| {},
+                        chunk_cache.as_mut(),
                     )
                 })
             },

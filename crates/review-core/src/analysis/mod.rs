@@ -3,7 +3,7 @@
 //! An analysis is a pure function of its `(base, head)` snapshot pair.
 //! It is content-addressed by those IDs, cached on disk, and knows nothing about revision numbers.
 
-mod build;
+pub(crate) mod build;
 mod edits;
 mod moves;
 mod noise;
