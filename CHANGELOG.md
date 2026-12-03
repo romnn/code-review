@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0
+
 - **Breaking:** `cr` and `cr open` now default to reviewing the checkout. The terminal review
   follows edits and branch switches. Pass a pull request number or URL to review it.
 - **Breaking:** Review commands use the IDs printed by `cr show`. Scripts using bare IDs must
