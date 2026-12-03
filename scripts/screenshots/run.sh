@@ -83,7 +83,10 @@ terminal_background() {
     printf '#%02x%02x%02x' "$red" "$green" "$blue"
 }
 
-tui_render=(ghost-shot --font jetbrains-mono --window --border.radius 8)
+tui_render=(
+    ghost-shot --font jetbrains-mono --window --border.radius 8
+    --shadow.blur 8 --shadow.y 3 --shadow.color '#00000055'
+)
 
 # The live app sends the same Kitty uploads and placements as it does to a reviewer's terminal.
 shoot_graphics() {
