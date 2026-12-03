@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use super::edits::{self, ScriptSide};
 use super::{
@@ -643,6 +644,25 @@ impl<'a> Side<'a> {
     }
 }
 
+/// How large both files must be before parsing them on separate threads.
+const PARALLEL_PARSE_MIN_BYTES: usize = 4 << 10;
+
+/// Two workers suffice because a file comparison has two independent parses.
+fn parse_workers_for(old: &str, new: &str) -> Option<&'static rayon::ThreadPool> {
+    static WORKERS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    if old.len().min(new.len()) < PARALLEL_PARSE_MIN_BYTES {
+        return None;
+    }
+    WORKERS
+        .get_or_init(|| {
+            if std::thread::available_parallelism().ok()?.get() < 2 {
+                return None;
+            }
+            rayon::ThreadPoolBuilder::new().num_threads(2).build().ok()
+        })
+        .as_ref()
+}
+
 fn chunks(
     language: Option<Language>,
     old_text: Option<&str>,
@@ -655,7 +675,12 @@ fn chunks(
     // The formatting proof needs both whole files; additions and deletions have nothing to prove.
     let parsed = match (language, old_text, new_text) {
         (Some(language), Some(old_text), Some(new_text)) if !hunks.is_empty() => {
-            syntax::parse(language, old_text).zip(syntax::parse(language, new_text))
+            let parse = |text| syntax::parse(language, text);
+            let (old, new) = parse_workers_for(old_text, new_text).map_or_else(
+                || (parse(old_text), parse(new_text)),
+                |workers| workers.install(|| rayon::join(|| parse(old_text), || parse(new_text))),
+            );
+            old.zip(new)
         }
         _ => None,
     };
