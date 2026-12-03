@@ -163,19 +163,31 @@ approves, <kbd>!</kbd> flags, <kbd>Tab</kbd> switches between the files and the 
 
 ### Images and PDFs
 
-A changed PDF compares the text of each page pair, its changed words marked, page by page with
-`}` and `{`:
+An image comparison shows both versions side by side. Press `o` to tint the changed pixels.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-compare-light.png">
-    <img width="90%" alt="cr on a changed PDF: the page navigator on page 2 of both versions, text changed, and the page's sentence removed and added with its changed words marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-compare.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/image-pixels-light.png">
+    <img width="90%" alt="cr compares two versions of a bar chart and tints the taller bar magenta in the head image" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/image-pixels.png">
   </picture>
+  <br>
+  <sub>Image comparison in a terminal with Kitty graphics.</sub>
 </p>
 
-A changed image, and a PDF's page pair, show side by side, `o` tinting the pixels that changed, in
-a terminal with the kitty graphics protocol (kitty, Ghostty, WezTerm, or tmux with
-`allow-passthrough`).
+A PDF comparison shows the rendered pages above their text diff. Press `}` or `{` to move between
+page pairs, or `P` to toggle the images.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-pages-light.png">
+    <img width="90%" alt="cr compares page 2 of both PDFs, with the changed sentence tinted in the head page and its added and removed words marked below" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/pdf-pages.png">
+  </picture>
+  <br>
+  <sub>Rendered PDF pages in a terminal with Kitty graphics.</sub>
+</p>
+
+The terminal comparisons work in kitty, Ghostty, and WezTerm. In tmux, use kitty or Ghostty
+with `allow-passthrough` enabled.
 
 <p align="center">
   <picture>

@@ -2114,10 +2114,9 @@ carbonfox and once in GitHub Light, and writes every scene to
 `target/screenshots/all/{gui,tui}/<scene>.png` and `<scene>-light.png`. Only the images
 README.md shows are committed: the script copies those into `docs/screenshots/`, reduced to a
 palette with pngquant (half the size, with no difference visible even zoomed in) and recompressed
-with oxipng, and deletes any other image there. review-gui is shot at a fixed 1600x1000 window at scale 2; review-tui's
-`.ansi` screens at 150x44 become terminal windows through freeze's SVG and resvg, in JetBrains
-Mono NL with the symbols it lacks copied in from DejaVu Sans Mono, both downloaded at pinned
-versions, so the images do not depend on the fonts installed. The scenes leave out what reads
+with oxipng, and deletes any other image there. review-gui is shot at a fixed 1200x750 window
+at scale 2. Ghost Shot renders review-tui's ANSI captures with its embedded JetBrains Mono and
+captures its Kitty image and PDF comparisons in a live terminal. The scenes leave out what reads
 the clock, such as the overview's revision times, so a rerun without code changes reproduces
 every image byte for byte. `task screenshots:gallery` renders one scene in every theme and diff
 style under `target/screenshots/gallery/`, uncommitted, for judging themes side by side.

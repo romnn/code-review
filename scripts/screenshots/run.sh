@@ -5,20 +5,17 @@
 #
 # Usage: scripts/screenshots/run.sh [--gallery] [--front-end gui|tui]
 #
-# Both front ends play scripts/screenshots/scenes.qa through scripts/qa/run.sh, the QA harness
-# the smoke scripts use, once for each theme in THEMES below. review-gui renders in a headless
-# sway at a fixed size and grim shoots it; review-tui draws off screen and writes each screen as
-# ANSI text, which freeze lays out as a terminal window in SVG and resvg renders, with fonts
-# downloaded at pinned versions, so the images do not depend on the fonts installed here.
+# The QA harness drives both apps for each theme in THEMES below.
+# review-gui renders in headless sway, where grim captures its window.
+# Ghost Shot renders review-tui's ANSI captures with its embedded fonts and captures the image
+# and PDF comparisons from a live terminal that speaks Kitty graphics.
 #
-# Every scene lands in target/screenshots/all/gui/ and target/screenshots/all/tui/, as
-# <scene>.png in the dark theme and <scene>-light.png in the light one. Only the images README.md
-# shows are committed: they are copied to docs/screenshots/ and compressed there, and any other
-# image in docs/screenshots/ is deleted, so README.md alone decides what is committed. The
-# gallery goes to target/screenshots/gallery/, which is not committed either.
+# Every scene lands under target/screenshots/all/ with -light added for the light theme.
+# README.md selects which images are compressed and copied into docs/screenshots/.
+# The gallery stays under target/screenshots/gallery/.
 #
-# Needs sway and grim for review-gui, freeze, resvg and uv for review-tui, and pngquant and
-# oxipng for both; mise.toml lists all but sway and grim.
+# Needs sway and grim for review-gui, Ghost Shot for review-tui, and pngquant and oxipng for both.
+# mise.toml lists all but sway and grim.
 
 set -euo pipefail
 
@@ -57,13 +54,6 @@ TUI_SIZE=150x44
 GUI_SIZE=1200x750
 GUI_SCALE=2
 
-# The fonts the terminal shots are drawn in, as `<url> <sha256>`.
-JETBRAINS_MONO="https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
-DEJAVU="https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2 fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
-# The symbols review-tui draws come from these blocks of code points, which JetBrains Mono does
-# not cover whole: arrows, technical symbols, box drawing, blocks, shapes, symbols and dingbats.
-SYMBOLS="2190-21FF,2300-23FF,2500-27BF"
-
 need() {
     local tool
     for tool in "$@"; do
@@ -77,7 +67,7 @@ need() {
 for front_end in "${front_ends[@]}"; do
     case $front_end in
         gui) need sway grim pngquant oxipng ;;
-        tui) need freeze resvg uv curl unzip tar sha256sum pngquant oxipng ;;
+        tui) need ghost-shot pngquant oxipng ;;
         *)
             echo "screenshots: --front-end is gui or tui, not $front_end" >&2
             exit 2
@@ -85,101 +75,26 @@ for front_end in "${front_ends[@]}"; do
     esac
 done
 
-# Downloads `$1` (`<url> <sha256>`) into target/screenshots/downloads/ unless it is there, and
-# prints its path.
-download() {
-    local url=${1% *} sum=${1#* }
-    local file="$work/downloads/${url##*/}"
-    if [[ ! -f $file ]]; then
-        mkdir -p "$work/downloads"
-        timeout 300 curl -fsSL -o "$file.partial" "$url"
-        mv "$file.partial" "$file"
-    fi
-    if ! echo "$sum  $file" | sha256sum --check --quiet; then
-        rm -f "$file"
-        echo "screenshots: $url does not have the expected checksum" >&2
-        exit 1
-    fi
-    printf '%s\n' "$file"
-}
-
-# Fills target/screenshots/fonts/ with JetBrains Mono NL, which has no ligatures, in its four
-# styles, each with the missing glyphs from the DejaVu Sans Mono of its weight.
-prepare_fonts() {
-    local fonts="$work/fonts" style donor
-    # The fonts are made again whenever their sources or the merge change.
-    local stamp
-    stamp=$(printf '%s\n' "$JETBRAINS_MONO" "$DEJAVU" "$SYMBOLS" | cat - scripts/screenshots/fonts.py |
-        sha256sum)
-    if [[ -f $fonts/stamp && $(<"$fonts/stamp") == "$stamp" ]]; then
-        return
-    fi
-    local jetbrains dejavu
-    jetbrains=$(download "$JETBRAINS_MONO")
-    dejavu=$(download "$DEJAVU")
-    local unpacked="$work/fonts.unpacked"
-    rm -rf "$unpacked" "$fonts"
-    mkdir -p "$unpacked" "$fonts"
-    unzip -q -j "$jetbrains" 'fonts/ttf/JetBrainsMonoNL-*.ttf' -d "$unpacked"
-    tar -xjf "$dejavu" -C "$unpacked" --strip-components=2 \
-        dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono.ttf dejavu-fonts-ttf-2.37/ttf/DejaVuSansMono-Bold.ttf
-    for style in Regular Bold Italic BoldItalic; do
-        case $style in
-            Bold*) donor="$unpacked/DejaVuSansMono-Bold.ttf" ;;
-            *) donor="$unpacked/DejaVuSansMono.ttf" ;;
-        esac
-        timeout 300 uv run --quiet --no-project --with fonttools==4.68.0 python -I \
-            scripts/screenshots/fonts.py "$unpacked/JetBrainsMonoNL-$style.ttf" "$donor" \
-            "$fonts/JetBrainsMonoNL-$style.ttf" "$SYMBOLS"
-    done
-    rm -rf "$unpacked"
-    # Written last, so an interrupted run prepares the fonts again.
-    printf '%s\n' "$stamp" >"$fonts/stamp"
-}
-
-# Renders review-tui's screen `$1` (.ansi) as the PNG `$2`, in a window filled with the color of
-# the screen's first cell, which is the theme's panel color.
-render_tui() {
-    local ansi=$1 png=$2
+# The first cell's fill is the theme's panel color, which also fills the terminal frame.
+terminal_background() {
     local red green blue
-    IFS=';' read -r _ _ red green blue < <(head -n 1 "$ansi" |
+    IFS=';' read -r _ _ red green blue < <(head -n 1 "$1" |
         grep -oE '48;2;[0-9]+;[0-9]+;[0-9]+' | head -n 1)
-    local background
-    background=$(printf '#%02x%02x%02x' "$red" "$green" "$blue")
-    local svg="${png%.png}.svg"
-    # freeze's window settings match micromux's screenshots. Its shadow is black and only shows
-    # where the rounded corners cut the window, which reads as a gray halo on a light page, so a
-    # light window gets a margin for the shadow to go all round it, at a quarter of its strength.
-    local light=false
-    local -a margin=()
-    if ((red * 299 + green * 587 + blue * 114 > 128000)); then
-        light=true
-        margin=(--margin 20)
-    fi
-    # freeze reads its input from standard input when that is not a terminal, and would wait
-    # forever.
-    freeze --language text --font.family "JetBrains Mono NL" --font.size 14 \
-        --background "$background" --window --shadow.blur 20 "${margin[@]}" --border.radius 8 \
-        --padding 20 --output "$svg" "$ansi" </dev/null >/dev/null
-    if $light; then
-        local quarter='<feComponentTransfer><feFuncA type="linear" slope="0.25"/></feComponentTransfer>'
-        sed -i "s|<feOffset |$quarter<feOffset |" "$svg"
-    fi
-    local warnings
-    warnings=$(resvg --skip-system-fonts \
-        --use-font-file "$work/fonts/JetBrainsMonoNL-Regular.ttf" \
-        --use-font-file "$work/fonts/JetBrainsMonoNL-Bold.ttf" \
-        --use-font-file "$work/fonts/JetBrainsMonoNL-Italic.ttf" \
-        --use-font-file "$work/fonts/JetBrainsMonoNL-BoldItalic.ttf" \
-        --zoom 2 "$svg" "$png" 2>&1)
-    rm -f "$svg"
-    # A glyph no font has draws as a box, and a fallback font draws its whole line in another
-    # face; either needs the glyph's block in SYMBOLS. freeze clips to a mask it never defines,
-    # which resvg warns about and ignores.
-    if grep -E 'No fonts with|Fallback from' <<<"$warnings" | sort -u >&2; then
-        echo "screenshots: ${png#"$root"/} draws a glyph the fonts lack" >&2
-        exit 1
-    fi
+    printf '#%02x%02x%02x' "$red" "$green" "$blue"
+}
+
+tui_render=(ghost-shot --font jetbrains-mono --window --border.radius 8)
+
+# The live app sends the same Kitty uploads and placements as it does to a reviewer's terminal.
+shoot_graphics() {
+    local shots=$1 scene=$2 size=$3 background
+    background=$(terminal_background "$shots/hero.ansi")
+    env -u NO_COLOR -u TMUX -u TMUX_PANE \
+        CODE_REVIEW_DEMO_DIR="$shots/live-demo" XDG_STATE_HOME="$shots/live-state" \
+        CODE_REVIEW_CONFIG="$work/config/folded.toml" \
+        "${tui_render[@]}" --execute './target/debug/review-tui --demo' \
+        --scenario "scripts/screenshots/$scene.scenario" --size "$size" \
+        --env TERM=xterm-ghostty --background "$background" --output "$shots/$scene.png"
 }
 
 # Writes the PNG `$1` to `$2` with its colors reduced to a palette, which halves the size of these
@@ -232,30 +147,30 @@ play() {
     fi
 }
 
-# Copies every shot under `$2`, from front end `$1`, into the directory `$3` as PNG images named
-# after the shot with the suffix `$4`.
+# Collects the shots under `$2` into `$3`, with the theme suffix `$4`.
 collect() {
     local front_end=$1 shots=$2 into=$3 suffix=$4
-    local shot name
+    local shot name background
     mkdir -p "$into"
-    if [[ $front_end == gui ]]; then
-        for shot in "$shots"/*.png; do
-            name=$(basename "$shot" .png)
-            cp "$shot" "$into/$name$suffix.png"
-            echo "wrote ${into#"$root"/}/$name$suffix.png"
-        done
-    else
+    if [[ $front_end == tui ]]; then
         for shot in "$shots"/*.ansi; do
             name=$(basename "$shot" .ansi)
-            render_tui "$shot" "$into/$name$suffix.png"
+            background=$(terminal_background "$shot")
+            "${tui_render[@]}" "$shot" --background "$background" --output "$into/$name$suffix.png"
             echo "wrote ${into#"$root"/}/$name$suffix.png"
         done
     fi
+    for shot in "$shots"/*.png; do
+        [[ -f $shot ]] || continue
+        name=$(basename "$shot" .png)
+        cp "$shot" "$into/$name$suffix.png"
+        echo "wrote ${into#"$root"/}/$name$suffix.png"
+    done
 }
 
 # Every scene, in every theme of THEMES, then the ones README.md shows into docs/screenshots/.
 screenshots() {
-    local front_end=$1 entry theme suffix
+    local front_end=$1 entry theme suffix shots
     local into="$work/all/$front_end"
     rm -rf "$into"
     for entry in "${THEMES[@]}"; do
@@ -265,8 +180,13 @@ screenshots() {
         write_config "$work/config/folded.toml" "$theme" bold folded unified
         write_config "$work/config/shown.toml" "$theme" bold shown unified
         write_config "$work/config/side-by-side.toml" "$theme" bold folded side-by-side
-        play "$front_end" scripts/screenshots/scenes.qa "$work/$front_end-$theme"
-        collect "$front_end" "$work/$front_end-$theme" "$into" "$suffix"
+        shots="$work/$front_end-$theme"
+        play "$front_end" scripts/screenshots/scenes.qa "$shots"
+        if [[ $front_end == tui ]]; then
+            shoot_graphics "$shots" image-pixels 100x24
+            shoot_graphics "$shots" pdf-pages 100x34
+        fi
+        collect "$front_end" "$shots" "$into" "$suffix"
     done
     publish "$front_end"
 }
@@ -325,9 +245,6 @@ gallery() {
     collect "$front_end" "$work/gallery-$front_end" "$work/gallery/$front_end" ""
 }
 
-if [[ " ${front_ends[*]} " == *" tui "* ]]; then
-    prepare_fonts
-fi
 for front_end in "${front_ends[@]}"; do
     if $gallery; then
         gallery "$front_end"
