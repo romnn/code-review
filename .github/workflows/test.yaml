@@ -16,7 +16,8 @@ jobs:
     test:
         name: test (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
-        timeout-minutes: 60
+        # Leave time for the post-job Rust cache upload after Windows tests.
+        timeout-minutes: 90
         strategy:
             fail-fast: false
             matrix:
