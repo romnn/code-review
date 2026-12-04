@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::lines::{Line, Taken, Texts};
 use crate::script::LinePair;
 use crate::select::Candidate;
-use crate::similarity::{Pattern, bound};
+use crate::similarity::{MAX_COMPARED_CHARS, Pattern, bound};
 
 /// The most lines a line of code may match and still seed a block: code repeated more often
 /// marks no place, though it may still be part of a block another line seeds.
@@ -15,6 +15,9 @@ const MAX_SEED_MATCHES: usize = 64;
 /// The most pairs of lines compared for similarity while seeding blocks, over the whole file;
 /// past it, only lines whose code is the same seed blocks.
 const MAX_SEED_COMPARISONS: usize = 1 << 22;
+
+/// The most pairs of lines all blocks together grow over; past it, no further seed grows.
+const MAX_GROWN_PAIRS: usize = 1 << 18;
 
 /// A run of left lines matched line for line by a run of added right lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,9 +69,9 @@ impl Run {
 /// A block grows from a seed, a pair of matching lines of code, along both versions line for
 /// line while the lines match and every line of code keeps the seed's indentation shift.
 /// A copy takes any run of lines no split or merge took, and a move a stretch of it of removed
-/// lines that changed its indentation or left its hunk: a block that stays in its hunk at its
-/// indentation is lines updated in place.
-/// Either holds at least its configured number of lines of code.
+/// lines; either must change its indentation or leave the hunk that adds it, since a block
+/// that stays in its hunk at its indentation is lines updated in place, and either holds at
+/// least its configured number of lines of code.
 pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Candidate> {
     let mut covered: HashSet<LinePair> = HashSet::new();
     let mut candidates = Vec::new();
@@ -77,9 +80,12 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Candidate> {
         if covered.contains(&seed) {
             continue;
         }
+        if covered.len() >= MAX_GROWN_PAIRS {
+            break;
+        }
         let run = grow(texts, taken, seed);
         covered.extend(run.pairs());
-        if run.size(texts) >= texts.config.min_copy_lines {
+        if relocated(texts, run) && run.size(texts) >= texts.config.min_copy_lines {
             candidates.push(Candidate::Copy(run));
         }
         let mut removed: Option<Run> = None;
@@ -104,12 +110,19 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Candidate> {
     candidates
 }
 
-/// The move a stretch of removed lines makes, if it holds enough code and either changed its
-/// indentation or left its hunk.
+/// The move a stretch of removed lines makes, if it holds enough code and is relocated.
 fn moved(texts: &Texts<'_>, stretch: Run) -> Option<Candidate> {
-    let relocated = stretch.shift(texts) != 0 || !texts.same_hunk(stretch.left, stretch.right);
-    (relocated && stretch.size(texts) >= texts.config.min_move_lines)
+    (relocated(texts, stretch) && stretch.size(texts) >= texts.config.min_move_lines)
         .then_some(Candidate::Move(stretch))
+}
+
+/// Whether a block changed its indentation, or left the hunk that adds it: none of its old
+/// lines are removed by that hunk.
+fn relocated(texts: &Texts<'_>, run: Run) -> bool {
+    run.shift(texts) != 0
+        || !run
+            .pairs()
+            .any(|pair| texts.same_hunk(pair.left, pair.right))
 }
 
 /// The block `seed` grows into: along both versions, before and after it, while the lines
@@ -172,7 +185,7 @@ fn seeds(texts: &Texts<'_>, taken: &Taken) -> Vec<LinePair> {
     let length = |line: usize| texts.left(line).map_or(0, |text| text.chars.len());
     let mut by_length: Vec<usize> = sources
         .into_iter()
-        .filter(|&line| texts.left(line).is_some_and(Line::comparable))
+        .filter(|&line| length(line) <= MAX_COMPARED_CHARS)
         .collect();
     by_length.sort_by_key(|&line| length(line));
     let mut budget = MAX_SEED_COMPARISONS;
@@ -186,8 +199,12 @@ fn seeds(texts: &Texts<'_>, taken: &Taken) -> Vec<LinePair> {
         };
         // A line with the same code elsewhere seeds there alone; the block grows through alike
         // lines either way.
-        let mut found: Vec<usize> = by_code.get(line.code).cloned().unwrap_or_default();
-        if found.is_empty() && line.comparable() {
+        let exact = by_code.get(line.code).map_or(&[][..], Vec::as_slice);
+        if exact.len() > MAX_SEED_MATCHES {
+            continue;
+        }
+        let mut found = exact.to_vec();
+        if found.is_empty() && line.chars.len() <= MAX_COMPARED_CHARS {
             // Only lines of a length whose ratio with this one can pass the threshold.
             let own = line.chars.len();
             let low = by_length.partition_point(|&left| {

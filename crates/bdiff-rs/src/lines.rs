@@ -12,16 +12,11 @@ use crate::similarity::Pattern;
 /// and updates; a larger hunk has none.
 pub(crate) const MAX_HUNK_PAIRS: usize = 1 << 20;
 
-/// The longest code, in characters, compared for similarity; a longer line, such as minified
-/// code, is alike only to the same code.
-pub(crate) const MAX_COMPARED_CHARS: usize = 2048;
-
 /// One line of a version.
 pub(crate) struct Line<'a> {
     /// Its code: its text without the whitespace around it.
     pub code: &'a str,
-    /// The characters of its code, which similarity compares, unless there are more than
-    /// [`MAX_COMPARED_CHARS`].
+    /// The characters of its code, which similarity compares.
     pub chars: Vec<char>,
     /// The width of its leading whitespace, a tab counting to the next tab stop.
     pub indent: usize,
@@ -56,16 +51,9 @@ impl<'a> Line<'a> {
     pub(crate) fn similarity(&self, other: &Self) -> f64 {
         if self.code == other.code {
             1.0
-        } else if self.comparable() && other.comparable() {
-            Pattern::new(&self.chars).ratio(&other.chars)
         } else {
-            0.0
+            Pattern::new(&self.chars).ratio(&other.chars)
         }
-    }
-
-    /// Whether its code is short enough to compare for similarity.
-    pub(crate) fn comparable(&self) -> bool {
-        self.chars.len() <= MAX_COMPARED_CHARS
     }
 }
 

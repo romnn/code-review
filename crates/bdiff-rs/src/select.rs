@@ -378,7 +378,6 @@ fn context(texts: &Texts<'_>, run: Run) -> f64 {
         let codes: Vec<&str> = above
             .chain(below)
             .filter_map(|line| lines.get(line))
-            .filter(|line| line.comparable())
             .map(|line| line.code)
             .collect();
         codes.join("\n").chars().collect()

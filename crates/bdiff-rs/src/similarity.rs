@@ -4,30 +4,40 @@ use std::collections::HashMap;
 
 use crate::lines::fraction;
 
+/// The most characters on either side that a comparison weighs; anything longer, such as a
+/// minified line or a long context joined, is alike only to the same characters.
+pub(crate) const MAX_COMPARED_CHARS: usize = 2048;
+
 /// One line's characters prepared to be compared with many others.
 ///
 /// It computes the longest common subsequence bit-parallel (Hyyrö 2004): one bit per
 /// character of the pattern, so a comparison costs a pass over the other line per 64
-/// characters of this one.
-pub(crate) struct Pattern {
-    len: usize,
-    /// For each character of the pattern, the bits of the positions it is at.
+/// characters of this one, and its masks take at most [`MAX_COMPARED_CHARS`] words each.
+pub(crate) struct Pattern<'a> {
+    chars: &'a [char],
+    /// For each character of the pattern, the bits of the positions it is at; none for a
+    /// pattern too long to weigh.
     masks: HashMap<char, Vec<u64>>,
     words: usize,
 }
 
-impl Pattern {
-    pub(crate) fn new(chars: &[char]) -> Self {
+impl<'a> Pattern<'a> {
+    pub(crate) fn new(chars: &'a [char]) -> Self {
         let words = chars.len().div_ceil(64);
         let mut masks: HashMap<char, Vec<u64>> = HashMap::new();
-        for (position, &character) in chars.iter().enumerate() {
+        let weighed = if chars.len() <= MAX_COMPARED_CHARS {
+            chars
+        } else {
+            &[]
+        };
+        for (position, &character) in weighed.iter().enumerate() {
             let mask = masks.entry(character).or_insert_with(|| vec![0; words]);
             if let Some(word) = mask.get_mut(position / 64) {
                 *word |= 1 << (position % 64);
             }
         }
         Self {
-            len: chars.len(),
+            chars,
             masks,
             words,
         }
@@ -35,7 +45,7 @@ impl Pattern {
 
     /// The length of the longest common subsequence of the pattern and `text`.
     fn common(&self, text: &[char]) -> usize {
-        if self.len == 0 || text.is_empty() {
+        if self.chars.is_empty() || text.is_empty() {
             return 0;
         }
         // A zero bit marks a pattern position the subsequence so far ends at.
@@ -52,13 +62,13 @@ impl Pattern {
                 *word = sum | (*word & !matched);
             }
         }
-        let full = self.len / 64;
+        let full = self.chars.len() / 64;
         let zeros: usize = row
             .iter()
             .take(full)
             .map(|word| word.count_zeros() as usize)
             .sum();
-        let rest = self.len % 64;
+        let rest = self.chars.len() % 64;
         let last = row.get(full).map_or(0, |word| {
             if rest == 0 {
                 0
@@ -70,9 +80,13 @@ impl Pattern {
     }
 
     /// The ratio of the pattern and `text`: twice their longest common subsequence over their
-    /// total length, `1` for two empty lines.
+    /// total length, `1` for two empty lines; where either is longer than
+    /// [`MAX_COMPARED_CHARS`], `1` when they are the same and `0` otherwise.
     pub(crate) fn ratio(&self, text: &[char]) -> f64 {
-        let total = self.len + text.len();
+        if self.chars.len() > MAX_COMPARED_CHARS || text.len() > MAX_COMPARED_CHARS {
+            return if self.chars == text { 1.0 } else { 0.0 };
+        }
+        let total = self.chars.len() + text.len();
         if total == 0 {
             return 1.0;
         }

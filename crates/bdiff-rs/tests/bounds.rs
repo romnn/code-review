@@ -72,3 +72,77 @@ fn a_whole_file_context_reaches_its_ends() {
     let script = diff(before, after, &config);
     assert_eq!(script.actions.len(), 2);
 }
+
+/// Many lines stripped of trailing spaces where they stand, too many alike pairs to weigh as
+/// updates, are deleted and inserted, never copied onto themselves.
+#[test]
+fn a_dense_hunk_is_never_copied_onto_itself() {
+    let call = |line: usize| format!("enqueue_inventory_record_for_processing(value_{line:02});");
+    let before = (0..65)
+        .map(|line| call(line) + "  ")
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let after = (0..65).map(call).collect::<Vec<_>>().join("\n") + "\n";
+    let script = diff(&before, &after, &Config::default());
+    assert!(
+        script
+            .actions
+            .iter()
+            .all(|action| matches!(action, Action::Delete { .. } | Action::Insert { .. })),
+        "{script}"
+    );
+}
+
+/// A reversed, re-indented copy of many alike lines, each with one exact seed on a diagonal of
+/// its own, grows its blocks within a budget.
+#[test]
+fn reversed_alike_lines_finish() {
+    let calls: Vec<String> = (0..20_000)
+        .map(|line| format!("register_handler_for_event(event_{line:05});"))
+        .collect();
+    let before = calls.join("\n") + "\n";
+    let after = before.clone()
+        + &calls
+            .iter()
+            .rev()
+            .map(|call| format!("    {call}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+        + "\n";
+    let script = diff(&before, &after, &Config::default());
+    assert!(script.actions.len() >= 20_000);
+}
+
+/// Contexts of long lines joined are alike only when they are the same, however large the
+/// context.
+#[test]
+fn a_long_context_is_compared_only_exactly() {
+    let config = Config {
+        context_lines: usize::MAX,
+        ..Config::default()
+    };
+    let long: Vec<String> = (0..50)
+        .map(|line| {
+            (0..2_000u32)
+                .filter_map(|offset| char::from_u32(0x4e00 + line * 2_000 + offset))
+                .collect()
+        })
+        .collect();
+    let block = ["alpha_value = compute(1)", "beta_value = compute(2)"];
+    let before = [long.as_slice(), &block.map(str::to_owned)]
+        .concat()
+        .join("\n")
+        + "\n";
+    let after = [
+        &block.map(str::to_owned),
+        long.as_slice(),
+        &block.map(str::to_owned),
+    ]
+    .concat()
+    .join("\n")
+        + "\n";
+    let script = diff(&before, &after, &Config::default());
+    let wide = diff(&before, &after, &config);
+    assert_eq!(script.actions.len(), wide.actions.len());
+}

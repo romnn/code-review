@@ -42,7 +42,7 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Update> {
             let Some(line) = texts.right(right) else {
                 continue;
             };
-            let pattern = line.comparable().then(|| Pattern::new(&line.chars));
+            let pattern = Pattern::new(&line.chars);
             for &left in &removed {
                 let Some(old) = texts.left(left) else {
                     continue;
@@ -53,10 +53,10 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Update> {
                 if highest < config.update_threshold {
                     continue;
                 }
-                let content = match &pattern {
-                    _ if old.code == line.code => 1.0,
-                    Some(pattern) if old.comparable() => pattern.ratio(&old.chars),
-                    _ => 0.0,
+                let content = if old.code == line.code {
+                    1.0
+                } else {
+                    pattern.ratio(&old.chars)
                 };
                 let score = config.line_weight * content
                     + (1.0 - config.line_weight) * context(texts, left, right);

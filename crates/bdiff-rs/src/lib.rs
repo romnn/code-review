@@ -74,6 +74,9 @@
 //!   much.
 //! - A line taken by a split or merge is part of no other action; a line of code holds a letter
 //!   or a digit, and only such lines count toward a block's size.
+//! - A block moved or copied either changes its indentation or leaves the hunk that adds it: a
+//!   block that stays in its hunk at its indentation is lines updated in place, as the paper's
+//!   moves that change only their indentation are.
 //!
 //! Some work is bounded so that a large change stays fast, at the cost of explaining less of
 //! it, never of explaining it wrongly:
@@ -81,8 +84,10 @@
 //! - A hunk with more than a million pairs of removed and added lines has no splits, merges or
 //!   updates, and one with more than a few thousand candidate updates has no updates.
 //! - A line of code matching more than 64 lines seeds no block, though it may be part of one,
-//!   and similarity seeds blocks only within a budget of comparisons for the whole file.
-//! - A line longer than 2,048 characters is alike only to the same code.
+//!   similarity seeds blocks only within a budget of comparisons for the whole file, and blocks
+//!   stop growing past a quarter of a million pairs of lines in all.
+//! - A line, or a context joined, longer than 2,048 characters is alike only to the same
+//!   characters.
 //! - A set of competing candidates too large for the assignment is chosen greedily, cheapest
 //!   first.
 //!
