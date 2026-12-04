@@ -61,6 +61,7 @@ mod review;
 pub mod scope;
 mod standing;
 pub mod store;
+pub mod structure;
 pub mod syntax;
 #[cfg(test)]
 mod testing;

@@ -11,6 +11,23 @@ pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
+/// The number of line breaks in `text` before byte `byte`, all of them past its end.
+pub(crate) fn line_breaks_before(text: &str, byte: usize) -> usize {
+    let before = text.as_bytes().get(..byte).unwrap_or(text.as_bytes());
+    before
+        .split(|&letter| letter == b'\n')
+        .count()
+        .saturating_sub(1)
+}
+
+/// The zero-based lines of `text` that hold a byte of `bytes`, the line of its start when it is
+/// empty, numbered as [`split_lines`] splits them.
+pub(crate) fn lines_spanned(text: &str, bytes: Range<usize>) -> Range<usize> {
+    let first = line_breaks_before(text, bytes.start);
+    let last = line_breaks_before(text, bytes.end.saturating_sub(1).max(bytes.start));
+    first..last + 1
+}
+
 /// A changed region between two sequences, as half-open index ranges into each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hunk {
@@ -217,7 +234,7 @@ pub(crate) fn anchorable(line: &str) -> bool {
 }
 
 /// Diffs two token sequences with the histogram algorithm.
-pub(crate) fn diff_tokens(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+pub(crate) fn diff_tokens<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<Hunk> {
     let input = InternedInput::new(Tokens(before), Tokens(after));
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_no_heuristic(&input);
@@ -651,5 +668,21 @@ mod tests {
             .map(|r| &text[r.clone()])
             .collect();
         assert_eq!(tokens, ["foo", "(", "bar_1", ",", "2", ")"]);
+    }
+
+    /// A byte range spans the lines that hold its bytes, numbered from zero.
+    #[test]
+    fn a_byte_range_spans_the_lines_of_its_bytes() {
+        let text = indoc! {"
+            ab
+            cd
+
+            ef"};
+        assert_eq!(lines_spanned(text, 0..2), 0..1);
+        assert_eq!(lines_spanned(text, 1..4), 0..2);
+        assert_eq!(lines_spanned(text, 3..6), 1..2);
+        assert_eq!(lines_spanned(text, 3..7), 1..3);
+        assert_eq!(lines_spanned(text, 8..10), 3..4);
+        assert_eq!(lines_spanned(text, 4..4), 1..2);
     }
 }

@@ -1,0 +1,795 @@
+//! Compares two versions of a JSON document by path, for a view that lists what changed in the
+//! data instead of in the lines.
+//!
+//! [`diff_json`] reads both versions as strict RFC 8259 JSON and reports each change as a
+//! [`DataEdit`] at a [`DataPath`], with the exact bytes of the values on each side.
+//! A document it cannot read exactly, or whose comparison would exceed its bounds, is a
+//! [`Fallback`]: the text view must show it instead.
+//!
+//! The comparison never hides a change in the source and never guesses:
+//!
+//! - Values whose tokens are equal are unchanged, so re-indenting or re-wrapping shows nothing.
+//! - Scalars compare by their source text, never by their parsed value, so `1` and `1.0`
+//!   differ.
+//! - Object members match by their decoded key; a key spelled with other escapes replaces its
+//!   member.
+//! - Array elements align by a sequence diff over equal elements; a lone changed element
+//!   compares in place, and every other change is removals and additions.
+//!   An element that moved, within an array or to another path, shows as removed and added.
+
+mod align;
+mod compare;
+mod json;
+
+use std::fmt;
+use std::ops::Range;
+
+use crate::view::Side;
+
+/// One step of a [`DataPath`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PathPart {
+    /// An object member, by its key with escapes decoded.
+    Key(String),
+    /// An array element, by its zero-based index.
+    Index(usize),
+}
+
+/// The path from a document's root to one of its values.
+///
+/// It renders as a [JSON Pointer][rfc6901], the root as an empty string.
+/// A key that looks like an index renders as that index does; the parts tell them apart.
+///
+/// [rfc6901]: https://datatracker.ietf.org/doc/html/rfc6901
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct DataPath(Vec<PathPart>);
+
+impl DataPath {
+    /// The steps from the root, outermost first; empty for the root.
+    #[must_use]
+    pub fn parts(&self) -> &[PathPart] {
+        &self.0
+    }
+}
+
+impl From<Vec<PathPart>> for DataPath {
+    fn from(parts: Vec<PathPart>) -> Self {
+        Self(parts)
+    }
+}
+
+impl fmt::Display for DataPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for part in &self.0 {
+            match part {
+                PathPart::Key(key) => {
+                    formatter.write_str("/")?;
+                    for letter in key.chars() {
+                        match letter {
+                            '~' => formatter.write_str("~0")?,
+                            '/' => formatter.write_str("~1")?,
+                            other => fmt::Write::write_char(formatter, other)?,
+                        }
+                    }
+                }
+                PathPart::Index(index) => write!(formatter, "/{index}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A value in one version of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// The value's path in that version.
+    pub path: DataPath,
+    /// The whole value, as byte offsets into that version's source.
+    pub bytes: Range<usize>,
+    /// The member's key with its quotes, as byte offsets into that version's source, when the
+    /// value is an object member.
+    pub key: Option<Range<usize>>,
+}
+
+/// One change between two versions of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataEdit {
+    /// A value only the new version has: an object member or an array element.
+    Add {
+        /// Where it is in the new version.
+        new: Location,
+    },
+    /// A value only the old version has: an object member or an array element.
+    Remove {
+        /// Where it was in the old version.
+        old: Location,
+    },
+    /// A value replaced whole: a scalar spelled differently, a value of another type, or a
+    /// member whose key is spelled with other escapes.
+    Replace {
+        /// The old value.
+        old: Location,
+        /// The value in its place.
+        new: Location,
+    },
+    /// An object whose members kept in both versions appear in another order.
+    ///
+    /// Only the order of kept members counts; added and removed members are edits of their own.
+    KeyOrder {
+        /// The object's path in the new version.
+        path: DataPath,
+        /// The kept members in their old order.
+        old: Vec<Location>,
+        /// The kept members in their new order.
+        new: Vec<Location>,
+    },
+}
+
+/// Every change between two versions of a document.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StructuralDiff {
+    /// The changes in the new version's document order, each removal after the old value that
+    /// preceded it, and an object's [`DataEdit::KeyOrder`] before the changes inside it.
+    pub edits: Vec<DataEdit>,
+}
+
+/// Why a document must be shown as text instead of compared by path.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Fallback {
+    /// A version is empty or only whitespace.
+    #[error("the {} version is empty", version(*.side))]
+    Empty {
+        /// The version.
+        side: Side,
+    },
+    /// A version does not parse as JSON.
+    #[error("the {} version is not valid json at line {line}", version(*.side))]
+    Syntax {
+        /// The version.
+        side: Side,
+        /// The one-based line of the first error.
+        line: usize,
+    },
+    /// A version has a comment, which JSON does not allow.
+    #[error("the {} version has a comment at line {line}", version(*.side))]
+    Comment {
+        /// The version.
+        side: Side,
+        /// The one-based line of the comment.
+        line: usize,
+    },
+    /// A version has more than one top-level value.
+    #[error("the {} version has a second top-level value at line {line}", version(*.side))]
+    ExtraValue {
+        /// The version.
+        side: Side,
+        /// The one-based line of the second value.
+        line: usize,
+    },
+    /// A version has a number spelled as JSON does not allow, such as `1.`.
+    #[error("the {} version has an invalid number at line {line}", version(*.side))]
+    Number {
+        /// The version.
+        side: Side,
+        /// The one-based line of the number.
+        line: usize,
+    },
+    /// A version has a string with an invalid escape, an unpaired surrogate or a raw control
+    /// character.
+    #[error("the {} version has an invalid string at line {line}", version(*.side))]
+    String {
+        /// The version.
+        side: Side,
+        /// The one-based line of the string.
+        line: usize,
+    },
+    /// A version has a character between tokens that JSON does not allow, such as a byte order
+    /// mark or a non-breaking space.
+    #[error("the {} version has an invalid character at line {line}", version(*.side))]
+    Character {
+        /// The version.
+        side: Side,
+        /// The one-based line of the character.
+        line: usize,
+    },
+    /// A version has an object with the same key twice, after decoding escapes.
+    #[error("the {} version repeats the key {path}", version(*.side))]
+    DuplicateKey {
+        /// The version.
+        side: Side,
+        /// The path of the repeated member.
+        path: DataPath,
+    },
+    /// A version nests objects and arrays deeper than the comparison reads.
+    #[error("the {} version nests deeper than {limit} levels", version(*.side))]
+    TooDeep {
+        /// The version.
+        side: Side,
+        /// The deepest nesting read.
+        limit: usize,
+    },
+    /// A version has more values than the comparison reads.
+    #[error("the {} version has more than {limit} values", version(*.side))]
+    TooLarge {
+        /// The version.
+        side: Side,
+        /// The most values read.
+        limit: usize,
+    },
+    /// Comparing the versions would take more work, or give more edits, than the comparison
+    /// allows.
+    #[error("the versions differ too much to compare")]
+    TooComplex,
+}
+
+/// How a [`Fallback`] names a version.
+fn version(side: Side) -> &'static str {
+    match side {
+        Side::Base => "old",
+        Side::Head => "new",
+    }
+}
+
+/// The bounds that keep a comparison fast on any document under the blob ceiling.
+#[derive(Debug, Clone)]
+pub(crate) struct Limits {
+    /// The most objects and arrays a value may nest in.
+    pub depth: usize,
+    /// The most values a version may have.
+    pub values: usize,
+    /// The most tokens that confirming equal values may compare, across the whole comparison.
+    pub work: usize,
+    /// The largest sum of the products of the lengths of the stretches of array elements the
+    /// histogram diff aligns, across the whole comparison; stretches beyond it align more
+    /// coarsely.
+    pub alignment: usize,
+    /// The most path steps the edits' locations may hold in all, which bounds the memory of a
+    /// result with many edits deep in a document.
+    pub steps: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            depth: 256,
+            values: 1 << 20,
+            work: 1 << 26,
+            alignment: 1 << 26,
+            steps: 1 << 24,
+        }
+    }
+}
+
+/// Compares `old` with `new`, two versions of a JSON document, by path.
+///
+/// Both versions must be strict RFC 8259 JSON of one top-level value, without comments or
+/// duplicate keys.
+/// The work is bounded for any document under the blob ceiling: nesting depth and value count
+/// per version, the tokens compared to confirm equal values, and the size of the array stretches
+/// a histogram diff aligns.
+/// A long stretch past that budget is cut at the elements that occur once on each side, and
+/// what is still past it shows as removals and additions.
+///
+/// # Errors
+///
+/// Returns a [`Fallback`] naming the first version that is not strict JSON and why, or the bound
+/// the comparison would exceed.
+pub fn diff_json(old: &str, new: &str) -> Result<StructuralDiff, Fallback> {
+    diff_json_within(old, new, &Limits::default())
+}
+
+/// Compares `old` with `new` as [`diff_json`] does, within `limits`.
+pub(crate) fn diff_json_within(
+    old: &str,
+    new: &str,
+    limits: &Limits,
+) -> Result<StructuralDiff, Fallback> {
+    let old = json::read(old, Side::Base, limits)?;
+    let new = json::read(new, Side::Head, limits)?;
+    let edits = compare::Comparison::run(&old, &new, limits)?;
+    Ok(StructuralDiff { edits })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use color_eyre::eyre;
+    use indoc::indoc;
+
+    use super::{
+        DataEdit, DataPath, Fallback, Limits, Location, PathPart, diff_json, diff_json_within,
+    };
+    use crate::view::Side;
+
+    /// The source text of `location` in `source`.
+    fn slice<'a>(source: &'a str, location: &Location) -> &'a str {
+        &source[location.bytes.clone()]
+    }
+
+    /// Each edit between `old` and `new` as one line of what it shows.
+    fn described(old: &str, new: &str) -> eyre::Result<Vec<String>> {
+        let diff = diff_json(old, new)?;
+        Ok(diff
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                DataEdit::Add { new: added } => {
+                    format!("add {} {}", added.path, slice(new, added))
+                }
+                DataEdit::Remove { old: removed } => {
+                    format!("remove {} {}", removed.path, slice(old, removed))
+                }
+                DataEdit::Replace {
+                    old: before,
+                    new: after,
+                } => format!(
+                    "replace {} {} -> {} {}",
+                    before.path,
+                    slice(old, before),
+                    after.path,
+                    slice(new, after)
+                ),
+                DataEdit::KeyOrder {
+                    path,
+                    old: before,
+                    new: after,
+                } => {
+                    let keys = |locations: &[Location]| {
+                        locations
+                            .iter()
+                            .map(|location| location.path.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    format!("order {path} {} -> {}", keys(before), keys(after))
+                }
+            })
+            .collect())
+    }
+
+    /// Reordering an object's members alone is one key-order edit and nothing else.
+    #[test]
+    fn a_reorder_alone_is_one_key_order_edit() -> eyre::Result<()> {
+        let old = r#"{"a": 1, "b": {"x": true}, "c": null}"#;
+        let new = r#"{"c": null, "a": 1, "b": {"x": true}}"#;
+        assert_eq!(described(old, new)?, ["order  /a,/b,/c -> /c,/a,/b"]);
+        Ok(())
+    }
+
+    /// Added and removed members show at their paths, a removal where it was.
+    #[test]
+    fn added_and_removed_members_show_at_their_paths() -> eyre::Result<()> {
+        let old = r#"{"keep": 1, "gone": [1, 2], "last": 3}"#;
+        let new = r#"{"keep": 1, "last": 3, "new": {"deep": "x"}}"#;
+        assert_eq!(
+            described(old, new)?,
+            ["remove /gone [1, 2]", r#"add /new {"deep": "x"}"#,]
+        );
+        Ok(())
+    }
+
+    /// Re-indenting a document shows nothing; the one edited string inside it is one
+    /// replacement at its path, with exact bytes on both sides.
+    #[test]
+    fn an_edit_inside_a_reindented_document_is_one_replacement() -> eyre::Result<()> {
+        let old = indoc! {r#"
+            {"releases": [{"entries": [{"description": {"en": "Old text", "de": "Alt"}}]}]}
+        "#};
+        let new = indoc! {r#"
+            {
+              "releases": [
+                {
+                  "entries": [
+                    {
+                      "description": {
+                        "en": "New text",
+                        "de": "Alt"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+        "#};
+        let diff = diff_json(old, new)?;
+        let [
+            DataEdit::Replace {
+                old: before,
+                new: after,
+            },
+        ] = diff.edits.as_slice()
+        else {
+            eyre::bail!("expected one replacement, got {:?}", diff.edits);
+        };
+        assert_eq!(
+            before.path.to_string(),
+            "/releases/0/entries/0/description/en"
+        );
+        assert_eq!(before.path, after.path);
+        assert_eq!(slice(old, before), r#""Old text""#);
+        assert_eq!(slice(new, after), r#""New text""#);
+        let old_at = old.find(r#""Old text""#).unwrap_or_default();
+        assert_eq!(before.bytes, old_at..old_at + 10);
+        let new_at = new.find(r#""New text""#).unwrap_or_default();
+        assert_eq!(after.bytes, new_at..new_at + 10);
+        let key = after.key.clone().unwrap_or_default();
+        assert_eq!(&new[key], r#""en""#);
+        Ok(())
+    }
+
+    /// An element inserted in the middle of an array is one addition; the elements after it
+    /// keep their identity although their indices shift.
+    #[test]
+    fn an_array_insertion_in_the_middle_is_one_addition() -> eyre::Result<()> {
+        let old = r#"[{"id": 1}, {"id": 2}, {"id": 3}]"#;
+        let new = r#"[{"id": 1}, {"id": 2}, {"id": 9}, {"id": 3}]"#;
+        assert_eq!(described(old, new)?, [r#"add /2 {"id": 9}"#]);
+        Ok(())
+    }
+
+    /// An array element edited in place compares member by member, keeping both indices.
+    #[test]
+    fn an_element_edited_in_place_compares_inside() -> eyre::Result<()> {
+        let old = r#"{"items": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, 5]}"#;
+        let new = r#"{"items": [{"id": 1, "name": "a"}, {"id": 2, "name": "B", "x": 0}, 5]}"#;
+        assert_eq!(
+            described(old, new)?,
+            [
+                r#"replace /items/1/name "b" -> /items/1/name "B""#,
+                "add /items/1/x 0",
+            ]
+        );
+        Ok(())
+    }
+
+    /// A gap of several elements on either side is removals and additions, never a pairing.
+    #[test]
+    fn a_wider_gap_is_removals_and_additions() -> eyre::Result<()> {
+        let old = r#"[0, {"a": 1}, {"a": 2}, 9]"#;
+        let new = r#"[0, {"a": 3}, 9]"#;
+        assert_eq!(
+            described(old, new)?,
+            [
+                r#"remove /1 {"a": 1}"#,
+                r#"remove /2 {"a": 2}"#,
+                r#"add /1 {"a": 3}"#,
+            ]
+        );
+        Ok(())
+    }
+
+    /// Scalars compare by their spelling, never by the value they parse to.
+    #[test]
+    fn scalars_compare_by_spelling() -> eyre::Result<()> {
+        assert_eq!(described("[1]", "[1.0]")?, ["replace /0 1 -> /0 1.0"]);
+        assert_eq!(
+            described("[9007199254740992]", "[9007199254740993]")?,
+            ["replace /0 9007199254740992 -> /0 9007199254740993"]
+        );
+        assert_eq!(
+            described(r#"{"k": "a"}"#, r#"{"k": "\u0061"}"#)?,
+            [r#"replace /k "a" -> /k "\u0061""#]
+        );
+        assert_eq!(described("[1e2]", "[1E2]")?, ["replace /0 1e2 -> /0 1E2"]);
+        Ok(())
+    }
+
+    /// A value that changes type is replaced whole.
+    #[test]
+    fn a_type_change_replaces_the_whole_value() -> eyre::Result<()> {
+        assert_eq!(
+            described(r#"{"v": "1"}"#, r#"{"v": 1}"#)?,
+            [r#"replace /v "1" -> /v 1"#]
+        );
+        assert_eq!(
+            described(r#"{"v": {"a": 1}}"#, r#"{"v": [1]}"#)?,
+            [r#"replace /v {"a": 1} -> /v [1]"#]
+        );
+        assert_eq!(described("{}", "[]")?, ["replace  {} ->  []"]);
+        Ok(())
+    }
+
+    /// A key spelled with other escapes is the same member, replaced so the respelling shows.
+    #[test]
+    fn a_respelled_key_replaces_its_member() -> eyre::Result<()> {
+        let diff = diff_json(r#"{"a": 1}"#, r#"{"\u0061": 1}"#)?;
+        let [
+            DataEdit::Replace {
+                old: before,
+                new: after,
+            },
+        ] = diff.edits.as_slice()
+        else {
+            eyre::bail!("expected one replacement, got {:?}", diff.edits);
+        };
+        assert_eq!(before.path.parts(), [PathPart::Key("a".to_owned())]);
+        assert_eq!(after.key, Some(1..9));
+        Ok(())
+    }
+
+    /// Whitespace and line breaks between tokens never show.
+    #[test]
+    fn whitespace_alone_shows_nothing() -> eyre::Result<()> {
+        let old = r#"{"a":[1,2,{"b":null}]}"#;
+        let new = indoc! {r#"
+            {
+                "a": [ 1,
+                       2, { "b" : null } ]
+            }
+        "#};
+        assert_eq!(described(old, new)?, Vec::<String>::new());
+        Ok(())
+    }
+
+    /// Unreleased entries that move into a new release are removed from one array and added
+    /// with the new release, edited or not: nothing pretends to know they moved.
+    #[test]
+    fn entries_moved_into_a_release_are_removed_and_added() -> eyre::Result<()> {
+        let old = indoc! {r#"
+            {
+              "unreleased": [
+                {"title": "first"},
+                {"title": "second"},
+                {"title": "third"}
+              ]
+            }
+        "#};
+        let new = indoc! {r#"
+            {
+              "unreleased": [],
+              "releases": [
+                {
+                  "version": "v0.1.0",
+                  "date": "2026-01-01",
+                  "entries": [
+                    {"title": "first"},
+                    {"title": "second, reworded"},
+                    {"title": "third"}
+                  ]
+                }
+              ]
+            }
+        "#};
+        let described = described(old, new)?;
+        assert_eq!(described.len(), 4, "{described:#?}");
+        assert_eq!(described[0], r#"remove /unreleased/0 {"title": "first"}"#);
+        assert_eq!(described[1], r#"remove /unreleased/1 {"title": "second"}"#);
+        assert_eq!(described[2], r#"remove /unreleased/2 {"title": "third"}"#);
+        assert!(
+            described[3].starts_with("add /releases ["),
+            "{}",
+            described[3]
+        );
+        Ok(())
+    }
+
+    /// Each kind of document that is not strict JSON falls back with its reason.
+    #[test]
+    fn documents_that_are_not_strict_json_fall_back() {
+        let valid = "{}";
+        let new = |text: &str| diff_json(valid, text).err();
+        let at = |line: usize| line;
+        assert_eq!(new(""), Some(Fallback::Empty { side: Side::Head }));
+        assert_eq!(new(" \n\t"), Some(Fallback::Empty { side: Side::Head }));
+        assert_eq!(
+            new(indoc! {r#"
+                {
+                "a": }"#}),
+            Some(Fallback::Syntax {
+                side: Side::Head,
+                line: at(2)
+            })
+        );
+        assert_eq!(
+            new(indoc! {r#"
+                {
+                "a": 1 // why
+                }"#}),
+            Some(Fallback::Comment {
+                side: Side::Head,
+                line: at(2)
+            })
+        );
+        assert_eq!(
+            new(indoc! {"
+                {}
+                []"}),
+            Some(Fallback::ExtraValue {
+                side: Side::Head,
+                line: at(2)
+            })
+        );
+        assert_eq!(
+            new(r#"{"a": 1.}"#),
+            Some(Fallback::Number {
+                side: Side::Head,
+                line: at(1)
+            })
+        );
+        assert_eq!(
+            new(r#"["\ud800"]"#),
+            Some(Fallback::String {
+                side: Side::Head,
+                line: at(1)
+            })
+        );
+        assert_eq!(
+            new("\u{feff}{}"),
+            Some(Fallback::Character {
+                side: Side::Head,
+                line: at(1)
+            })
+        );
+        assert_eq!(
+            diff_json(r#"{"x": {"a": 1, "\u0061": 2}}"#, valid).err(),
+            Some(Fallback::DuplicateKey {
+                side: Side::Base,
+                path: DataPath::from(vec![
+                    PathPart::Key("x".to_owned()),
+                    PathPart::Key("a".to_owned()),
+                ]),
+            })
+        );
+        for invalid in ["[01]", "[.5]", "[+1]", "[0x1]"] {
+            assert!(new(invalid).is_some(), "{invalid}");
+        }
+    }
+
+    /// Fallback reasons read as short notes.
+    #[test]
+    fn fallback_reasons_read_as_notes() {
+        let duplicate = Fallback::DuplicateKey {
+            side: Side::Base,
+            path: DataPath::from(vec![PathPart::Key("a/b".to_owned())]),
+        };
+        assert_eq!(
+            duplicate.to_string(),
+            "the old version repeats the key /a~1b"
+        );
+        let comment = Fallback::Comment {
+            side: Side::Head,
+            line: 3,
+        };
+        assert_eq!(
+            comment.to_string(),
+            "the new version has a comment at line 3"
+        );
+    }
+
+    /// Documents beyond the depth, size or work bounds fall back.
+    #[test]
+    fn documents_beyond_the_bounds_fall_back() {
+        let limits = Limits {
+            depth: 3,
+            values: 8,
+            ..Limits::default()
+        };
+        let within = |old: &str, new: &str| diff_json_within(old, new, &limits).err();
+        assert_eq!(within("[[[1]]]", "[[[2]]]"), None);
+        assert_eq!(
+            within("[[[[1]]]]", "[]"),
+            Some(Fallback::TooDeep {
+                side: Side::Base,
+                limit: 3
+            })
+        );
+        assert_eq!(
+            within("[]", "[1, 2, 3, 4, 5, 6, 7, 8]"),
+            Some(Fallback::TooLarge {
+                side: Side::Head,
+                limit: 8
+            })
+        );
+        let steps = Limits {
+            steps: 3,
+            ..Limits::default()
+        };
+        assert_eq!(
+            diff_json_within(r#"{"a": {"b": 1}}"#, r#"{"a": {"b": 2}}"#, &steps).err(),
+            Some(Fallback::TooComplex)
+        );
+        // Confirming that each of the two equal leading elements is equal compares five tokens.
+        let work = Limits {
+            work: 9,
+            ..Limits::default()
+        };
+        assert_eq!(
+            diff_json_within(
+                "[[1, 2], [1, 2], [1, 2]]",
+                "[[1, 2], [1, 2], [1, 3]]",
+                &work
+            )
+            .err(),
+            Some(Fallback::TooComplex)
+        );
+    }
+
+    /// The default depth bound refuses a deeply nested document without exhausting the stack.
+    #[test]
+    fn deep_nesting_falls_back() {
+        let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+        assert_eq!(
+            diff_json(&deep, "[]").err(),
+            Some(Fallback::TooDeep {
+                side: Side::Base,
+                limit: 256
+            })
+        );
+    }
+
+    /// Long arrays of few distinct values align without a quadratic blowup.
+    #[test]
+    fn repetitive_arrays_align_quickly() -> eyre::Result<()> {
+        let mut state = 7_u64;
+        let mut digits = |count: usize| {
+            let digits: Vec<String> = (0..count)
+                .map(|_| {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    ((state >> 33) % 3).to_string()
+                })
+                .collect();
+            format!("[{}]", digits.join(","))
+        };
+        let (old, new) = (digits(100_000), digits(100_000));
+        let started = Instant::now();
+        let diff = diff_json(&old, &new)?;
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_ne!(diff.edits.len(), 0);
+        Ok(())
+    }
+
+    /// Over the alignment budget, unique elements still anchor the alignment, and a stretch
+    /// between them that is still over it is removals and additions.
+    #[test]
+    fn over_the_alignment_budget_unique_elements_anchor() -> eyre::Result<()> {
+        let limits = Limits {
+            alignment: 3,
+            ..Limits::default()
+        };
+        let diff = diff_json_within("[1, 1, 9, 2, 2]", "[2, 2, 9, 1, 1]", &limits)?;
+        let described: Vec<String> = diff
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                DataEdit::Add { new } => format!("add {}", new.path),
+                DataEdit::Remove { old } => format!("remove {}", old.path),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            described,
+            [
+                "remove /0",
+                "remove /1",
+                "add /0",
+                "add /1",
+                "remove /3",
+                "remove /4",
+                "add /3",
+                "add /4",
+            ]
+        );
+        Ok(())
+    }
+
+    /// Paths render as JSON Pointers, escaping `~` and `/`.
+    #[test]
+    fn paths_render_as_json_pointers() {
+        let path = DataPath::from(vec![
+            PathPart::Key("a/b".to_owned()),
+            PathPart::Key("m~n".to_owned()),
+            PathPart::Index(0),
+            PathPart::Key(String::new()),
+            PathPart::Key("0".to_owned()),
+        ]);
+        assert_eq!(path.to_string(), "/a~1b/m~0n/0//0");
+        assert_eq!(DataPath::default().to_string(), "");
+    }
+}

@@ -1,6 +1,8 @@
 //! A read-only view of one revision: its units with their states, interdiffs, notes, moves and
 //! progress counts.
 
+use std::ops::Range;
+
 use serde::Serialize;
 
 use crate::analysis::{
@@ -1373,6 +1375,42 @@ impl Changes<'_> {
             .iter()
             .filter(|file| file.display_path() == path)
             .flat_map(|file| file.units.iter().map(|&index| self.id(index)))
+            .collect()
+    }
+
+    /// Returns the chunk units of the file shown at `path` whose lines on `side` include a line
+    /// of `bytes`, a range of `text`, that side's content.
+    ///
+    /// It takes a reader from a stretch of that version, such as a changed value of a
+    /// [`structure`](crate::structure) comparison, to the text hunks that show it.
+    /// That is navigation, never approval: the units may change more than the stretch.
+    #[must_use]
+    pub fn units_touching(
+        &self,
+        path: &str,
+        side: Side,
+        text: &str,
+        bytes: Range<usize>,
+    ) -> Vec<UnitId> {
+        let lines = crate::text::lines_spanned(text, bytes);
+        self.analysis
+            .files
+            .iter()
+            .filter(|file| file.display_path() == path)
+            .flat_map(|file| &file.units)
+            .filter(|&&index| {
+                self.analysis
+                    .unit(index)
+                    .and_then(Unit::chunk)
+                    .is_some_and(|chunk| {
+                        let range = match side {
+                            Side::Base => chunk.old,
+                            Side::Head => chunk.new,
+                        };
+                        range.changes_within(lines.clone())
+                    })
+            })
+            .map(|&index| self.id(index))
             .collect()
     }
 
