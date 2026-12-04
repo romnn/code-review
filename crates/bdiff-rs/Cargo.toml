@@ -1,0 +1,20 @@
+[package]
+name = "bdiff-rs"
+description = "A block-aware line diff after BDiff: moved and copied blocks, and lines updated, split and merged"
+# An independent implementation from the BDiff paper (arXiv:2510.21094) alone, not from its code.
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+imara-diff.workspace = true
+
+[dev-dependencies]
+color-eyre.workspace = true
+indoc.workspace = true
+
+[lints]
+workspace = true

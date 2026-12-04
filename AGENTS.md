@@ -32,6 +32,11 @@ widening a related one.
   grammar they derive from). Tuning a language is editing its row.
   `crates/review-grammar-sources` parses the manifest and finds, checks and fetches the
   grammars' sources and the queries for it, and runs `task grammars:fetch`.
+- `crates/bdiff-rs`: a self-contained port of BDiff (Lu et al., 2025, arXiv:2510.21094), a
+  block-aware line diff of one file pair: moved and copied blocks, and lines updated, split and
+  merged (MIT OR Apache-2.0). It is written from the paper alone: BDiff's own code is under the
+  copyleft Mulan Public License v2, which counts a translation as a derivative work, so never read
+  or copy from it. review-core does not use it yet (#165).
 - `crates/review-gui`: the gpui + gpui-component desktop app (GPL-3.0-or-later), a view over
   review-ui in the lazygit-style flow described under "Product direction" in PLAN.md.
 - `crates/review-tui`: the ratatui terminal app (GPL-3.0-or-later), a view over the same model
