@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Re-indented code stays where it is.** New reviews align lines by their code, so nesting a
+  block one level deeper shows only the edits made inside it. Re-indenting is proven
+  reformatting where the language ignores indentation. In Python and YAML it shows once, with
+  the indentation change marked. Existing reviews keep their hunks and every mark.
+
 ## v0.1.0
 
 - **Breaking:** `cr` and `cr open` now default to reviewing the checkout. The terminal review

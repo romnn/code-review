@@ -32,12 +32,13 @@ proof already decides, gap by gap, when two layouts of the same tokens are equiv
 keeps only highlighted ranges, which are off by default (`[diff] token_emphasis`), and shows
 lines.
 
-Move detection made it worse by matching the re-indented fields as a move nine lines away. Code
-that may have stayed in its region of the file, between the same unchanged lines that mark a
-place, is no longer part of a move, so this hunk has no move. That leaves in-place re-indents as
-what they are, edits shown twice: the demo's `line_error` and `occupancy_line`, which a
-module's closing brace moved past, used to collapse into one "moved" line and now show six and
-thirteen lines removed and added again, unchanged but for their indentation.
+Aligning lines byte for byte made it worse. A re-indented line never matched its old version,
+so the alignment anchored on whatever unchanged line it found instead. When a JSON changelog
+moved its `unreleased` entries one level deeper into a new release, the one line both versions
+shared, `"releases": [`, split the change into every entry removed above it and every entry
+added below it, which move detection then paired as moves with edits that showed each line
+twice. Code that may have stayed in its region of the file is never part of a move, but the
+byte-exact chunks decided what had stayed.
 
 A tree diff, such as difftastic's or GumTree's (see prior-work.md, "Diff engines"), would add
 little to the display over a token alignment, chiefly which of two equal brackets is the new one,
@@ -49,6 +50,21 @@ and neither is usable as a library. What it could add later is a name for an edi
 The unified layout shows a hunk as one copy of its code, aligned token by token, with what
 changed marked in place. The engine computes the alignment, review-ui decides how to draw it,
 and the front ends paint it.
+
+- **Lines align by their code.** A file's chunks are cut from an alignment of its lines by their
+  code, without the whitespace around it, and by the kind of their line ending
+  (`text::align_lines`). Code that is only re-indented keeps its place, and each run of it is a
+  chunk of its own, which the formatting proof judges like any other, so a proven re-indent is
+  reformatting and folds. A run of only blank lines and brackets joins the chunks beside it,
+  since such lines mark no place. Chunks slide only across lines equal byte for byte, and where
+  chunks touch, the byte-exact diff of their lines wins when it changes no more lines, a
+  re-indented line counting once and a line removed and another added twice, so an exact match
+  is never given up for one that only trims alike. A review keeps the alignment it started with,
+  recorded first in its log (`Event::Aligned`): its marks, notes and partial approvals name chunks
+  by their exact lines, which another alignment would cut differently, so a review an earlier
+  version stored keeps aligning lines byte for byte, and a binary that predates the record fails
+  to read the log rather than marking chunks the review does not cut. Interdiffs, the runs a partial approval takes, the line
+  maps of correspondence and a move's inner diff stay byte-exact.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
   token diff as an edit script (`Chunk::edits`): steps that are the same text, layout, changed
@@ -78,7 +94,7 @@ and the front ends paint it.
   to a new one, or one change or whitespace change touches them, in groups no edit crosses. A
   group shows once, each new line in its new layout, numbered in the head file, with a `~` and the
   line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
-  when nothing that changed in it would hide: it has no whitespace change, and each
+  when nothing that changed in it would hide: it has no whitespace change but a re-indent, and each
   deletion was made by one change on one old line that kept some of its code, has a place on one
   of the group's new lines, is at most 32 characters, and takes no more of its line than the code
   the line keeps; and every mark starts and ends between whole characters, so a deleted accent
@@ -89,7 +105,14 @@ and the front ends paint it.
   its own, as does a line of a group shown once that keeps no code and deletes nothing. The
   lines between two groups shown once, such groups and lines of their own, form one block, old
   above new, so a rewrite whose few kept words tie its lines into small groups reads as its old
-  code and then its new code. The hunk above shows once, in seven rows.
+  code and then its new code. The hunk above shows once, in seven rows: the call opened and
+  closed, two chunks shown once, around the re-indented fields, reformatting of their own.
+  A re-indent, a whitespace change between the same line breaks where one side's indentation
+  starts with the other's, shows on its line: the indentation it gained marked as inserted, and
+  the indentation it lost struck out before the code, however long, since it is no code. So a
+  Python or YAML block re-indented where it stands reads once, with what its indentation
+  changed marked. Indentation in tabs against spaces, a line broken or joined, and a changed
+  line ending still show both versions.
 - **The marks are the edit.** In the one-copy view the inserted and deleted marks are drawn
   whatever `[diff] token_emphasis` says; the option keeps governing word marks on old and new
   lines, and is on by default.
@@ -114,10 +137,11 @@ and the front ends paint it.
 - **Nothing changed is hidden.** Two checks hold: the edit script accounts for every byte of both
   sides in order, and, for every chunk of every demo revision, reading its rows back gives both
   sides byte for byte but the proven layout (leaving out what a line shown once inserted gives
-  the old side, and leaving out what it deleted the new), while every whitespace change shows
-  both versions.
+  the old side, and leaving out what it deleted the new), while every whitespace change but a
+  re-indent shows both versions.
 - **One view for every comparison of two versions,** in steps. Hunks in the unified layout come
-  first; a chunk that a move touches, and a formatting-only one, still show line for line. Then a move's edits and what changed since a review
+  first; a chunk that a move touches still shows line for line, and a formatting-only one shows
+  its new lines once, quietly, both versions side by side. Then a move's edits and what changed since a review
   ([ADR 9](0009-a-hunk-changed-since-it-was-reviewed-shows-what-changed-on-top-of-it.md)) take the
   same script, between the move's source and target or the reviewed and the current version; they compare snippets, so
   without both whole files their whitespace is never layout. review-ui's own line pairing and
@@ -126,18 +150,23 @@ and the front ends paint it.
 - **Side by side keeps both versions,** each column its own side's text, marked from the same
   alignment, each group's old lines beside its new ones. It is the layout for reading the old code whole, so the one-copy view has no setting
   of its own.
-- **Review state does not change.** Units, marks, correspondences, formatting-only and noise
-  classification, moves and hunk headers stay as they are; only how a hunk's lines are drawn
+- **A stored review's state does not change.** It keeps its alignment, and with it its units,
+  marks, notes, partial approvals and correspondences; only how a hunk's lines are drawn
   changes.
 
 ## Consequences
 
 - Wrapping, renaming and re-indenting read as what they are, in about half the rows. An in-place
-  re-indent in Rust, such as the demo's `occupancy_line`, shows once, with the module's brace
-  removed above it and added below it.
+  re-indent in Rust, such as the demo's `occupancy_line`, is reformatting of its own between the
+  module's brace removed above it and added below it, and a JSON block nested one level deeper
+  is a few runs of reformatting between the edits made inside it, which the reviewer approves
+  one by one.
+- A review an earlier version stored keeps its byte-exact chunks until it is dropped; only a
+  new review aligns lines by code. A wrap is three units where it was one.
 - Deleted code is read struck out inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
-- The analysis format changes (13), and cached analyses are recomputed. The edit script is
+- The analysis format changes (13, and 16 for the alignment), and cached analyses are
+  recomputed. The edit script is
   larger than the highlighted ranges it replaces.
 - A switch between unified and side by side finds the reader's line by its key, since the two
   build different rows.
@@ -150,6 +179,8 @@ and the front ends paint it.
 
 ## References
 
+- `crates/review-core/src/text.rs` (`align_lines`, the alignment chunks are cut from)
+- `crates/review-core/src/review/mod.rs` (`aligned`, the alignment a review keeps for its life)
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)

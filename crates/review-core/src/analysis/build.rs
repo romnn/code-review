@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 
 use super::edits::{self, ScriptSide};
 use super::{
-    ANALYSIS_FORMAT, Analysis, Chunk, EntrySide, FileChange, FileUnit, LineRange, Move, Unit,
-    UnitKind, hex_digest, moves, noise,
+    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, EntrySide, FileChange, FileUnit, LineRange, Move,
+    Unit, UnitKind, hex_digest, moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -31,10 +31,11 @@ pub(crate) const CONTEXT_LINES: usize = 3;
 ///
 /// Returns an error when git fails or an object is missing.
 pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis, Error> {
-    analyze_with_cache(repo, base, head, None)
+    analyze_with_cache(repo, base, head, Alignment::Code, None)
 }
 
-/// Computes an analysis, reusing file chunks from this history replay when a cache is available.
+/// Computes an analysis whose chunks `alignment` cuts, reusing file chunks from this history
+/// replay when a cache is available.
 ///
 /// # Errors
 ///
@@ -43,6 +44,7 @@ pub(crate) fn analyze_with_cache(
     repo: &Repo,
     base: &ObjectId,
     head: &ObjectId,
+    alignment: Alignment,
     chunk_cache: Option<&mut FileChunkCache>,
 ) -> Result<Analysis, Error> {
     let mut changes = repo.diff_tree(base, head)?;
@@ -65,6 +67,7 @@ pub(crate) fn analyze_with_cache(
         files: Vec::with_capacity(changes.len()),
         units: Vec::new(),
         regions: HashMap::new(),
+        alignment,
         chunk_cache,
     };
     for change in changes {
@@ -93,6 +96,7 @@ pub(crate) fn analyze_with_cache(
         format: ANALYSIS_FORMAT,
         base: base.clone(),
         head: head.clone(),
+        alignment,
         files,
         units,
         moves,
@@ -124,6 +128,7 @@ struct Builder<'a> {
     units: Vec<Unit>,
     /// Each chunk unit's region in its file, see [`regions`].
     regions: HashMap<UnitIndex, usize>,
+    alignment: Alignment,
     chunk_cache: Option<&'a mut FileChunkCache>,
 }
 
@@ -218,7 +223,8 @@ impl Builder<'_> {
         }
         let mut formatting_only = false;
         if let Some(file_texts) = &texts {
-            let file_chunks = file_texts.chunks(language, self.chunk_cache.as_deref_mut());
+            let file_chunks =
+                file_texts.chunks(language, self.alignment, self.chunk_cache.as_deref_mut());
             formatting_only = file_chunks.formatting_only;
             for FileChunk {
                 chunk,
@@ -316,10 +322,16 @@ struct FileTexts<'a> {
 }
 
 impl FileTexts<'_> {
-    fn chunks(&self, language: Option<Language>, cache: Option<&mut FileChunkCache>) -> FileChunks {
+    fn chunks(
+        &self,
+        language: Option<Language>,
+        alignment: Alignment,
+        cache: Option<&mut FileChunkCache>,
+    ) -> FileChunks {
         let analyze = || {
             chunks(
                 language,
+                alignment,
                 self.old.as_ref().map(|side| side.text.as_str()),
                 self.new.as_ref().map(|side| side.text.as_str()),
             )
@@ -329,6 +341,7 @@ impl FileTexts<'_> {
         };
         let key = FileChunkKey {
             language,
+            alignment,
             old: self.old.as_ref().map(|side| side.oid.clone()),
             new: self.new.as_ref().map(|side| side.oid.clone()),
         };
@@ -407,6 +420,7 @@ pub(crate) struct FileChunkCache {
 #[derive(PartialEq, Eq, Hash)]
 struct FileChunkKey {
     language: Option<Language>,
+    alignment: Alignment,
     old: Option<ObjectId>,
     new: Option<ObjectId>,
 }
@@ -665,12 +679,13 @@ fn parse_workers_for(old: &str, new: &str) -> Option<&'static rayon::ThreadPool>
 
 fn chunks(
     language: Option<Language>,
+    alignment: Alignment,
     old_text: Option<&str>,
     new_text: Option<&str>,
 ) -> FileChunks {
     let old = Side::new(old_text.unwrap_or(""));
     let new = Side::new(new_text.unwrap_or(""));
-    let hunks = text::diff_lines(&old.lines, &new.lines);
+    let hunks = alignment.hunks(&old.lines, &new.lines);
 
     // The formatting proof needs both whole files; additions and deletions have nothing to prove.
     let parsed = match (language, old_text, new_text) {
@@ -788,7 +803,7 @@ fn regions(old: &Side<'_>, new: &Side<'_>, hunks: &[text::Hunk]) -> Vec<usize> {
     }
     let boundary = |line: &str| {
         let text = line.trim();
-        moves::anchorable(text) && occurrences.get(text) == Some(&(1, 1))
+        text::anchorable(text) && occurrences.get(text) == Some(&(1, 1))
     };
     let mut region = 0;
     let mut unchanged_from = 0;
@@ -888,6 +903,8 @@ fn clip_tokens<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
@@ -895,7 +912,7 @@ mod tests {
         Chunk, FileChunkCache, FileText, FileTexts, Side, chunk_is_formatting_only, chunks,
         escape_bytes,
     };
-    use crate::analysis::EditKind;
+    use crate::analysis::{Alignment, EditKind};
     use crate::ids::ObjectId;
     use crate::syntax::{self, Language};
     use crate::text;
@@ -917,13 +934,17 @@ mod tests {
         let mut cache = FileChunkCache::default();
         assert!(
             texts
-                .chunks(Some(Language::Json), Some(&mut cache))
+                .chunks(Some(Language::Json), Alignment::Code, Some(&mut cache))
                 .formatting_only
         );
-        assert!(!texts.chunks(None, Some(&mut cache)).formatting_only);
+        assert!(
+            !texts
+                .chunks(None, Alignment::Code, Some(&mut cache))
+                .formatting_only
+        );
         assert!(
             texts
-                .chunks(Some(Language::Json), Some(&mut cache))
+                .chunks(Some(Language::Json), Alignment::Code, Some(&mut cache))
                 .formatting_only
         );
         assert_eq!(cache.files.len(), 2);
@@ -946,7 +967,7 @@ mod tests {
                 second changed
                 end
             "};
-            let file = chunks(None, Some(&old), Some(&new));
+            let file = chunks(None, Alignment::Code, Some(&old), Some(&new));
             file.chunks
                 .iter()
                 .map(|chunk| chunk.region)
@@ -957,14 +978,14 @@ mod tests {
         assert_eq!(regions("});"), [0, 0]);
     }
 
-    /// The edit script of the one chunk between `old` and `new`, checked to cover both texts in
-    /// order, byte for byte, with layout only between whitespace.
+    /// The edit script of the one chunk a byte-exact alignment cuts between `old` and `new`,
+    /// checked to cover both texts in order, byte for byte, with layout only between whitespace.
     fn script(
         language: Option<Language>,
         old: &str,
         new: &str,
     ) -> (Chunk, Vec<(EditKind, String, String)>) {
-        let file = chunks(language, Some(old), Some(new));
+        let file = chunks(language, Alignment::Bytes, Some(old), Some(new));
         assert_eq!(file.chunks.len(), 1, "one chunk");
         let chunk = file
             .chunks
@@ -1053,6 +1074,62 @@ mod tests {
             .collect();
         assert_eq!(words, ["item(ThreadItemVariant", ",", ")"]);
         assert!(steps.iter().any(|(kind, _, _)| *kind == EditKind::Layout));
+    }
+
+    /// Aligned by code, the same wrap is three chunks: the call opened, the fields re-indented,
+    /// which the proof shows are only reformatted, and the call closed.
+    #[test]
+    fn a_wrap_cuts_its_reindented_lines_apart() {
+        let old = indoc! {"
+            fn reasoning(id: &str) -> ThreadItem {
+                ThreadItem::Reasoning(Box::new(ReasoningThreadItem {
+                    content: Some(Vec::new()),
+                    id: id.to_owned(),
+                }))
+            }
+        "};
+        let new = indoc! {"
+            fn reasoning(id: &str) -> ThreadItem {
+                item(ThreadItemVariant::Reasoning(Box::new(
+                    ReasoningThreadItem {
+                        content: Some(Vec::new()),
+                        id: id.to_owned(),
+                    },
+                )))
+            }
+        "};
+        let file = chunks(Some(Language::Rust), Alignment::Code, Some(old), Some(new));
+        let cut: Vec<(&str, &str, bool)> = file
+            .chunks
+            .iter()
+            .map(|chunk| {
+                (
+                    chunk.chunk.removed.as_str(),
+                    chunk.chunk.added.as_str(),
+                    chunk.proven,
+                )
+            })
+            .collect();
+        let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (
+            old.split_inclusive('\n').collect(),
+            new.split_inclusive('\n').collect(),
+        );
+        let (old_at, new_at) = (
+            |lines: Range<usize>| old_lines[lines].concat(),
+            |lines: Range<usize>| new_lines[lines].concat(),
+        );
+        let expected = [
+            (old_at(1..2), new_at(1..3), false),
+            (old_at(2..4), new_at(3..5), true),
+            (old_at(4..5), new_at(5..7), false),
+        ];
+        assert_eq!(
+            cut,
+            expected
+                .iter()
+                .map(|(old, new, proven)| (old.as_str(), new.as_str(), *proven))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// Where whitespace carries meaning, or the proof cannot tell, a whitespace change is a change:
@@ -1270,14 +1347,14 @@ mod tests {
 
     /// Each chunk's proof, and the whole file's.
     fn proofs(language: Language, old: &str, new: &str) -> (Vec<bool>, bool) {
-        let file = chunks(Some(language), Some(old), Some(new));
+        let file = chunks(Some(language), Alignment::Code, Some(old), Some(new));
         let proven = file.chunks.iter().map(|chunk| chunk.proven).collect();
         (proven, file.formatting_only)
     }
 
     /// Each chunk's token hint: whether only whitespace differs, which makes it a candidate.
     fn hints(language: Language, old: &str, new: &str) -> Vec<bool> {
-        chunks(Some(language), Some(old), Some(new))
+        chunks(Some(language), Alignment::Code, Some(old), Some(new))
             .chunks
             .iter()
             .map(|file_chunk| file_chunk.chunk.whitespace_only)

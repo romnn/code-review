@@ -16,7 +16,7 @@ expect "revision":"1"
 expect "mode":"Tree"
 expect "theme":"carbonfox"
 expect "token_emphasis":true,"diff_style":"bold"
-expect "progress":\{"files":\[6,59\],"hunks":\[15,297\],"auto_approved":6\}
+expect "progress":\{"files":\[6,59\],"hunks":\[20,302\],"auto_approved":10\}
 expect "layout":\{"sidebar":31,"fit":true\}
 expect "viewport":\[32,1,128,47\]
 shot 01-open
@@ -81,14 +81,14 @@ expect "overlay":null
 # za folds the selected hunk to its header and unfolds it again, keeping the place; a hunk
 # unfolded by hand stays open once approved.
 state
-expect "row_count":47,
+expect "row_count":46,
 key z a
 state
 expect "row_count":29,
 expect "hunk":1,"hunks"
 key z a
 state
-expect "row_count":47,
+expect "row_count":46,
 
 # The mouse in the diff: a drag selects text across rows and copies nothing by itself, since
 # copy-on-select is off by default, and `y`, as Ctrl+C, copies it to the clipboard and the
@@ -116,10 +116,10 @@ state
 expect "hunk":2,"hunks"
 click 49 4
 state
-expect "row_count":60,
+expect "row_count":59,
 click 49 4
 state
-expect "row_count":60,
+expect "row_count":59,
 
 # Shift with a press extends the selection from where it started.
 click 44 20
@@ -520,7 +520,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":60,
+expect "row_count":59,
 shot 07b-approved-shown
 key z shift-a
 state

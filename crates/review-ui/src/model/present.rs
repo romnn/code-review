@@ -599,10 +599,11 @@ mod tests {
         let header = RowKey::of(&folded, &folded.rows[folded.unit_rows[&unit]]);
         assert_eq!(header.find(&shown), Some(shown.unit_rows[&unit]));
 
+        // The unit is the engine's reflow, whose lines show once in their new layout.
         let added = shown
             .rows
             .iter()
-            .find(|row| row.unit == unit && row.kind() == RowKind::Added)
+            .find(|row| row.unit == unit && row.kind() == RowKind::Edited)
             .unwrap();
         assert_eq!(
             RowKey::of(&shown, added).find(&shown),

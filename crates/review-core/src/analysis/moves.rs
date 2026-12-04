@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use super::{Move, MoveKind, MoveSide, Unit, UnitKind};
 use crate::ids::UnitIndex;
-use crate::text::{generic_tokens, split_lines};
+use crate::text::{anchorable, generic_tokens, split_lines};
 
 /// The minimum number of lines in a move.
 const MIN_LINES: usize = 3;
@@ -131,11 +131,6 @@ pub(super) fn detect(
         }
     }
     moves
-}
-
-/// Whether `line` is code rather than a blank line or a lone bracket.
-pub(super) fn anchorable(line: &str) -> bool {
-    line.chars().any(char::is_alphanumeric)
 }
 
 /// Takes every line of code that may have stayed: in one region of one file, a line whose trimmed

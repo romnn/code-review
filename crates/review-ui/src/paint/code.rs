@@ -566,14 +566,18 @@ fn cell_ink(model: &Model, cell: &Cell, column: Column, palette: &Palette) -> Ce
     let text = |color: Hsla| (!style.syntax).then_some(color);
     let bar = |color: Hsla| style.change_bar.then_some(color);
     match cell.kind {
-        RowKind::Removed | RowKind::NestedOld | RowKind::Added | RowKind::NestedNew
+        RowKind::Removed
+        | RowKind::NestedOld
+        | RowKind::Added
+        | RowKind::NestedNew
+        | RowKind::Edited
             if cell.quiet =>
         {
             CellInk {
-                sign: if matches!(cell.kind, RowKind::Removed | RowKind::NestedOld) {
-                    "−"
-                } else {
-                    "+"
+                sign: match cell.kind {
+                    RowKind::Removed | RowKind::NestedOld => "−",
+                    RowKind::Edited => "~",
+                    _ => "+",
                 },
                 sign_color: palette.faint,
                 background: line(palette.quiet_line),

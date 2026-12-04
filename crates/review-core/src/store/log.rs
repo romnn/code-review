@@ -214,30 +214,6 @@ impl<'lock> LogWriter<'lock> {
     }
 }
 
-/// Reads the log's complete records under `lock`, a writer's, and returns them with their
-/// bytes, changing nothing: an unacknowledged trailing record stays for the next writer to
-/// remove.
-///
-/// # Errors
-///
-/// Returns an error when the log cannot be read or a record is corrupt.
-pub(crate) fn read_complete(
-    path: &Path,
-    _lock: &LockGuard,
-) -> Result<(Vec<Event>, Vec<u8>), Error> {
-    let mut bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => return Err(Error::io("read", path, err)),
-    };
-    let complete = bytes
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    bytes.truncate(complete);
-    Ok((parse_records(path, &bytes, 0)?, bytes))
-}
-
 /// Parses complete records; `first_line` is the one-based line number of the first record minus
 /// one, for error messages.
 fn parse_records(path: &Path, bytes: &[u8], first_line: usize) -> Result<Vec<Event>, Error> {
@@ -352,6 +328,17 @@ impl LogTail {
         let events = self.read_complete_records();
         drop(lock);
         events
+    }
+
+    /// Reads the complete records appended since the last call under `lock`, a writer's, as
+    /// [`Self::poll`] does under a shared one, changing nothing: an unacknowledged trailing
+    /// record stays for the next writer to remove.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::poll`].
+    pub(crate) fn read_locked(&mut self, _lock: &LockGuard) -> Result<Vec<Event>, Error> {
+        self.read_complete_records()
     }
 
     fn read_complete_records(&mut self) -> Result<Vec<Event>, Error> {

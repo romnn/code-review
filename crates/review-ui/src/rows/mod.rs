@@ -1227,6 +1227,23 @@ impl Pusher<'_> {
         }
     }
 
+    /// Pushes the head lines of `chunk`, only reformatted, each once and quietly, numbered in the
+    /// head file.
+    fn reformatted(&mut self, chunk: &Chunk, head_path: Option<&str>) {
+        for (line, text) in chunk.added.split_inclusive('\n').enumerate() {
+            let split = split_line_ending(text);
+            let cell = Cell {
+                content_len: split.content.len(),
+                head: head_path.map(|path| HeadLine {
+                    path: path.to_owned(),
+                    line: chunk.new.start + line,
+                }),
+                ..self.cell(RowKind::Edited, with_ending(split.content, split.ending))
+            };
+            self.add_cell(cell);
+        }
+    }
+
     /// Pushes a move's edits, `diff`, as moved code: the lines it kept, re-indented with their
     /// block or not, in the move's color, and its edited lines old and new, marked with the
     /// words they changed; numbered as [`Self::diff`] numbers.
@@ -1274,11 +1291,19 @@ impl Pusher<'_> {
         removed: Option<&MovedSpan<'_>>,
         added: Option<&MovedSpan<'_>>,
     ) {
-        // Moved and formatting-only code shows its own way, line for line.
-        if removed.is_none() && added.is_none() && !self.moved && !self.quiet {
-            self.edited_chunk(chunk, head_path, &OldLines::Base);
-            return;
+        if removed.is_none() && added.is_none() && !self.moved {
+            if !self.quiet {
+                self.edited_chunk(chunk, head_path, &OldLines::Base);
+                return;
+            }
+            // Code the proof shows is only reformatted reads once, in its new layout, where the
+            // layout shows one copy; side by side keeps both versions.
+            if self.once {
+                self.reformatted(chunk, head_path);
+                return;
+            }
         }
+        // Moved code shows its own way, line for line.
         self.side(
             &chunk.removed,
             &chunk.removed_highlights(),

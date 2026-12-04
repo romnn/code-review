@@ -783,7 +783,7 @@ fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
 /// `outputs` says.
 fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File)> {
     let mut session = Session::start_with(dir, dir, &["--demo"], &[], outputs)?;
-    session.wait_for("15/297")?;
+    session.wait_for("20/302")?;
     let lock = File::open(review_lock(dir)?)?;
     lock.lock()?;
     session.send(b" ")?;
@@ -847,7 +847,7 @@ fn a_terminal_hangup_without_sighup_ends_the_app() -> eyre::Result<()> {
         &[],
         Outputs::default(),
     )?;
-    session.wait_for("15/297")?;
+    session.wait_for("20/302")?;
     session.send(b"?")?;
     session.wait_for_frame_with("Keyboard shortcuts")?;
     session.hang_up();
@@ -1022,7 +1022,7 @@ fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
             stderr: Some(app_errors.into()),
         },
     )?;
-    session.wait_for("15/297")?;
+    session.wait_for("20/302")?;
     session.signal(Signal::SIGHUP)?;
     // The app quit and gave the terminal back, and stays, held by standard error.
     session.wait_for("\x1b[?1049l")?;
@@ -1063,7 +1063,7 @@ fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     )?;
     // Standard output is read until the review shows, so the app watches its signals, and is
     // then left full.
-    let output = read_until(output, b"15/297")?;
+    let output = read_until(output, b"20/302")?;
     fill(&probe)?;
     drop(probe);
     assert!(session.raw()?, "the app never took the terminal over");
@@ -1147,7 +1147,7 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
     )?;
     // Standard output is read until the review shows, and handed back open, so the app keeps
     // the terminal until the test has seen it in raw mode.
-    let output = read_until(output, b"15/297")?;
+    let output = read_until(output, b"20/302")?;
     assert!(session.raw()?, "the app never took the terminal over");
 
     // Closed, standard output fails the next frame.

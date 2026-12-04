@@ -12,7 +12,7 @@ use review_core::demo::{DemoPaths, DemoRequest, fixture_dir, prepare};
 use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, Review, RevisionNumber};
 
-use super::buffer::{Definition, Lookup};
+use super::buffer::{Definition, Lookup, Marker};
 use super::effects::{Completion, Job, Outcome, Subject};
 use super::loading::Progress;
 use super::picker::{Found, PreviewText, Unchanged};
@@ -2537,9 +2537,9 @@ fn a_rust_reindent_in_place_is_no_move() {
     }
 }
 
-/// The demo's Python `spread`, moved into `main`, becomes a function of `main` there, so the
-/// engine keeps its edits: both ends say it moved, re-indented four deeper, and where it arrives
-/// each of its lines shows once, the indentation it gained marked.
+/// The demo's Python `spread` stays where it is as `def main():` moves above it, re-indented
+/// into `main`: there it becomes a function of `main`, so the re-indent is a change to review,
+/// and each of its lines shows once, the indentation it gained marked.
 #[test]
 fn a_python_reindent_shows_each_line_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -2547,35 +2547,25 @@ fn a_python_reindent_shows_each_line_once() {
     host.update(|model| model.show_file("tools/stats.py"));
     lay_out(&mut host);
     let model = host.model();
-    let notes: Vec<String> = model
-        .rows
-        .rows
-        .iter()
-        .filter(|row| row.kind() == rows::RowKind::Moved)
-        .map(|row| row.text().to_owned())
-        .collect();
-    for arrow in ["↗ moved to lines ", "↙ moved from lines "] {
-        assert!(
-            notes.iter().any(|note| note.starts_with(arrow)
-                && note.contains(" of this file, re-indented 4 deeper")),
-            "{notes:?}"
-        );
-    }
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .all(|row| row.kind() != rows::RowKind::Moved)
+    );
     let shown: Vec<(rows::RowKind, Vec<std::ops::Range<usize>>)> = model
         .rows
         .rows
         .iter()
         .filter_map(|row| row.cells().next())
-        .filter(|cell| cell.moved && cell.text.contains("return max(values) - min(values)"))
+        .filter(|cell| cell.text.contains("return max(values) - min(values)"))
         .map(|cell| (cell.kind, cell.highlights.clone()))
         .collect();
     assert_eq!(
         shown,
-        [
-            (rows::RowKind::Removed, Vec::new()),
-            (rows::RowKind::NestedSame, std::iter::once(4..8).collect()),
-        ],
-        "the source's line, then the line where it arrived with its gained indentation marked"
+        [(rows::RowKind::Edited, std::iter::once(4..8).collect())],
+        "the line once, with its gained indentation marked"
     );
 }
 
@@ -2779,6 +2769,64 @@ fn a_fold_ends_the_flash_of_a_copy() {
     assert_eq!(host.model().flash_ends(), None);
     let model = host.model();
     assert_eq!(palette.selection_tint(model), palette.selection);
+}
+
+/// A removal and the re-indent after it both stand on the line the re-indent starts on; the
+/// whole file opened from either marks that one there, acts on it, and returns to it.
+#[test]
+fn the_buffer_acts_on_the_hunk_it_was_opened_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = indoc! {"
+        a:
+          gone: 1
+          x: 1
+          y: 2
+    "};
+    let head = indoc! {"
+        a:
+            x: 1
+            y: 2
+    "};
+    let review = review_of(
+        dir.path(),
+        &[("config.yaml", base)],
+        &[("config.yaml", head)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("config.yaml"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    assert_eq!(
+        host.model().rows.hunks.len(),
+        2,
+        "the removal and the re-indent"
+    );
+    for hunk in [0, 1] {
+        host.update(|model| model.select_hunk(hunk));
+        host.dispatch(Action::ToggleBuffer);
+        lay_out(&mut host);
+        let model = host.model();
+        let buffer = model.buffer.as_ref().unwrap();
+        assert_eq!(buffer.cursor.row, 1);
+        let unit = model.rows.hunks[hunk].unit;
+        let marker = if hunk == 0 {
+            Marker::Removed(unit)
+        } else {
+            Marker::Added(unit)
+        };
+        assert_eq!(
+            buffer.markers[1],
+            Some(marker),
+            "the gutter shows what Space acts on"
+        );
+        assert_eq!(model.buffer_hunk(), Some(hunk));
+        host.dispatch(Action::ToggleBuffer);
+        assert_eq!(
+            host.model().hunk,
+            hunk,
+            "back at the hunk it was opened from"
+        );
+    }
 }
 
 /// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
@@ -3526,12 +3574,12 @@ fn a_click_applies_a_setting_and_a_drag_only_selects() {
     let rows = vec!["  off   approve nothing automatically".to_owned()];
     host.update(|model| model.show_text(Pane::Overlay, from_top(rows.clone())));
     let off = || Clickable::Setting(settings::Choice::AutoApprove(false));
-    assert_eq!(host.model().auto_approved(), 6);
+    assert_eq!(host.model().auto_approved(), 10);
 
     host.update(|model| model.press_text(click_press(off(), 0, 2)));
     host.update(|model| drag_to(model, TextPos { row: 0, col: 5 }));
     host.update(release);
-    assert_eq!(host.model().auto_approved(), 6, "a drag applies nothing");
+    assert_eq!(host.model().auto_approved(), 10, "a drag applies nothing");
     host.dispatch(Action::Copy);
     assert_eq!(host.copied, ["off".to_owned()]);
 
@@ -3542,7 +3590,7 @@ fn a_click_applies_a_setting_and_a_drag_only_selects() {
     host.update(release);
     assert_eq!(
         host.model().auto_approved(),
-        6,
+        10,
         "a drag back applies nothing"
     );
     host.update(|model| model.press_text(click_press(off(), 0, 3)));
@@ -3557,7 +3605,7 @@ fn a_click_applies_a_setting_and_a_drag_only_selects() {
     host.update(release);
     assert_eq!(
         host.model().auto_approved(),
-        6,
+        10,
         "an ended press applies nothing"
     );
 
@@ -3598,7 +3646,7 @@ fn a_click_acts_only_on_the_target_under_its_release() {
     host.update(|model| model.release_text(off.pointer, Some(&on)));
     host.update(|model| model.press_text(off.clone()));
     host.update(|model| model.release_text(off.pointer, None));
-    assert_eq!(host.model().auto_approved(), 6, "no click on another");
+    assert_eq!(host.model().auto_approved(), 10, "no click on another");
 
     host.update(|model| model.press_text(off.clone()));
     host.update(|model| release_on(model, &off));
@@ -3636,7 +3684,7 @@ fn a_shift_click_only_extends_the_selection() {
     host.update(|model| release_on(model, &extend));
     assert_eq!(
         host.model().auto_approved(),
-        6,
+        10,
         "the setting is not applied"
     );
     let extended = indoc! {"
@@ -5363,6 +5411,33 @@ fn the_file_finder_counts_automatic_approvals() {
     assert_eq!(parser.reviewed, parser.total);
 }
 
+/// Code the proof shows is only reformatted shows once in the unified layout, in its new layout
+/// and quietly: the engine's brace reflow is its new lines, never its old line above them.
+#[test]
+fn a_proven_reflow_shows_its_new_lines_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    host.update(|model| model.show_file("src/engine.rs"));
+    lay_out(&mut host);
+    let model = host.model();
+    let shown = |text: &str| -> Vec<(rows::RowKind, bool)> {
+        model
+            .rows
+            .rows
+            .iter()
+            .filter_map(|row| row.cells().next())
+            .filter(|cell| cell.text.contains(text))
+            .map(|cell| (cell.kind, cell.quiet))
+            .collect()
+    };
+    // The old line held both, on one line; each new line shows once.
+    assert_eq!(
+        shown("for entry in &entries[..take]"),
+        [(rows::RowKind::Edited, true)]
+    );
+    assert_eq!(shown("self.apply(entry);"), [(rows::RowKind::Edited, true)]);
+}
+
 /// Proven formatting-only hunks that no mark decides count as done without a mark: the diff
 /// opens at the first hunk that needs one, past the engine's brace reflow, and approving that
 /// hunk finishes the file. Space on the reflow records an explicit reset, which makes it need
@@ -5377,7 +5452,7 @@ fn formatting_only_hunks_are_approved_automatically() {
     assert_eq!(host.model().hunk, 2, "the diff opens past the reflow");
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Auto]);
     let (reviewed, _) = host.model().totals();
-    assert_eq!(host.model().auto_approved(), 6);
+    assert_eq!(host.model().auto_approved(), 10);
 
     // Approving the one open hunk finishes the file.
     host.dispatch(Action::ToggleApprove);
@@ -5397,14 +5472,14 @@ fn formatting_only_hunks_are_approved_automatically() {
     host.settle();
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
     assert!(host.model().file_open());
-    assert_eq!(host.model().auto_approved(), 5);
+    assert_eq!(host.model().auto_approved(), 9);
 
     // Turned off, the other formatting-only hunks need review too; nothing was marked.
     host.update(Model::open_settings);
     host.update(|model| model.click_setting(settings::Choice::AutoApprove(false)));
     host.update(Model::close_settings);
     assert_eq!(host.model().auto_approved(), 0);
-    assert_eq!(host.model().totals().0, reviewed + 1 - 6);
+    assert_eq!(host.model().totals().0, reviewed + 1 - 10);
     let parser = host
         .model()
         .tree

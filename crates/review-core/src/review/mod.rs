@@ -32,8 +32,9 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use self::archive::OpenedArchive;
 use crate::analysis::build::{FileChunkCache, analyze_with_cache};
-use crate::analysis::{ANALYSIS_FORMAT, Analysis};
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
@@ -41,14 +42,14 @@ use crate::git::{IgnoreRules, PrivateRepo, Repo};
 use crate::history::{History, HistoryInput, HistoryOrder, Links, RevisionRecord};
 use crate::ids::{MoveId, ObjectId, ReviewKey, RevisionNumber, UnitId};
 use crate::store::events::{
-    Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent, RevisionEvent,
+    AlignedEvent, Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent, RevisionEvent,
 };
 use crate::store::log::{LockGuard, LogTail, LogWriter, Prefix};
 use crate::store::{self, ReviewDir};
 use crate::view::{FileStatus, RevisionView, ShownRun, SinceReviewed};
 use crate::walkthrough;
 use checkout::{Looks, Observed};
-use memo::{Read, Replayed};
+use memo::{Read, Replayed, Start};
 
 /// What a review covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +326,8 @@ pub struct Review {
     /// The snapshots the review recorded or shows, and their pins.
     archive: PrivateRepo,
     meta: ReviewMeta,
+    /// How the review cuts its chunks, as its log records.
+    alignment: Alignment,
     memo: memo::Memo,
     /// How many bytes the data directory may retain before additions are refused; see
     /// [`Self::admit`].
@@ -378,16 +381,14 @@ impl Review {
             if stored.as_ref() != Some(&meta) {
                 store::write_json_atomic(&dir.meta(), &meta, "review metadata")?;
             }
-            let archive = Self::open_archive(&dir, &repo, &lock)?;
+            let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self {
-                dir: dir.clone(),
-                repo: repo.clone(),
-                archive,
-                meta: meta.clone(),
-                memo: memo::Memo::default(),
-                limit: retention::RETAINED_LIMIT,
-            })
+            Ok(Self::opened(
+                dir.clone(),
+                repo.clone(),
+                meta.clone(),
+                opened,
+            ))
         };
         // A review a drop takes meanwhile is made anew.
         loop {
@@ -396,6 +397,22 @@ impl Review {
                 return Ok(review);
             }
         }
+    }
+
+    /// The review in `dir` of `repo`, described by `meta`, whose archive and log are `opened`:
+    /// its first history goes on from the log it read.
+    fn opened(dir: ReviewDir, repo: Repo, meta: ReviewMeta, opened: OpenedArchive) -> Self {
+        let review = Self {
+            dir,
+            repo,
+            archive: opened.archive,
+            meta,
+            alignment: opened.alignment,
+            memo: memo::Memo::default(),
+            limit: retention::RETAINED_LIMIT,
+        };
+        review.memo.keep_read(Arc::new(opened.read));
+        review
     }
 
     /// Loads the stored review `key`.
@@ -430,16 +447,9 @@ impl Review {
                 clone::ensure_clone_id(dir.data_dir(), &repo)?;
             }
             let lock = LockGuard::acquire(&dir.lock())?;
-            let archive = Self::open_archive(&dir, &repo, &lock)?;
+            let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self {
-                dir,
-                repo,
-                archive,
-                meta,
-                memo: memo::Memo::default(),
-                limit: retention::RETAINED_LIMIT,
-            })
+            Ok(Self::opened(dir, repo, meta, opened))
         };
         if !stored.meta().exists() {
             return Err(unknown());
@@ -457,6 +467,12 @@ impl Review {
     #[must_use]
     pub fn target(&self) -> &ReviewTarget {
         &self.meta.target
+    }
+
+    /// Returns how the review cuts its chunks.
+    #[must_use]
+    pub fn alignment(&self) -> Alignment {
+        self.alignment
     }
 
     /// Returns the reviewed repository, which the review only reads: its working tree, branches
@@ -868,8 +884,8 @@ impl Review {
         if self.memo.replaced() {
             return Err(self.log_replaced());
         }
-        let (mut tail, read) = match (self.memo.replayed(), self.memo.read()) {
-            (Some(replayed), _) => (
+        let (mut tail, read) = match self.memo.start() {
+            Some(Start::Replayed(replayed)) => (
                 replayed.tail.clone(),
                 replayed
                     .history
@@ -877,8 +893,8 @@ impl Review {
                     .last()
                     .map(|&last| last.clone()),
             ),
-            (None, Some(read)) => (read.tail.clone(), last_record(&read.events)),
-            (None, None) => (LogTail::new(&self.dir), None),
+            Some(Start::Read(read)) => (read.tail.clone(), last_record(&read.events)),
+            None => (LogTail::new(&self.dir), None),
         };
         let events = self.memo.note_replaced(tail.poll())?;
         Ok(last_record(&events).or(read))
@@ -897,7 +913,7 @@ impl Review {
     /// the one it read, and an error when the log cannot be read or is corrupt.
     #[tracing::instrument(skip_all)]
     pub fn last_recorded(&self) -> Result<Option<RevisionRecord>, Error> {
-        if self.memo.replayed().is_some() || self.memo.read().is_some() {
+        if self.memo.start().is_some() {
             return self.last_revision();
         }
         if self.memo.replaced() {
@@ -920,10 +936,9 @@ impl Review {
     #[must_use]
     #[tracing::instrument(skip_all)]
     pub fn cached_analysis(&self, record: &RevisionRecord) -> Option<Arc<Analysis>> {
-        let analysis = self
-            .memo
-            .analysis(&record.base, &record.head)
-            .or_else(|| cached_analysis(&self.dir, &record.base, &record.head).map(Arc::new))?;
+        let analysis = self.memo.analysis(&record.base, &record.head).or_else(|| {
+            cached_analysis(&self.dir, &record.base, &record.head, self.alignment).map(Arc::new)
+        })?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Some(analysis)
     }
@@ -1171,11 +1186,12 @@ impl Review {
         if let Some(remembered) = self.memo.analysis(base, head) {
             return Ok(remembered);
         }
-        if let Some(cached) = cached_analysis(&self.dir, base, head) {
+        if let Some(cached) = cached_analysis(&self.dir, base, head, self.alignment) {
             return Ok(Arc::new(cached));
         }
         progress(RefreshStep::Analyzing);
-        let analysis = analyze_with_cache(self.archive.repo(), base, head, chunk_cache)?;
+        let analysis =
+            analyze_with_cache(self.archive.repo(), base, head, self.alignment, chunk_cache)?;
         if publish == Publish::Now {
             cache::install(&self.dir, &self.dir.analysis(base, head), &analysis);
         }
@@ -1229,16 +1245,16 @@ impl Review {
             return Err(self.log_replaced());
         }
         // A review that read its log before any history starts from what it read.
-        let (mut replayed, mut events) = match (self.memo.replayed(), self.memo.read()) {
-            (Some(kept), _) => (Replayed::clone(&kept), Vec::new()),
-            (None, Some(read)) => (
+        let (mut replayed, mut events) = match self.memo.start() {
+            Some(Start::Replayed(kept)) => (Replayed::clone(&kept), Vec::new()),
+            Some(Start::Read(read)) => (
                 Replayed {
                     history: History::empty(self.history_order()),
                     tail: read.tail.clone(),
                 },
                 read.events.clone(),
             ),
-            (None, None) => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
+            None => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
         };
         events.extend(self.memo.note_replaced(replayed.tail.poll())?);
         if events.is_empty() {
@@ -1616,13 +1632,49 @@ fn storage(data_dir: &Path, key: &ReviewKey, repo: &Repo) -> Result<ReviewDir, E
     Ok(dir)
 }
 
-/// The analysis of `(base, head)` the cache in `dir` holds, if it holds one this version reads;
-/// a cache file that fails to decode is computed again rather than trusted.
+/// How a review whose log holds `events` cuts its chunks: as its last [`Event::Aligned`] says,
+/// and byte for byte for a log an earlier version wrote without one.
+fn recorded_alignment(events: &[Event]) -> Alignment {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Aligned(aligned) => Some(aligned.alignment),
+            _ => None,
+        })
+        .unwrap_or_else(Alignment::stored_before)
+}
+
+/// Records [`Alignment::Code`] as the first event of the new review in `dir`, under `lock`, so
+/// every event after it names chunks cut that way and a binary that predates the alignment never
+/// writes to the log.
+///
+/// # Errors
+///
+/// Returns an error when the log cannot be written.
+fn record_alignment(dir: &ReviewDir, lock: &LockGuard) -> Result<(), Error> {
+    LogWriter::open(&dir.events(), lock, None)?.append(Event::Aligned(AlignedEvent {
+        alignment: Alignment::Code,
+        at: store::now_seconds(),
+    }))
+}
+
+/// The analysis of `(base, head)` with chunks cut by `alignment` the cache in `dir` holds, if it
+/// holds one this version reads; a cache file that fails to decode is computed again rather than
+/// trusted.
 ///
 /// One an earlier version wrote without its digest gets it now.
-fn cached_analysis(dir: &ReviewDir, base: &ObjectId, head: &ObjectId) -> Option<Analysis> {
+fn cached_analysis(
+    dir: &ReviewDir,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+) -> Option<Analysis> {
     let cached = cache::read(dir, &dir.analysis(base, head), |cached: &Analysis| {
-        cached.format == ANALYSIS_FORMAT && &cached.base == base && &cached.head == head
+        cached.format == ANALYSIS_FORMAT
+            && cached.alignment == alignment
+            && &cached.base == base
+            && &cached.head == head
     })?;
     if cached.digest.is_empty() {
         cached.sealed().ok()

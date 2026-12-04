@@ -217,8 +217,9 @@ fn moved_block_with_edit_is_expanded() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A YAML block moved past another key and re-nested under it is a move with edits, never a
-/// plain one.
+/// A YAML block re-nested under the key that moves above it stays where it is, its new
+/// indentation a change to review: YAML reads indentation, so it is never a plain move nor only
+/// reformatted.
 #[test]
 fn renested_yaml_block_is_not_a_plain_move() -> eyre::Result<()> {
     let block = indoc! {"
@@ -257,8 +258,7 @@ fn renested_yaml_block_is_not_a_plain_move() -> eyre::Result<()> {
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let kinds: Vec<MoveKind> = view.moves().iter().map(|found| found.kind).collect();
-    assert_that!(kinds, elements_are![eq(&MoveKind::MovedWithEdits)]);
+    assert_that!(view.moves(), is_empty());
     let analysis = view.analysis();
     assert!(
         analysis
@@ -266,6 +266,11 @@ fn renested_yaml_block_is_not_a_plain_move() -> eyre::Result<()> {
             .iter()
             .all(|unit| !unit.moved && !unit.formatting_only)
     );
+    // The block's lines are a chunk of their own that changes only their whitespace.
+    assert!(analysis.units.iter().any(|unit| {
+        unit.chunk()
+            .is_some_and(|chunk| chunk.whitespace_only && chunk.removed.contains("server:"))
+    }));
     Ok(())
 }
 
@@ -325,8 +330,9 @@ fn reformatted_rust_move_is_a_plain_move() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A Python function moved into a class is re-indented too, but there it becomes a method, so
-/// its syntax tree changes: it stays a move with edits.
+/// A Python function that a class moving above it takes in as a method stays where it is,
+/// re-indented: its syntax tree changes, so the re-indent is a change to review, never only
+/// reformatted.
 #[test]
 fn python_moved_into_a_class_keeps_its_edits() -> eyre::Result<()> {
     let function = indoc! {"
@@ -367,8 +373,15 @@ fn python_moved_into_a_class_keeps_its_edits() -> eyre::Result<()> {
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let kinds: Vec<MoveKind> = view.moves().iter().map(|found| found.kind).collect();
-    assert_that!(kinds, elements_are![eq(&MoveKind::MovedWithEdits)]);
+    assert_that!(view.moves(), is_empty());
+    let analysis = view.analysis();
+    let reindented = analysis.units.iter().find(|unit| {
+        unit.chunk()
+            .is_some_and(|chunk| chunk.removed.starts_with("def moved_function"))
+    });
+    assert!(reindented.is_some_and(|unit| {
+        !unit.formatting_only && unit.chunk().is_some_and(|chunk| chunk.whitespace_only)
+    }));
     Ok(())
 }
 
@@ -411,8 +424,9 @@ fn code_reindented_in_place_is_no_move() -> eyre::Result<()> {
 }
 
 /// A function that leaves a block as the block's closing line moves above it crosses only that
-/// line and a blank one, which stay: its removed and added lines fall in two chunks, but it went
-/// nowhere, so it is no move.
+/// line and a blank one: aligned by code, the function stays where it is, re-indented, and the
+/// closing line moves, so there is no move, only the closing line removed and added and the
+/// re-indent between them, which is only reformatted.
 #[test]
 fn code_crossing_only_a_closing_line_is_no_move() -> eyre::Result<()> {
     let (_repo, review) = setup(
@@ -451,14 +465,13 @@ fn code_crossing_only_a_closing_line_is_no_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let analysis = view.analysis();
-    assert_that!(
-        analysis
-            .units
-            .iter()
-            .filter(|unit| unit.chunk().is_some())
-            .count(),
-        eq(2)
-    );
+    let chunks: Vec<bool> = analysis
+        .units
+        .iter()
+        .filter(|unit| unit.chunk().is_some())
+        .map(|unit| unit.formatting_only)
+        .collect();
+    assert_that!(chunks, elements_are![eq(&false), eq(&true), eq(&false)]);
     assert_that!(view.moves(), is_empty());
     Ok(())
 }

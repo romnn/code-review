@@ -26,8 +26,40 @@ use crate::syntax::Language;
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.
 ///
-/// Version 15 proves Markdown paragraph reflow.
-pub const ANALYSIS_FORMAT: u32 = 15;
+/// Version 16 records the [`Alignment`] that cut the chunks.
+pub const ANALYSIS_FORMAT: u32 = 16;
+
+/// How the lines of a file's two versions are aligned to cut its changes into chunks.
+///
+/// Marks, notes and partial approvals name the chunks they were made on by their exact lines,
+/// so a review keeps the alignment it started with: one an earlier version stored keeps
+/// [`Self::Bytes`], whose chunks its recorded state names, and a new review takes
+/// [`Self::Code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alignment {
+    /// Lines align byte for byte, so a re-indented line is a removed line and an added one.
+    Bytes,
+    /// Lines align by their code without the whitespace around it, so re-indented code keeps
+    /// its place and each run of it is a chunk of its own, which the formatting proof judges.
+    Code,
+}
+
+impl Alignment {
+    /// The alignment of a review stored before reviews recorded one.
+    #[must_use]
+    pub fn stored_before() -> Self {
+        Self::Bytes
+    }
+
+    /// The hunks this alignment cuts between the lines of two versions of a file.
+    pub(crate) fn hunks(self, before: &[&str], after: &[&str]) -> Vec<crate::text::Hunk> {
+        match self {
+            Self::Bytes => crate::text::diff_lines(before, after),
+            Self::Code => crate::text::align_lines(before, after),
+        }
+    }
+}
 
 /// Units within this many lines of each other are shown together as one hunk.
 pub const HUNK_MERGE_DISTANCE: usize = 3;
@@ -41,6 +73,8 @@ pub struct Analysis {
     pub base: ObjectId,
     /// The head snapshot.
     pub head: ObjectId,
+    /// How the chunks were cut.
+    pub alignment: Alignment,
     /// Every changed tree entry, sorted by path.
     pub files: Vec<FileChange>,
     /// Every review unit, grouped by file in file order and by position within a file.

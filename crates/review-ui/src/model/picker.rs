@@ -682,6 +682,7 @@ impl Model {
             markers: Arc::new(Vec::new()),
             cursor: TextPos { row: 0, col: 0 },
             previous: None,
+            opened_from: None,
         };
         self.set_buffer(Some(buffer));
         self.buffer_scroll.stop();

@@ -17,15 +17,17 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::{Review, cached_analysis, revision_events};
-use crate::analysis::{ANALYSIS_FORMAT, Analysis, analyze};
+use super::memo::Read;
+use super::{Review, cached_analysis, record_alignment, recorded_alignment, revision_events};
+use crate::analysis::build::analyze_with_cache;
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{Link, Renames, correspond_before_archive};
 use crate::error::Error;
 use crate::git::{PrivateRepo, Repo};
 use crate::history::{History, HistoryInput, HistoryOrder, Links};
 use crate::ids::ObjectId;
 use crate::store::events::Event;
-use crate::store::log::{self, LockGuard, Prefix};
+use crate::store::log::{LockGuard, LogTail, Prefix};
 use crate::store::{self, ReviewDir};
 
 /// The file whose presence says the review moved into its archive.
@@ -34,7 +36,8 @@ pub(super) const CUTOVER: &str = "cutover";
 impl Review {
     /// Opens the archive of the review in `dir` under its `lock`, creating it on first use,
     /// importing from `repo` every snapshot the log records whose commit it lacks, and pinning
-    /// every one it does not pin.
+    /// every one it does not pin; with it, what it read of the log, and how the review cuts its
+    /// chunks as that read records, a new review's log recording [`Alignment::Code`] first.
     ///
     /// # Errors
     ///
@@ -47,9 +50,15 @@ impl Review {
         dir: &ReviewDir,
         repo: &Repo,
         lock: &LockGuard,
-    ) -> Result<PrivateRepo, Error> {
+    ) -> Result<OpenedArchive, Error> {
         let archive = PrivateRepo::open(&dir.archive(), repo)?;
-        let (events, bytes) = log::read_complete(&dir.events(), lock)?;
+        let mut tail = LogTail::new(dir);
+        let mut events = tail.read_locked(lock)?;
+        if events.is_empty() {
+            record_alignment(dir, lock)?;
+            events = tail.read_locked(lock)?;
+        }
+        let alignment = recorded_alignment(&events);
         let revisions = revision_events(&dir.events(), &events, 0)?;
         let mut snapshots: Vec<ObjectId> = revisions
             .iter()
@@ -87,24 +96,37 @@ impl Review {
             .map(|oid| (pin_ref(oid), oid.clone()))
             .collect();
         archive.update_refs(&pins)?;
-        if moved {
-            return Ok(archive);
-        }
-        if !revisions.is_empty() {
-            let prefix = Prefix::of(&bytes);
-            let seen = tracing::info_span!("replay", from = "repository")
-                .in_scope(|| replay(repo, Some(dir), events.clone(), prefix))?;
-            let derived = tracing::info_span!("replay", from = "archive")
-                .in_scope(|| replay(archive.repo(), None, events, prefix))?;
-            if derived != seen {
-                return Err(Error::ArchiveMismatch {
-                    path: dir.root().to_path_buf(),
-                });
+        if !moved {
+            if !revisions.is_empty() {
+                let prefix = tail.prefix();
+                let seen = tracing::info_span!("replay", from = "repository")
+                    .in_scope(|| replay(repo, Some(dir), alignment, events.clone(), prefix))?;
+                let derived = tracing::info_span!("replay", from = "archive")
+                    .in_scope(|| replay(archive.repo(), None, alignment, events.clone(), prefix))?;
+                if derived != seen {
+                    return Err(Error::ArchiveMismatch {
+                        path: dir.root().to_path_buf(),
+                    });
+                }
             }
+            crate::store::write_atomic(&cutover, b"")?;
         }
-        crate::store::write_atomic(&cutover, b"")?;
-        Ok(archive)
+        Ok(OpenedArchive {
+            archive,
+            alignment,
+            read: Read { events, tail },
+        })
     }
+}
+
+/// A review's archive as [`Review::open_archive`] opens it, with what it read of the log.
+pub(super) struct OpenedArchive {
+    pub archive: PrivateRepo,
+    /// How the review cuts its chunks, as the log it read records.
+    pub alignment: Alignment,
+    /// The log it read, which the review's first history goes on from, so a log replaced since
+    /// is found replaced rather than read under this one's alignment.
+    pub read: Read,
 }
 
 /// The ref of the archive that pins snapshot `oid` for the review's recorded history.
@@ -120,6 +142,7 @@ pub(super) fn pin_ref(oid: &ObjectId) -> String {
 fn replay(
     repo: &Repo,
     cache: Option<&ReviewDir>,
+    alignment: Alignment,
     events: Vec<Event>,
     prefix: Prefix,
 ) -> Result<History, Error> {
@@ -130,11 +153,18 @@ fn replay(
         analysis: &mut |revision| {
             let span = tracing::info_span!("analysis", cached = tracing::field::Empty);
             let _entered = span.enter();
-            let cached = cache.and_then(|dir| cached_analysis(dir, &revision.base, &revision.head));
+            let cached = cache
+                .and_then(|dir| cached_analysis(dir, &revision.base, &revision.head, alignment));
             span.record("cached", cached.is_some());
             match cached {
                 Some(cached) => Ok(Arc::new(cached)),
-                None => Ok(Arc::new(analyze(repo, &revision.base, &revision.head)?)),
+                None => Ok(Arc::new(analyze_with_cache(
+                    repo,
+                    &revision.base,
+                    &revision.head,
+                    alignment,
+                    None,
+                )?)),
             }
         },
         links: &|_, older, newer| {

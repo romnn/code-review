@@ -72,6 +72,19 @@ pub struct Buffer {
     pub cursor: TextPos,
     /// The buffer a definition jump left, for `Ctrl+O`.
     pub previous: Option<Box<Buffer>>,
+    /// The hunk a review buffer was opened from, whose marker the line it opened on shows.
+    pub(crate) opened_from: Option<OpenedFrom>,
+}
+
+/// The hunk a review buffer was opened from, by its unit, and the line the buffer opened on.
+///
+/// Two hunks can stand on one line, as a removal does on the line after it, where a re-indent
+/// may start; the line shows one marker, the one of the hunk the buffer was opened from, and
+/// the review keys act on the hunk the marker names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OpenedFrom {
+    pub row: usize,
+    pub unit: UnitId,
 }
 
 impl Buffer {
@@ -175,18 +188,19 @@ impl Model {
             self.set_status("This file is binary or not read yet.");
             return;
         };
-        let markers = self.buffer_markers(&view, lines.lines.len());
-        let start_row = self
-            .rows
-            .hunks
-            .get(self.hunk)
-            .and_then(|hunk| match hunk.at() {
-                Some(start) => Some(start),
-                None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
-            });
+        let selected = self.rows.hunks.get(self.hunk);
+        let start_row = selected.and_then(|hunk| match hunk.at() {
+            Some(start) => Some(start),
+            None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
+        });
         let row = start_row
             .unwrap_or(0)
             .min(lines.lines.len().saturating_sub(1));
+        let opened_from = selected.map(|hunk| OpenedFrom {
+            row,
+            unit: hunk.unit,
+        });
+        let markers = self.buffer_markers(&view, lines.lines.len(), opened_from);
         let buffer = Buffer {
             id: self.next_buffer_id(),
             origin: Origin::Review(path),
@@ -195,6 +209,7 @@ impl Model {
             markers: Arc::new(markers),
             cursor: TextPos { row, col: 0 },
             previous: None,
+            opened_from,
         };
         self.set_buffer(Some(buffer));
         self.buffer_scroll.stop();
@@ -206,9 +221,18 @@ impl Model {
     /// The change markers of a review buffer of the shown file, `len` lines long: each display
     /// hunk's lines, so a unit that shows its changes since review apart marks only those, as
     /// the review keys act on them.
-    fn buffer_markers(&self, view: &Changes<'_>, len: usize) -> Vec<Option<Marker>> {
+    ///
+    /// A removal marks the line after it only where no other hunk does, except on the line the
+    /// buffer was `opened` on from it.
+    fn buffer_markers(
+        &self,
+        view: &Changes<'_>,
+        len: usize,
+        opened: Option<OpenedFrom>,
+    ) -> Vec<Option<Marker>> {
         let mut markers = vec![None; len.max(1)];
         let last = markers.len().saturating_sub(1);
+        let mut removals = Vec::new();
         for hunk in &self.rows.hunks {
             let unit = hunk.unit;
             let lines = match hunk.lines() {
@@ -218,15 +242,20 @@ impl Model {
                     None => continue,
                 },
             };
-            if lines.is_empty()
-                && let Some(slot) = markers.get_mut(lines.start.min(last))
-            {
-                slot.get_or_insert(Marker::Removed(unit));
+            if lines.is_empty() {
+                removals.push((lines.start.min(last), unit));
             }
             for row in lines {
                 if let Some(slot) = markers.get_mut(row) {
                     *slot = Some(Marker::Added(unit));
                 }
+            }
+        }
+        for (row, unit) in removals {
+            if let Some(slot) = markers.get_mut(row)
+                && (slot.is_none() || opened == Some(OpenedFrom { row, unit }))
+            {
+                *slot = Some(Marker::Removed(unit));
             }
         }
         markers
@@ -247,7 +276,7 @@ impl Model {
             if buffer.origin != Origin::Review(path.clone()) {
                 return;
             }
-            self.buffer_markers(&view, buffer.lines.lines.len())
+            self.buffer_markers(&view, buffer.lines.lines.len(), buffer.opened_from)
         };
         if let Some(buffer) = &mut self.buffer {
             buffer.markers = Arc::new(markers);
@@ -601,6 +630,7 @@ impl Model {
                 markers: Arc::new(Vec::new()),
                 cursor: TextPos { row: 0, col: 0 },
                 previous: Some(Box::new(current)),
+                opened_from: None,
             }
         };
         next.cursor = TextPos {

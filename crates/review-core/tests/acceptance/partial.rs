@@ -142,7 +142,8 @@ fn distant_edits_are_approved_one_at_a_time() -> eyre::Result<()> {
         })
     );
     assert_that!(view.status().total.changed, eq(0));
-    // One partial approval, then an ordinary accepted mark.
+    // One partial approval, then an ordinary accepted mark, after the alignment the new review
+    // recorded first.
     let log = std::fs::read_to_string(review.dir().events())?;
     let tags: Vec<&str> = log
         .lines()
@@ -151,6 +152,7 @@ fn distant_edits_are_approved_one_at_a_time() -> eyre::Result<()> {
     assert_that!(
         tags,
         elements_are![
+            eq(&"aligned"),
             eq(&"revision"),
             eq(&"mark"),
             eq(&"revision"),

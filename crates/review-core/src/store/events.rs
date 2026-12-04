@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Alignment;
 use crate::ids::{ObjectId, RevisionNumber, UnitIndex};
 
 /// One record of the event log.
@@ -25,6 +26,21 @@ pub enum Event {
     Walkthrough(WalkthroughEvent),
     /// The reviewer decided whether tools may run the code in the checkout.
     Trust(TrustEvent),
+    /// How the review cuts its chunks, recorded before anything else of a new review.
+    ///
+    /// A log without one is a review an earlier version stored, which cuts its chunks byte for
+    /// byte. It has a tag of its own, so a binary that predates it fails to read the log rather
+    /// than recording marks on chunks this review does not cut.
+    Aligned(AlignedEvent),
+}
+
+/// How a review cuts its chunks for as long as it lasts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlignedEvent {
+    /// The alignment its marks, notes and partial approvals name chunks by.
+    pub alignment: Alignment,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
 }
 
 /// A reviewer's trust decision; in the review of a checkout, the latest one of scope
