@@ -438,9 +438,11 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
                 && match model.mode {
                     Mode::Buffer => model.buffer_hunk().is_some(),
                     Mode::Diff => !model.rows.hunks.is_empty(),
-                    Mode::Tree => true,
+                    Mode::Tree => !model.shows_data(),
                 }
         }
+        // A data view has nothing to review or fold.
+        "NextOpenHunk" | "ToggleFold" => !(model.mode == Mode::Diff && model.shows_data()),
         "Dismiss" => model.mode == Mode::Buffer,
         "Copy" => model.selected_text().is_some_and(|text| !text.is_empty()),
         "ToggleDiffStyle" => model.mode != Mode::Buffer,
@@ -511,10 +513,14 @@ fn bar_hints(
         let answer = hint.action == "TrustCheckout";
         answer == asking || hint.action == "CloseOverlay"
     });
-    // In scroll mode, `j` and `k` scroll a line.
+    // In scroll mode, `j` and `k` scroll a line, and in a data view they step its entries.
     if area == Area::Diff && model.scroll_mode {
         for hint in hints.iter_mut().filter(|hint| hint.action == "NextHunk") {
             hint.label = "scroll";
+        }
+    } else if area == Area::Diff && model.shows_data() {
+        for hint in hints.iter_mut().filter(|hint| hint.action == "NextHunk") {
+            hint.label = "entry";
         }
     }
     // `S` says which diff style shows, the one it moves on from; `f` says which view it
@@ -632,6 +638,11 @@ fn progress_label(model: &Model, progress: Progress) -> String {
         Progress::Capturing => "Capturing the working tree again…",
         Progress::OpeningFile(_) => {
             return format!("Opening {}…", model.opening_path().unwrap_or_default());
+        }
+        Progress::ReadingData => {
+            let path = model.selected.as_deref().unwrap_or_default();
+            let name = path.rsplit('/').next().unwrap_or(path);
+            return format!("Reading the data of {name}…");
         }
     };
     label.to_owned()

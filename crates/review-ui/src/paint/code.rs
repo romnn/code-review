@@ -32,6 +32,12 @@ pub enum Frame {
         /// Whether it is the selected hunk.
         selected: bool,
     },
+    /// In a data view's rows, which ask nothing of the reviewer: only the selected entry has a
+    /// bar, in a neutral color, and no row has a band.
+    Entry {
+        /// Whether the row is in the selected entry.
+        selected: bool,
+    },
 }
 
 impl Frame {
@@ -40,8 +46,9 @@ impl Frame {
     #[must_use]
     pub fn bar(self, palette: &Palette) -> Option<Hsla> {
         match self {
-            Self::Outside => None,
+            Self::Outside | Self::Entry { selected: false } => None,
             Self::Hunk { tone, .. } => Some(palette.hunk_solid(tone)),
+            Self::Entry { selected: true } => Some(palette.dim),
         }
     }
 
@@ -69,7 +76,10 @@ impl Frame {
     /// Whether the row is in the selected hunk.
     #[must_use]
     pub fn selected(self) -> bool {
-        matches!(self, Self::Hunk { selected: true, .. })
+        matches!(
+            self,
+            Self::Hunk { selected: true, .. } | Self::Entry { selected: true }
+        )
     }
 
     /// How much of the frame's width the bar takes: all of it in the selected hunk, and a
@@ -87,6 +97,14 @@ const THIN_BAR_SHARE: f32 = 0.67;
 /// has the keys.
 #[must_use]
 pub fn frame(model: &Model, index: usize) -> Frame {
+    // A data view's rows belong to no hunk.
+    if model.shows_data() {
+        let selected = model.mode == Mode::Diff
+            && model
+                .entry_screen_rows()
+                .is_some_and(|rows| rows.contains(&index));
+        return Frame::Entry { selected };
+    }
     let selected = (model.mode == Mode::Diff).then_some(model.hunk);
     match hunk_at(model, index) {
         Some(hunk) => Frame::Hunk {

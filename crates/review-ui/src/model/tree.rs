@@ -314,6 +314,12 @@ impl Model {
         let place = self.places.get(&path).cloned();
         self.hunk = 0;
         self.build_selected();
+        // A data view shows from its first entry; its file's place is a place in its text.
+        if self.shows_data() {
+            self.diff_scroll.stop();
+            self.diff_scroll.jump(0.0);
+            return;
+        }
         if let Some(hunk) = place
             .as_ref()
             .and_then(|place| self.rows.hunk_like(place.hunk.as_ref()?))
@@ -351,9 +357,10 @@ impl Model {
     }
 
     /// Remembers the selected hunk and the row at the top of the shown file; a folder's diff
-    /// is no file's place.
+    /// is no file's place, and a data view keeps the place its text was left at, which `d`
+    /// comes back to.
     pub(super) fn remember_place(&mut self) {
-        if self.folder.is_some() {
+        if self.folder.is_some() || self.shows_data() {
             return;
         }
         if let Some(path) = self.selected.clone() {

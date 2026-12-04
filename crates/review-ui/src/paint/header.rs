@@ -412,6 +412,11 @@ fn file_details(model: &Model, section: &FileSection) -> Vec<String> {
     if model.look().layout == DiffLayout::SideBySide && !model.side_by_side() {
         details.push("unified · too narrow for side by side".to_owned());
     }
+    if model.shows_data() {
+        details.push("data · read-only".to_owned());
+    } else if let Some(why) = model.data_fallback() {
+        details.push(format!("no data view: {why}"));
+    }
     details
 }
 

@@ -11,6 +11,15 @@ pub(crate) fn split_lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
+/// The number of line breaks in `text` before byte `byte`, all of them past its end.
+pub(crate) fn line_breaks_before(text: &str, byte: usize) -> usize {
+    let before = text.as_bytes().get(..byte).unwrap_or(text.as_bytes());
+    before
+        .split(|&letter| letter == b'\n')
+        .count()
+        .saturating_sub(1)
+}
+
 /// A changed region between two sequences, as half-open index ranges into each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hunk {
@@ -217,7 +226,7 @@ pub(crate) fn anchorable(line: &str) -> bool {
 }
 
 /// Diffs two token sequences with the histogram algorithm.
-pub(crate) fn diff_tokens(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+pub(crate) fn diff_tokens<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<Hunk> {
     let input = InternedInput::new(Tokens(before), Tokens(after));
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_no_heuristic(&input);

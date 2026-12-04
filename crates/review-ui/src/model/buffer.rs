@@ -189,9 +189,12 @@ impl Model {
             return;
         };
         let selected = self.rows.hunks.get(self.hunk);
-        let start_row = selected.and_then(|hunk| match hunk.at() {
-            Some(start) => Some(start),
-            None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
+        // A data view's selected entry opens at its first line in the new version.
+        let start_row = self.entry_head_line().or_else(|| {
+            selected.and_then(|hunk| match hunk.at() {
+                Some(start) => Some(start),
+                None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
+            })
         });
         let row = start_row
             .unwrap_or(0)

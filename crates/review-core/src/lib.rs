@@ -61,6 +61,7 @@ mod review;
 pub mod scope;
 mod standing;
 pub mod store;
+pub mod structure;
 pub mod syntax;
 #[cfg(test)]
 mod testing;
@@ -84,7 +85,7 @@ pub use standing::{ReviewPolicy, Standing};
 pub use store::events::MarkVerdict;
 pub use view::{
     ChangeKind, Changes, Collapse, Counts, Delta, DiffLine, DiffLineKind, FileChangeSummary,
-    FileStatus, FileTone, Interdiff, LineEnding, LineRun, Location, MoveEnd, MoveView,
+    FileStatus, FileTone, Interdiff, LineBytes, LineEnding, LineRun, Location, MoveEnd, MoveView,
     NoteAttachment, Reopened, ResolvedNote, ReviewedBaseline, ReviewedHead, RevisionView,
     ScopeAnchor, ShownRun, Side, SideDiff, SinceReviewed, SplitLine, Status, split_line_ending,
 };

@@ -46,6 +46,7 @@ use crate::{find, keymap};
 mod actions;
 pub mod buffer;
 pub mod compare;
+mod data;
 mod diff;
 mod effects;
 mod engine;
@@ -78,6 +79,7 @@ mod trust;
 pub(crate) mod viewer;
 
 pub use actions::Action;
+pub use data::{DataRead, DataState};
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
 pub use effects::{Completion, Driver, Effect, Job, SheetStep, Updated};
 pub use fields::{Field, FieldState};
@@ -616,6 +618,8 @@ pub struct Model {
     images: compare::Images,
     /// The selected file's pages, when it is a PDF.
     pdfs: pages::Pdfs,
+    /// The selected file's data view, when the reviewer turned it on.
+    data: data::Data,
     /// Whether language servers may run in the checkout; see the `trust` module.
     pub trust: Trust,
     /// Whether trust is being read again, `trust` being the last reading meanwhile.
@@ -736,6 +740,7 @@ impl Model {
             // A window shows images; a terminal says when it does.
             images: compare::Images::new(settings.front_end == FrontEnd::Window),
             pdfs: pages::Pdfs::default(),
+            data: data::Data::default(),
             trust: Trust::Denied,
             trust_epoch: Arc::default(),
             trust_rereading: false,
@@ -864,6 +869,7 @@ impl Model {
             || self.highlights.running()
             || self.images.busy()
             || self.pdfs.busy()
+            || self.data.busy()
             || self.picker.as_ref().is_some_and(picker::Picker::busy)
             || self.sync.step().is_some()
             || self.live.as_ref().is_some_and(live::Live::capturing)
@@ -1200,6 +1206,7 @@ impl Model {
             return;
         };
         self.follow_comparison(&view);
+        self.follow_data(&view);
         // The selection is the selected hunk; its index follows it into the new rows.
         let selected = self.rows.hunks.get(self.hunk).cloned();
         let layout = match self.folder.as_ref().map(|folder| folder.path.clone()) {
@@ -1212,7 +1219,8 @@ impl Model {
             return;
         };
         let mut layout = layout;
-        rows::project(&mut layout, self.wrap_room());
+        let room = self.wrap_room_for(layout.data.is_some());
+        rows::project(&mut layout, room);
         self.rows = Arc::new(layout);
         self.hunk_rows = hunk_rows(&self.rows);
         if let Some(found) = selected.and_then(|hunk| self.rows.hunk_like(&hunk)) {
@@ -1261,8 +1269,11 @@ impl Model {
         // The PDF's page rows belong to this layout alone, of the pair read for this view: no
         // other layout, such as a folder's, keeps them.
         self.folds.pdf = self.pdf_rows(&path);
+        // Likewise the data view's rows, of the pair read for this view.
+        self.folds.data = self.data_view(&path);
         let layout = rows::build(view, &units, &self.folds);
         self.folds.pdf = None;
+        self.folds.data = None;
         rows::present(layout, self.presented)
     }
 

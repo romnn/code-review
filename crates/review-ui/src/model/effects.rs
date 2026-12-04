@@ -186,6 +186,9 @@ pub(super) enum Outcome {
     /// A changed file's versions, read as PDFs, or nothing once the selected file showed
     /// another pair before the job ended.
     PdfRead(Option<Box<super::pages::ReadPdf>>),
+    /// A data file's versions, read and compared by path, or nothing once the selected file
+    /// showed another pair before the job ended.
+    DataRead(Option<Box<super::data::DataRead>>),
     /// A mark saved or refused.
     Marked(Marked),
     /// A decision on trust recorded, or why it could not be.
@@ -484,6 +487,7 @@ impl Model {
             }
             Outcome::Compared(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
+            Outcome::DataRead(_) => self.data.ended(),
             Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
             Outcome::Refreshed(_) => self.sync.step.set(None),
             Outcome::FoldersSaved(_) => self.folders.saving = false,
@@ -558,6 +562,7 @@ impl Model {
             Outcome::Highlighted(highlighted) => self.highlighted(highlighted),
             Outcome::Compared(compared) => self.compared(compared.map(|compared| *compared)),
             Outcome::PdfRead(read) => self.pdf_read(read.map(|read| *read)),
+            Outcome::DataRead(read) => self.data_read(read.map(|read| *read)),
             Outcome::Marked(marked) => self.marked(marked),
             Outcome::Decided(decided) => self.decided(decided),
             Outcome::TrustRead(reading) => {

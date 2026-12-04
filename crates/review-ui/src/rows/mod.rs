@@ -25,11 +25,15 @@ use review_core::{
     Standing, UnitId, UnitState, Verdict, split_line_ending,
 };
 
+mod data;
 mod moves;
 mod once;
 mod present;
 mod wrap;
 
+pub use data::{
+    DataEntry, DataRows, DataShows, DataView, EntryKind, EntryShows, Spot, data_entries,
+};
 pub use present::{Presentation, present};
 pub use wrap::{ScreenRow, WrapRoom, project};
 
@@ -123,6 +127,9 @@ pub enum RowKind {
     Gap,
     /// A base line beside a head line, in the side-by-side layout; see [`Pair`].
     Pair,
+    /// The path of a change in a data file's data view, such as `/entries/2/title`, with what
+    /// kind of change it is and its lines in its tag.
+    DataPath,
 }
 
 /// What a row folds or unfolds when toggled.
@@ -279,6 +286,7 @@ impl Note {
         match self.kind {
             RowKind::Moved if self.link.is_some() => Some("⏎ follow"),
             RowKind::Collapsed => Some("⏎ shows the code"),
+            RowKind::DataPath => Some("⏎ text"),
             _ => None,
         }
     }
@@ -546,6 +554,9 @@ pub struct Folds {
     pub syntax: HashMap<String, Arc<FileSyntax>>,
     /// What the selected changed PDF's unit shows, once its pages are read.
     pub pdf: Option<PdfRows>,
+    /// What the selected data file's data view shows, once its data is read: its file shows
+    /// its changes by path in place of its text, or its text under why it cannot.
+    pub data: Option<DataView>,
 }
 
 /// What a changed PDF's opaque unit shows: its page navigator and the text diff of the page
@@ -633,6 +644,7 @@ impl Default for Folds {
             expanded: HashSet::new(),
             syntax: HashMap::new(),
             pdf: None,
+            data: None,
         }
     }
 }
@@ -700,6 +712,9 @@ pub struct Layout {
     pub starts: Vec<usize>,
     /// The room long lines wrapped at, `None` while they do not wrap.
     pub wrapped: Option<WrapRoom>,
+    /// While a data file shows its changes by path, where its entries are; `None` for rows of
+    /// text, which hold the hunks.
+    pub data: Option<DataRows>,
 }
 
 impl Layout {
@@ -825,6 +840,9 @@ pub fn build(view: &Source<'_>, units: &[UnitId], folds: &Folds) -> Layout {
                 RowKind::Spacer,
                 String::new(),
             );
+            if data::lay_out(&mut layout, file_index, first, &path, folds) {
+                continue;
+            }
             let text = folds.texts.get(&path).cloned();
             section_rows(
                 &mut layout,
@@ -1035,7 +1053,9 @@ struct Pusher<'a> {
     layout: &'a mut Layout,
     file: usize,
     unit: UnitId,
-    hunk: usize,
+    /// The display hunk the rows belong to; none for rows no hunk owns, such as a data
+    /// file's entries, which nothing marks.
+    hunk: Option<usize>,
     /// Whether the unit's code draws without emphasis, as a formatting-only change does.
     quiet: bool,
     /// Whether the lines pushed now are moved code.
@@ -1058,14 +1078,14 @@ impl Pusher<'_> {
     fn add_cell(&mut self, cell: Cell) {
         self.layout
             .rows
-            .push(code_row(self.file, self.unit, Some(self.hunk), cell));
+            .push(code_row(self.file, self.unit, self.hunk, cell));
     }
 
     /// Adds one of the tool's own lines to the current unit's hunk.
     fn add_note(&mut self, note: Note) {
         self.layout
             .rows
-            .push(note_row(self.file, self.unit, Some(self.hunk), note));
+            .push(note_row(self.file, self.unit, self.hunk, note));
     }
 
     fn push(&mut self, kind: RowKind, text: String) {
@@ -1431,7 +1451,7 @@ fn hunk_rows(
         layout,
         file,
         unit,
-        hunk: index,
+        hunk: Some(index),
         quiet,
         moved: false,
         once: folds.layout == DiffLayout::Unified,

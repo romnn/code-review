@@ -142,6 +142,13 @@ impl Model {
         }
     }
 
+    /// Why no mark is taken now, whatever it would act on; every mark asks here first.
+    fn mark_refusal(&self) -> Option<String> {
+        self.refusal()
+            .map(str::to_owned)
+            .or_else(|| self.data_refusal())
+    }
+
     /// Toggles the current target toward `toward`: everything at `toward` goes back to
     /// unreviewed, anything else takes `toward`.
     pub(super) fn review(&mut self, toward: MarkVerdict) {
@@ -169,7 +176,10 @@ impl Model {
             ));
             return;
         }
-        if let Some(why) = self.refusal() {
+        if let Some(why) = self.mark_refusal() {
+            // A refused press acts on nothing, so no repeat acts on what shows next, though it
+            // resolves to the same units, as a folder of the one file a data view shows does.
+            self.revealed();
             self.set_status(why);
             return;
         }
@@ -328,7 +338,7 @@ impl Model {
             self.set_status("Not marked: the key is held down; press it again.");
             return;
         }
-        if let Some(why) = self.refusal() {
+        if let Some(why) = self.mark_refusal() {
             self.set_status(why);
             return;
         }

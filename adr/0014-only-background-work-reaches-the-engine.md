@@ -63,7 +63,7 @@ state.
   every worker busy. Each job names its lane as it is queued, and a worker takes the oldest job
   of the most urgent lane: `Selected`, what the reviewer looks at (the opened review, the
   analysis of the revision on screen, the selected file's text, highlights and preview, a
-  picker's search); then `Shown`, the rest of what shows (the other files' texts, a few at a
+  data view's read, keyed by both blobs as a preview's is, a picker's search); then `Shown`, the rest of what shows (the other files' texts, a few at a
   time and one read after another, their highlights, captures of the working tree and the
   watch's start, readings of trust); then `Background`, what checks or fetches behind it (the
   review's verification, fetches), which never takes the last worker. So a replay of the

@@ -16184,3 +16184,751 @@ fn a_held_worker_holds_up_nothing_that_shows_nor_the_lookup() {
     host.settle();
     assert_eq!(header(host.model()), REBASED);
 }
+
+/// The first version of a JSON changelog: one entry on a line of its own, an object of two
+/// keys, and unchanged members between them.
+const DATA_OLD: &str = indoc! {r#"
+    {
+      "entries": {
+        "parser": {"title": "Parser", "note": "The parser reads every token of the file once and keeps its place in a stack of open scopes"}
+      },
+      "first": 1,
+      "second": 2,
+      "third": 3,
+      "fourth": 4,
+      "fifth": 5,
+      "sixth": 6,
+      "seventh": 7,
+      "eighth": 8,
+      "order": {"a": 1, "b": 2}
+    }
+"#};
+
+/// The second version: the entry spread over lines and its note reworded, an entry added
+/// after it, and the object's keys reordered.
+const DATA_NEW: &str = indoc! {r#"
+    {
+      "entries": {
+        "parser": {
+          "title": "Parser",
+          "note": "The lexer splits the whole file into tokens before a parser builds the tree from them in one pass"
+        },
+        "lexer": {"title": "Lexer", "note": "New"}
+      },
+      "first": 1,
+      "second": 2,
+      "third": 3,
+      "fourth": 4,
+      "fifth": 5,
+      "sixth": 6,
+      "seventh": 7,
+      "eighth": 8,
+      "order": {"b": 2, "a": 1}
+    }
+"#};
+
+/// A review of the JSON changelog, beside a text file and a JSON file the head adds.
+fn data_review(dir: &Path) -> Review {
+    review_of(
+        dir,
+        &[("data.json", DATA_OLD), ("notes.txt", "a\n")],
+        &[
+            ("data.json", DATA_NEW),
+            ("notes.txt", "b\n"),
+            ("added.json", r#"{"a": 1}"#),
+        ],
+    )
+}
+
+/// The window over `review` with `path`'s diff open and its data view on, settled.
+fn data_shown(review: Review, path: &str) -> Host {
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    host
+}
+
+/// Each data view entry's header: its path and its tag.
+fn entry_headers(model: &Model) -> Vec<(String, String)> {
+    model
+        .rows
+        .rows
+        .iter()
+        .filter_map(rows::Row::note)
+        .filter(|note| note.kind == rows::RowKind::DataPath)
+        .map(|note| (note.text.clone(), note.tag.clone().unwrap_or_default()))
+        .collect()
+}
+
+/// What the status line says, as its text.
+fn status_text(model: &Model) -> String {
+    let palette = crate::paint::Palette::of(model);
+    crate::paint::bars::status(model, &palette, Instant::now())
+        .text
+        .text
+}
+
+/// A JSON file's data view lists each change by its path, in the new version's order: the
+/// reworded note of an entry that was only spread over more lines, marked word by word, the
+/// added entry whole, and the reordered keys in both orders; no row is a hunk, and a long
+/// value wraps though long lines do not.
+#[test]
+fn the_data_view_lists_changes_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = data_shown(data_review(dir.path()), "data.json");
+    let model = host.model();
+    assert!(model.shows_data());
+    assert_eq!(
+        entry_headers(model),
+        [
+            (
+                "/entries/parser/note".to_owned(),
+                "changed · L3 → L5".to_owned()
+            ),
+            ("/entries/lexer".to_owned(), "added · L7".to_owned()),
+            ("/order".to_owned(), "key order · L13 → L17".to_owned()),
+        ]
+    );
+    let kinds: Vec<rows::RowKind> = model.rows.rows.iter().map(rows::Row::kind).collect();
+    let header = |path: &str| {
+        model
+            .rows
+            .rows
+            .iter()
+            .position(|row| row.note().is_some_and(|note| note.text == path))
+            .unwrap()
+    };
+    let note = header("/entries/parser/note");
+    assert_eq!(
+        kinds[note + 1..note + 3],
+        [rows::RowKind::Removed, rows::RowKind::Added],
+        "the long reword shows old above new"
+    );
+    let rows::Body::Code(added) = &model.rows.rows[note + 2].body else {
+        panic!("the new note");
+    };
+    assert!(added.code().starts_with(r#""The lexer"#));
+    assert!(!added.highlights.is_empty(), "its changed words are marked");
+    let entry = header("/entries/lexer");
+    assert_eq!(
+        model.rows.rows[entry + 1].text(),
+        r#"{"title": "Lexer", "note": "New"}"#
+    );
+    assert_eq!(model.rows.rows[entry + 1].kind(), rows::RowKind::Added);
+    let order = header("/order");
+    assert_eq!(model.rows.rows[order + 1].text(), r#""a", "b" → "b", "a""#);
+    assert!(model.rows.hunks.is_empty() && model.hunk_rows.is_empty());
+    assert!(model.rows.rows.iter().all(|row| row.hunk.is_none()));
+    assert!(!model.look().wrap, "long lines do not wrap");
+    assert!(
+        model.rows.screen_rows(note + 2).len() > 1,
+        "the long note wraps onto more rows"
+    );
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Shown {
+            entries: 3,
+            entry: 0,
+            pointer: Some("/entries/parser/note".to_owned()),
+        })
+    );
+}
+
+/// Nothing is marked in a data view: the review keys say it is read-only in the diff, and in
+/// the files on the file it shows.
+#[test]
+fn the_data_view_marks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = data_shown(data_review(dir.path()), "data.json");
+    let read_only = "The data view is read-only: press d to show the text, then mark it.";
+    for action in [
+        Action::ToggleApprove,
+        Action::ToggleFlag,
+        Action::ResetReview,
+    ] {
+        host.dispatch(action);
+        assert_eq!(status_text(host.model()), read_only, "{action:?}");
+    }
+    host.dispatch(Action::FocusTree);
+    assert!(host.model().shows_data());
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(status_text(host.model()), read_only);
+    assert!(host.model().pending.is_empty(), "nothing is marked");
+    assert!(host.jobs.is_empty(), "no mark is saved");
+}
+
+/// Enter shows the text at the hunk of the selected entry, revealed, so a held review key
+/// marks nothing until it is pressed again.
+#[test]
+fn enter_jumps_to_the_hunk_of_the_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = data_shown(data_review(dir.path()), "data.json");
+    host.dispatch(Action::LastHunk);
+    assert_eq!(
+        host.model().data_state(),
+        Some(DataState::Shown {
+            entries: 3,
+            entry: 2,
+            pointer: Some("/order".to_owned()),
+        })
+    );
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    assert_eq!(model.data_state(), None, "the data view is off");
+    assert_eq!(
+        model.hunk,
+        model.rows.hunks.len() - 1,
+        "the hunk of the keys"
+    );
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert!(
+        model.rows.rows[rows]
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.own_code().contains(r#""order": {"b": 2"#)),
+        "the hunk shows the reordered keys"
+    );
+    assert_eq!(
+        status_text(model),
+        "Showing the text of /order · d shows the data again"
+    );
+    assert!(
+        host.model()
+            .press
+            .as_ref()
+            .is_none_or(|press| press.target.is_none()),
+        "no held key acts on what the jump revealed"
+    );
+}
+
+/// `d` back from a data view shows the text at the place it was left.
+#[test]
+fn d_back_keeps_the_text_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.dispatch(Action::LastHunk);
+    host.update(|model| model.diff_scroll.stop());
+    lay_out(&mut host);
+    let hunk = host.model().hunk;
+    let units = host.model().hunk_units();
+    let top = host.model().diff_scroll.target();
+    assert!(hunk > 0, "the file has hunks to move through");
+
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.dispatch(Action::NextHunk);
+    host.dispatch(Action::ToggleData);
+    host.update(|model| model.diff_scroll.stop());
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    assert_eq!(model.hunk, hunk);
+    assert_eq!(model.hunk_units(), units);
+    assert!((model.diff_scroll.target() - top).abs() < f64::EPSILON);
+}
+
+/// A JSON file the comparison cannot read exactly, here for a comment, shows its text under
+/// a line saying why, and its text is approved as any file's is.
+#[test]
+fn a_json_file_the_engine_falls_back_on_shows_its_text_and_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[(
+            "config.json",
+            indoc! {r#"
+                {
+                  "a": 1
+                }
+            "#},
+        )],
+        &[(
+            "config.json",
+            indoc! {r#"
+                {
+                  // why
+                  "a": 2
+                }
+            "#},
+        )],
+    );
+    let mut host = data_shown(review, "config.json");
+    let model = host.model();
+    assert!(!model.shows_data());
+    let reason = "the new version has a comment at line 2";
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Fallback(reason.to_owned()))
+    );
+    assert_eq!(model.data_fallback(), Some(reason));
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .any(|row| row.text() == format!("No data view: {reason} · d hides this"))
+    );
+    assert!(!model.rows.hunks.is_empty(), "the text shows its hunks");
+    host.dispatch(Action::ToggleApprove);
+    assert!(!host.model().pending.is_empty(), "the text is approved");
+}
+
+/// Only a JSON file changed between two regular files has a data view; any other says why,
+/// and nothing toggles.
+#[test]
+fn only_json_files_have_a_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    for (path, why) in [
+        ("notes.txt", "Only a JSON file has a data view."),
+        (
+            "added.json",
+            "Only a JSON file changed on both sides has a data view.",
+        ),
+    ] {
+        host.update(|model| model.show_file(path));
+        host.dispatch(Action::FocusDiff);
+        host.dispatch(Action::ToggleData);
+        assert_eq!(status_text(host.model()), why, "{path}");
+        assert_eq!(host.model().data_state(), None);
+        assert!(host.jobs.is_empty(), "nothing is read");
+    }
+}
+
+/// A data view's read shows with the next frame, never as it lands, so no key acts on rows a
+/// frame did not show; until then the text shows.
+#[test]
+fn the_data_lands_with_the_next_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    assert_eq!(host.model().data_state(), Some(DataState::Reading));
+    while !host.jobs.is_empty() {
+        let completion = host.run_job();
+        host.complete(completion);
+    }
+    assert!(!host.model().shows_data(), "the text shows until a frame");
+    assert!(
+        !host.model().rows.hunks.is_empty(),
+        "the text shows its hunks"
+    );
+    assert!(host.model().publishes(), "a frame is asked for");
+    host.draw();
+    assert!(host.model().shows_data());
+}
+
+/// A read for a file no longer shown never shows under another, whether it ends after the
+/// reviewer moved on or before.
+#[test]
+fn a_data_read_for_another_file_never_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("data.json", DATA_OLD), ("other.json", r#"{"a": 1}"#)],
+        &[("data.json", DATA_NEW), ("other.json", r#"{"a": 2}"#)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    // The reviewer moves on while it reads.
+    host.update(|model| model.show_file("other.json"));
+    host.settle();
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().data_state(), None);
+
+    // Back on the file, it reads again; this time it ends before the reviewer moves on.
+    host.update(|model| model.show_file("data.json"));
+    while !host.jobs.is_empty() {
+        let completion = host.run_job();
+        host.complete(completion);
+    }
+    host.update(|model| model.show_file("other.json"));
+    host.draw();
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().rows.files[0].path, "other.json");
+    host.update(|model| model.show_file("data.json"));
+    host.settle();
+    assert!(host.model().shows_data(), "its own file shows it");
+}
+
+/// The window over the checkout's review on a branch whose commit changes `data.json` from
+/// [`DATA_OLD`] to [`DATA_NEW`], with the text of that file showing, settled.
+/// Returns it with the working tree.
+fn checkout_data_host(dir: &Path) -> (Host, std::path::PathBuf) {
+    let (loaded, repo) = open_checkout(dir);
+    std::fs::write(repo.join("data.json"), DATA_OLD).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "data"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+    std::fs::write(repo.join("data.json"), DATA_NEW).unwrap();
+    git_in(&repo, &["commit", "--quiet", "-am", "feature"]);
+    let mut host = Host::open_loaded(loaded, settings());
+    host.update(Model::changed);
+    host.settle();
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    (host, repo)
+}
+
+/// Approving everything committed refuses while a data view shows, as every review key does:
+/// the file it shows was not read as text.
+#[test]
+fn approving_what_is_committed_refuses_in_a_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = checkout_data_host(dir.path());
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+
+    host.dispatch(Action::ApproveCommitted);
+    let model = host.model();
+    assert_eq!(model.saves_waiting(), 0, "{}", model.status);
+    assert_eq!(
+        status_text(model),
+        "The data view is read-only: press d to show the text, then mark it."
+    );
+    host.dispatch(Action::FocusTree);
+    host.dispatch(Action::ApproveCommitted);
+    assert_eq!(host.model().saves_waiting(), 0, "nor from the files");
+
+    // With the text back, the same key approves.
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    host.dispatch(Action::ApproveCommitted);
+    assert_eq!(host.model().saves_waiting(), 1);
+}
+
+/// A capture that changes nothing the data view shows keeps the place in the text that `d`
+/// comes back to.
+#[test]
+fn a_capture_keeps_the_text_place_of_a_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_data_host(dir.path());
+    host.dispatch(Action::LastHunk);
+    host.update(|model| model.diff_scroll.stop());
+    lay_out(&mut host);
+    let hunk = host.model().hunk;
+    let line = host.model().rows.hunks[hunk].at();
+    assert!(hunk > 0, "the file has hunks to move through");
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+
+    std::fs::write(repo.join("b.rs"), "fn local() {}\n").unwrap();
+    host.update(Model::changed);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data(), "the data still shows");
+    assert!(
+        host.model().tree.iter().any(|node| node.path == "b.rs"),
+        "the capture shows"
+    );
+
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    assert_eq!(model.hunk, hunk);
+    assert_eq!(model.rows.hunks[model.hunk].at(), line);
+}
+
+/// The data view of `old` changed to `new` in `data.json`, its first entry's text shown with
+/// Enter; returns the text of the selected hunk's rows.
+fn enter_on_first_entry(old: &str, new: &str) -> (Host, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", old)], &[("data.json", new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let text = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(rows::Cell::own_code)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (host, text)
+}
+
+/// Enter finds the hunk of a change whose lines only the old version has: the brackets
+/// around a value that is all the new version keeps.
+#[test]
+fn enter_finds_a_hunk_only_the_old_version_has() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {"
+            [
+            1
+            ]
+        "},
+        "1\n",
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains('['), "{text}");
+}
+
+/// Enter on a key reorder shows the hunk that moves keys, not an edit to an earlier value of the
+/// same object.
+#[test]
+fn enter_on_a_key_reorder_finds_the_moved_keys() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "a": 1,
+              "x": 0,
+              "y": 0,
+              "b": 2,
+              "c": 3
+            }
+        "#},
+        indoc! {r#"
+            {
+              "a": 9,
+              "x": 0,
+              "y": 0,
+              "c": 3,
+              "b": 2
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""c": 3,"#), "{text}");
+    assert!(!text.contains(r#""a": 9"#), "{text}");
+}
+
+/// Enter on a key spelled with other escapes, on a line of its own, shows the hunk of the key,
+/// though its value's line is unchanged.
+#[test]
+fn enter_on_a_respelled_key_finds_its_line() {
+    let old = indoc! {r#"
+        {
+          "a":
+            1
+        }
+    "#};
+    let escaped = format!(r#""{}u0061""#, '\\');
+    let new = old.replace(r#""a""#, &escaped);
+    let (_host, text) = enter_on_first_entry(old, &new);
+    assert!(text.contains(&escaped), "{text}");
+}
+
+/// Enter on a key reorder lands on the hunk that inserts the key that moved, not on the value an
+/// edit changed on the line of a key before it.
+#[test]
+fn enter_on_a_key_moved_alone_finds_its_hunk() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "moved": 0,
+              "spacer": 0,
+              "target": 1,
+              "keep": 0,
+              "last": 0
+            }
+        "#},
+        indoc! {r#"
+            {
+              "spacer": 0,
+              "target": 2,
+              "keep": 0,
+              "last": 0,
+              "moved": 0
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""moved": 0"#), "{text}");
+    assert!(!text.contains(r#""target": 2"#), "{text}");
+}
+
+/// Enter on a reorder of a large object returns at once and lands on the hunk of the one key
+/// that moved, whatever the number of keys before it.
+#[test]
+fn enter_on_a_large_reorder_is_prompt() {
+    let count = 200_000;
+    let members = |keys: &mut dyn Iterator<Item = usize>| {
+        let lines: Vec<String> = keys.map(|key| format!(r#"  "k{key}": 0"#)).collect();
+        formatdoc! {"
+            {{
+            {}
+            }}
+        ", lines.join(",\n")}
+    };
+    let old = members(&mut (0..count));
+    let new = members(&mut (1..count).chain([0]));
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", &old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    let started = Instant::now();
+    host.dispatch(Action::Activate);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(20), "Enter took {took:?}");
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert!(
+        model.rows.rows[rows]
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.own_code() == r#"  "k0": 0"#),
+        "the hunk of the moved key"
+    );
+}
+
+/// Enter on a key reorder lands on a hunk that deletes or inserts a key, though the text diff
+/// keeps a longer value unchanged and moves the keys around it instead: here the hunk that
+/// inserts `"a"` and `"c"` after the array of `"b"`, which kept its place in the text.
+#[test]
+fn enter_on_a_key_reorder_finds_the_keys_the_text_moves() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "a": 1,
+              "c": 2,
+              "b": [
+                1,
+                2,
+                3
+              ],
+              "z": 0
+            }
+        "#},
+        indoc! {r#"
+            {
+              "b": [
+                1,
+                2,
+                3
+              ],
+              "a": 1,
+              "c": 2,
+              "z": 0
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    let model = host.model();
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let kinds: Vec<_> = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .filter(|cell| cell.own_code().contains(r#""a": 1,"#))
+        .map(|cell| cell.kind)
+        .collect();
+    assert_eq!(kinds, [rows::RowKind::Added], "{text}");
+}
+
+/// Enter on a key reorder returns at once however many keys before the one the text moves lie
+/// on lines a hunk changes: here every line, reindented.
+#[test]
+fn enter_past_many_changed_key_lines_is_prompt() {
+    let count = 20_000;
+    let members = |indent: &str, keys: &mut dyn Iterator<Item = usize>| {
+        let lines: Vec<String> = keys.map(|key| format!(r#"{indent}"k{key}": 0"#)).collect();
+        formatdoc! {"
+            {{
+            {}
+            }}
+        ", lines.join(",\n")}
+    };
+    let old = members("  ", &mut (0..count));
+    let new = members("    ", &mut (1..count).chain([0]));
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", &old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    let started = Instant::now();
+    host.dispatch(Action::Activate);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "Enter took {took:?}");
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert!(
+        model.rows.rows[rows]
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.own_code() == r#"    "k0": 0"#),
+        "the hunk of the moved key"
+    );
+}
+
+/// A review key refused in a data view acts on nothing while it is held, though the folder
+/// selected next resolves to the units of the file the data view showed.
+#[test]
+fn a_held_key_refused_in_a_data_view_approves_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("config/data.json", DATA_OLD), ("notes.txt", "a\n")],
+        &[("config/data.json", DATA_NEW), ("notes.txt", "b\n")],
+    );
+    let mut host = data_shown(review, "config/data.json");
+    host.dispatch(Action::FocusTree);
+    assert!(host.model().shows_data());
+    host.key(Action::ToggleApprove, false);
+    assert_eq!(
+        status_text(host.model()),
+        "The data view is read-only: press d to show the text, then mark it."
+    );
+
+    let position = folder_at(host.model(), "config");
+    let index = host.model().visible_tree()[position];
+    host.update(|model| model.click_tree_row(position, index, 1));
+    host.settle();
+    assert_eq!(host.model().folder(), Some("config"));
+    assert!(!host.model().shows_data());
+    host.key(Action::ToggleApprove, true);
+    let model = host.model();
+    assert!(model.pending.is_empty(), "nothing is marked");
+    assert!(model.saves.is_empty() && !model.saving, "nothing is saved");
+    assert_eq!(
+        status_text(model),
+        "Not marked: the key is held down from before this showed; press it again."
+    );
+}

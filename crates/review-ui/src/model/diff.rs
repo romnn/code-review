@@ -81,7 +81,12 @@ impl Model {
 
     /// Where the diff goes to show the selected hunk from `offset`, or `None` where it stays.
     pub(super) fn hunk_target(&self, offset: f64) -> Option<f64> {
-        let rows = self.hunk_rows.get(self.hunk)?;
+        self.stop_target(self.hunk_rows.get(self.hunk)?, offset)
+    }
+
+    /// Where the diff goes to show the stop on screen rows `rows`, a hunk or a data view's
+    /// entry, from `offset`, as `[diff] hunk_position` puts a hunk; `None` where it stays.
+    pub(super) fn stop_target(&self, rows: &std::ops::Range<usize>, offset: f64) -> Option<f64> {
         // A list not laid out yet has no height, and reveals as well as it can.
         let viewport = self.grid().viewports.diff.unwrap_or(0.0);
         let (top, bottom) = (scroll::rows(rows.start), scroll::rows(rows.end));
@@ -100,9 +105,17 @@ impl Model {
 
     /// `z z`: the selected hunk in the middle of the diff once, as vim's `zz` centers a line.
     pub(super) fn center_hunk(&mut self) {
-        let Some(rows) = self.hunk_rows.get(self.hunk) else {
+        if self.entry_keys() {
+            self.center_entry();
             return;
-        };
+        }
+        if let Some(rows) = self.hunk_rows.get(self.hunk).cloned() {
+            self.center_rows(&rows);
+        }
+    }
+
+    /// The stop on screen rows `rows` in the middle of the diff once.
+    pub(super) fn center_rows(&mut self, rows: &std::ops::Range<usize>) {
         let viewport = self.grid().viewports.diff.unwrap_or(0.0);
         let target = scroll::centered(
             viewport,
@@ -135,19 +148,33 @@ impl Model {
         if self.mode != Mode::Diff {
             return;
         }
-        let Some(viewport) = self.grid().viewports.diff.filter(|&rows| rows > 0.0) else {
+        if self.shows_data() {
+            self.follow_entries();
             return;
-        };
+        }
+        if let Some(hunk) = self.nearest_stop(&self.hunk_rows, self.hunk) {
+            self.hunk = hunk;
+        }
+    }
+
+    /// Among `stops`, the screen rows of each hunk or entry, the one on screen nearest the
+    /// reading line, when stop `selected` is neither on screen nor where an eased scroll is
+    /// taking the diff; `None` where the selection stays.
+    pub(super) fn nearest_stop(
+        &self,
+        stops: &[std::ops::Range<usize>],
+        selected: usize,
+    ) -> Option<usize> {
+        let viewport = self.grid().viewports.diff.filter(|&rows| rows > 0.0)?;
         let top = self.diff_scroll.offset();
         let shown = |rows: &std::ops::Range<usize>, offset: f64| {
             scroll::shows(rows, offset, Some(viewport))
         };
-        if self
-            .hunk_rows
-            .get(self.hunk)
+        if stops
+            .get(selected)
             .is_none_or(|rows| shown(rows, top) || shown(rows, self.diff_scroll.target()))
         {
-            return;
+            return None;
         }
         let reading = top + viewport * scroll::READING_LINE;
         let distance = |rows: &std::ops::Range<usize>| {
@@ -160,15 +187,12 @@ impl Model {
                 0.0
             }
         };
-        if let Some((hunk, _)) = self
-            .hunk_rows
+        stops
             .iter()
             .enumerate()
             .filter(|(_, rows)| shown(rows, top))
             .min_by(|(_, first), (_, second)| distance(first).total_cmp(&distance(second)))
-        {
-            self.hunk = hunk;
-        }
+            .map(|(stop, _)| stop)
     }
 
     /// `j` and `k`: the next or previous hunk, reviewed or not, across the files of a folder's
@@ -178,6 +202,10 @@ impl Model {
     pub(super) fn step_hunk(&mut self, forward: bool) {
         if self.scroll_mode {
             self.scroll_diff_lines(if forward { 1.0 } else { -1.0 });
+            return;
+        }
+        if self.entry_keys() {
+            self.step_entry(forward);
             return;
         }
         let count = self.hunk_rows.len();
@@ -217,6 +245,13 @@ impl Model {
     /// first one, with `[diff] cross_files`, the next or previous file that needs the reviewer,
     /// at its first or last such hunk, around the end of the tree.
     pub(super) fn step_open_hunk(&mut self, forward: bool) {
+        // Nothing in a data view is reviewed.
+        if self.entry_keys() {
+            self.set_status(
+                "Nothing in the data view is reviewed: Enter shows an entry's hunk in the text.",
+            );
+            return;
+        }
         let here = if forward {
             self.open_hunk_after(Some(self.hunk))
         } else {
@@ -362,6 +397,10 @@ impl Model {
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
     /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
     pub(super) fn diff_activate(&mut self) {
+        if self.shows_data() {
+            self.jump_to_text();
+            return;
+        }
         let Some(rows) = self
             .hunk_rows
             .get(self.hunk)

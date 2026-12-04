@@ -789,8 +789,9 @@ impl Model {
     }
 
     /// Shows the opened review, or else, unless the reviewer is in the middle of something
-    /// they would show under or pull the rows from under, the rows of a file whose text landed
-    /// and what a job brought for its pending view or the waiting capture.
+    /// they would show under or pull the rows from under, the rows of a file whose text landed,
+    /// a data view whose read landed, and what a job brought for its pending view or the
+    /// waiting capture.
     ///
     /// The front end calls it in the turn that draws the next frame, and nowhere else, so a key
     /// always acts on what the last frame showed: never on a review, its verification or a
@@ -810,6 +811,7 @@ impl Model {
             self.rebuild();
             self.land_opening();
         }
+        self.show_arrived_data();
         if self.arrived() {
             self.show_arrived();
             return;
@@ -831,13 +833,14 @@ impl Model {
         self.show_capture(*waiting);
     }
 
-    /// Whether the opened review, a file's rows that waited for its text, what a job brought
-    /// for its pending view, or a capture waits to show with the next frame and nothing holds
-    /// it back, so the front end must draw one.
+    /// Whether the opened review, a file's rows that waited for its text, a data view's read,
+    /// what a job brought for its pending view, or a capture waits to show with the next frame
+    /// and nothing holds it back, so the front end must draw one.
     #[must_use]
     pub fn publishes(&self) -> bool {
         let opened = self.opened.is_some() && !self.quitting.over();
         let waiting = self.text_waits
+            || self.data.waits()
             || self.arrived()
             || self
                 .live
@@ -1108,6 +1111,8 @@ impl Model {
         moved: &Moved,
     ) {
         self.drop_list_selection();
+        // A data view shows no place in the text: the place `d` comes back to stays kept.
+        let data = self.shows_data();
         let reviewed = |buffer: &super::buffer::Buffer| matches!(buffer.origin, Origin::Review(_));
         if self.buffer.as_ref().is_some_and(reviewed) {
             self.set_buffer(None);
@@ -1130,7 +1135,11 @@ impl Model {
         }
         // The place taken from the screen is the shown file's; behind a folder's diff, the
         // selected file keeps its own, which follows its units below as every other does.
-        if let Some(path) = self.selected.clone().filter(|_| self.folder.is_none()) {
+        if let Some(path) = self
+            .selected
+            .clone()
+            .filter(|_| self.folder.is_none() && !data)
+        {
             self.places.remove(&path);
         }
         // Places kept for other files name units of the old snapshot; each follows its unit to

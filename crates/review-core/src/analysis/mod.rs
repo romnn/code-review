@@ -155,6 +155,19 @@ impl LineRange {
     pub fn end(self) -> usize {
         self.start + self.len
     }
+
+    /// Whether this side of a chunk changes any of `lines`, a range of the same version.
+    ///
+    /// An empty range changes something there only when its insertion point lies between two of
+    /// `lines`; at either edge it sits beside them.
+    #[must_use]
+    pub fn changes_within(self, lines: Range<usize>) -> bool {
+        if self.len == 0 {
+            lines.start < self.start && self.start < lines.end
+        } else {
+            self.start < lines.end && lines.start < self.end()
+        }
+    }
 }
 
 /// A review unit: the atomic unit of review state within one revision.
@@ -589,7 +602,7 @@ mod tests {
     use color_eyre::eyre;
     use indoc::indoc;
 
-    use super::{Chunk, kept_code};
+    use super::{Chunk, LineRange, kept_code};
 
     /// The bytes of each of `words` in `line`, where it first occurs.
     fn stretches(line: &str, words: &[&str]) -> Vec<Range<usize>> {
@@ -668,5 +681,20 @@ mod tests {
         }
         assert_eq!(halves, [(vec!["primary"], 6), (vec!["secondary"], 2)]);
         Ok(())
+    }
+
+    /// A chunk side changes lines it overlaps, and an insertion changes them only between two
+    /// of them, never beside them.
+    #[test]
+    fn a_chunk_side_changes_the_lines_it_overlaps() {
+        let lines = 3..6;
+        let side = |start: usize, len: usize| LineRange { start, len };
+        assert!(side(5, 2).changes_within(lines.clone()));
+        assert!(side(0, 4).changes_within(lines.clone()));
+        assert!(!side(6, 1).changes_within(lines.clone()));
+        assert!(!side(0, 3).changes_within(lines.clone()));
+        assert!(side(4, 0).changes_within(lines.clone()));
+        assert!(!side(3, 0).changes_within(lines.clone()));
+        assert!(!side(6, 0).changes_within(lines));
     }
 }

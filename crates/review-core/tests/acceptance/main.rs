@@ -23,6 +23,7 @@ mod repository;
 mod scope;
 mod search;
 mod storage;
+mod structure;
 mod sync;
 mod trust;
 mod view_state;
