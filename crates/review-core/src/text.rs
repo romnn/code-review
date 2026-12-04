@@ -20,14 +20,6 @@ pub(crate) fn line_breaks_before(text: &str, byte: usize) -> usize {
         .saturating_sub(1)
 }
 
-/// The zero-based lines of `text` that hold a byte of `bytes`, the line of its start when it is
-/// empty, numbered as [`split_lines`] splits them.
-pub(crate) fn lines_spanned(text: &str, bytes: Range<usize>) -> Range<usize> {
-    let first = line_breaks_before(text, bytes.start);
-    let last = line_breaks_before(text, bytes.end.saturating_sub(1).max(bytes.start));
-    first..last + 1
-}
-
 /// A changed region between two sequences, as half-open index ranges into each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hunk {
@@ -668,21 +660,5 @@ mod tests {
             .map(|r| &text[r.clone()])
             .collect();
         assert_eq!(tokens, ["foo", "(", "bar_1", ",", "2", ")"]);
-    }
-
-    /// A byte range spans the lines that hold its bytes, numbered from zero.
-    #[test]
-    fn a_byte_range_spans_the_lines_of_its_bytes() {
-        let text = indoc! {"
-            ab
-            cd
-
-            ef"};
-        assert_eq!(lines_spanned(text, 0..2), 0..1);
-        assert_eq!(lines_spanned(text, 1..4), 0..2);
-        assert_eq!(lines_spanned(text, 3..6), 1..2);
-        assert_eq!(lines_spanned(text, 3..7), 1..3);
-        assert_eq!(lines_spanned(text, 8..10), 3..4);
-        assert_eq!(lines_spanned(text, 4..4), 1..2);
     }
 }

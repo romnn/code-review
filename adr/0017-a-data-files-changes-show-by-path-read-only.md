@@ -24,14 +24,20 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   stays on for that file, by display path, for the session.
 - **The data view is read only.** Its rows belong to no hunk: no bars, badges, ruler marks or
   hunk headers show, and while it shows every mark refuses, Space, `!` and `u` in the diff or the
-  files and `gA` alike, and says to show the text first. Approving stays where the units are, so
-  nothing can show reviewed that the reviewer did not read as text.
+  files and `gA` alike, and says to show the text first; a press refused there acts on nothing
+  while it is held, not even on a folder selected next that holds the same units. Approving
+  stays where the units are, so nothing can show reviewed that the reviewer did not read as
+  text.
 - **Enter shows the text at the selected entry's hunk.** What the entry changed, its value, a
   key spelled with other escapes, or the keys a reorder moved, leads to the first unit that
   changes its lines, in the new version and then in the old one, which alone has what a change
-  only removed (`RevisionView::units_touching`); the text shows at that hunk, revealed as a jump
+  only removed (`Changes::first_unit_touching`); the text shows at that hunk, revealed as a jump
   is ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
-  marks nothing it did not begin on. `d` from the data view shows the text at the place it was
+  marks nothing it did not begin on. The keys a reorder moved are the fewest that explain it:
+  those outside a longest run of keys in the same order in both versions, so a key moved alone
+  is the only one, whatever keys its move shifts. Each entry's lines are found as the data is
+  read, and Enter looks them up against the file's sorted chunks by binary search, so it stays
+  prompt on the largest document. `d` from the data view shows the text at the place it was
   left, which a capture that keeps the file's data keeps too.
 - **Each entry is a header naming its path, then its values as a chunk in no file.** The header
   says the kind and each version's lines, such as `changed · L41 → L57`, and that Enter shows
@@ -78,7 +84,7 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 ## References
 
 - `crates/review-core/src/structure/mod.rs` (`diff_json`), `crates/review-core/src/view.rs`
-  (`units_touching`)
+  (`first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `section`)

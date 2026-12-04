@@ -1,5 +1,7 @@
 //! Navigating from a structural edit of a JSON document to the text hunks that show it.
 
+use std::ops::Range;
+
 use color_eyre::eyre;
 use indoc::indoc;
 use review_core::Side;
@@ -63,26 +65,33 @@ fn a_structural_edit_leads_to_its_text_hunk() -> eyre::Result<()> {
         eyre::bail!("unexpected edits {:?}", diff.edits);
     };
 
-    let touched = view.units_touching("settings.json", Side::Base, BEFORE, removed.bytes.clone());
-    let [unit] = touched.as_slice() else {
-        eyre::bail!("the removal touches {touched:?}");
+    let removed = lines_of(BEFORE, &removed.bytes);
+    let found =
+        view.first_unit_touching("settings.json", Side::Base, std::slice::from_ref(&removed));
+    let Some((unit, lines)) = found else {
+        eyre::bail!("the removal touches no unit");
     };
-    let summary = units.iter().find(|summary| summary.id == *unit);
+    assert_eq!(lines, removed);
+    let summary = units.iter().find(|summary| summary.id == unit);
     assert!(summary.is_some_and(|summary| summary.removed.contains(r#""port": 8080"#)));
 
-    let touched = view.units_touching(
-        "settings.json",
-        Side::Head,
-        AFTER,
-        replacement.bytes.clone(),
-    );
-    let [unit] = touched.as_slice() else {
-        eyre::bail!("the replacement touches {touched:?}");
+    // The first span a unit changes is the one found; the unchanged line before it is not.
+    let replaced = lines_of(AFTER, &replacement.bytes);
+    let found = view.first_unit_touching("settings.json", Side::Head, &[0..1, replaced.clone()]);
+    let Some((unit, lines)) = found else {
+        eyre::bail!("the replacement touches no unit");
     };
-    let summary = units.iter().find(|summary| summary.id == *unit);
+    assert_eq!(lines, replaced);
+    let summary = units.iter().find(|summary| summary.id == unit);
     assert!(summary.is_some_and(|summary| summary.added.contains(r#""level": "debug""#)));
 
-    let elsewhere = view.units_touching("other.json", Side::Head, AFTER, replacement.bytes.clone());
-    assert_eq!(elsewhere.len(), 0);
+    let elsewhere = view.first_unit_touching("other.json", Side::Head, &[replaced]);
+    assert_eq!(elsewhere, None);
     Ok(())
+}
+
+/// The zero-based lines of `text` that hold a byte of `bytes`.
+fn lines_of(text: &str, bytes: &Range<usize>) -> Range<usize> {
+    let line = |byte: usize| text[..byte].matches('\n').count();
+    line(bytes.start)..line(bytes.end.saturating_sub(1).max(bytes.start)) + 1
 }

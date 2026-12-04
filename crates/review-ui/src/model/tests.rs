@@ -16741,3 +16741,108 @@ fn enter_on_a_respelled_key_finds_its_line() {
     let (_host, text) = enter_on_first_entry(old, &new);
     assert!(text.contains(&escaped), "{text}");
 }
+
+/// Enter on a key reorder lands on the hunk of the one key that moved, not on the value an
+/// edit changed among the keys whose index the move shifted.
+#[test]
+fn enter_on_a_key_moved_alone_finds_its_hunk() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "moved": 0,
+              "spacer": 0,
+              "target": 1,
+              "keep": 0,
+              "last": 0
+            }
+        "#},
+        indoc! {r#"
+            {
+              "spacer": 0,
+              "target": 2,
+              "keep": 0,
+              "last": 0,
+              "moved": 0
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""moved": 0"#), "{text}");
+    assert!(!text.contains(r#""target": 2"#), "{text}");
+}
+
+/// Enter on a reorder of a large object returns at once and lands on the hunk of the one key
+/// that moved, whatever the number of keys its move shifted.
+#[test]
+fn enter_on_a_large_reorder_is_prompt() {
+    let count = 200_000;
+    let members = |keys: &mut dyn Iterator<Item = usize>| {
+        let lines: Vec<String> = keys.map(|key| format!(r#"  "k{key}": 0"#)).collect();
+        formatdoc! {"
+            {{
+            {}
+            }}
+        ", lines.join(",\n")}
+    };
+    let old = members(&mut (0..count));
+    let new = members(&mut (1..count).chain([0]));
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", &old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    let started = Instant::now();
+    host.dispatch(Action::Activate);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(20), "Enter took {took:?}");
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert!(
+        model.rows.rows[rows]
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.own_code() == r#"  "k0": 0"#),
+        "the hunk of the moved key"
+    );
+}
+
+/// A review key refused in a data view acts on nothing while it is held, though the folder
+/// selected next resolves to the units of the file the data view showed.
+#[test]
+fn a_held_key_refused_in_a_data_view_approves_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("config/data.json", DATA_OLD), ("notes.txt", "a\n")],
+        &[("config/data.json", DATA_NEW), ("notes.txt", "b\n")],
+    );
+    let mut host = data_shown(review, "config/data.json");
+    host.dispatch(Action::FocusTree);
+    assert!(host.model().shows_data());
+    host.key(Action::ToggleApprove, false);
+    assert_eq!(
+        status_text(host.model()),
+        "The data view is read-only: press d to show the text, then mark it."
+    );
+
+    let position = folder_at(host.model(), "config");
+    let index = host.model().visible_tree()[position];
+    host.update(|model| model.click_tree_row(position, index, 1));
+    host.settle();
+    assert_eq!(host.model().folder(), Some("config"));
+    assert!(!host.model().shows_data());
+    host.key(Action::ToggleApprove, true);
+    let model = host.model();
+    assert!(model.pending.is_empty(), "nothing is marked");
+    assert!(model.saves.is_empty() && !model.saving, "nothing is saved");
+    assert_eq!(
+        status_text(model),
+        "Not marked: the key is held down from before this showed; press it again."
+    );
+}

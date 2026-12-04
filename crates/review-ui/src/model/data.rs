@@ -34,32 +34,10 @@ use crate::rows::{self, DataEntry, DataShows, DataView};
 /// What a data view shows of a pair, once its versions are read.
 #[derive(Debug, Clone)]
 enum Structured {
-    /// The changes by path, and both versions' text, which their places are in.
-    Entries {
-        /// The changes.
-        entries: Arc<Vec<DataEntry>>,
-        /// Both versions' text.
-        versions: Arc<Versions>,
-    },
+    /// The changes by path.
+    Entries(Arc<Vec<DataEntry>>),
     /// Why the data cannot show, such as `the new version has a comment at line 3`.
     Fallback(String),
-}
-
-/// Both versions of a data file, as its read found them.
-struct Versions {
-    old: String,
-    new: String,
-}
-
-impl std::fmt::Debug for Versions {
-    /// The sizes alone, never the text.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Versions")
-            .field("old", &self.old.len())
-            .field("new", &self.new.len())
-            .finish()
-    }
 }
 
 /// A pair, with what reading and comparing its versions found.
@@ -148,7 +126,7 @@ impl Model {
         self.data.wanted.as_ref()?;
         Some(match self.data.shown() {
             Some(Structured::Fallback(why)) => DataState::Fallback(why.clone()),
-            Some(Structured::Entries { entries, .. }) if self.shows_data() => DataState::Shown {
+            Some(Structured::Entries(entries)) if self.shows_data() => DataState::Shown {
                 entries: entries.len(),
                 entry: self.data.entry,
                 pointer: entries
@@ -164,7 +142,7 @@ impl Model {
     pub fn data_fallback(&self) -> Option<&str> {
         match self.data.shown()? {
             Structured::Fallback(why) => Some(why),
-            Structured::Entries { .. } => None,
+            Structured::Entries(_) => None,
         }
     }
 
@@ -277,7 +255,7 @@ impl Model {
             return None;
         }
         let shows = match self.data.shown()? {
-            Structured::Entries { entries, .. } => DataShows::Entries(Arc::clone(entries)),
+            Structured::Entries(entries) => DataShows::Entries(Arc::clone(entries)),
             Structured::Fallback(why) => DataShows::Fallback(format!(
                 "No data view: {why} · {} hides this",
                 self.data_key()
@@ -407,7 +385,7 @@ impl Model {
     fn data_entries(&self) -> Option<&[DataEntry]> {
         self.rows.data.as_ref()?;
         match self.data.shown()? {
-            Structured::Entries { entries, .. } => Some(entries),
+            Structured::Entries(entries) => Some(entries),
             Structured::Fallback(_) => None,
         }
     }
@@ -420,7 +398,7 @@ impl Model {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        let Some(Structured::Entries { entries, versions }) = self.data.shown().cloned() else {
+        let Some(Structured::Entries(entries)) = self.data.shown().cloned() else {
             return;
         };
         let Some(entry) = entries.get(self.data.entry) else {
@@ -428,26 +406,14 @@ impl Model {
         };
         let target = self.laid_out().and_then(|laid| {
             let view = laid.source()?;
-            [
-                (Side::Head, &entry.new, &versions.new),
-                (Side::Base, &entry.old, &versions.old),
-            ]
-            .into_iter()
-            .filter_map(|(side, spot, text)| Some((side, spot.as_ref()?, text)))
-            .flat_map(|(side, spot, text)| {
-                spot.changed.iter().map(move |bytes| (side, text, bytes))
-            })
-            .find_map(|(side, text, bytes)| {
-                let unit = *view
-                    .units_touching(&path, side, text, bytes.clone())
-                    .first()?;
-                // A hunk starts at a line of the new version.
-                let line = (side == Side::Head).then(|| {
-                    text.get(..bytes.start)
-                        .map_or(0, |before| before.matches('\n').count())
-                });
-                Some((unit, line))
-            })
+            [(Side::Head, &entry.new), (Side::Base, &entry.old)]
+                .into_iter()
+                .find_map(|(side, spot)| {
+                    let (unit, lines) =
+                        view.first_unit_touching(&path, side, &spot.as_ref()?.changed)?;
+                    // A hunk starts at a line of the new version.
+                    Some((unit, (side == Side::Head).then_some(lines.start)))
+                })
         });
         let Some((unit, line)) = target else {
             self.set_status("No hunk shows this entry's text.");
@@ -532,15 +498,12 @@ fn read_data(review: &Review, pair: &Pair, wanted: &dyn Fn() -> bool) -> Option<
             Err(format!("the {name} version could not be read"))
         }
     };
-    let versions = match (text(base, "old"), text(head, "new")) {
-        (Ok(old), Ok(new)) => Versions { old, new },
+    let (old, new) = match (text(base, "old"), text(head, "new")) {
+        (Ok(old), Ok(new)) => (old, new),
         (Err(why), _) | (_, Err(why)) => return Some(Structured::Fallback(why)),
     };
-    Some(match diff_json(&versions.old, &versions.new) {
-        Ok(diff) => Structured::Entries {
-            entries: Arc::new(rows::data_entries(&versions.old, &versions.new, &diff)),
-            versions: Arc::new(versions),
-        },
+    Some(match diff_json(&old, &new) {
+        Ok(diff) => Structured::Entries(Arc::new(rows::data_entries(&old, &new, &diff))),
         Err(fallback) => Structured::Fallback(fallback.to_string()),
     })
 }

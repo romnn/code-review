@@ -98,6 +98,10 @@ pub struct Key {
     pub name: String,
     /// The key with its quotes, as byte offsets into that version's source.
     pub bytes: Range<usize>,
+    /// Whether the key changed its place among the kept keys: it is outside a longest run of
+    /// keys in the same order in both versions, so the keys that moved are the fewest that
+    /// explain the new order, a key moved alone among them.
+    pub moved: bool,
 }
 
 /// One change between two versions of a document.
@@ -369,6 +373,38 @@ mod tests {
         };
         let spelled: Vec<&str> = keys.iter().map(|key| &new[key.bytes.clone()]).collect();
         assert_eq!(spelled, [r#""c""#, r#""a""#, r#""b""#]);
+        Ok(())
+    }
+
+    /// A key moved alone is the one key that moved, however many keys its move shifts, and a
+    /// value changed in the same object moves nothing.
+    #[test]
+    fn a_key_moved_alone_is_the_one_that_moved() -> eyre::Result<()> {
+        let old = r#"{"moved": 0, "spacer": 0, "target": 1, "keep": 0, "last": 0}"#;
+        let new = r#"{"spacer": 0, "target": 2, "keep": 0, "last": 0, "moved": 0}"#;
+        let diff = diff_json(old, new)?;
+        let [
+            DataEdit::KeyOrder {
+                old: before,
+                new: after,
+                ..
+            },
+            DataEdit::Replace { .. },
+        ] = diff.edits.as_slice()
+        else {
+            eyre::bail!(
+                "expected a key order and a replacement, got {:?}",
+                diff.edits
+            );
+        };
+        let moved = |keys: &[Key]| {
+            keys.iter()
+                .filter(|key| key.moved)
+                .map(|key| key.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(moved(before), ["moved"]);
+        assert_eq!(moved(after), ["moved"]);
         Ok(())
     }
 

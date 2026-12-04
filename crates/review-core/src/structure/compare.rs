@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::align::{Budget, Element, align};
+use super::align::{Anchor, Budget, Element, align, longest_increasing};
 use super::json::{Document, Member, Shape, Value};
 use super::{DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart};
 
@@ -24,20 +24,24 @@ impl<'d> Comparison<'d> {
         limits: &Limits,
     ) -> Result<Vec<DataEdit>, Fallback> {
         let budget = Budget::new(limits);
-        let mut comparison = Comparison {
-            old,
-            new,
-            budget: &budget,
-            old_path: Vec::new(),
-            new_path: Vec::new(),
-            edits: Vec::new(),
-        };
+        let mut comparison = Comparison::new(old, new, &budget);
         comparison.value(&old.root, &new.root, None, None);
         let edits = comparison.edits;
         if budget.exceeded() {
             return Err(Fallback::TooComplex);
         }
         Ok(edits)
+    }
+
+    fn new(old: &'d Document<'d>, new: &'d Document<'d>, budget: &'d Budget) -> Self {
+        Comparison {
+            old,
+            new,
+            budget,
+            old_path: Vec::new(),
+            new_path: Vec::new(),
+            edits: Vec::new(),
+        }
     }
 
     fn element(&self, document: &'d Document<'d>, value: &'d Value) -> Element<'d> {
@@ -53,20 +57,58 @@ impl<'d> Comparison<'d> {
         self.element(self.old, old) == self.element(self.new, new)
     }
 
-    /// Where `value` is, at the current path of `version`, with `member`'s key if it is one.
+    /// Charges the output budget for one more edit, its slot and the `bytes` it copies, before
+    /// it is made; returns whether it fits.
     ///
-    /// Past the output budget the comparison falls back, so the path is not copied.
+    /// Past the budget the comparison falls back, so it makes no more edits.
+    fn fits(&self, bytes: usize) -> bool {
+        self.budget
+            .spend_output(size_of::<DataEdit>().saturating_add(bytes))
+    }
+
+    /// Lists `value`, at the current new path, as added; returns whether it fit the output
+    /// budget.
+    fn add(&mut self, value: &Value, member: Option<&Member>) -> bool {
+        if !self.fits(path_bytes(&self.new_path)) {
+            return false;
+        }
+        let new = self.locate(Version::New, value, member);
+        self.edits.push(DataEdit::Add { new });
+        true
+    }
+
+    /// Lists `value`, at the current old path, as removed; returns whether it fit the output
+    /// budget.
+    fn remove(&mut self, value: &Value, member: Option<&Member>) -> bool {
+        if !self.fits(path_bytes(&self.old_path)) {
+            return false;
+        }
+        let old = self.locate(Version::Old, value, member);
+        self.edits.push(DataEdit::Remove { old });
+        true
+    }
+
+    /// Lists `old`, at the current old path, as replaced by `new`, at the current new path;
+    /// returns whether it fit the output budget.
+    fn replace(
+        &mut self,
+        (old, old_member): (&Value, Option<&Member>),
+        (new, new_member): (&Value, Option<&Member>),
+    ) -> bool {
+        let bytes = path_bytes(&self.old_path).saturating_add(path_bytes(&self.new_path));
+        if !self.fits(bytes) {
+            return false;
+        }
+        let old = self.locate(Version::Old, old, old_member);
+        let new = self.locate(Version::New, new, new_member);
+        self.edits.push(DataEdit::Replace { old, new });
+        true
+    }
+
+    /// Where `value` is, at the current path of `version`, with `member`'s key if it is one.
     fn locate(&self, version: Version, value: &Value, member: Option<&Member>) -> Location {
-        let path = self.path(version);
-        let fits = self
-            .budget
-            .spend_output(size_of::<Location>().saturating_add(path_bytes(path)));
         Location {
-            path: if fits {
-                DataPath::from(path.clone())
-            } else {
-                DataPath::default()
-            },
+            path: DataPath::from(self.path(version).clone()),
             bytes: value.bytes.clone(),
             key: member.map(|member| member.key_bytes.clone()),
         }
@@ -104,10 +146,7 @@ impl<'d> Comparison<'d> {
                 self.array(old_elements, new_elements);
             }
             _ => {
-                self.edits.push(DataEdit::Replace {
-                    old: self.locate(Version::Old, old, old_member),
-                    new: self.locate(Version::New, new, new_member),
-                });
+                self.replace((old, old_member), (new, new_member));
             }
         }
     }
@@ -147,14 +186,15 @@ impl<'d> Comparison<'d> {
             let bytes = path_bytes(&self.new_path)
                 .saturating_add(keys_bytes(&old_kept))
                 .saturating_add(keys_bytes(&new_kept));
-            // Past the output budget the comparison falls back, so nothing is copied.
-            if self.budget.spend_output(bytes) {
-                self.edits.push(DataEdit::KeyOrder {
-                    path: DataPath::from(self.new_path.clone()),
-                    old: keys(&old_kept),
-                    new: keys(&new_kept),
-                });
+            if !self.fits(bytes) {
+                return;
             }
+            let (old_stays, new_stays) = in_order(&old_kept, &new_kept);
+            self.edits.push(DataEdit::KeyOrder {
+                path: DataPath::from(self.new_path.clone()),
+                old: keys(&old_kept, &old_stays),
+                new: keys(&new_kept, &new_stays),
+            });
         }
 
         let mut removed_up_to = 0;
@@ -165,10 +205,11 @@ impl<'d> Comparison<'d> {
             let key = PathPart::Key(new_member.key.clone());
             let Some(&old_at) = old_index.get(new_member.key.as_str()) else {
                 self.new_path.push(key);
-                self.edits.push(DataEdit::Add {
-                    new: self.locate(Version::New, &new_member.value, Some(new_member)),
-                });
+                let fits = self.add(&new_member.value, Some(new_member));
                 self.new_path.pop();
+                if !fits {
+                    return;
+                }
                 continue;
             };
             self.removals(old, &new_index, removed_up_to..old_at);
@@ -190,10 +231,10 @@ impl<'d> Comparison<'d> {
             } else {
                 // The same key spelled with other escapes replaces its member, so the respelling
                 // shows although the data is equal.
-                self.edits.push(DataEdit::Replace {
-                    old: self.locate(Version::Old, &old_member.value, Some(old_member)),
-                    new: self.locate(Version::New, &new_member.value, Some(new_member)),
-                });
+                self.replace(
+                    (&old_member.value, Some(old_member)),
+                    (&new_member.value, Some(new_member)),
+                );
             }
             self.old_path.pop();
             self.new_path.pop();
@@ -216,10 +257,11 @@ impl<'d> Comparison<'d> {
                 continue;
             }
             self.old_path.push(PathPart::Key(member.key.clone()));
-            self.edits.push(DataEdit::Remove {
-                old: self.locate(Version::Old, &member.value, Some(member)),
-            });
+            let fits = self.remove(&member.value, Some(member));
             self.old_path.pop();
+            if !fits {
+                return;
+            }
         }
     }
 
@@ -257,29 +299,66 @@ impl<'d> Comparison<'d> {
             }
             for (index, value) in hunk.before.clone().zip(old_gap) {
                 self.old_path.push(PathPart::Index(index));
-                self.edits.push(DataEdit::Remove {
-                    old: self.locate(Version::Old, value, None),
-                });
+                let fits = self.remove(value, None);
                 self.old_path.pop();
+                if !fits {
+                    return;
+                }
             }
             for (index, value) in hunk.after.clone().zip(new_gap) {
                 self.new_path.push(PathPart::Index(index));
-                self.edits.push(DataEdit::Add {
-                    new: self.locate(Version::New, value, None),
-                });
+                let fits = self.add(value, None);
                 self.new_path.pop();
+                if !fits {
+                    return;
+                }
             }
         }
     }
 }
 
-/// The keys of `members`, in their order.
-fn keys(members: &[&Member]) -> Vec<Key> {
+/// Which of the kept members `old` and `new`, the same keys in each version's order, keep their
+/// place: those of a longest run of keys in the same order in both, so the others are the
+/// fewest that moved.
+///
+/// Returns a flag per member of each, in its order.
+fn in_order(old: &[&Member], new: &[&Member]) -> (Vec<bool>, Vec<bool>) {
+    let old_at: HashMap<&str, usize> = old
+        .iter()
+        .enumerate()
+        .map(|(at, member)| (member.key.as_str(), at))
+        .collect();
+    let anchors: Vec<Anchor> = new
+        .iter()
+        .enumerate()
+        .filter_map(|(new_at, member)| {
+            Some(Anchor {
+                old: *old_at.get(member.key.as_str())?,
+                new: new_at,
+            })
+        })
+        .collect();
+    let (mut old_stays, mut new_stays) = (vec![false; old.len()], vec![false; new.len()]);
+    for anchor in longest_increasing(&anchors) {
+        if let Some(stays) = old_stays.get_mut(anchor.old) {
+            *stays = true;
+        }
+        if let Some(stays) = new_stays.get_mut(anchor.new) {
+            *stays = true;
+        }
+    }
+    (old_stays, new_stays)
+}
+
+/// The keys of `members`, in their order, each moved unless `stays` says it kept its place.
+fn keys(members: &[&Member], stays: &[bool]) -> Vec<Key> {
     members
         .iter()
-        .map(|member| Key {
+        .zip(stays)
+        .map(|(member, &stays)| Key {
             name: member.key.clone(),
             bytes: member.key_bytes.clone(),
+            moved: !stays,
         })
         .collect()
 }
@@ -302,4 +381,38 @@ fn path_bytes(path: &[PathPart]) -> usize {
 enum Version {
     Old,
     New,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::json::read;
+    use super::super::{DataEdit, Fallback, Limits};
+    use super::{Budget, Comparison};
+    use crate::view::Side;
+
+    /// Once an edit no longer fits the output budget, the comparison makes no more: a long
+    /// run of changes under a long key holds no more edits than the budget pays for, however
+    /// many more there are.
+    #[test]
+    fn edits_stop_at_the_output_budget() -> Result<(), Fallback> {
+        let limits = Limits {
+            output: 1 << 12,
+            ..Limits::default()
+        };
+        let key = "k".repeat(1 << 10);
+        let document =
+            |digit: &str| format!(r#"{{"{key}": [{}]}}"#, vec![digit; 100_000].join(","));
+        let (old, new) = (document("0"), document("1"));
+        let (old, new) = (
+            read(&old, Side::Base, &limits)?,
+            read(&new, Side::Head, &limits)?,
+        );
+        let budget = Budget::new(&limits);
+        let mut comparison = Comparison::new(&old, &new, &budget);
+        comparison.value(&old.root, &new.root, None, None);
+        assert!(budget.exceeded(), "the comparison falls back");
+        let held = comparison.edits.len() * size_of::<DataEdit>();
+        assert!(held <= limits.output, "{} edits", comparison.edits.len());
+        Ok(())
+    }
 }

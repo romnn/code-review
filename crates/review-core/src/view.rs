@@ -1378,40 +1378,48 @@ impl Changes<'_> {
             .collect()
     }
 
-    /// Returns the chunk units of the file shown at `path` whose lines on `side` include a line
-    /// of `bytes`, a range of `text`, that side's content.
+    /// Returns the first of `spans`, ranges of zero-based lines on `side` of the file shown at
+    /// `path`, that a chunk unit of that file changes, with the first unit that changes it.
     ///
-    /// It takes a reader from a stretch of that version, such as a changed value of a
-    /// [`structure`](crate::structure) comparison, to the text hunks that show it.
-    /// That is navigation, never approval: the units may change more than the stretch.
+    /// It takes a reader from stretches of that version, such as the changed values of a
+    /// [`structure`](crate::structure) comparison, to the text hunk that shows the first of
+    /// them.
+    /// That is navigation, never approval: the unit may change more than the stretch.
+    /// The file's chunks are sorted once and each span looks its chunk up by binary search, so
+    /// many spans against many chunks stay fast.
     #[must_use]
-    pub fn units_touching(
+    pub fn first_unit_touching(
         &self,
         path: &str,
         side: Side,
-        text: &str,
-        bytes: Range<usize>,
-    ) -> Vec<UnitId> {
-        let lines = crate::text::lines_spanned(text, bytes);
-        self.analysis
+        spans: &[Range<usize>],
+    ) -> Option<(UnitId, Range<usize>)> {
+        let mut chunks: Vec<(LineRange, UnitId)> = self
+            .analysis
             .files
             .iter()
             .filter(|file| file.display_path() == path)
             .flat_map(|file| &file.units)
-            .filter(|&&index| {
-                self.analysis
-                    .unit(index)
-                    .and_then(Unit::chunk)
-                    .is_some_and(|chunk| {
-                        let range = match side {
-                            Side::Base => chunk.old,
-                            Side::Head => chunk.new,
-                        };
-                        range.changes_within(lines.clone())
-                    })
+            .filter_map(|&index| {
+                let chunk = self.analysis.unit(index).and_then(Unit::chunk)?;
+                let range = match side {
+                    Side::Base => chunk.old,
+                    Side::Head => chunk.new,
+                };
+                Some((range, self.id(index)))
             })
-            .map(|&index| self.id(index))
-            .collect()
+            .collect();
+        chunks.sort_by_key(|(range, _)| (range.start, range.len));
+        spans.iter().find_map(|lines| {
+            // The chunks of one side never overlap, so their ends rise with their starts: the
+            // first that ends past the span's start is the first that may change it, and when
+            // it does not, it and every later one start at or past the span's end.
+            let at = chunks.partition_point(|(range, _)| range.end() <= lines.start);
+            let &(range, unit) = chunks.get(at)?;
+            range
+                .changes_within(lines.clone())
+                .then(|| (unit, lines.clone()))
+        })
     }
 
     /// Returns every unit of the files at `paths`, or below them when a path is a directory,

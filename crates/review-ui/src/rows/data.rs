@@ -77,9 +77,9 @@ impl EntryKind {
 pub struct Spot {
     /// The zero-based lines that hold what the entry shows of that version.
     pub lines: Range<usize>,
-    /// The bytes whose change the entry shows, where Enter looks for the text's hunk, in
-    /// order: the value; the key, for a key spelled with other escapes; or the keys whose
-    /// place changed, for a key reorder.
+    /// The zero-based lines whose change the entry shows, where Enter looks for the text's
+    /// hunk, in order: those of the value; of the key, for a key spelled with other escapes;
+    /// or of each key that moved, for a key reorder.
     pub changed: Vec<Range<usize>>,
 }
 
@@ -270,8 +270,8 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
             } => DataEntry {
                 pointer: path.to_string(),
                 kind: EntryKind::KeyOrder,
-                old: order_spot(&old_lines, before, after),
-                new: order_spot(&new_lines, after, before),
+                old: order_spot(&old_lines, before),
+                new: order_spot(&new_lines, after),
                 shows: EntryShows::Order {
                     old: before.iter().map(quoted).collect(),
                     new: after.iter().map(quoted).collect(),
@@ -309,18 +309,17 @@ impl Focus {
     }
 }
 
-/// Where the reordered `keys` are in one version, `others` being the same keys in the other
-/// version's order: their lines, and the keys whose place changed as what changed.
-fn order_spot(starts: &LineStarts, keys: &[Key], others: &[Key]) -> Option<Spot> {
+/// Where the reordered `keys` are in one version: their lines, and the lines of the keys that
+/// moved as what changed.
+fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
     let start = keys.iter().map(|key| key.bytes.start).min()?;
     let end = keys.iter().map(|key| key.bytes.end).max()?;
     Some(Spot {
         lines: starts.spanned(&(start..end)),
         changed: keys
             .iter()
-            .zip(others)
-            .filter(|(key, other)| key.name != other.name)
-            .map(|(key, _)| key.bytes.clone())
+            .filter(|key| key.moved)
+            .map(|key| starts.spanned(&key.bytes))
             .collect(),
     })
 }
@@ -360,7 +359,7 @@ impl LineStarts {
     fn spot(&self, focus: &Focus) -> Spot {
         Spot {
             lines: self.spanned(&focus.shown),
-            changed: vec![focus.changed.clone()],
+            changed: vec![self.spanned(&focus.changed)],
         }
     }
 
@@ -664,10 +663,10 @@ mod tests {
                 .map(|spot| spot.changed.clone())
                 .unwrap_or_default()
         };
-        let start = new.find(&escaped).unwrap_or_default();
-        let (old_key, new_key) = (1..4, start..start + escaped.len());
-        assert_eq!(changed(&entry.old), [old_key]);
-        assert_eq!(changed(&entry.new), [new_key]);
+        // Both keys are on the first line.
+        let first = std::slice::from_ref(&(0..1));
+        assert_eq!(changed(&entry.old), first);
+        assert_eq!(changed(&entry.new), first);
         Ok(())
     }
 

@@ -22,8 +22,8 @@ bytes as taps ([ADR 12](0012-every-key-a-terminal-sends-is-a-press.md)).
   every key is resolved against what shows when it comes.
 - **A review key that repeats acts only on what its press began on,** told apart exactly: a
   change since review by the engine's `ShownRun`, anything else by its units. A repeat on
-  anything else, or on anything after its press revealed what it acts on, is refused, and
-  says so; a new press acts.
+  anything else, or on anything after its press revealed what it acts on or was refused, as
+  in a read-only data view, is refused, and says so; a new press acts.
 - **A repeat is what the front end says it is:** review-gui passes gpui's `is_held`, so a held
   Space there approves one change and stops. review-tui cannot tell, and every key it sends is a
   press (ADR 12).

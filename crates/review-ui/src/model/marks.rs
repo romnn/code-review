@@ -177,6 +177,9 @@ impl Model {
             return;
         }
         if let Some(why) = self.mark_refusal() {
+            // A refused press acts on nothing, so no repeat acts on what shows next, though it
+            // resolves to the same units, as a folder of the one file a data view shows does.
+            self.revealed();
             self.set_status(why);
             return;
         }
