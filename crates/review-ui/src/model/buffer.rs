@@ -72,15 +72,15 @@ pub struct Buffer {
     pub cursor: TextPos,
     /// The buffer a definition jump left, for `Ctrl+O`.
     pub previous: Option<Box<Buffer>>,
-    /// The hunk a review buffer was opened from, which the review keys act on on the line it
-    /// opened on.
+    /// The hunk a review buffer was opened from, whose marker the line it opened on shows.
     pub(crate) opened_from: Option<OpenedFrom>,
 }
 
 /// The hunk a review buffer was opened from, by its unit, and the line the buffer opened on.
 ///
-/// Two hunks can mark one line, as a removal does the line after it, where a re-indent may
-/// start; the line's marker names only one of them.
+/// Two hunks can stand on one line, as a removal does on the line after it, where a re-indent
+/// may start; the line shows one marker, the one of the hunk the buffer was opened from, and
+/// the review keys act on the hunk the marker names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpenedFrom {
     pub row: usize,
@@ -132,21 +132,15 @@ impl Model {
             return None;
         }
         let row = buffer.cursor.row;
+        let unit = buffer.markers.get(row).copied().flatten()?.unit();
         let last = buffer.markers.len().saturating_sub(1);
-        let at_row = |unit: UnitId| {
-            self.rows.hunks.iter().position(|hunk| {
-                hunk.unit == unit
-                    && hunk.lines().is_none_or(|lines| {
-                        // A change that only removes lines stands at the line after them.
-                        lines.contains(&row) || (lines.is_empty() && lines.start.min(last) == row)
-                    })
-            })
-        };
-        let opened = buffer
-            .opened_from
-            .filter(|opened| opened.row == row)
-            .and_then(|opened| at_row(opened.unit));
-        opened.or_else(|| at_row(buffer.markers.get(row).copied().flatten()?.unit()))
+        self.rows.hunks.iter().position(|hunk| {
+            hunk.unit == unit
+                && hunk.lines().is_none_or(|lines| {
+                    // A change that only removes lines stands at the line after them.
+                    lines.contains(&row) || (lines.is_empty() && lines.start.min(last) == row)
+                })
+        })
     }
 
     /// The first display hunk of the shown rows that holds `unit`.
@@ -194,7 +188,6 @@ impl Model {
             self.set_status("This file is binary or not read yet.");
             return;
         };
-        let markers = self.buffer_markers(&view, lines.lines.len());
         let selected = self.rows.hunks.get(self.hunk);
         let start_row = selected.and_then(|hunk| match hunk.at() {
             Some(start) => Some(start),
@@ -207,6 +200,7 @@ impl Model {
             row,
             unit: hunk.unit,
         });
+        let markers = self.buffer_markers(&view, lines.lines.len(), opened_from);
         let buffer = Buffer {
             id: self.next_buffer_id(),
             origin: Origin::Review(path),
@@ -227,9 +221,18 @@ impl Model {
     /// The change markers of a review buffer of the shown file, `len` lines long: each display
     /// hunk's lines, so a unit that shows its changes since review apart marks only those, as
     /// the review keys act on them.
-    fn buffer_markers(&self, view: &Changes<'_>, len: usize) -> Vec<Option<Marker>> {
+    ///
+    /// A removal marks the line after it only where no other hunk does, except on the line the
+    /// buffer was `opened` on from it.
+    fn buffer_markers(
+        &self,
+        view: &Changes<'_>,
+        len: usize,
+        opened: Option<OpenedFrom>,
+    ) -> Vec<Option<Marker>> {
         let mut markers = vec![None; len.max(1)];
         let last = markers.len().saturating_sub(1);
+        let mut removals = Vec::new();
         for hunk in &self.rows.hunks {
             let unit = hunk.unit;
             let lines = match hunk.lines() {
@@ -239,15 +242,20 @@ impl Model {
                     None => continue,
                 },
             };
-            if lines.is_empty()
-                && let Some(slot) = markers.get_mut(lines.start.min(last))
-            {
-                slot.get_or_insert(Marker::Removed(unit));
+            if lines.is_empty() {
+                removals.push((lines.start.min(last), unit));
             }
             for row in lines {
                 if let Some(slot) = markers.get_mut(row) {
                     *slot = Some(Marker::Added(unit));
                 }
+            }
+        }
+        for (row, unit) in removals {
+            if let Some(slot) = markers.get_mut(row)
+                && (slot.is_none() || opened == Some(OpenedFrom { row, unit }))
+            {
+                *slot = Some(Marker::Removed(unit));
             }
         }
         markers
@@ -268,7 +276,7 @@ impl Model {
             if buffer.origin != Origin::Review(path.clone()) {
                 return;
             }
-            self.buffer_markers(&view, buffer.lines.lines.len())
+            self.buffer_markers(&view, buffer.lines.lines.len(), buffer.opened_from)
         };
         if let Some(buffer) = &mut self.buffer {
             buffer.markers = Arc::new(markers);

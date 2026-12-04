@@ -12,7 +12,7 @@ use review_core::demo::{DemoPaths, DemoRequest, fixture_dir, prepare};
 use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, Review, RevisionNumber};
 
-use super::buffer::{Definition, Lookup};
+use super::buffer::{Definition, Lookup, Marker};
 use super::effects::{Completion, Job, Outcome, Subject};
 use super::loading::Progress;
 use super::picker::{Found, PreviewText, Unchanged};
@@ -2771,8 +2771,8 @@ fn a_fold_ends_the_flash_of_a_copy() {
     assert_eq!(palette.selection_tint(model), palette.selection);
 }
 
-/// A removal and the re-indent after it both mark the line the re-indent starts on; the whole
-/// file opened from either acts on that one there, and returns to it.
+/// A removal and the re-indent after it both stand on the line the re-indent starts on; the
+/// whole file opened from either marks that one there, acts on it, and returns to it.
 #[test]
 fn the_buffer_acts_on_the_hunk_it_was_opened_from() {
     let dir = tempfile::tempdir().unwrap();
@@ -2805,8 +2805,21 @@ fn the_buffer_acts_on_the_hunk_it_was_opened_from() {
         host.update(|model| model.select_hunk(hunk));
         host.dispatch(Action::ToggleBuffer);
         lay_out(&mut host);
-        assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, 1);
-        assert_eq!(host.model().buffer_hunk(), Some(hunk));
+        let model = host.model();
+        let buffer = model.buffer.as_ref().unwrap();
+        assert_eq!(buffer.cursor.row, 1);
+        let unit = model.rows.hunks[hunk].unit;
+        let marker = if hunk == 0 {
+            Marker::Removed(unit)
+        } else {
+            Marker::Added(unit)
+        };
+        assert_eq!(
+            buffer.markers[1],
+            Some(marker),
+            "the gutter shows what Space acts on"
+        );
+        assert_eq!(model.buffer_hunk(), Some(hunk));
         host.dispatch(Action::ToggleBuffer);
         assert_eq!(
             host.model().hunk,
