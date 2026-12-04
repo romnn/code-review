@@ -5640,14 +5640,25 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             divider: 3.0,
             inner_gap: 1.0,
             gap: 2.0,
+            pill: 4.0,
         };
-        let BottomBar { label, hints } = bottom_bar(model, &palette, now, room, cells);
+        let BottomBar { label, hints, pill } = bottom_bar(model, &palette, now, room, cells);
+        // The pill keeps its room, as the hints and the divider take theirs.
         let taken = hints
             .iter()
             .map(|hint| cells(&hint.keys.text) + 1.0 + cells(&hint.label.text))
             .sum::<f32>()
             + 2.0 * scroll::float(hints.len() - 1)
-            + 3.0;
+            + 3.0
+            + pill.map_or(0.0, |pill| {
+                let count = model.rows.hunks.len();
+                let widest = if model.mode == crate::model::Mode::Tree {
+                    0.0
+                } else {
+                    cells(&format!("hunk {count}/{count}"))
+                };
+                cells(&pill.text).max(widest) + 4.0
+            });
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
     };
@@ -5686,6 +5697,80 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     // The cheat sheet shows the version on a row of its own, whatever room the bar has.
     let sheet = help(model, &palette, 1);
     assert_eq!(sheet.version.text, format!("code-review {version}"));
+}
+
+/// The bottom bar's pill says where the selected hunk is among those `j` and `k` step
+/// through, in its review state's color with text that reads on it, and keeps its room while
+/// the hints give way; the tree, whose keys step through files, counts the shown file's hunks.
+#[test]
+fn the_pill_says_which_hunk_is_selected() {
+    use std::time::SystemTime;
+
+    use crate::paint::bars::{BarRoom, bottom_bar, hunk_pill};
+    use crate::paint::{HunkTone, Palette};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    let palette = Palette::of(host.model());
+    let pill = |model: &Model| hunk_pill(model, &palette).unwrap();
+    assert_eq!(pill(host.model()).text, "3 hunks");
+
+    host.dispatch(Action::FocusDiff);
+    // The demo accepted the first hunk, the second is proven reformatting, the third is open.
+    for (hunk, tone) in [
+        (0, HunkTone::Approved),
+        (1, HunkTone::Approved),
+        (2, HunkTone::Open),
+    ] {
+        host.update(|model| model.select_hunk(hunk));
+        let pill = pill(host.model());
+        assert_eq!(pill.text, format!("hunk {}/3", hunk + 1));
+        assert_eq!(pill.fill, palette.hunk_solid(tone));
+        assert!(
+            crate::theme::contrast(pill.ink, pill.fill) >= 4.5,
+            "{pill:?}"
+        );
+    }
+
+    // In the whole file, the hunk under the cursor, and none on a line no hunk changed.
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(pill(host.model()).text, "hunk 3/3");
+    host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 0);
+    assert_eq!(pill(host.model()).text, "hunk –/3");
+    assert_eq!(pill(host.model()).fill, palette.hunk_solid(HunkTone::Open));
+    // A buffer of another file, such as one the picker opened, steps through nothing of the
+    // diff, so no pill shows over it.
+    host.update(|model| {
+        model.buffer.as_mut().unwrap().origin =
+            crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
+    });
+    assert_eq!(hunk_pill(host.model(), &palette), None);
+    host.update(|model| {
+        model.buffer.as_mut().unwrap().origin =
+            crate::model::buffer::Origin::Review("src/engine.rs".to_owned());
+    });
+
+    // A narrow bar drops hints before the pill.
+    let cells = |text: &str| crate::scroll::float(text.chars().count());
+    let room = |row: f32| BarRoom {
+        row,
+        hints: row,
+        divider: 3.0,
+        inner_gap: 1.0,
+        gap: 2.0,
+        pill: 4.0,
+    };
+    let wide = bottom_bar(
+        host.model(),
+        &palette,
+        SystemTime::now(),
+        room(1000.0),
+        cells,
+    );
+    let narrow = bottom_bar(host.model(), &palette, SystemTime::now(), room(20.0), cells);
+    assert!(narrow.hints.len() < wide.hints.len());
+    assert_eq!(narrow.pill, wide.pill);
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a

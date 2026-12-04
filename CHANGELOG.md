@@ -6,6 +6,10 @@
   block one level deeper shows only the edits made inside it. Re-indenting is proven
   reformatting where the language ignores indentation. In Python and YAML it shows once, with
   the indentation change marked. Existing reviews keep their hunks and every mark.
+- **The bottom bar says which hunk is selected.** A pill at its right end reads `hunk 4/9`,
+  filled in the color of that hunk's review state. It counts a folder's hunks across its files,
+  names the hunk under the cursor in the whole file, and shows the file's hunk count in the
+  tree. Key hints make way for it on a narrow screen.
 
 ## v0.1.0
 

@@ -337,6 +337,29 @@ impl Palette {
         lift(color, behind, theme::LEGIBLE, |color| color)
     }
 
+    /// Text on the solid `fill`, such as the hunk pill's: the theme's background or its text,
+    /// whichever reads better there, made lighter or darker until it reads at 4.5:1, in the
+    /// colors a terminal of 256 shows them in for an indexed palette.
+    #[must_use]
+    pub fn ink_on(&self, fill: Hsla) -> Hsla {
+        let indexed = self.indexed;
+        let shown = move |color: Hsla| -> Hsla {
+            if indexed {
+                xterm_rgb(fill_index(color)).into()
+            } else {
+                color
+            }
+        };
+        let ink = if theme::contrast(shown(self.background), shown(fill))
+            >= theme::contrast(shown(self.text), shown(fill))
+        {
+            self.background
+        } else {
+            self.text
+        };
+        lift(ink, fill, theme::CODE, shown)
+    }
+
     /// `line` in a hunk the bold style shows softer, while another is selected: part of the
     /// way back to the editor's background in lightness, its hue kept; as it is in a terminal
     /// of 256 colors.
@@ -657,6 +680,38 @@ mod tests {
             .to_degrees()
             .rem_euclid(360.0);
         turned.min(360.0 - turned)
+    }
+
+    /// In every built-in theme, in 24-bit color and in xterm's 256, text on each of a hunk's
+    /// solid colors reads at 4.5:1.
+    #[test]
+    fn ink_reads_on_every_hunk_color() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        let shown = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
+        for theme in &themes {
+            for palette in [
+                Palette::new(theme, None, None, Background::Bold),
+                Palette::indexed(theme, None, None, Background::Bold),
+            ] {
+                for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
+                    let fill = palette.hunk_solid(tone);
+                    let ink = palette.ink_on(fill);
+                    let ink = if palette.indexed {
+                        contrast(shown(ink), shown(fill))
+                    } else {
+                        contrast(ink, fill)
+                    };
+                    if ink < CODE - 0.01 {
+                        failures.push(format!(
+                            "{} {tone:?} indexed {}: {ink:.2}",
+                            theme.name, palette.indexed
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// In every built-in theme and diff style: the inks reach their floors on the surfaces they

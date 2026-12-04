@@ -58,8 +58,13 @@ expect "bar":" v[0-9]+\.[0-9]+\.[0-9]+ · rev 1 · [0-9a-f]{7}
 shot 05c-bar-wide
 resize 120x50
 state
-expect "bar":" rev 1 · [0-9a-f]{7}
+# The hunk pill keeps its room at the right end while hints and the commit make way.
+expect "bar":" rev 1 · .* hunk [0-9]+/[0-9]+"
 shot 05d-bar-narrow
+resize 80x24
+state
+expect "bar":" rev 1 .* hunk [0-9]+/[0-9]+"
+shot 05e-bar-80
 resize 160x50
 
 # The overview owns the keyboard too, and scrolls the same way.
