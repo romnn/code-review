@@ -804,7 +804,7 @@ expect ^"native/bridge\.cpp"$
 # A click on a tree row shows that file, and a double click opens its diff and copies its name.
 click 75 180
 state
-expect "path":"native/ffi\.c","kind":"File","change":"M","progress":"Open","y":165\.0
+expect "path":"native/ffi\.c","kind":"File","change":"M","progress":"Open","marked":true,"y":165\.0
 expect "selected":"native/ffi\.c"
 expect "mode":"Tree"
 click 75 180 2

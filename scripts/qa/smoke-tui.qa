@@ -555,7 +555,7 @@ state
 expect "scroll_offset":1\.0,
 wheel 1 10 6
 state
-expect "tree":\[\{"path":".github/workflows","kind":"Directory","change":null,"progress":"Open","y":-32\}
+expect "tree":\[\{"path":".github/workflows","kind":"Directory","change":null,"progress":"Open","marked":false,"y":-32\}
 resize 160x50
 
 # The divider between the files and the diff drags, which the next launch remembers, and a

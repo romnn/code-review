@@ -54,7 +54,10 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     backgrounds, so selected code stands out from them as from unchanged code, and the copy's
     flash the accent a step further; a mark or find match under either is it a step nearer
     the background, so all of it reads as selected;
-  - the files tree's cursor is the raised gray 1 step from the files pane;
+  - the files tree's cursor is the accent 2 steps from the files pane, and the row of the file
+    whose diff shows the accent 1 step from it while the diff has the keys; that row also
+    carries the accent as a bar at its left edge, so it is found by its shape as well as its
+    color;
   - the soft style moves the line backgrounds halfway back to the editor's in lightness, and
     the bold style a hunk not selected 0.35 of the way.
 

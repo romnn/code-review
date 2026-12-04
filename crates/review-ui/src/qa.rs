@@ -298,17 +298,20 @@ fn side(cell: Option<&Cell>, shown: Option<&str>) -> Value {
 
 /// The visible tree rows, each with its change kind, its progress and where it is.
 fn tree_rows(model: &Model, screen: &dyn Screen) -> Vec<Value> {
+    let palette = crate::paint::Palette::of(model);
     model
         .visible_tree()
         .iter()
         .enumerate()
         .filter_map(|(position, &index)| {
             let node = model.tree.get(index)?;
+            let row = crate::paint::files::tree_row(model, &palette, position)?;
             Some(json!({
                 "path": node.path,
                 "kind": format!("{:?}", node.kind),
                 "change": node.change.as_ref().map(|change| change.kind.letter().to_string()),
                 "progress": format!("{:?}", Progress::of(&node.counts)),
+                "marked": row.edge.is_some(),
                 "y": screen.tree_y(position),
             }))
         })

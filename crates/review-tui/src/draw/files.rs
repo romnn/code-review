@@ -4,7 +4,7 @@ use review_ui::color::Rgba;
 use review_ui::frame::List;
 use review_ui::model::Model;
 use review_ui::paint::files::{self, ProgressLine, TreeRow};
-use review_ui::paint::{Bar, Palette, Room};
+use review_ui::paint::{Bar, Palette, Piece, Room};
 
 use super::painter::{Brush, Painter, ellipsize_end, width};
 use super::{ValueCells, first_row, opaque};
@@ -219,7 +219,7 @@ fn tree(
 
 /// A tree row as lazygit draws one: its indent, its marker (a folder's arrow or a file's change
 /// kind), a space and the name, with the state glyph at the right, on the cursor's or the shown
-/// file's background.
+/// file's background, and the shown file's bar at its left edge.
 /// Returns where the name shows, if it does.
 fn tree_row(
     painter: &mut Painter<'_>,
@@ -233,6 +233,10 @@ fn tree_row(
         .background
         .map_or(surface, |background| over(surface, background));
     painter.fill(ratatui::layout::Rect::new(x, y, cells, 1), bg);
+    // The shown file's mark, in the row's first cell, which is otherwise blank.
+    if let Some(edge) = row.edge {
+        painter.piece(x, y, 1, &Piece::new("▌", edge), bg);
+    }
     let right = x + cells;
     let indent = row.depth.saturating_mul(files::TREE_INDENT_CELLS);
     let mut at = x

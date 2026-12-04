@@ -56,8 +56,12 @@ const FLASH_STEPS: f32 = 5.0;
 /// The most steps [`readable`] takes a color: the whole way from black to white.
 const READABLE_STEPS: usize = 20;
 
-/// How many steps the files tree's cursor lies from the files pane.
-const CURSOR_STEPS: f32 = 1.0;
+/// How many steps the files tree's cursor lies from the files pane, in the accent's hue.
+const CURSOR_STEPS: f32 = 2.0;
+
+/// How many steps the files tree's row of the shown file lies from the files pane while the
+/// tree lacks the keys: a step nearer than the cursor, so the row stays marked but quieter.
+const SHOWN_CURSOR_STEPS: f32 = 1.0;
 
 /// How far the selected approved hunk's band moves from the band toward the raised gray, a
 /// step brighter than the other approved hunks'.
@@ -96,9 +100,10 @@ pub struct Palette {
     /// than the selection, so the flash reads as more than it.
     pub copied: Hsla,
     copied_mark: Hsla,
-    /// The files tree's cursor: the raised gray a step from the files pane.
+    /// The files tree's cursor: the accent 2 steps from the files pane.
     pub cursor: Hsla,
-    /// The files tree's current row while the tree lacks focus.
+    /// The files tree's row of the shown file while the tree lacks the keys: the accent a step
+    /// from the files pane.
     pub shown_cursor: Hsla,
     /// A find match, translucent.
     pub find: Hsla,
@@ -198,7 +203,7 @@ impl Palette {
             .selection
             .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS));
         let copied = step(theme.ui.accent, editor, FLASH_STEPS);
-        let cursor = step(theme.ui.raised, theme.ui.panel, CURSOR_STEPS);
+        let cursor = step(theme.ui.accent, theme.ui.panel, CURSOR_STEPS);
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -216,7 +221,7 @@ impl Palette {
             copied,
             copied_mark: step(copied, copied, -1.0),
             cursor,
-            shown_cursor: cursor.alpha(0.75),
+            shown_cursor: step(theme.ui.accent, theme.ui.panel, SHOWN_CURSOR_STEPS),
             find: theme.ui.find.alpha(0.45),
             error: theme.ui.error,
             open: theme.review.open,
@@ -285,8 +290,7 @@ impl Palette {
         if theme.ui.selection.is_some() {
             tree_used.push(fill_index(palette.selection));
         }
-        let shown = super::composite(palette.surface.to_rgb(), palette.shown_cursor).into();
-        palette.shown_cursor = reserve_fill(shown, &mut tree_used);
+        palette.shown_cursor = reserve_fill(palette.shown_cursor, &mut tree_used);
         palette.cursor = reserve_fill(palette.cursor, &mut tree_used);
         let surface = xterm_rgb(surface).into();
         if theme::contrast(palette.cursor, surface) < theme::contrast(palette.shown_cursor, surface)

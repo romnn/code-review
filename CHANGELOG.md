@@ -13,6 +13,8 @@
 - **A line reworded in several places shows old above new.** A sentence rewritten word by word,
   such as a changelog string in JSON, no longer shows as one line with struck and marked words
   running together. A line shows once only where it holds old text at one place.
+- **The selected file stands out in the files tree.** Its row has an accent bar at the left
+  edge, on an accent tint that is stronger while the tree has the keys.
 
 ## v0.1.0
 

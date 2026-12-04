@@ -216,8 +216,12 @@ pub struct TreeRow {
     pub whole_name: String,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,
-    /// The row's background, strongest on the tree's active cursor.
+    /// The row's background: the accent's tint on the tree's cursor while the tree has the
+    /// keys, a fainter one on the shown file's row otherwise.
     pub background: Option<Hsla>,
+    /// The accent bar at the row's left edge, only on the row of the file or folder whose diff
+    /// shows, so that row is found by its shape as well as its color.
+    pub edge: Option<Hsla>,
 }
 
 /// The row at `position` among the visible tree rows.
@@ -283,6 +287,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         whole_name: node.name.clone(),
         glyph: Piece::new(progress_glyph(progress), name_color),
         background,
+        edge: shown.then(|| palette.legible(palette.accent, behind)),
     })
 }
 
