@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use review_core::tree::NodeKind;
 use review_core::{RefreshStep, Replay};
 
+use super::palette::HunkTone;
 use super::{Palette, Piece, Weight};
 use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
@@ -84,6 +85,8 @@ pub struct BarRoom {
     pub inner_gap: f32,
     /// The space between two hints.
     pub gap: f32,
+    /// What the hunk pill takes beyond its text: its padding and the space before it.
+    pub pill: f32,
 }
 
 /// The lower bottom bar as it shows in its room.
@@ -94,6 +97,47 @@ pub struct BottomBar {
     pub label: Vec<Piece>,
     /// The hints that fit, in rank order with `? keys` last.
     pub hints: Vec<BarHint>,
+    /// The selected hunk's place, at the right end, which keeps its room while the hints and
+    /// the left side give way.
+    pub pill: Option<HunkPill>,
+}
+
+/// The selected hunk's place among the hunks `j` and `k` step through, filled with its review
+/// state's color, so one glance says where the reviewer is and what that hunk needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HunkPill {
+    /// `hunk 4/9`; `hunk –/9` in the whole file on a line no hunk changed; `9 hunks` in the
+    /// tree, whose keys step through files.
+    pub text: String,
+    /// The selected hunk's review state as its bar shows it, open, approved or flagged; the
+    /// open color without a selected hunk.
+    pub fill: Hsla,
+    /// The text's color, which reads at 4.5:1 on the fill; see [`Palette::ink_on`].
+    pub ink: Hsla,
+}
+
+/// The pill of the selected hunk, if the shown diff has hunks; see [`HunkPill`].
+#[must_use]
+pub fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
+    let count = model.rows.hunks.len();
+    if count == 0 || !matches!(model.phase, Phase::Ready) {
+        return None;
+    }
+    let (text, hunk) = match model.mode {
+        Mode::Tree => (plural(count, "hunk"), None),
+        Mode::Diff => (format!("hunk {}/{count}", model.hunk + 1), Some(model.hunk)),
+        Mode::Buffer => match model.buffer_hunk() {
+            Some(hunk) => (format!("hunk {}/{count}", hunk + 1), Some(hunk)),
+            None => (format!("hunk –/{count}"), None),
+        },
+    };
+    let tone = hunk.map_or(HunkTone::Open, |hunk| super::code::hunk_tone(model, hunk));
+    let fill = palette.hunk_solid(tone);
+    Some(HunkPill {
+        text,
+        fill,
+        ink: palette.ink_on(fill),
+    })
 }
 
 /// The lower bottom bar at `now` in `room`, where `width` measures a text.
@@ -110,6 +154,16 @@ pub fn bottom_bar(
     room: BarRoom,
     width: impl Fn(&str) -> f32,
 ) -> BottomBar {
+    // The pill keeps its room; the hints and the left side share what it leaves.
+    let pill = hunk_pill(model, palette);
+    let pill_width = pill
+        .as_ref()
+        .map_or(0.0, |pill| width(&pill.text) + room.pill);
+    let room = BarRoom {
+        row: room.row - pill_width,
+        hints: room.hints - pill_width,
+        ..room
+    };
     let (hints, whole) = bar_hints(model, palette, room, &width);
     let budget = if hints.is_empty() {
         room.row
@@ -138,6 +192,7 @@ pub fn bottom_bar(
     BottomBar {
         label: fitted(parts, palette, budget, width),
         hints,
+        pill,
     }
 }
 

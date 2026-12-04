@@ -337,6 +337,18 @@ impl Palette {
         lift(color, behind, theme::LEGIBLE, |color| color)
     }
 
+    /// Text on the solid `fill`, such as the hunk pill's: the theme's background or its text,
+    /// whichever reads better there, made lighter or darker until it reads at 4.5:1.
+    #[must_use]
+    pub fn ink_on(&self, fill: Hsla) -> Hsla {
+        let ink = if theme::contrast(self.background, fill) >= theme::contrast(self.text, fill) {
+            self.background
+        } else {
+            self.text
+        };
+        lift(ink, fill, theme::CODE, |color| color)
+    }
+
     /// `line` in a hunk the bold style shows softer, while another is selected: part of the
     /// way back to the editor's background in lightness, its hue kept; as it is in a terminal
     /// of 256 colors.
@@ -657,6 +669,24 @@ mod tests {
             .to_degrees()
             .rem_euclid(360.0);
         turned.min(360.0 - turned)
+    }
+
+    /// In every built-in theme, text on each of a hunk's solid colors reads at 4.5:1.
+    #[test]
+    fn ink_reads_on_every_hunk_color() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            let palette = Palette::new(theme, None, None, Background::Bold);
+            for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
+                let fill = palette.hunk_solid(tone);
+                let ink = contrast(palette.ink_on(fill), fill);
+                if ink < CODE - 0.01 {
+                    failures.push(format!("{} {tone:?}: {ink:.2}", theme.name));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// In every built-in theme and diff style: the inks reach their floors on the surfaces they

@@ -173,6 +173,13 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
         ),
         ("hunk_badges", json!(hunk_badges)),
         (
+            "pill",
+            json!(
+                crate::paint::bars::hunk_pill(model, &crate::paint::Palette::of(model))
+                    .map(|pill| pill.text)
+            ),
+        ),
+        (
             "hunk_rows",
             json!(
                 model

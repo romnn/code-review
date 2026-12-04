@@ -50,6 +50,8 @@ expect "tinted":false
 file src/engine.rs
 state
 expect "selected":"src/engine.rs"
+# The bottom bar's pill counts the shown file's hunks while the tree has the keys.
+expect "pill":"3 hunks"
 # A folder holding only one folder shows as one row with it, as `.github/workflows` does.
 expect "tree":\[\{"path":".github/workflows","kind":"Directory"
 expect \{"path":"db/migrations","kind":"Directory"
@@ -69,6 +71,8 @@ state
 expect "mode":"Diff"
 expect "hunk":2,"hunks"
 expect "hunk_badges":\["Unreviewed"\]
+# In the diff, the pill says which hunk is selected.
+expect "pill":"hunk 3/3"
 key k
 state
 expect "hunk":1,"hunks"
@@ -104,6 +108,8 @@ key =
 state
 expect "mode":"Buffer"
 expect "row":26,
+# In the whole file, the pill names the hunk under the cursor, and none between hunks.
+expect "pill":"hunk 2/3"
 key j
 key w
 state
@@ -116,6 +122,7 @@ key n
 state
 expect "query":"balance","matches":12
 expect "scope":"impl Ledger › fn balance"
+expect "pill":"hunk –/3"
 expect "editing":false
 shot 04-buffer-find
 key escape
@@ -200,9 +207,12 @@ key tab
 state
 expect "mode":"Diff"
 expect "folder":"src","highlighted":true,"hunk":0,"hunks":11
+expect "pill":"hunk 1/11"
 key j j j
 state
 expect "hunk":3,"hunks":11
+# A folder's diff counts every hunk of its files.
+expect "pill":"hunk 4/11"
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Open"
 key space
 state

@@ -46,6 +46,9 @@ const TREE_ROW_LEFT: f32 = GRID * 2.0;
 /// The room after a tree row's state column.
 const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 
+/// The room on either side of the hunk pill's text in the bottom bar.
+const PILL_PADDING: f32 = GRID * 2.0;
+
 /// The pixels a tree row's name keeps spare, for its bounds snapping to device pixels at a
 /// fractional scale: a name cut to the cells its row has never gets cut again at its end.
 const NAME_SLACK: f32 = 2.0;
@@ -1225,6 +1228,8 @@ impl ReviewApp {
                 divider: GRID * 4.0 * 2.0 + 1.0,
                 inner_gap: GRID * 1.5,
                 gap: GRID * 4.0,
+                // The pill's padding on either side of its text, and the row's gap before it.
+                pill: PILL_PADDING * 2.0 + GRID * 4.0,
             },
             cells,
         )
@@ -1235,7 +1240,7 @@ impl ReviewApp {
     fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
-        let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
+        let bars::BottomBar { label, hints, pill } = self.bottom_bar(window, &colors);
         let status = bars::status(self, &colors, Instant::now());
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
@@ -1294,6 +1299,15 @@ impl ReviewApp {
                             .gap(px(GRID * 1.5))
                             .child(piece(1, hint.keys))
                             .child(piece(1, hint.label))
+                    }))
+                    .children(pill.map(|pill| {
+                        h_flex()
+                            .flex_none()
+                            .h(relative(0.72))
+                            .px(px(PILL_PADDING))
+                            .rounded(px(GRID * 2.0))
+                            .bg(to_gpui(pill.fill))
+                            .child(piece(1, Piece::new(pill.text, pill.ink)))
                     })),
             )
     }
