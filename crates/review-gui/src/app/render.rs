@@ -49,6 +49,20 @@ const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 /// The room on either side of the hunk pill's text in the bottom bar.
 const PILL_PADDING: f32 = GRID * 2.0;
 
+/// The width of the bar at the left edge of the shown file's row in the files tree.
+const TREE_EDGE: f32 = 3.0;
+
+/// The bar at the left edge of the shown file's row in the files tree, in `color`.
+fn tree_edge(color: gpui::Hsla) -> gpui::Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .h_full()
+        .w(px(TREE_EDGE))
+        .bg(color)
+}
+
 /// The pixels a tree row's name keeps spare, for its bounds snapping to device pixels at a
 /// fractional scale: a name cut to the cells its row has never gets cut again at its end.
 const NAME_SLACK: f32 = 2.0;
@@ -703,10 +717,10 @@ impl ReviewApp {
         range
             .filter_map(|position| {
                 let row = files::tree_row(self, &colors, position)?;
-                // A row under the pointer shows the hairline, its inks made to read on it too,
+                // A row under the pointer shows the hover fill, its inks made to read on it too,
                 // and on the selection's tint where the selection paints over it.
                 let hovered = |piece: &Piece| {
-                    let hover = paint::composite(colors.surface.to_rgb(), colors.hairline);
+                    let hover = colors.hover.to_rgb();
                     let color = paint::composite(hover, piece.color).into();
                     let ink = colors.legible(color, hover.into());
                     to_gpui(self.selected_ink(Pane::Tree, position, ink))
@@ -717,6 +731,8 @@ impl ReviewApp {
                     hovered(&row.glyph),
                 );
                 let index = row.index;
+                // Only a row without a fill of its own takes the hover's fill and inks.
+                let plain = row.background.is_none();
                 let left = TREE_ROW_LEFT + (scroll::float(row.depth) * indent).round();
                 // The name cut in its middle to the whole cells it has, so its end shows too, as
                 // a file's extension or a folder chain's deepest folder.
@@ -733,13 +749,20 @@ impl ReviewApp {
                         .cursor_pointer()
                         .group(TREE_ROW)
                         .when_some(row.background.map(to_gpui), gpui::Styled::bg)
-                        .hover(|hovered| hovered.bg(to_gpui(colors.hairline)))
+                        // A row with its own fill keeps it under the pointer.
+                        .when(plain, |row| {
+                            row.hover(|hovered| hovered.bg(to_gpui(colors.hover)))
+                        })
+                        .relative()
+                        .children(row.edge.map(|edge| tree_edge(to_gpui(edge))))
                         .child(self.around_row(Pane::Tree, position))
                         .child(
                             div().w(px(marker_room)).flex_none().child(
                                 self.around_piece(Pane::Tree, position, row.marker)
-                                    .group_hover(TREE_ROW, move |hover| {
-                                        hover.text_color(marker_hover)
+                                    .when(plain, |marker| {
+                                        marker.group_hover(TREE_ROW, move |hover| {
+                                            hover.text_color(marker_hover)
+                                        })
                                     })
                                     .w(px(marker)),
                             ),
@@ -754,7 +777,11 @@ impl ReviewApp {
                                 },
                                 Some(&row.whole_name),
                             )
-                            .group_hover(TREE_ROW, move |hover| hover.text_color(name_hover))
+                            .when(plain, |name| {
+                                name.group_hover(TREE_ROW, move |hover| {
+                                    hover.text_color(name_hover)
+                                })
+                            })
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -762,7 +789,11 @@ impl ReviewApp {
                         )
                         .child(
                             self.around_piece(Pane::Tree, position, row.glyph)
-                                .group_hover(TREE_ROW, move |hover| hover.text_color(glyph_hover))
+                                .when(plain, |glyph| {
+                                    glyph.group_hover(TREE_ROW, move |hover| {
+                                        hover.text_color(glyph_hover)
+                                    })
+                                })
                                 .w(px(column))
                                 .flex_none()
                                 .text_center(),

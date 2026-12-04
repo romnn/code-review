@@ -2228,6 +2228,43 @@ mod tests {
         })
     }
 
+    /// Text selected on the tree's cursor row reads at 3:1 on the selection over the band in
+    /// every light theme, where the band lifts a review state's ink pale.
+    #[test]
+    fn selected_tree_text_reads_on_the_band() {
+        use review_ui::color::Hsla;
+        use review_ui::theme::contrast;
+
+        let _registry = crate::graphics::alone();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let rgb = |color: ratatui::style::Color| -> Hsla {
+            let ratatui::style::Color::Rgb(red, green, blue) = color else {
+                panic!("{color:?} is no 24-bit color");
+            };
+            review_ui::color::rgb(u32::from_be_bytes([0, red, green, blue])).into()
+        };
+        for theme in app.model().settings.themes.clone() {
+            if !theme.light() {
+                continue;
+            }
+            app.update(|model| {
+                model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
+                model.show_file("src/engine.rs");
+            });
+            app.dispatch(Action::FocusTree);
+            settle(&mut app, &receiver, &mut terminal);
+            let (x, y) = find_cell(&terminal, 0, "M engine.rs");
+            let name = x + 2;
+            select_cells(&mut app, &receiver, &mut terminal, (name, y), (name + 5, y));
+            let cell = terminal.backend().buffer()[(name + 2, y)].clone();
+            let reads = contrast(rgb(cell.fg), rgb(cell.bg));
+            assert!(reads >= 2.95, "{}: {reads:.2}", theme.name);
+        }
+    }
+
     /// Selects with a drag from `from` to `to`, then draws the frames after it.
     fn select_cells(
         app: &mut App,
@@ -2526,6 +2563,25 @@ mod tests {
         let x = cell_of(&terminal, y, "engine.rs");
         let copied = drag_and_copy(&mut app, (x, y), (x + 8, y));
         assert_eq!(copied.as_deref(), Some("engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        // The bar at the shown file's row is a mark, not text: a drag across it copies the row
+        // without it, and a drag that starts on another file, which moves the bar there, still
+        // copies just what it covers.
+        let copied = drag_and_copy(&mut app, (tree.x, y), (x + 8, y));
+        assert!(
+            copied
+                .as_deref()
+                .is_some_and(|text| text.ends_with("M engine.rs") && !text.contains('▌')),
+            "{copied:?}"
+        );
+        settle(&mut app, &receiver, &mut terminal);
+        let below = (tree.top()..tree.bottom())
+            .find(|&y| screen(&terminal)[usize::from(y)].contains(" format.rs "))
+            .unwrap();
+        let x = cell_of(&terminal, below, "format.rs");
+        let copied = drag_and_copy(&mut app, (x, below), (x + 8, below));
+        assert_eq!(copied.as_deref(), Some("format.rs"));
+        app.update(|model| model.show_file("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
 
         let y = panes.header.y;

@@ -55,6 +55,9 @@ expect "pill":"3 hunks"
 # A folder holding only one folder shows as one row with it, as `.github/workflows` does.
 expect "tree":\[\{"path":".github/workflows","kind":"Directory"
 expect \{"path":"db/migrations","kind":"Directory"
+# The shown file's row carries the bar at its left edge, and another file's does not.
+expect \{"path":"src/engine.rs","kind":"File","change":"M","progress":"[A-Za-z]*","marked":true
+expect \{"path":"src/lib.rs","kind":"File","change":"M","progress":"[A-Za-z]*","marked":false
 expect "hunks":3
 expect "scope":"impl Ledger › fn apply_batch"
 # The brace reflow at lines 27–29 is proven formatting-only beside the file's real changes, so
@@ -73,6 +76,8 @@ expect "hunk":2,"hunks"
 expect "hunk_badges":\["Unreviewed"\]
 # In the diff, the pill says which hunk is selected.
 expect "pill":"hunk 3/3"
+# The shown file keeps its bar while the diff has the keys.
+expect \{"path":"src/engine.rs","kind":"File","change":"M","progress":"[A-Za-z]*","marked":true
 key k
 state
 expect "hunk":1,"hunks"
@@ -208,6 +213,9 @@ state
 expect "mode":"Diff"
 expect "folder":"src","highlighted":true,"hunk":0,"hunks":11
 expect "pill":"hunk 1/11"
+# A folder's diff marks the folder alone; its files keep their usual rows.
+expect \{"path":"src","kind":"Directory","change":null,"progress":"[A-Za-z]*","marked":true
+expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"[A-Za-z]*","marked":false
 key j j j
 state
 expect "hunk":3,"hunks":11

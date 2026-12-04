@@ -2960,7 +2960,9 @@ fn change_letters_take_their_kind_color() {
     assert_eq!(row("parser.rs").marker.color, palette.kind_modified);
 }
 
-/// The bold name and row fill follow the file whose diff shows when the tree loses focus.
+/// The bold name, the row's fill and its accent bar follow the file whose diff shows: the
+/// cursor's tint while the tree has the keys, a fainter one while the diff does, and the bar
+/// at the row's edge either way.
 #[test]
 fn the_current_file_stands_out_in_the_tree_while_reviewing_its_diff() {
     use crate::paint::files::tree_row;
@@ -2979,22 +2981,31 @@ fn the_current_file_stands_out_in_the_tree_while_reviewing_its_diff() {
             .unwrap();
         tree_row(model, &Palette::of(model), position).unwrap()
     };
-    let cursor = Palette::of(host.model()).cursor;
-    assert_eq!(row(host.model(), "src/engine.rs").background, Some(cursor));
+    let palette = Palette::of(host.model());
+    let engine = row(host.model(), "src/engine.rs");
+    assert_eq!(engine.background, Some(palette.cursor));
+    assert!(engine.edge.is_some(), "the shown file's row is marked");
     host.dispatch(Action::FocusDiff);
     assert_eq!(host.model().mode, Mode::Diff);
 
     let engine = row(host.model(), "src/engine.rs");
     assert_eq!(engine.name.weight, Weight::Bold);
-    assert_eq!(engine.background, Some(cursor.alpha(0.75)));
-    assert_eq!(row(host.model(), "src/lib.rs").background, None);
+    assert_eq!(engine.background, Some(palette.shown_cursor));
+    assert!(
+        engine.edge.is_some(),
+        "still marked while the diff has the keys"
+    );
+    let other = row(host.model(), "src/lib.rs");
+    assert_eq!((other.background, other.edge), (None, None));
 
     host.update(|model| model.show_file("src/lib.rs"));
     let model = host.model();
     let previous = row(model, "src/engine.rs");
     assert_eq!(previous.name.weight, Weight::Regular);
-    assert_eq!(previous.background, None);
-    assert_eq!(row(model, "src/lib.rs").name.weight, Weight::Bold);
+    assert_eq!((previous.background, previous.edge), (None, None));
+    let current = row(model, "src/lib.rs");
+    assert_eq!(current.name.weight, Weight::Bold);
+    assert!(current.edge.is_some());
 }
 
 /// The tree's rows as a front end draws them from the top: the indent, the marker and the name.

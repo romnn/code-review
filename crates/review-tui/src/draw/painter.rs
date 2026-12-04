@@ -283,8 +283,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once, without
-    /// the blanks after it.
+    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once and each
+    /// [mark](Self::mark) as a blank, without the blanks after it.
     #[must_use]
     pub fn text_at(&self, x: u16, y: u16, width: u16) -> String {
         let mut text = String::new();
@@ -293,7 +293,11 @@ impl<'a> Painter<'a> {
             let Some(cell) = self.buffer.cell((at, y)) else {
                 break;
             };
-            text.push_str(cell.symbol());
+            // A cell holding a blank shows a space, but for a mark drawn among text.
+            let blank = index(self.buffer.area, Position::new(at, y))
+                .and_then(|index| self.marks.get(index))
+                .is_some_and(|mark| mark.holds == Holds::Blank);
+            text.push_str(if blank { " " } else { cell.symbol() });
             at = at.saturating_add(cell.symbol().cell_width().max(1));
         }
         text.truncate(text.trim_end().len());
@@ -410,6 +414,16 @@ impl<'a> Painter<'a> {
     pub fn graphic(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
         self.symbol(x, y, symbol, brush);
         self.set_kept(x, y, true);
+    }
+
+    /// Writes a graphic as [`Self::graphic`] does that holds a blank: a mark among a pane's
+    /// text, such as the bar at the files tree's row of the shown file, which
+    /// [`Self::text_at`] reads as a blank and a selection leaves out.
+    pub fn mark(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
+        self.graphic(x, y, symbol, brush);
+        if let Some(mark) = self.mark_mut(x, y) {
+            *mark = Mark::default();
+        }
     }
 
     /// Writes `text` from `x` on row `y`, at most `width` cells of it, in `brush`; returns the

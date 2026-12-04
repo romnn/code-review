@@ -216,8 +216,12 @@ pub struct TreeRow {
     pub whole_name: String,
     /// The review state's glyph, only for state that needs action or confirms done.
     pub glyph: Piece,
-    /// The row's background, strongest on the tree's active cursor.
+    /// The row's background: the accent's tint on the tree's cursor while the tree has the
+    /// keys, a fainter one on the shown file's row otherwise.
     pub background: Option<Hsla>,
+    /// The accent bar at the row's left edge, only on the row of the file or folder whose diff
+    /// shows, so that row is found by its shape as well as its color.
+    pub edge: Option<Hsla>,
 }
 
 /// The row at `position` among the visible tree rows.
@@ -245,7 +249,8 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     } else {
         shown.then_some(palette.shown_cursor)
     };
-    // Every ink reads at 3:1 on the fill the row has, as on the files pane.
+    // Every ink reads at 3:1 on the fill the row has, as on the files pane, and on the
+    // selection laid over a band.
     let behind: Hsla = background
         .map_or(palette.surface.to_rgb(), |fill| {
             super::composite(palette.surface.to_rgb(), fill)
@@ -253,7 +258,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         .into();
     let ink = |color: Hsla| {
         let opaque = super::composite(behind.to_rgb(), color).into();
-        palette.legible(opaque, behind)
+        palette.tree_ink(opaque, behind)
     };
     let name_color = palette.progress(progress);
     // A folder's name is a little quieter than a file's.
@@ -283,6 +288,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         whole_name: node.name.clone(),
         glyph: Piece::new(progress_glyph(progress), name_color),
         background,
+        edge: shown.then(|| palette.legible(palette.accent, behind)),
     })
 }
 

@@ -219,7 +219,7 @@ fn tree(
 
 /// A tree row as lazygit draws one: its indent, its marker (a folder's arrow or a file's change
 /// kind), a space and the name, with the state glyph at the right, on the cursor's or the shown
-/// file's background.
+/// file's background, and the shown file's bar at its left edge.
 /// Returns where the name shows, if it does.
 fn tree_row(
     painter: &mut Painter<'_>,
@@ -233,6 +233,11 @@ fn tree_row(
         .background
         .map_or(surface, |background| over(surface, background));
     painter.fill(ratatui::layout::Rect::new(x, y, cells, 1), bg);
+    // The shown file's mark, in the row's first cell, which is otherwise blank and copies as
+    // one still.
+    if let Some(edge) = row.edge {
+        painter.mark(x, y, "▌", Brush::new(edge, bg));
+    }
     let right = x + cells;
     let indent = row.depth.saturating_mul(files::TREE_INDENT_CELLS);
     let mut at = x
