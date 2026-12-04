@@ -11,12 +11,14 @@
 //! A removed or an added line marks the words it changed only when it keeps some code beside
 //! them: a line new or gone whole says so by its color alone.
 //!
-//! A group shows once only when the reviewer still sees everything that changed in it: it has
-//! no whitespace change the proof could not show means nothing; every deletion in it is short,
-//! on one old line that kept some of its code, with a place on one of the group's new lines,
-//! and takes less of its line than the code the line kept; and every mark starts and ends
-//! between whole characters, so a deleted accent never joins the letter before it. The marks
-//! cover every byte a change replaced, whitespace inside a string too.
+//! A group shows once only when the reviewer still sees everything that changed in it and can
+//! read it: it has no whitespace change the proof could not show means nothing; every deletion
+//! in it is short, on one old line that kept some of its code, with a place on one of the
+//! group's new lines, and takes less of its line than the code the line kept; each new line
+//! holds deleted text at one place at most, short with what it inserted there, so two versions
+//! never interleave word by word; and every mark starts and ends between whole characters, so a
+//! deleted accent never joins the letter before it. The marks cover every byte a change
+//! replaced, whitespace inside a string too.
 
 use std::ops::Range;
 
@@ -235,6 +237,12 @@ impl<'a> Side<'a> {
         if self.kept(line) == 0 {
             return Vec::new();
         }
+        self.runs(line)
+    }
+
+    /// The words line `line` changed, those with only whitespace between them joined into one
+    /// run, in the line's own bytes.
+    fn runs(&self, line: usize) -> Vec<Range<usize>> {
         let content = self
             .lines
             .text
@@ -358,6 +366,13 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
+        if group
+            .new
+            .clone()
+            .any(|line| !self.one_interruption(line, &deletions))
+        {
+            return None;
+        }
         let mut shown = Vec::with_capacity(group.new.len());
         for line in group.new.clone() {
             let ghosts: Vec<(usize, &str)> = deletions
@@ -391,6 +406,54 @@ impl<'a> Shape<'a> {
             shown.push(once);
         }
         Some(shown)
+    }
+}
+
+impl Shape<'_> {
+    /// Whether new line `line` reads as itself with old text at one place at most: its
+    /// `deletions` other than lost indentation stand at one offset, and what they delete there
+    /// and the run the line inserts from there take at most [`MAX_DELETION`] characters
+    /// together. A line reworded in several places would make the reader switch between its two
+    /// versions word by word, so it shows old above new instead; insertions elsewhere are part
+    /// of the new line as written.
+    fn one_interruption(&self, line: usize, deletions: &[(usize, &Deletion)]) -> bool {
+        let mut on_line = deletions
+            .iter()
+            .filter(|(new_line, deletion)| *new_line == line && !deletion.indent)
+            .map(|(_, deletion)| deletion);
+        let Some(first) = on_line.next() else {
+            return true;
+        };
+        let chars = |word: &Word| {
+            self.chunk
+                .removed
+                .get(word.clone())
+                .unwrap_or_default()
+                .chars()
+                .count()
+        };
+        let mut deleted = chars(&first.word);
+        for deletion in on_line {
+            if deletion.at != first.at {
+                return false;
+            }
+            deleted += chars(&deletion.word);
+        }
+        let start = self.new.lines.content(line).start;
+        let content = self
+            .chunk
+            .added
+            .get(self.new.lines.content(line))
+            .unwrap_or_default();
+        let inserted = self
+            .new
+            .runs(line)
+            .into_iter()
+            .find(|run| start + run.start == first.at)
+            .map_or(0, |run| {
+                content.get(run).unwrap_or_default().chars().count()
+            });
+        deleted + inserted <= MAX_DELETION
     }
 }
 
@@ -1104,6 +1167,71 @@ mod tests {
         assert_eq!(
             shapes(&chunk),
             ["~ let shift = self.attempt.min({32}[20]);"]
+        );
+    }
+
+    /// The shapes of every chunk of a review changing `path` from `old` to `new`.
+    fn reviewed(path: &str, old: &str, new: &str) -> Vec<Vec<String>> {
+        let dir = tempfile::tempdir().unwrap();
+        let review = crate::model::tests::review_of(dir.path(), &[(path, old)], &[(path, new)]);
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        view.analysis()
+            .units
+            .iter()
+            .filter_map(|unit| unit.chunk())
+            .map(shapes)
+            .collect()
+    }
+
+    /// A string reworded in several places shows its old line above its new one, each with its
+    /// changed words marked, since splicing them would interleave two sentences word by word;
+    /// one short change in a string still shows once.
+    #[test]
+    fn a_line_reworded_in_several_places_shows_both_versions() {
+        let old = indoc! {r#"
+            {
+              "id": 7,
+              "en": "Ledger entries and shipping costs"
+            }
+        "#};
+        let new = indoc! {r#"
+            {
+              "id": 7,
+              "en": "Audits compare booked ledger with shipping costs"
+            }
+        "#};
+        assert_eq!(
+            reviewed("changelog.json", old, new),
+            [[
+                r#"-   "en": "[Ledger entries and] shipping costs""#,
+                r#"+   "en": "[Audits compare booked ledger with ]shipping costs""#,
+            ]]
+        );
+        let renamed = new.replace("booked", "posted");
+        assert_eq!(
+            reviewed("changelog.json", new, &renamed),
+            [[r#"~   "en": "Audits compare {booked}[posted] ledger with shipping costs""#]]
+        );
+    }
+
+    /// The same short correction at two places of a line, as the demo's `40` to `55` in one
+    /// assertion, shows both versions too: a line shown once may hold old text at one place
+    /// only, which costs this line its compact form but never hides a change.
+    #[test]
+    fn a_correction_at_two_places_shows_both_versions() {
+        let old = indoc! {"
+            fn check() {
+                assert_eq!(release(JobId(1), 40), Some(40));
+            }
+        "};
+        let new = old.replace("40", "55");
+        assert_eq!(
+            reviewed("check.rs", old, &new),
+            [[
+                "-     assert_eq!(release(JobId(1), [40]), Some([40]));",
+                "+     assert_eq!(release(JobId(1), [55]), Some([55]));",
+            ]]
         );
     }
 

@@ -72,7 +72,7 @@ mod select;
 pub mod settings;
 pub mod sync;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tree;
 mod trust;
 pub(crate) mod viewer;

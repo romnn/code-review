@@ -5998,7 +5998,11 @@ fn enter_and_p_show_a_folded_hunk() {
 /// A review of `main..feature` in a new repository under `dir`: `main` holds `base`, and
 /// `feature` changes it to `head`, each a list of paths and contents, a path renamed in `head`
 /// under the same content as git sees it.
-fn review_of<C: AsRef<[u8]>>(dir: &Path, base: &[(&str, C)], head: &[(&str, C)]) -> Review {
+pub(crate) fn review_of<C: AsRef<[u8]>>(
+    dir: &Path,
+    base: &[(&str, C)],
+    head: &[(&str, C)],
+) -> Review {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {

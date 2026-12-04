@@ -97,8 +97,14 @@ and the front ends paint it.
   when nothing that changed in it would hide: it has no whitespace change but a re-indent, and each
   deletion was made by one change on one old line that kept some of its code, has a place on one
   of the group's new lines, is at most 32 characters, and takes no more of its line than the code
-  the line keeps; and every mark starts and ends between whole characters, so a deleted accent
-  never joins the letter before it. Inserted tokens are marked in green, and a deletion shows
+  the line keeps; each new line holds deleted text at one place at most, apart from lost
+  indentation, where what it deleted and what it inserted from there take 32 characters at most
+  together; and every mark starts and ends between whole characters, so a deleted accent never
+  joins the letter before it. A line reworded in several places, such as a sentence in a JSON
+  string, would interleave its two versions word by word, struck and marked words running
+  together so that neither reads; it shows old above new instead, even where that costs a short
+  correction made at two places, such as `40` to `55` twice in one assertion, its compact form.
+  Insertions elsewhere on the line are part of the new line as written and do not count. Inserted tokens are marked in green, and a deletion shows
   where it stood, struck out in red on a stronger red, in gray once its hunk is approved (ADR 7),
   never copied, found, or painted over by a find match or a selection. Any other group shows its
   old lines above its new ones. A line no kept code joins shows as a removed or an added line of
