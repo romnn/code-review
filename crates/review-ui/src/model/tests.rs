@@ -2771,6 +2771,51 @@ fn a_fold_ends_the_flash_of_a_copy() {
     assert_eq!(palette.selection_tint(model), palette.selection);
 }
 
+/// A removal and the re-indent after it both mark the line the re-indent starts on; the whole
+/// file opened from either acts on that one there, and returns to it.
+#[test]
+fn the_buffer_acts_on_the_hunk_it_was_opened_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = indoc! {"
+        a:
+          gone: 1
+          x: 1
+          y: 2
+    "};
+    let head = indoc! {"
+        a:
+            x: 1
+            y: 2
+    "};
+    let review = review_of(
+        dir.path(),
+        &[("config.yaml", base)],
+        &[("config.yaml", head)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("config.yaml"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    assert_eq!(
+        host.model().rows.hunks.len(),
+        2,
+        "the removal and the re-indent"
+    );
+    for hunk in [0, 1] {
+        host.update(|model| model.select_hunk(hunk));
+        host.dispatch(Action::ToggleBuffer);
+        lay_out(&mut host);
+        assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, 1);
+        assert_eq!(host.model().buffer_hunk(), Some(hunk));
+        host.dispatch(Action::ToggleBuffer);
+        assert_eq!(
+            host.model().hunk,
+            hunk,
+            "back at the hunk it was opened from"
+        );
+    }
+}
+
 /// A copy of the one character under the buffer's cursor flashes it, instead of hiding the
 /// flash under the cursor's block; the block is back once the flash ends. A right click finds
 /// the character selected only while it shows so, never under the block.

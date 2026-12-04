@@ -72,6 +72,19 @@ pub struct Buffer {
     pub cursor: TextPos,
     /// The buffer a definition jump left, for `Ctrl+O`.
     pub previous: Option<Box<Buffer>>,
+    /// The hunk a review buffer was opened from, which the review keys act on on the line it
+    /// opened on.
+    pub(crate) opened_from: Option<OpenedFrom>,
+}
+
+/// The hunk a review buffer was opened from, by its unit, and the line the buffer opened on.
+///
+/// Two hunks can mark one line, as a removal does the line after it, where a re-indent may
+/// start; the line's marker names only one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OpenedFrom {
+    pub row: usize,
+    pub unit: UnitId,
 }
 
 impl Buffer {
@@ -119,15 +132,21 @@ impl Model {
             return None;
         }
         let row = buffer.cursor.row;
-        let unit = buffer.markers.get(row).copied().flatten()?.unit();
         let last = buffer.markers.len().saturating_sub(1);
-        self.rows.hunks.iter().position(|hunk| {
-            hunk.unit == unit
-                && hunk.lines().is_none_or(|lines| {
-                    // A change that only removes lines stands at the line after them.
-                    lines.contains(&row) || (lines.is_empty() && lines.start.min(last) == row)
-                })
-        })
+        let at_row = |unit: UnitId| {
+            self.rows.hunks.iter().position(|hunk| {
+                hunk.unit == unit
+                    && hunk.lines().is_none_or(|lines| {
+                        // A change that only removes lines stands at the line after them.
+                        lines.contains(&row) || (lines.is_empty() && lines.start.min(last) == row)
+                    })
+            })
+        };
+        let opened = buffer
+            .opened_from
+            .filter(|opened| opened.row == row)
+            .and_then(|opened| at_row(opened.unit));
+        opened.or_else(|| at_row(buffer.markers.get(row).copied().flatten()?.unit()))
     }
 
     /// The first display hunk of the shown rows that holds `unit`.
@@ -176,17 +195,18 @@ impl Model {
             return;
         };
         let markers = self.buffer_markers(&view, lines.lines.len());
-        let start_row = self
-            .rows
-            .hunks
-            .get(self.hunk)
-            .and_then(|hunk| match hunk.at() {
-                Some(start) => Some(start),
-                None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
-            });
+        let selected = self.rows.hunks.get(self.hunk);
+        let start_row = selected.and_then(|hunk| match hunk.at() {
+            Some(start) => Some(start),
+            None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
+        });
         let row = start_row
             .unwrap_or(0)
             .min(lines.lines.len().saturating_sub(1));
+        let opened_from = selected.map(|hunk| OpenedFrom {
+            row,
+            unit: hunk.unit,
+        });
         let buffer = Buffer {
             id: self.next_buffer_id(),
             origin: Origin::Review(path),
@@ -195,6 +215,7 @@ impl Model {
             markers: Arc::new(markers),
             cursor: TextPos { row, col: 0 },
             previous: None,
+            opened_from,
         };
         self.set_buffer(Some(buffer));
         self.buffer_scroll.stop();
@@ -601,6 +622,7 @@ impl Model {
                 markers: Arc::new(Vec::new()),
                 cursor: TextPos { row: 0, col: 0 },
                 previous: Some(Box::new(current)),
+                opened_from: None,
             }
         };
         next.cursor = TextPos {
