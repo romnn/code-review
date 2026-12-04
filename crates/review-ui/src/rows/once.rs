@@ -572,6 +572,17 @@ fn indent(chunk: &Chunk, edit: &Edit) -> Option<Indent> {
     {
         return None;
     }
+    // Indentation is what stands before code: a line of whitespace alone has nothing to show once.
+    let code_follows = |text: &str, at: usize| {
+        text.get(at..)
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|next| !next.is_whitespace())
+    };
+    if !code_follows(&chunk.removed, edit.removed.end)
+        || !code_follows(&chunk.added, edit.added.end)
+    {
+        return None;
+    }
     let (old_indent, new_indent) = (removed.get(old_breaks..)?, added.get(new_breaks..)?);
     if let Some(gained) = new_indent.strip_prefix(old_indent)
         && !gained.is_empty()
@@ -1294,6 +1305,9 @@ mod tests {
             (Same, "b\n", "b\n"),
         ]);
         assert_eq!(shapes(&broken), ["- a b", "+ a", "+ b"]);
+        // A line of whitespace alone, without a line ending, is no indentation of code.
+        let spaces = chunk(&[(Whitespace, "  ", "    ")]);
+        assert_eq!(shapes(&spaces), ["-   ", "+     "]);
     }
 
     /// A deletion across lines shows both versions; a line deleted whole is a removed line of

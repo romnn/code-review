@@ -5353,6 +5353,33 @@ fn the_file_finder_counts_automatic_approvals() {
     assert_eq!(parser.reviewed, parser.total);
 }
 
+/// Code the proof shows is only reformatted shows once in the unified layout, in its new layout
+/// and quietly: the engine's brace reflow is its new lines, never its old line above them.
+#[test]
+fn a_proven_reflow_shows_its_new_lines_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), whole_file());
+    host.update(|model| model.show_file("src/engine.rs"));
+    lay_out(&mut host);
+    let model = host.model();
+    let shown = |text: &str| -> Vec<(rows::RowKind, bool)> {
+        model
+            .rows
+            .rows
+            .iter()
+            .filter_map(|row| row.cells().next())
+            .filter(|cell| cell.text.contains(text))
+            .map(|cell| (cell.kind, cell.quiet))
+            .collect()
+    };
+    // The old line held both, on one line; each new line shows once.
+    assert_eq!(
+        shown("for entry in &entries[..take]"),
+        [(rows::RowKind::Edited, true)]
+    );
+    assert_eq!(shown("self.apply(entry);"), [(rows::RowKind::Edited, true)]);
+}
+
 /// Proven formatting-only hunks that no mark decides count as done without a mark: the diff
 /// opens at the first hunk that needs one, past the engine's brace reflow, and approving that
 /// hunk finishes the file. Space on the reflow records an explicit reset, which makes it need
