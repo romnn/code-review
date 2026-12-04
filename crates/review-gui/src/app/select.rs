@@ -210,14 +210,7 @@ impl ReviewApp {
         });
         if selected {
             let palette = self.palette();
-            let tint = palette.selection_tint(self);
-            // The tree's inks read at 3:1 on whatever fill they stand on, a band's included,
-            // whose lift says nothing of how they read on the editor.
-            if pane == Pane::Tree {
-                palette.legible(color, tint)
-            } else {
-                palette.readable(color, tint)
-            }
+            palette.readable(color, palette.selection_tint(self))
         } else {
             color
         }

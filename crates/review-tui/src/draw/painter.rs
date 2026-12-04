@@ -15,7 +15,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
-use review_ui::paint::{Flat, Ink, Layer, Palette, Piece, Run, Styled, Weight, flatten};
+use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
 use review_ui::text::{Column, SelectedText, Selection};
 
 use crate::color::{Colors, over};
@@ -266,22 +266,6 @@ impl<'a> Painter<'a> {
                 cell.bg = composite(cell.bg, color);
                 cell.underline_color = composite(cell.underline_color, color);
                 self.set_kept(x, y, true);
-            }
-        }
-    }
-
-    /// Makes the text in `area` read at 3:1 on its background as [`Palette::legible`] does,
-    /// such as the files tree's inks on the selection's tint over a band, which they read on
-    /// before it was laid.
-    pub fn legible(&mut self, area: Rect, palette: &Palette) {
-        let area = area.intersection(self.buffer.area);
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                if let Some(cell) = self.buffer.cell_mut((x, y)) {
-                    let behind: Hsla = opaque(cell.bg).into();
-                    let ink = palette.legible(opaque(cell.fg).into(), behind);
-                    cell.fg = true_color(ink.to_rgb());
-                }
             }
         }
     }

@@ -249,7 +249,8 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
     } else {
         shown.then_some(palette.shown_cursor)
     };
-    // Every ink reads at 3:1 on the fill the row has, as on the files pane.
+    // Every ink reads at 3:1 on the fill the row has, as on the files pane, and on the
+    // selection laid over a band.
     let behind: Hsla = background
         .map_or(palette.surface.to_rgb(), |fill| {
             super::composite(palette.surface.to_rgb(), fill)
@@ -257,7 +258,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         .into();
     let ink = |color: Hsla| {
         let opaque = super::composite(behind.to_rgb(), color).into();
-        palette.legible(opaque, behind)
+        palette.tree_ink(opaque, behind)
     };
     let name_color = palette.progress(progress);
     // A folder's name is a little quieter than a file's.

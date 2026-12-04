@@ -60,7 +60,8 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     control's state, and the row of the file whose diff shows the accent at 2:1 while the diff
     has the keys; a terminal of 256 colors takes the nearest entry that reads at the same
     floor and keeps the accent's hue, as the nearest entry to a dark band can be a gray. The
-    row's inks read at 3:1 on its band, and on the selection laid over it. That row also
+    row's inks read at 3:1 on its band, made lighter or darker toward the theme's text where
+    they do not, so they read on the selection laid over it too. That row also
     carries the accent as a bar at its left edge, so it is found by its shape as well as its
     color, and a row under the pointer is the pane a step toward the text, fainter than either
     band;

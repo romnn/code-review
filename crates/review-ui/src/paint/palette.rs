@@ -387,6 +387,31 @@ impl Palette {
         lift(ink, fill, theme::CODE, shown)
     }
 
+    /// A files tree ink on the opaque `behind`: `color` where it reads at 3:1 there, and
+    /// otherwise made lighter or darker toward the theme's text a step at a time until it
+    /// does, so on a band it also reads on the selection laid over it, which text reads on;
+    /// as [`Self::legible`] makes it where that side never reaches the floor.
+    #[must_use]
+    pub fn tree_ink(&self, color: Hsla, behind: Hsla) -> Hsla {
+        let reads = |ink: Hsla| theme::contrast(ink, behind) >= theme::LEGIBLE - 0.005;
+        if reads(color) {
+            return color;
+        }
+        let toward = if self.text.lightness() >= behind.lightness() {
+            STEP
+        } else {
+            -STEP
+        };
+        let mut ink = color;
+        for _ in 0..READABLE_STEPS {
+            ink = ink.with_lightness(ink.lightness() + toward);
+            if reads(ink) {
+                return ink;
+            }
+        }
+        self.legible(color, behind)
+    }
+
     /// `line` in a hunk the bold style shows softer, while another is selected: part of the
     /// way back to the editor's background in lightness, its hue kept; as it is in a terminal
     /// of 256 colors.
@@ -564,17 +589,30 @@ fn lift(color: Hsla, behind: Hsla, floor: f32, shown: impl Fn(Hsla) -> Hsla) -> 
 /// The least chroma, in Oklab, of a color that shows a hue rather than a gray.
 const HUED: f32 = 0.03;
 
+/// How far in hue, in radians, a band in 256 colors may stand from the accent and still read
+/// as its color: an eighth of the circle.
+const BAND_HUE: f32 = std::f32::consts::FRAC_PI_4;
+
+/// Whether `color` shows the hue of `accent`: it shows a hue, within [`BAND_HUE`] of the
+/// accent's.
+fn in_hue(color: Oklab, accent: Oklab) -> bool {
+    let hue = |lab: Oklab| lab.b.atan2(lab.a);
+    let apart = (hue(color) - hue(accent)).abs();
+    let apart = apart.min(std::f32::consts::TAU - apart);
+    color.a.hypot(color.b) >= HUED && apart <= BAND_HUE
+}
+
 /// The xterm entry for the files tree's band `band`, reserved in `used`: the nearest free one
-/// that reads at `floor` against the pane `surface` as the terminal shows it, keeping a hue
-/// where `accent` has one, since the nearest entry to a dark band can be a gray; the nearest
-/// free one at the floor where none keeps a hue.
+/// that reads at `floor` against the pane `surface` as the terminal shows it, in the hue of
+/// `accent` where it has one, since the nearest entry to a dark band can be a gray or another
+/// hue; the nearest free one at the floor where none shows the accent's hue.
 fn reserve_band(band: Hsla, accent: Hsla, surface: Hsla, floor: f32, used: &mut Vec<u8>) -> Hsla {
     let reads = |shown: Oklab| theme::contrast(shown.to_rgb().into(), surface) >= floor;
-    let hued = |shown: Oklab| shown.a.hypot(shown.b) >= HUED;
-    let accent_hued = hued(Oklab::from(accent));
+    let accent = Oklab::from(accent);
+    let hued = accent.a.hypot(accent.b) >= HUED;
     let wanted = fill_bytes(band);
     let Some(index) = xterm_matching(wanted, used, |shown| {
-        reads(shown) && (!accent_hued || hued(shown))
+        reads(shown) && (!hued || in_hue(shown, accent))
     })
     .or_else(|| xterm_matching(wanted, used, reads)) else {
         return band;
@@ -765,8 +803,8 @@ mod tests {
 
     /// In every built-in theme, in 24-bit color and in xterm's 256: the files tree's cursor
     /// reads at 3:1 against the files pane, the shown file's softer band at 2:1, both keep the
-    /// accent's hue in 256 colors rather than turning gray, and a hovered row is fainter than
-    /// either, so no other row looks selected.
+    /// accent's hue in 256 colors rather than turning gray or another hue, and a hovered row is
+    /// fainter than either, so no other row looks selected.
     #[test]
     fn the_tree_bands_hold_their_floors() {
         let (themes, _) = theme::all(None);
@@ -784,13 +822,17 @@ mod tests {
                 let against = |color: Hsla| contrast(color, surface);
                 let (cursor, shown) = (against(palette.cursor), against(palette.shown_cursor));
                 let hover = against(palette.hover);
-                let hued = |color: Hsla| {
+                let accent = Oklab::from(theme.ui.accent);
+                // Within an eighth of the circle of the accent's hue, measured here on its own.
+                let in_accent = |color: Hsla| {
                     let lab = Oklab::from(color);
-                    lab.a.hypot(lab.b) >= HUED
+                    let turn = |lab: Oklab| lab.b.atan2(lab.a).to_degrees();
+                    let apart = (turn(lab) - turn(accent)).rem_euclid(360.0);
+                    lab.a.hypot(lab.b) >= 0.03 && apart.min(360.0 - apart) <= 45.0
                 };
                 let gray = palette.indexed
-                    && hued(theme.ui.accent)
-                    && !(hued(palette.cursor) && hued(palette.shown_cursor));
+                    && accent.a.hypot(accent.b) >= HUED
+                    && !(in_accent(palette.cursor) && in_accent(palette.shown_cursor));
                 if cursor < CURSOR_CONTRAST - 0.01
                     || shown < SHOWN_CURSOR_CONTRAST - 0.01
                     || cursor <= shown
@@ -801,6 +843,39 @@ mod tests {
                         "{} {mode}: cursor {cursor:.2}, shown {shown:.2}, hover {hover:.2}",
                         theme.name
                     ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// In every built-in theme, a files tree ink on either band reads at 3:1 there, and still
+    /// does on the selection laid over it, as the selection's pass makes text read.
+    #[test]
+    fn tree_inks_read_on_their_band_and_the_selection() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            let palette = Palette::new(theme, None, None, Background::Bold);
+            for band in [palette.cursor, palette.shown_cursor] {
+                for color in [
+                    palette.partial,
+                    palette.accepted,
+                    palette.flagged,
+                    palette.changed,
+                    palette.text,
+                    palette.kind_modified,
+                ] {
+                    let ink = palette.tree_ink(color, band);
+                    let selected = palette.readable(ink, palette.selection);
+                    let (on_band, on_selection) =
+                        (contrast(ink, band), contrast(selected, palette.selection));
+                    if on_band < LEGIBLE - 0.01 || on_selection < LEGIBLE - 0.01 {
+                        failures.push(format!(
+                            "{}: band {on_band:.2}, selection {on_selection:.2}",
+                            theme.name
+                        ));
+                    }
                 }
             }
         }
