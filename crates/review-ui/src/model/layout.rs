@@ -305,10 +305,16 @@ impl Model {
         }
     }
 
-    /// The room long lines of the diff wrap at now: `None` unless they wrap, and until the
-    /// diff has been laid out.
+    /// The room long lines of the diff wrap at now: `None` unless they wrap, as they always do
+    /// in a data view, and until the diff has been laid out.
     pub(super) fn wrap_room(&self) -> Option<WrapRoom> {
-        if !self.look().wrap || self.geometry.diff_list <= 0.0 {
+        self.wrap_room_for(self.shows_data())
+    }
+
+    /// The room long lines wrap at in rows that show a data view when `data` says so, which
+    /// always wrap, so a long value shows whole: `None` while they do not wrap.
+    pub(super) fn wrap_room_for(&self, data: bool) -> Option<WrapRoom> {
+        if !(self.look().wrap || data) || self.geometry.diff_list <= 0.0 {
             return None;
         }
         let sizes = self.sizes();

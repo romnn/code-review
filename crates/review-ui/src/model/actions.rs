@@ -209,6 +209,9 @@ actions! {
     ToggleApproved,
     /// Shows the whole file around its changes, or each hunk apart.
     ToggleView,
+    /// Shows a JSON file's changes by path, read only, in place of its text, or its text
+    /// again.
+    ToggleData,
     /// Wraps long lines of code onto more rows, or cuts them and pans sideways.
     ToggleWrap,
     /// Shows or hides the pixels that changed over a changed image's head.
@@ -310,6 +313,8 @@ impl Model {
             Action::PreviousHunk => self.step_hunk(false),
             Action::NextOpenHunk => self.step_open_hunk(true),
             Action::PreviousOpenHunk => self.step_open_hunk(false),
+            Action::FirstHunk if self.entry_keys() => self.select_entry(0),
+            Action::LastHunk if self.entry_keys() => self.select_entry(usize::MAX),
             Action::FirstHunk => self.select_hunk(0),
             Action::LastHunk => self.select_hunk(usize::MAX),
             Action::HalfPageDown if self.viewing_pages() => self.scroll_viewer_half(true),
@@ -375,6 +380,7 @@ impl Model {
             Action::ToggleLayout => self.toggle_layout(),
             Action::ToggleApproved => self.apply_approved(self.folds.approved.toggled()),
             Action::ToggleView => self.toggle_view(),
+            Action::ToggleData => self.toggle_data(),
             Action::ToggleWrap => self.apply_wrap(!self.settings.appearance.applied.wrap),
             Action::ToggleChangedPixels => self.toggle_changed_pixels(),
             Action::TogglePages | Action::NextPage | Action::PreviousPage => self.page_key(action),

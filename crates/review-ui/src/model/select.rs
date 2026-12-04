@@ -692,8 +692,8 @@ impl Model {
     }
 
     /// What a press where the mouse may navigate does besides selecting: on the diff it selects
-    /// the hunk or expands the gap it is on, on the buffer it moves the cursor there, and on
-    /// the tree its first click acts on the row.
+    /// the hunk or a data view's entry, or expands the gap it is on, on the buffer it moves the
+    /// cursor there, and on the tree its first click acts on the row.
     /// A double click on what a double click `opens`, a picker's entry, opens it once the
     /// button comes up, and selects nothing.
     /// Returns whether that is all the press does, selecting nothing.
@@ -719,6 +719,9 @@ impl Model {
                 }
                 if let Some(hunk) = self.rows.rows.get(pos.row).and_then(|row| row.hunk) {
                     self.hunk = hunk;
+                }
+                if let Some(entry) = self.rows.entry_at(pos.row) {
+                    self.select_entry_at(entry);
                 }
             }
             Pane::Source => {

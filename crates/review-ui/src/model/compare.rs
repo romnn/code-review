@@ -375,7 +375,7 @@ fn compare(review: &Review, pair: Pair, wanted: &dyn Fn() -> bool) -> Option<Com
     if !wanted() {
         return None;
     }
-    let (base, head) = read(review, &pair);
+    let (base, head) = read(review, &pair, MAX_BYTES);
     if !wanted() {
         return None;
     }
@@ -397,11 +397,11 @@ pub(super) fn compare_versions(
     Some(Comparison::between(base, crate::images::decode(head)))
 }
 
-/// Reads `pair`'s versions within the comparison's bounds; runs in the background.
+/// Reads `pair`'s versions, each of at most `ceiling` bytes; runs in the background.
 ///
 /// Each blob's size is looked up before it is read, since a reader streams a blob past its
 /// ceiling through its pipe to skip it.
-pub(super) fn read(review: &Review, pair: &Pair) -> (Encoded, Encoded) {
+pub(super) fn read(review: &Review, pair: &Pair, ceiling: u64) -> (Encoded, Encoded) {
     let repo = review.snapshots();
     let mut reader = repo.blob_reader().ok();
     let mut read = |oid: Option<&ObjectId>| {
@@ -409,7 +409,7 @@ pub(super) fn read(review: &Review, pair: &Pair) -> (Encoded, Encoded) {
             return Encoded::Absent;
         };
         match repo.blob_size(oid) {
-            Ok(size) if size > MAX_BYTES => Encoded::TooLarge(size),
+            Ok(size) if size > ceiling => Encoded::TooLarge(size),
             Ok(_) => match reader.as_mut().map(|reader| reader.read(oid)) {
                 Some(Ok(Blob::Content(bytes))) => Encoded::Bytes(bytes),
                 Some(Ok(Blob::Oversized { size })) => Encoded::TooLarge(size),

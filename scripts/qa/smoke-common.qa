@@ -46,6 +46,25 @@ action ToggleChangedPixels
 state
 expect "tinted":false
 
+# d shows a JSON file's changes by path, read only. The demo's settings only took another
+# layout in revision 1, so the data is the same; the review keys refuse while the data shows,
+# and d shows the text again. A file that is no JSON has no data view.
+file config/settings.json
+action ToggleData
+state
+expect "data":\{"state":"shown","entries":0,"entry":0,"pointer":null\}
+expect "text":"The data is the same: only its layout changed\."
+action ToggleApprove
+state
+expect "status":"The data view is read-only: press d to show the text, then mark it\."
+action ToggleData
+state
+expect "data":null
+file src/engine.rs
+action ToggleData
+state
+expect "status":"Only a JSON file has a data view\."
+
 # Moving through the files previews each one's diff.
 file src/engine.rs
 state

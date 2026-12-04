@@ -665,6 +665,15 @@ const DEFAULTS: &[Default] = &[
         None,
     ),
     (
+        "ToggleData",
+        &["d"],
+        &[Area::Tree, Area::Diff],
+        "View",
+        "a JSON file's changes by path, read only, or its text",
+        None,
+        None,
+    ),
+    (
         "ToggleWrap",
         &["w"],
         &[Area::Tree, Area::Diff],

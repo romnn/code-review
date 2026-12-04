@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **See a JSON file's changes by path.** Press `d` on a changed JSON file to list each changed
+  value under its path, such as `/entries/2/title`, with only its changed words marked, so
+  re-indenting shows nothing. The data view is read only: Enter shows the entry's hunk in the
+  text, where it is approved, and `d` shows the text again.
 - **Re-indented code stays where it is.** New reviews align lines by their code, so nesting a
   block one level deeper shows only the edits made inside it. Re-indenting is proven
   reformatting where the language ignores indentation. In Python and YAML it shows once, with

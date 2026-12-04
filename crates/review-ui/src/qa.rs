@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 
-use crate::model::{Model, Phase};
+use crate::model::{DataState, Model, Phase};
 use crate::paint::{Palette, bars, files};
 use crate::rows::{Body, Cell};
 use crate::state::{self, Progress};
@@ -63,6 +63,7 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
     answer.insert("comparison".to_owned(), comparison(model));
     answer.insert("pages".to_owned(), json!(model.page_navigator()));
     answer.insert("viewer".to_owned(), viewer(model));
+    answer.insert("data".to_owned(), data(model));
     // Nothing counts before the review state is checked.
     answer.insert(
         "progress".to_owned(),
@@ -216,6 +217,26 @@ fn put_panes(answer: &mut Map<String, Value>, model: &Model, screen: &dyn Screen
         ("live", live(model)),
     ];
     answer.extend(entries.map(|(key, value)| (key.to_owned(), value)));
+}
+
+/// What the selected file's data view does, or `null` while it is off: whether its versions
+/// are being read, its entries show, or its text shows and why.
+fn data(model: &Model) -> Value {
+    match model.data_state() {
+        None => Value::Null,
+        Some(DataState::Reading) => json!({ "state": "reading" }),
+        Some(DataState::Shown {
+            entries,
+            entry,
+            pointer,
+        }) => json!({
+            "state": "shown",
+            "entries": entries,
+            "entry": entry,
+            "pointer": pointer,
+        }),
+        Some(DataState::Fallback(reason)) => json!({ "state": "fallback", "reason": reason }),
+    }
 }
 
 /// What a review that follows the working tree shows besides its diff, or `null`: the branch

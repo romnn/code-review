@@ -66,6 +66,11 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
     for section in &mut layout.files {
         section.header_row = at(section.header_row);
     }
+    if let Some(data) = &mut layout.data {
+        for header in &mut data.entries {
+            *header = at(*header);
+        }
+    }
     measure(&mut layout);
     layout.projected = projected;
     layout.presentation = presentation;
@@ -237,6 +242,8 @@ enum Block {
     Note,
     /// A folded hunk's header; a run of them reads as one list.
     Folded,
+    /// A data file's entry, from its header row through its values, which read with it.
+    Entry,
 }
 
 /// The block `row` belongs to.
@@ -248,6 +255,7 @@ fn block(row: &Row) -> Block {
             RowKind::FileHeader => Block::File,
             RowKind::Gap => Block::Gap,
             RowKind::Note => Block::Note,
+            RowKind::DataPath => Block::Entry,
             _ => Block::Code,
         },
     }
@@ -291,7 +299,9 @@ fn starts_block(before: Block, owner: Option<Owner>, row: &Row, view: DiffView) 
         }
         // Each note starts with the row that says where it comes from.
         (Block::Note, Block::Note) => row.note().is_some_and(|note| note.tag.is_some()),
-        (Block::Folded, Block::Folded) => false,
+        // A run of folded headers reads as one list, and an entry's values sit right under the
+        // header that names their path.
+        (Block::Folded, Block::Folded) | (Block::Entry, _) => false,
         (before, here) => before != here || here == Block::Gap,
     }
 }

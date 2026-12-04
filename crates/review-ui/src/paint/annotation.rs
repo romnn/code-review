@@ -157,6 +157,20 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
             accent: palette.note,
             background: palette.band,
         },
+        // A data file's entry leads with its path, what kind of change it is and Enter's text
+        // after it, quietly.
+        RowKind::DataPath => Annotation::Line {
+            text: Piece::new(note.text.clone(), palette.text).weighted(Weight::Bold),
+            hint: Some(Piece::new(
+                [note.tag.as_deref(), note.hint()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                palette.faint,
+            )),
+            background: palette.band,
+        },
         // A file's path in a folder's diff stands out from the quiet lines within its section.
         RowKind::FileHeader => Annotation::File {
             path: Piece::new(note.text.clone(), palette.text).weighted(Weight::Bold),

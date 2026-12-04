@@ -409,7 +409,7 @@ fn read_pages(
     if !wanted() {
         return None;
     }
-    let (base, head) = read(review, pair);
+    let (base, head) = read(review, pair, crate::images::MAX_BYTES);
     if !wanted() {
         return None;
     }

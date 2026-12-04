@@ -121,6 +121,8 @@ pub(crate) enum Progress {
     OpeningFile(u64),
     /// The working tree is captured again, as the reviewer asked.
     Capturing,
+    /// The selected file's versions are read and compared by path, for its data view.
+    ReadingData,
 }
 
 /// The loading states of the displays the model shows; the picker keeps its own.
@@ -215,6 +217,7 @@ impl Model {
                 .as_ref()
                 .is_some_and(super::live::Live::asked)
                 .then_some(Progress::Capturing),
+            self.reading_data().then_some(Progress::ReadingData),
         ]
         .into_iter()
         .flatten()

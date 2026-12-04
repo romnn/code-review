@@ -59,6 +59,10 @@ impl Model {
             Mode::Tree => {
                 let index = self.tree_index().ok_or_else(nothing)?;
                 let node = self.tree.get(index).ok_or_else(nothing)?;
+                // A file whose data view shows was not read as text.
+                if let Some(refusal) = self.data_refusal(Some(&node.path)) {
+                    return Err(refusal);
+                }
                 if node.kind == review_core::tree::NodeKind::Directory {
                     // A filtered folder shows only some of its files; marking it would mark
                     // the hidden ones.
@@ -112,6 +116,9 @@ impl Model {
                     self.hunk_units(),
                     format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
                 ))
+            }
+            Mode::Diff | Mode::Buffer if self.shows_data() => {
+                Err(self.data_refusal(None).unwrap_or_else(nothing))
             }
             Mode::Diff | Mode::Buffer
                 if self.folder.is_some() || shown.is_none() || shown != selected =>
