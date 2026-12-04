@@ -67,8 +67,8 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
         section.header_row = at(section.header_row);
     }
     if let Some(data) = &mut layout.data {
-        for header in &mut data.entries {
-            *header = at(*header);
+        for stop in &mut data.stops {
+            stop.row = at(stop.row);
         }
     }
     measure(&mut layout);
@@ -248,6 +248,9 @@ enum Block {
 
 /// The block `row` belongs to.
 fn block(row: &Row) -> Block {
+    if row.kind().is_data_header() {
+        return Block::Entry;
+    }
     match row.note() {
         Some(note) if note.folded => Block::Folded,
         _ => match row.kind() {
@@ -255,7 +258,6 @@ fn block(row: &Row) -> Block {
             RowKind::FileHeader => Block::File,
             RowKind::Gap => Block::Gap,
             RowKind::Note => Block::Note,
-            RowKind::DataPath => Block::Entry,
             _ => Block::Code,
         },
     }

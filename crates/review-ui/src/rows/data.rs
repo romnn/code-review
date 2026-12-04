@@ -6,17 +6,19 @@
 //! text of its values; [`section`] lays them out as rows: a header row per entry naming its
 //! path, then its values as a chunk in no file, the words that changed marked by the engine's
 //! edit script as any changed line is.
+//! A value moved unchanged is one header naming both paths, and the moves between the same
+//! two containers are summed up in one more, which folds them until it is expanded.
 //!
 //! The rows belong to no hunk: nothing in a data view is marked, so it shows no bars, badges
 //! or ruler marks, and the review keys refuse there.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use review_core::analysis::Chunk;
-use review_core::split_line_ending;
-use review_core::structure::{DataEdit, Key, Location, StructuralDiff};
-use review_core::{LineBytes, UnitId};
+use review_core::structure::{DataEdit, DataPath, Key, Location, PathPart, StructuralDiff};
+use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
 use super::{
     Cell, Folds, Layout, Note, OldLines, Pusher, RowKind, note_row, push_plain, with_ending,
@@ -40,7 +42,12 @@ pub struct DataView {
 pub enum DataShows {
     /// The changes by path, in the new version's document order; none when only the layout
     /// changed.
-    Entries(Arc<Vec<DataEntry>>),
+    Entries {
+        /// The entries.
+        entries: Arc<Vec<DataEntry>>,
+        /// The summaries of moves the reviewer expanded, by entry; the others fold their moves.
+        expanded: HashSet<usize>,
+    },
     /// The file's text, under this line, which says why the data cannot show.
     Fallback(String),
 }
@@ -57,6 +64,12 @@ pub enum EntryKind {
     Changed,
     /// An object whose kept members appear in another order.
     KeyOrder,
+    /// A value moved unchanged from one path to another, or the moves between the same two
+    /// containers summed up.
+    Moved,
+    /// An object or array removed from the old version, or added in the new one, that moves
+    /// took values out of or brought values into: its other values follow as entries.
+    Container(Side),
 }
 
 impl EntryKind {
@@ -68,6 +81,9 @@ impl EntryKind {
             Self::Removed => "removed",
             Self::Changed => "changed",
             Self::KeyOrder => "key order",
+            Self::Moved => "moved",
+            Self::Container(Side::Head) => "added · contains moved entries",
+            Self::Container(Side::Base) => "removed · contains moved entries",
         }
     }
 }
@@ -78,8 +94,9 @@ pub struct Spot {
     /// The zero-based lines that hold what the entry shows of that version.
     pub lines: Range<usize>,
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
-    /// hunk: those of the value, or of the key, for a key spelled with other escapes; none for
-    /// a key reorder, whose keys say where it is.
+    /// hunk: those of the value, moved or not, or of the key, for a key spelled with other
+    /// escapes, and that of a split container's opening bracket; none for a key reorder, whose
+    /// keys say where it is.
     pub changed: Vec<Range<usize>>,
     /// The kept keys of a key reorder, in that version's order, each on its line, where Enter
     /// looks first for a hunk that deletes or inserts one; none for any other entry.
@@ -106,13 +123,28 @@ pub enum EntryShows {
         /// The keys in the new order.
         new: Vec<String>,
     },
+    /// Nothing: a moved value is unchanged, and a split container's values are entries of
+    /// their own.
+    Nothing,
+    /// The moves between the same two containers, summed up: the entries right after it, in
+    /// the new version's order, which show only while it is expanded.
+    Moves {
+        /// The moves, as entry indices.
+        members: Range<usize>,
+        /// What the summary says, such as `10 entries moved from /unreleased to
+        /// /releases/0/entries`.
+        summary: String,
+    },
 }
 
 /// One change in a data file: what its header says and what shows under it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataEntry {
     /// The changed value's path, as a JSON Pointer; empty for the whole document.
+    /// A move's is its new path, and a summary's the container the moves went to.
     pub pointer: String,
+    /// A move's old path, as a JSON Pointer.
+    pub from: Option<String>,
     /// What kind of change it is.
     pub kind: EntryKind,
     /// Where it is in the old version; none for an addition.
@@ -121,17 +153,30 @@ pub struct DataEntry {
     pub new: Option<Spot>,
     /// What shows under its header.
     pub shows: EntryShows,
+    /// The summary that folds it, as an entry index, when it is one of several moves between
+    /// the same two containers.
+    pub within: Option<usize>,
 }
 
 impl DataEntry {
-    /// The header's text: the path, or what stands for the whole document.
+    /// The header's text: the path, or what stands for the whole document; both paths of a
+    /// move, and what a summary of moves says.
     #[must_use]
     pub fn title(&self) -> String {
-        if self.pointer.is_empty() {
-            "(the whole document)".to_owned()
-        } else {
-            self.pointer.clone()
+        if let EntryShows::Moves { summary, .. } = &self.shows {
+            return summary.clone();
         }
+        let path = pointer_title(&self.pointer);
+        match &self.from {
+            Some(from) => format!("{} → {path}", pointer_title(from)),
+            None => path,
+        }
+    }
+
+    /// Whether it sums up moves, which Enter folds and unfolds.
+    #[must_use]
+    pub fn summarizes(&self) -> bool {
+        matches!(self.shows, EntryShows::Moves { .. })
     }
 
     /// The header's tag: the kind and the one-based lines in each version that has it, such as
@@ -148,6 +193,15 @@ impl DataEntry {
     }
 }
 
+/// A JSON Pointer as a header says it, the whole document's empty one in words.
+fn pointer_title(pointer: &str) -> String {
+    if pointer.is_empty() {
+        "(the whole document)".to_owned()
+    } else {
+        pointer.to_owned()
+    }
+}
+
 /// One-based lines as a header says them: `L41`, or `L41–47` for several.
 fn line_label(lines: &Range<usize>) -> String {
     let first = lines.start + 1;
@@ -161,18 +215,41 @@ fn line_label(lines: &Range<usize>) -> String {
 /// Where a data file's entries are among the rows of its data view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DataRows {
-    /// The header row of each entry, in row order; empty when the data is the same.
-    pub entries: Vec<usize>,
+    /// The entries that show, in row order: the moves a folded summary holds show no row;
+    /// empty when the data is the same.
+    pub stops: Vec<DataStop>,
+}
+
+/// An entry that shows in a data view, where `j` and `k` stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataStop {
+    /// The entry, as an index into the entries.
+    pub entry: usize,
+    /// Its header row.
+    pub row: usize,
+}
+
+impl DataRows {
+    /// The stop of entry `entry`, when it shows.
+    fn stop_of(&self, entry: usize) -> Option<usize> {
+        self.stops
+            .binary_search_by_key(&entry, |stop| stop.entry)
+            .ok()
+    }
 }
 
 impl Layout {
     /// The rows entry `entry` of a data view shows on: its header through its last row
-    /// before the air that sets the next one apart.
+    /// before the air that sets the next one apart; none while a folded summary holds it.
     #[must_use]
     pub fn entry_rows(&self, entry: usize) -> Option<Range<usize>> {
-        let headers = &self.data.as_ref()?.entries;
-        let start = *headers.get(entry)?;
-        let next = headers.get(entry + 1).copied().unwrap_or(self.rows.len());
+        let data = self.data.as_ref()?;
+        let stop = data.stop_of(entry)?;
+        let start = data.stops.get(stop)?.row;
+        let next = data
+            .stops
+            .get(stop + 1)
+            .map_or(self.rows.len(), |next| next.row);
         let end = (start + 1..next)
             .rev()
             .find(|&row| {
@@ -194,94 +271,269 @@ impl Layout {
     /// The entry of a data view that row `row` belongs to.
     #[must_use]
     pub fn entry_at(&self, row: usize) -> Option<usize> {
-        let headers = &self.data.as_ref()?.entries;
-        let entry = headers
-            .partition_point(|&header| header <= row)
+        let stops = &self.data.as_ref()?.stops;
+        let stop = stops
+            .partition_point(|stop| stop.row <= row)
             .checked_sub(1)?;
+        let entry = stops.get(stop)?.entry;
         self.entry_rows(entry)?.contains(&row).then_some(entry)
     }
 }
 
 /// The entries of the changes `diff` found between `old` and `new`, the two versions it
 /// compared.
+///
+/// Two or more moves between the same two containers, by their typed paths, are summed up in
+/// one entry, wherever they are among the other changes: it stands where the first of them is
+/// in the new version, with all of them right after it in the new version's order, which it
+/// folds; every other entry keeps its place.
 #[must_use]
 pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntry> {
-    let (old_lines, new_lines) = (LineStarts::of(old), LineStarts::of(new));
-    diff.edits
-        .iter()
-        .map(|edit| match edit {
-            DataEdit::Add { new: added } => {
-                let text = value_text(new, &new_lines, &added.bytes);
-                DataEntry {
-                    pointer: added.path.to_string(),
-                    kind: EntryKind::Added,
-                    old: None,
-                    new: Some(new_lines.spot(&Focus::value(added))),
-                    shows: EntryShows::Value {
-                        chunks: Chunk::between("", &text),
-                        text,
-                    },
-                }
-            }
-            DataEdit::Remove { old: removed } => {
-                let text = value_text(old, &old_lines, &removed.bytes);
-                DataEntry {
-                    pointer: removed.path.to_string(),
-                    kind: EntryKind::Removed,
-                    old: Some(old_lines.spot(&Focus::value(removed))),
-                    new: None,
-                    shows: EntryShows::Value {
-                        chunks: Chunk::between(&text, ""),
-                        text: String::new(),
-                    },
-                }
-            }
-            DataEdit::Replace {
-                old: before,
-                new: after,
-            } => {
-                // The engine replaces a member whose key is spelled with other escapes whatever
-                // its value, so the key is what changed and shows with it.
-                let respelled = before.key.as_ref().zip(after.key.as_ref()).is_some_and(
-                    |(old_key, new_key)| old.get(old_key.clone()) != new.get(new_key.clone()),
-                );
-                let focus = |location| {
-                    if respelled {
-                        Focus::member(location)
-                    } else {
-                        Focus::value(location)
-                    }
-                };
-                let (old_focus, new_focus) = (focus(before), focus(after));
-                let before_text = value_text(old, &old_lines, &old_focus.shown);
-                let text = value_text(new, &new_lines, &new_focus.shown);
-                DataEntry {
-                    pointer: after.path.to_string(),
-                    kind: EntryKind::Changed,
-                    old: Some(old_lines.spot(&old_focus)),
-                    new: Some(new_lines.spot(&new_focus)),
-                    shows: EntryShows::Value {
-                        chunks: Chunk::between(&before_text, &text),
-                        text,
-                    },
-                }
-            }
-            DataEdit::KeyOrder {
-                path,
-                old: before,
-                new: after,
-            } => DataEntry {
-                pointer: path.to_string(),
-                kind: EntryKind::KeyOrder,
-                old: order_spot(&old_lines, before),
-                new: order_spot(&new_lines, after),
-                shows: EntryShows::Order {
-                    old: before.iter().map(quoted).collect(),
-                    new: after.iter().map(quoted).collect(),
+    let lines = Lines {
+        old: LineStarts::of(old),
+        new: LineStarts::of(new),
+    };
+    let mut groups: HashMap<Containers<'_>, Vec<&DataEdit>> = HashMap::new();
+    for edit in &diff.edits {
+        if let Some(containers) = Containers::of(edit) {
+            groups.entry(containers).or_default().push(edit);
+        }
+    }
+    let mut entries = Vec::with_capacity(diff.edits.len() + groups.len());
+    for edit in &diff.edits {
+        let group = Containers::of(edit)
+            .and_then(|containers| groups.get(&containers))
+            .filter(|moves| moves.len() >= 2);
+        let Some(moves) = group else {
+            entries.push(entry(old, new, edit, &lines));
+            continue;
+        };
+        // The group shows where its first move is, and its other moves already show there.
+        if !moves
+            .first()
+            .is_some_and(|first| std::ptr::eq(*first, edit))
+        {
+            continue;
+        }
+        let summary = entries.len();
+        let members = summary + 1..summary + 1 + moves.len();
+        entries.push(moves_summary(moves, members, &lines));
+        for &moved in moves {
+            entries.push(DataEntry {
+                within: Some(summary),
+                ..entry(old, new, moved, &lines)
+            });
+        }
+    }
+    entries
+}
+
+/// The containers a move went between, as the typed steps of their paths, so a key spelled
+/// as a number never stands for an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Containers<'e> {
+    old: &'e [PathPart],
+    new: &'e [PathPart],
+}
+
+impl<'e> Containers<'e> {
+    /// The containers of `edit`, when it is a move.
+    fn of(edit: &'e DataEdit) -> Option<Self> {
+        match edit {
+            DataEdit::Move { old, new } => Some(Self {
+                old: parent(&old.path),
+                new: parent(&new.path),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Where the lines of both versions start.
+struct Lines {
+    old: LineStarts,
+    new: LineStarts,
+}
+
+impl Lines {
+    /// Where the lines of the `side` version start.
+    fn of(&self, side: Side) -> &LineStarts {
+        match side {
+            Side::Base => &self.old,
+            Side::Head => &self.new,
+        }
+    }
+}
+
+/// The steps of the path to the container of the value at `path`.
+fn parent(path: &DataPath) -> &[PathPart] {
+    let parts = path.parts();
+    parts
+        .get(..parts.len().saturating_sub(1))
+        .unwrap_or_default()
+}
+
+/// The entry that sums up `moves`, the moves between the same two containers, which are the
+/// entries `members`.
+fn moves_summary(moves: &[&DataEdit], members: Range<usize>, lines: &Lines) -> DataEntry {
+    let ends = |side: Side| -> Option<Spot> {
+        let bytes = moves.iter().filter_map(|edit| match (edit, side) {
+            (DataEdit::Move { old, .. }, Side::Base) => Some(&old.bytes),
+            (DataEdit::Move { new, .. }, Side::Head) => Some(&new.bytes),
+            _ => None,
+        });
+        let start = bytes.clone().map(|bytes| bytes.start).min()?;
+        let end = bytes.map(|bytes| bytes.end).max()?;
+        Some(lines.of(side).spot(&Focus::span(start..end)))
+    };
+    let (from, to, noun) = match moves.first().copied() {
+        Some(DataEdit::Move { old, new }) => {
+            let pointer = |path: &DataPath| DataPath::from(parent(path).to_vec()).to_string();
+            let indexed = |path: &DataPath| matches!(path.parts().last(), Some(PathPart::Index(_)));
+            let noun = if indexed(&old.path) && indexed(&new.path) {
+                "entries"
+            } else {
+                "values"
+            };
+            (pointer(&old.path), pointer(&new.path), noun)
+        }
+        _ => (String::new(), String::new(), "values"),
+    };
+    let summary = format!(
+        "{} {noun} moved from {} to {}",
+        moves.len(),
+        pointer_title(&from),
+        pointer_title(&to)
+    );
+    DataEntry {
+        pointer: to,
+        from: None,
+        kind: EntryKind::Moved,
+        old: ends(Side::Base),
+        new: ends(Side::Head),
+        shows: EntryShows::Moves { members, summary },
+        within: None,
+    }
+}
+
+/// The entry of `edit`, a change between `old` and `new`.
+fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
+    let (old_lines, new_lines) = (&lines.old, &lines.new);
+    match edit {
+        DataEdit::Add { new: added } => {
+            let text = value_text(new, new_lines, &added.bytes);
+            DataEntry {
+                pointer: added.path.to_string(),
+                from: None,
+                kind: EntryKind::Added,
+                old: None,
+                new: Some(new_lines.spot(&Focus::value(added))),
+                shows: EntryShows::Value {
+                    chunks: Chunk::between("", &text),
+                    text,
                 },
+                within: None,
+            }
+        }
+        DataEdit::Remove { old: removed } => {
+            let text = value_text(old, old_lines, &removed.bytes);
+            DataEntry {
+                pointer: removed.path.to_string(),
+                from: None,
+                kind: EntryKind::Removed,
+                old: Some(old_lines.spot(&Focus::value(removed))),
+                new: None,
+                shows: EntryShows::Value {
+                    chunks: Chunk::between(&text, ""),
+                    text: String::new(),
+                },
+                within: None,
+            }
+        }
+        DataEdit::Replace {
+            old: before,
+            new: after,
+        } => replaced(old, new, before, after, lines),
+        DataEdit::KeyOrder {
+            path,
+            old: before,
+            new: after,
+        } => DataEntry {
+            pointer: path.to_string(),
+            from: None,
+            kind: EntryKind::KeyOrder,
+            old: order_spot(old_lines, before),
+            new: order_spot(new_lines, after),
+            shows: EntryShows::Order {
+                old: before.iter().map(quoted).collect(),
+                new: after.iter().map(quoted).collect(),
             },
-        })
-        .collect()
+            within: None,
+        },
+        DataEdit::Move {
+            old: before,
+            new: after,
+        } => DataEntry {
+            pointer: after.path.to_string(),
+            from: Some(before.path.to_string()),
+            kind: EntryKind::Moved,
+            old: Some(old_lines.spot(&Focus::value(before))),
+            new: Some(new_lines.spot(&Focus::value(after))),
+            shows: EntryShows::Nothing,
+            within: None,
+        },
+        DataEdit::Container {
+            side, path, open, ..
+        } => {
+            let spot = Some(lines.of(*side).spot(&Focus::span(open.clone())));
+            let (old, new) = match side {
+                Side::Base => (spot, None),
+                Side::Head => (None, spot),
+            };
+            DataEntry {
+                pointer: path.to_string(),
+                from: None,
+                kind: EntryKind::Container(*side),
+                old,
+                new,
+                shows: EntryShows::Nothing,
+                within: None,
+            }
+        }
+    }
+}
+
+/// The entry of a value `before` in `old` replaced by `after` in `new`.
+fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &Lines) -> DataEntry {
+    // The engine replaces a member whose key is spelled with other escapes whatever its value,
+    // so the key is what changed and shows with it.
+    let respelled = before
+        .key
+        .as_ref()
+        .zip(after.key.as_ref())
+        .is_some_and(|(old_key, new_key)| old.get(old_key.clone()) != new.get(new_key.clone()));
+    let focus = |location| {
+        if respelled {
+            Focus::member(location)
+        } else {
+            Focus::value(location)
+        }
+    };
+    let (old_focus, new_focus) = (focus(before), focus(after));
+    let before_text = value_text(old, &lines.old, &old_focus.shown);
+    let text = value_text(new, &lines.new, &new_focus.shown);
+    DataEntry {
+        pointer: after.path.to_string(),
+        from: None,
+        kind: EntryKind::Changed,
+        old: Some(lines.old.spot(&old_focus)),
+        new: Some(lines.new.spot(&new_focus)),
+        shows: EntryShows::Value {
+            chunks: Chunk::between(&before_text, &text),
+            text,
+        },
+        within: None,
+    }
 }
 
 /// What an entry shows of a value in one version, and the bytes of its change there.
@@ -296,6 +548,14 @@ impl Focus {
         Self {
             shown: location.bytes.clone(),
             changed: location.bytes.clone(),
+        }
+    }
+
+    /// The bytes `bytes`, which are both what shows and what changed.
+    fn span(bytes: Range<usize>) -> Self {
+        Self {
+            shown: bytes.clone(),
+            changed: bytes,
         }
     }
 
@@ -415,15 +675,18 @@ pub(super) fn lay_out(
 ) -> bool {
     match folds.data.as_ref().filter(|data| data.path == path) {
         Some(DataView {
-            shows: DataShows::Entries(entries),
+            shows: DataShows::Entries { entries, expanded },
             ..
         }) => {
             section(
                 layout,
-                file,
-                unit,
-                entries,
-                folds.layout == DiffLayout::Unified,
+                Section {
+                    file,
+                    unit,
+                    entries,
+                    expanded,
+                    once: folds.layout == DiffLayout::Unified,
+                },
             );
             true
         }
@@ -439,31 +702,70 @@ pub(super) fn lay_out(
     }
 }
 
-/// Pushes a data file's `entries` as its section's rows, each header naming its path and its
-/// values in no file under it; `once` says whether a changed line may show once, as the
-/// unified layout shows it.
+/// What a data file's section shows, for [`section`].
+#[derive(Clone, Copy)]
+pub(super) struct Section<'s> {
+    /// The file's section.
+    pub file: usize,
+    /// The file's first unit, which every row belongs to, as its file header does.
+    pub unit: UnitId,
+    /// The entries.
+    pub entries: &'s [DataEntry],
+    /// The summaries of moves that show their moves.
+    pub expanded: &'s HashSet<usize>,
+    /// Whether a changed line may show once, as the unified layout shows it.
+    pub once: bool,
+}
+
+/// Pushes a data file's entries as its section's rows, each header naming its path and its
+/// values in no file under it, but the moves a folded summary holds.
 ///
-/// Every row belongs to `unit`, the file's first, as its file header does, and to no hunk.
-pub(super) fn section(
-    layout: &mut Layout,
-    file: usize,
-    unit: UnitId,
-    entries: &[DataEntry],
-    once: bool,
-) {
-    let mut headers = Vec::with_capacity(entries.len());
+/// Every row belongs to the file's first unit, as its file header does, and to no hunk.
+pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
+    let Section {
+        file,
+        unit,
+        entries,
+        expanded,
+        once,
+    } = section;
+    let mut stops = Vec::with_capacity(entries.len());
     if entries.is_empty() {
         push_plain(layout, file, unit, RowKind::Info, SAME_DATA.to_owned());
     }
-    for entry in entries {
-        headers.push(layout.rows.len());
+    for (index, entry) in entries.iter().enumerate() {
+        if entry
+            .within
+            .is_some_and(|summary| !expanded.contains(&summary))
+        {
+            continue;
+        }
+        stops.push(DataStop {
+            entry: index,
+            row: layout.rows.len(),
+        });
+        let folded = entry.summarizes() && !expanded.contains(&index);
+        let (kind, title) = match (&entry.shows, entry.kind) {
+            (EntryShows::Moves { .. }, _) => (
+                RowKind::DataGroup,
+                format!("{} {}", if folded { "▸" } else { "▾" }, entry.title()),
+            ),
+            (_, EntryKind::Container(_)) => (RowKind::DataContainer, entry.title()),
+            // A summary's moves sit under it, indented as its rows.
+            (_, EntryKind::Moved) if entry.within.is_some() => {
+                (RowKind::DataMoved, format!("  {}", entry.title()))
+            }
+            (_, EntryKind::Moved) => (RowKind::DataMoved, entry.title()),
+            _ => (RowKind::DataPath, entry.title()),
+        };
         layout.rows.push(note_row(
             file,
             unit,
             None,
             Note {
                 tag: Some(entry.tag()),
-                ..Note::plain(RowKind::DataPath, entry.title())
+                folded,
+                ..Note::plain(kind, title)
             },
         ));
         let mut pusher = Pusher {
@@ -481,9 +783,10 @@ pub(super) fn section(
                 RowKind::Info,
                 format!("{} → {}", old.join(", "), new.join(", ")),
             ),
+            EntryShows::Nothing | EntryShows::Moves { .. } => {}
         }
     }
-    layout.data = Some(DataRows { entries: headers });
+    layout.data = Some(DataRows { stops });
 }
 
 /// Pushes a value's `chunks` in no file, with the lines of the new version's `text` they
@@ -519,11 +822,25 @@ mod tests {
 
     /// The rows of the data view of `old` changed to `new`, unified.
     fn rows_of(old: &str, new: &str) -> eyre::Result<Layout> {
+        rows_expanded(old, new, &HashSet::new())
+    }
+
+    /// The rows of the data view of `old` changed to `new`, unified, the summaries of moves
+    /// `expanded` showing their moves.
+    fn rows_expanded(old: &str, new: &str, expanded: &HashSet<usize>) -> eyre::Result<Layout> {
         let diff = diff_json(old, new)?;
         let entries = data_entries(old, new, &diff);
         let mut layout = Layout::default();
-        let unit: UnitId = "u1-0".parse()?;
-        section(&mut layout, 0, unit, &entries, true);
+        section(
+            &mut layout,
+            Section {
+                file: 0,
+                unit: "u1-0".parse()?,
+                entries: &entries,
+                expanded,
+                once: true,
+            },
+        );
         Ok(layout)
     }
 
@@ -562,7 +879,12 @@ mod tests {
             ]
         );
         assert!(layout.rows.iter().all(|row| row.hunk.is_none()), "no hunk");
-        assert_eq!(layout.data, Some(DataRows { entries: vec![0] }));
+        assert_eq!(
+            layout.data,
+            Some(DataRows {
+                stops: vec![DataStop { entry: 0, row: 0 }]
+            })
+        );
         Ok(())
     }
 
@@ -705,6 +1027,194 @@ mod tests {
         assert_eq!(layout.entry_rows(1), Some(3..6));
         assert_eq!(layout.entry_at(4), Some(1));
         assert_eq!(layout.entry_rows(2), None);
+        Ok(())
+    }
+
+    /// Unreleased entries released together, one reworded and one new among them.
+    const UNRELEASED: &str = indoc! {r#"
+        {
+          "unreleased": [
+            {"title": "first"},
+            {"title": "second"},
+            {"title": "third"},
+            {"title": "fourth"}
+          ]
+        }
+    "#};
+
+    /// The release of [`UNRELEASED`].
+    const RELEASED: &str = indoc! {r#"
+        {
+          "unreleased": [],
+          "releases": [
+            {
+              "version": "v1",
+              "entries": [
+                {"title": "first"},
+                {"title": "second, reworded"},
+                {"title": "new"},
+                {"title": "third"},
+                {"title": "fourth"}
+              ]
+            }
+          ]
+        }
+    "#};
+
+    /// The moves between the same two arrays show as one summary, folded, where the first of
+    /// them stands in the new version, though values added among them split their run; and
+    /// each container and remaining value shows once, in its place.
+    #[test]
+    fn moves_fold_under_one_summary() -> eyre::Result<()> {
+        let layout = rows_of(UNRELEASED, RELEASED)?;
+        let headers: Vec<(RowKind, String)> = shown(&layout)
+            .into_iter()
+            .filter(|(kind, _)| kind.is_data_header())
+            .collect();
+        assert_eq!(
+            headers,
+            [
+                (RowKind::DataPath, "/unreleased/1 [removed · L4]".to_owned()),
+                (
+                    RowKind::DataContainer,
+                    "/releases [added · contains moved entries · L3]".to_owned()
+                ),
+                (
+                    RowKind::DataContainer,
+                    "/releases/0 [added · contains moved entries · L4]".to_owned()
+                ),
+                (
+                    RowKind::DataPath,
+                    "/releases/0/version [added · L5]".to_owned()
+                ),
+                (
+                    RowKind::DataContainer,
+                    "/releases/0/entries [added · contains moved entries · L6]".to_owned()
+                ),
+                (
+                    RowKind::DataGroup,
+                    "▸ 3 entries moved from /unreleased to /releases/0/entries \
+                     [moved · L3–6 → L7–11]"
+                        .to_owned()
+                ),
+                (
+                    RowKind::DataPath,
+                    "/releases/0/entries/1 [added · L8]".to_owned()
+                ),
+                (
+                    RowKind::DataPath,
+                    "/releases/0/entries/2 [added · L9]".to_owned()
+                ),
+            ]
+        );
+        let stops = layout.data.as_ref().map_or(0, |data| data.stops.len());
+        assert_eq!(
+            stops,
+            headers.len(),
+            "a folded summary stands for its moves"
+        );
+        let group = layout
+            .rows
+            .iter()
+            .filter_map(Row::note)
+            .find(|note| note.kind == RowKind::DataGroup);
+        assert_eq!(group.map(Note::hint), Some(Some("⏎ expands")));
+        Ok(())
+    }
+
+    /// An expanded summary shows all its moves under it in the new version's order, each
+    /// naming both paths, before the values added among them.
+    #[test]
+    fn an_expanded_summary_shows_its_moves() -> eyre::Result<()> {
+        let entries = data_entries(UNRELEASED, RELEASED, &diff_json(UNRELEASED, RELEASED)?);
+        let summary = entries
+            .iter()
+            .position(DataEntry::summarizes)
+            .unwrap_or_default();
+        let layout = rows_expanded(UNRELEASED, RELEASED, &HashSet::from([summary]))?;
+        let tail: Vec<String> = shown(&layout)
+            .into_iter()
+            .filter(|(kind, _)| kind.is_data_header())
+            .skip(5)
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                "▾ 3 entries moved from /unreleased to /releases/0/entries \
+                 [moved · L3–6 → L7–11]",
+                "  /unreleased/0 → /releases/0/entries/0 [moved · L3 → L7]",
+                "  /unreleased/2 → /releases/0/entries/3 [moved · L5 → L10]",
+                "  /unreleased/3 → /releases/0/entries/4 [moved · L6 → L11]",
+                "/releases/0/entries/1 [added · L8]",
+                "/releases/0/entries/2 [added · L9]",
+            ]
+        );
+        assert_eq!(
+            layout.data.as_ref().map(|data| data.stops.len()),
+            Some(entries.len())
+        );
+        assert_eq!(
+            layout.entry_at(layout.rows.len() - 1),
+            Some(entries.len() - 1)
+        );
+        Ok(())
+    }
+
+    /// Moves group by the two containers they went between, wherever they stand among one
+    /// another: entries from two lists interleaved in one release show as two summaries, each
+    /// where its first move stands, and a lone move shows as itself.
+    #[test]
+    fn moves_group_by_their_containers() -> eyre::Result<()> {
+        let old = indoc! {r#"
+            {
+              "todo": [{"t": "a1"}, {"t": "a2"}],
+              "later": [{"t": "b1"}, {"t": "b2"}],
+              "lone": {"t": "c"}
+            }
+        "#};
+        let new = indoc! {r#"
+            {
+              "todo": [],
+              "later": [],
+              "done": [{"t": "a1"}, {"t": "b1"}, {"t": "a2"}, {"t": "b2"}, {"t": "c"}]
+            }
+        "#};
+        let headers = |layout: &Layout| -> Vec<String> {
+            shown(layout)
+                .into_iter()
+                .filter(|(kind, _)| kind.is_data_header())
+                .map(|(_, text)| text)
+                .collect()
+        };
+        assert_eq!(
+            headers(&rows_of(old, new)?),
+            [
+                "/done [added · contains moved entries · L4]",
+                "▸ 2 entries moved from /todo to /done [moved · L2 → L4]",
+                "▸ 2 entries moved from /later to /done [moved · L3 → L4]",
+                "/lone → /done/4 [moved · L4 → L4]",
+            ]
+        );
+        let entries = data_entries(old, new, &diff_json(old, new)?);
+        let summaries: HashSet<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.summarizes().then_some(index))
+            .collect();
+        assert_eq!(
+            headers(&rows_expanded(old, new, &summaries)?),
+            [
+                "/done [added · contains moved entries · L4]",
+                "▾ 2 entries moved from /todo to /done [moved · L2 → L4]",
+                "  /todo/0 → /done/0 [moved · L2 → L4]",
+                "  /todo/1 → /done/2 [moved · L2 → L4]",
+                "▾ 2 entries moved from /later to /done [moved · L3 → L4]",
+                "  /later/0 → /done/1 [moved · L3 → L4]",
+                "  /later/1 → /done/3 [moved · L3 → L4]",
+                "/lone → /done/4 [moved · L4 → L4]",
+            ]
+        );
         Ok(())
     }
 }

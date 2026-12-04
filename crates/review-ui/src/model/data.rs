@@ -14,6 +14,8 @@
 //! Nothing in the data view is marked: its rows belong to no hunk, the review keys refuse
 //! there, and Enter shows the text of the selected entry's hunk, where it is marked as any
 //! hunk is.
+//! The moves between the same two containers show as one summary, folded until Enter on it
+//! shows its moves; what is expanded is kept for the pair it was expanded in.
 //! A document the comparison cannot read exactly shows its text, under a line that says why.
 
 use std::collections::HashSet;
@@ -29,7 +31,7 @@ use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::{Mode, Model};
 use crate::images::Encoded;
-use crate::rows::{self, DataEntry, DataShows, DataView, Spot};
+use crate::rows::{self, DataEntry, DataShows, DataView, EntryKind, Spot};
 
 /// What a data view shows of a pair, once its versions are read.
 #[derive(Debug, Clone)]
@@ -54,8 +56,10 @@ pub enum DataState {
     Reading,
     /// Its changes by path show.
     Shown {
-        /// How many entries there are.
+        /// How many entries there are, summaries of moves among them.
         entries: usize,
+        /// How many of them are moves.
+        moves: usize,
         /// The selected entry.
         entry: usize,
         /// The selected entry's path, when there is one.
@@ -80,6 +84,15 @@ pub(super) struct Data {
     reading: Option<Running>,
     /// The selected entry.
     entry: usize,
+    /// The summaries of moves the reviewer expanded, and the pair they are of.
+    expanded: Option<Expanded>,
+}
+
+/// The summaries of moves expanded in one pair's data view, by entry.
+#[derive(Debug)]
+struct Expanded {
+    pair: Pair,
+    summaries: HashSet<usize>,
 }
 
 impl Data {
@@ -111,6 +124,15 @@ impl Data {
         let read = self.read.as_ref()?;
         (self.wanted.as_ref() == Some(&read.pair)).then_some(&read.shows)
     }
+
+    /// The summaries of moves expanded in the pair wanted.
+    fn expanded(&self) -> HashSet<usize> {
+        self.expanded
+            .as_ref()
+            .filter(|expanded| self.wanted.as_ref() == Some(&expanded.pair))
+            .map(|expanded| expanded.summaries.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl Model {
@@ -128,6 +150,10 @@ impl Model {
             Some(Structured::Fallback(why)) => DataState::Fallback(why.clone()),
             Some(Structured::Entries(entries)) if self.shows_data() => DataState::Shown {
                 entries: entries.len(),
+                moves: entries
+                    .iter()
+                    .filter(|entry| entry.kind == EntryKind::Moved && !entry.summarizes())
+                    .count(),
                 entry: self.data.entry,
                 pointer: entries
                     .get(self.data.entry)
@@ -177,8 +203,13 @@ impl Model {
             _ => None,
         };
         if wanted != self.data.wanted {
+            // The selection stays with the pair read last, for when the reviewer comes back to
+            // it, such as with `d` after Enter showed an entry's text.
+            let read = self.data.read.as_ref().map(|read| &read.pair);
+            if wanted.is_some() && wanted.as_ref() != read {
+                self.data.entry = 0;
+            }
             self.data.wanted = wanted;
-            self.data.entry = 0;
             if let Some(running) = &self.data.reading {
                 running.follow(|pair| self.data.wanted.as_ref() == Some(pair));
             }
@@ -255,7 +286,10 @@ impl Model {
             return None;
         }
         let shows = match self.data.shown()? {
-            Structured::Entries(entries) => DataShows::Entries(Arc::clone(entries)),
+            Structured::Entries(entries) => DataShows::Entries {
+                entries: Arc::clone(entries),
+                expanded: self.data.expanded(),
+            },
             Structured::Fallback(why) => DataShows::Fallback(format!(
                 "No data view: {why} · {} hides this",
                 self.data_key()
@@ -292,7 +326,24 @@ impl Model {
         if self.shows_data() {
             self.diff_scroll.stop();
             self.diff_scroll.jump(0.0);
+            self.reveal_entry();
         }
+    }
+
+    /// Scrolls the selected entry into view at once, as a hunk shows when the text shows.
+    fn reveal_entry(&mut self) {
+        let Some(target) = self
+            .entry_screen_rows()
+            .and_then(|rows| self.stop_target(&rows, self.diff_scroll.offset()))
+        else {
+            return;
+        };
+        let viewport = self.grid().viewports.diff;
+        self.diff_scroll.jump(crate::frame::clamp(
+            target,
+            self.scroll_rows(crate::frame::List::Diff),
+            viewport,
+        ));
     }
 
     /// The file `d` turns the data view on or off for: the shown file, when it has one.
@@ -313,17 +364,26 @@ impl Model {
         self.mode == Mode::Diff && self.shows_data() && !self.scroll_mode
     }
 
-    /// `j` and `k` in a data view: the next or previous entry.
+    /// `j` and `k` in a data view: the next or previous entry that shows, a folded summary of
+    /// moves standing for its moves.
     pub(super) fn step_entry(&mut self, forward: bool) {
-        let count = self.data_entries().map_or(0, <[DataEntry]>::len);
+        let stops = self.entry_stops();
+        let here = stops.partition_point(|&entry| entry < self.data.entry);
         let next = if forward {
-            Some(self.data.entry + 1).filter(|&next| next < count)
+            let after = if stops.get(here) == Some(&self.data.entry) {
+                here + 1
+            } else {
+                here
+            };
+            stops.get(after)
         } else {
-            self.data.entry.checked_sub(1).filter(|_| count > 0)
+            here.checked_sub(1).and_then(|before| stops.get(before))
         };
         match next {
-            Some(next) => self.select_entry(next),
-            None if count == 0 => self.set_status("The data is the same: there is no entry."),
+            Some(&next) => self.select_entry(next),
+            None if stops.is_empty() => {
+                self.set_status("The data is the same: there is no entry.");
+            }
             None => self.set_status(if forward {
                 "This is the last entry."
             } else {
@@ -332,16 +392,28 @@ impl Model {
         }
     }
 
-    /// Selects entry `entry` of the data view, the last past the end, and scrolls it into
-    /// view as a hunk scrolls.
+    /// The entries that show in the data view, in order: all but the moves a folded summary
+    /// holds.
+    fn entry_stops(&self) -> Vec<usize> {
+        self.rows
+            .data
+            .as_ref()
+            .map(|data| data.stops.iter().map(|stop| stop.entry).collect())
+            .unwrap_or_default()
+    }
+
+    /// Selects entry `entry` of the data view, or the last that shows before it, such as the
+    /// last of all for `usize::MAX`, and scrolls it into view as a hunk scrolls.
     pub(super) fn select_entry(&mut self, entry: usize) {
-        let Some(last) = self
-            .data_entries()
-            .and_then(|entries| entries.len().checked_sub(1))
-        else {
+        let stops = self.entry_stops();
+        let Some(&shown) = stops.get(
+            stops
+                .partition_point(|&stop| stop <= entry)
+                .saturating_sub(1),
+        ) else {
             return;
         };
-        self.data.entry = entry.min(last);
+        self.data.entry = shown;
         self.drop_list_selection();
         if let Some(target) = self
             .entry_screen_rows()
@@ -366,10 +438,19 @@ impl Model {
     /// Selects the entry on screen nearest the reading line when the selected one is not on
     /// screen, so Enter acts on what shows, as [`Self::follow_view`] does for hunks.
     pub(super) fn follow_entries(&mut self) {
-        let stops: Vec<Range<usize>> = (0..self.data_entries().map_or(0, <[DataEntry]>::len))
-            .filter_map(|entry| self.rows.entry_screen_rows(entry))
+        let stops = self.entry_stops();
+        let rows: Vec<Range<usize>> = stops
+            .iter()
+            .filter_map(|&entry| self.rows.entry_screen_rows(entry))
             .collect();
-        if let Some(entry) = self.nearest_stop(&stops, self.data.entry) {
+        let selected = stops
+            .iter()
+            .position(|&entry| entry == self.data.entry)
+            .unwrap_or(usize::MAX);
+        if let Some(&entry) = self
+            .nearest_stop(&rows, selected)
+            .and_then(|stop| stops.get(stop))
+        {
             self.data.entry = entry;
         }
     }
@@ -390,14 +471,50 @@ impl Model {
         }
     }
 
-    /// Enter in a data view: shows the text at the hunk of the selected entry; the press
-    /// revealed it, so no repeat of a held review key marks it.
+    /// Enter in a data view: shows or folds the moves of the selected summary, or else the
+    /// text of the selected entry.
+    pub(super) fn activate_entry(&mut self) {
+        if self
+            .data_entries()
+            .and_then(|entries| entries.get(self.data.entry))
+            .is_some_and(DataEntry::summarizes)
+        {
+            self.toggle_moves();
+        } else {
+            self.jump_to_text();
+        }
+    }
+
+    /// Shows the moves of the selected summary, or folds them, in place.
+    fn toggle_moves(&mut self) {
+        let Some(pair) = self.data.wanted.clone() else {
+            return;
+        };
+        let expanded = self.data.expanded.get_or_insert_with(|| Expanded {
+            pair: pair.clone(),
+            summaries: HashSet::new(),
+        });
+        if expanded.pair != pair {
+            *expanded = Expanded {
+                pair,
+                summaries: HashSet::new(),
+            };
+        }
+        if !expanded.summaries.remove(&self.data.entry) {
+            expanded.summaries.insert(self.data.entry);
+        }
+        self.rebuild_in_place();
+    }
+
+    /// Shows the text at the hunk of the selected entry; the press revealed it, so no repeat
+    /// of a held review key marks it.
     ///
     /// The hunk is the first unit that deletes or inserts a key of a reorder, else the first
     /// that changes a key's line or the lines of what the entry changed, else any of the
     /// entry's lines, each looked for in the new version and then in the old one, which alone
-    /// has what a change only removed.
-    pub(super) fn jump_to_text(&mut self) {
+    /// has what a change only removed; a move's are its value's lines where it went, then
+    /// where it was.
+    fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
         };

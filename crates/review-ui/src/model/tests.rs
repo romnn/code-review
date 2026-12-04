@@ -16331,6 +16331,7 @@ fn the_data_view_lists_changes_by_path() {
         model.data_state(),
         Some(DataState::Shown {
             entries: 3,
+            moves: 0,
             entry: 0,
             pointer: Some("/entries/parser/note".to_owned()),
         })
@@ -16371,6 +16372,7 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
         host.model().data_state(),
         Some(DataState::Shown {
             entries: 3,
+            moves: 0,
             entry: 2,
             pointer: Some("/order".to_owned()),
         })
@@ -16930,5 +16932,266 @@ fn a_held_key_refused_in_a_data_view_approves_no_folder() {
     assert_eq!(
         status_text(model),
         "Not marked: the key is held down from before this showed; press it again."
+    );
+}
+
+/// A changelog whose four unreleased entries are released, the first reworded on the way.
+const MOVES_OLD: &str = indoc! {r#"
+    {
+      "unreleased": [
+        {"title": "first"},
+        {"title": "second"},
+        {"title": "third"},
+        {"title": "fourth"}
+      ],
+      "footer": "old"
+    }
+"#};
+
+/// The release of [`MOVES_OLD`]: three entries moved unchanged, one reworded, one new among
+/// them, and the footer changed after them.
+const MOVES_NEW: &str = indoc! {r#"
+    {
+      "unreleased": [],
+      "releases": [
+        {
+          "version": "v1",
+          "entries": [
+            {"title": "first, reworded"},
+            {"title": "second"},
+            {"title": "new"},
+            {"title": "third"},
+            {"title": "fourth"}
+          ]
+        }
+      ],
+      "footer": "new"
+    }
+"#};
+
+/// The window over the changelog's release with its data view on, settled.
+fn moves_shown(dir: &Path) -> Host {
+    let review = review_of(
+        dir,
+        &[("changelog.json", MOVES_OLD)],
+        &[("changelog.json", MOVES_NEW)],
+    );
+    data_shown(review, "changelog.json")
+}
+
+/// The entry the data view selects, by the path its state reports.
+fn selected_pointer(model: &Model) -> Option<String> {
+    match model.data_state() {
+        Some(DataState::Shown { pointer, .. }) => pointer,
+        _ => None,
+    }
+}
+
+/// The entry the data view selects, by its index.
+fn selected_entry(model: &Model) -> Option<usize> {
+    match model.data_state() {
+        Some(DataState::Shown { entry, .. }) => Some(entry),
+        _ => None,
+    }
+}
+
+/// The entries moved unchanged show as one summary, folded, though a new entry stands among
+/// them, after the containers they split and the values those still add, each once; the state
+/// counts the moves.
+#[test]
+fn moved_entries_show_as_one_folded_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = moves_shown(dir.path());
+    let model = host.model();
+    let headers: Vec<String> = entry_headers(model)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "/unreleased/0",
+            "/releases/0/version",
+            "/releases/0/entries/0",
+            "/releases/0/entries/2",
+            "/footer",
+        ],
+        "the plain entries"
+    );
+    let notes: Vec<&rows::Note> = model.rows.rows.iter().filter_map(rows::Row::note).collect();
+    let summary: Vec<&&rows::Note> = notes
+        .iter()
+        .filter(|note| note.kind == rows::RowKind::DataGroup)
+        .collect();
+    assert_eq!(summary.len(), 1);
+    assert_eq!(
+        summary[0].text,
+        "▸ 3 entries moved from /unreleased to /releases/0/entries"
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|note| note.kind != rows::RowKind::DataMoved),
+        "the moves are folded"
+    );
+    let containers = notes
+        .iter()
+        .filter(|note| note.kind == rows::RowKind::DataContainer)
+        .count();
+    assert_eq!(containers, 3, "each container once");
+    assert!(
+        model
+            .rows
+            .rows
+            .iter()
+            .all(|row| !row.text().contains("second")),
+        "no moved value shows"
+    );
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Shown {
+            entries: 12,
+            moves: 3,
+            entry: 0,
+            pointer: Some("/unreleased/0".to_owned()),
+        })
+    );
+}
+
+/// `j` and `k` step over a folded summary as one entry, and through its moves once it is
+/// expanded; Enter on it expands and folds it in place, and it stays expanded for the pair.
+#[test]
+fn enter_expands_and_folds_a_summary_of_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = moves_shown(dir.path());
+    for _ in 0..6 {
+        host.dispatch(Action::NextHunk);
+    }
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/releases/0/entries")
+    );
+    let summary = selected_entry(host.model());
+    host.dispatch(Action::NextHunk);
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/releases/0/entries/2"),
+        "the new entry among the moves stands after their summary"
+    );
+    host.dispatch(Action::PreviousHunk);
+    assert_eq!(selected_entry(host.model()), summary, "back on the summary");
+
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let moved: Vec<String> = host
+        .model()
+        .rows
+        .rows
+        .iter()
+        .filter_map(rows::Row::note)
+        .filter(|note| note.kind == rows::RowKind::DataMoved)
+        .map(|note| note.text.clone())
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            "  /unreleased/1 → /releases/0/entries/1",
+            "  /unreleased/2 → /releases/0/entries/3",
+            "  /unreleased/3 → /releases/0/entries/4",
+        ]
+    );
+    assert_eq!(
+        selected_entry(host.model()),
+        summary,
+        "the summary stays selected"
+    );
+    host.dispatch(Action::NextHunk);
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/releases/0/entries/1")
+    );
+    host.dispatch(Action::PreviousHunk);
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    assert!(
+        host.model()
+            .rows
+            .rows
+            .iter()
+            .filter_map(rows::Row::note)
+            .all(|note| note.kind != rows::RowKind::DataMoved),
+        "folded again"
+    );
+
+    // Expanded, it stays so when the data shows again for the same pair.
+    host.dispatch(Action::Activate);
+    host.dispatch(Action::ToggleData);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    assert!(
+        host.model()
+            .rows
+            .rows
+            .iter()
+            .filter_map(rows::Row::note)
+            .any(|note| note.kind == rows::RowKind::DataMoved),
+        "still expanded"
+    );
+}
+
+/// Enter on a move shows the text at its destination's hunk, here the unit that only
+/// re-indents the moved lines; nothing in the summary or its moves can be marked.
+#[test]
+fn enter_on_a_move_jumps_to_its_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = moves_shown(dir.path());
+    let read_only = "The data view is read-only: press d to show the text, then mark it.";
+    host.dispatch(Action::LastHunk);
+    host.dispatch(Action::PreviousHunk);
+    host.dispatch(Action::PreviousHunk);
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(status_text(host.model()), read_only, "on the summary");
+    host.dispatch(Action::Activate);
+    host.dispatch(Action::NextHunk);
+    host.dispatch(Action::NextHunk);
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/releases/0/entries/3")
+    );
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(status_text(host.model()), read_only, "on a move");
+    assert!(host.model().pending.is_empty(), "nothing is marked");
+
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    // The moved lines are only re-indented in the text, so their hunk is the unit that says so.
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert_eq!(
+        model.rows.rows[rows.start].text(),
+        "L10–11",
+        "the hunk of the lines the entry went to"
+    );
+    assert_eq!(
+        status_text(model),
+        "Showing the text of /unreleased/2 → /releases/0/entries/3 · d shows the data again"
+    );
+
+    // `d` comes back to the move, its summary still expanded.
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/releases/0/entries/3")
+    );
+    assert!(
+        host.model().entry_screen_rows().is_some(),
+        "the move shows, selected"
     );
 }

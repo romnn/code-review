@@ -6,6 +6,12 @@
   value under its path, such as `/entries/2/title`, with only its changed words marked, so
   re-indenting shows nothing. The data view is read only: Enter shows the entry's hunk in the
   text, where it is approved, and `d` shows the text again.
+- **See moved JSON entries as moves.** In the data view, an entry moved unchanged to another
+  path, such as from `/unreleased` into a new release, shows once with both paths instead of
+  removed and added, and all of them between the same two places fold into one line such as
+  `10 entries moved from /unreleased to /releases/0/entries`; Enter shows them. Only an entry
+  that occurs once in each version pairs, so an edited entry, or one with a copy elsewhere,
+  still shows as removed and added.
 - **Re-indented code stays where it is.** New reviews align lines by their code, so nesting a
   block one level deeper shows only the edits made inside it. Re-indenting is proven
   reformatting where the language ignores indentation. In Python and YAML it shows once, with

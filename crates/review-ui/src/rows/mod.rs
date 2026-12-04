@@ -32,7 +32,7 @@ mod present;
 mod wrap;
 
 pub use data::{
-    DataEntry, DataRows, DataShows, DataView, EntryKind, EntryShows, Spot, data_entries,
+    DataEntry, DataRows, DataShows, DataStop, DataView, EntryKind, EntryShows, Spot, data_entries,
 };
 pub use present::{Presentation, present};
 pub use wrap::{ScreenRow, WrapRoom, project};
@@ -130,6 +130,27 @@ pub enum RowKind {
     /// The path of a change in a data file's data view, such as `/entries/2/title`, with what
     /// kind of change it is and its lines in its tag.
     DataPath,
+    /// A value moved unchanged in a data file's data view: both its paths, such as
+    /// `/unreleased/3 → /releases/0/entries/4`, and no value under them.
+    DataMoved,
+    /// The moves between two containers in a data file's data view summed up, such as
+    /// `10 entries moved from /unreleased to /releases/0/entries`, folding them while
+    /// [`Note::folded`].
+    DataGroup,
+    /// A removed or added container in a data file's data view that moves split, quietly: its
+    /// other values follow as entries of their own.
+    DataContainer,
+}
+
+impl RowKind {
+    /// Whether the row is an entry's header in a data file's data view.
+    #[must_use]
+    pub fn is_data_header(self) -> bool {
+        matches!(
+            self,
+            Self::DataPath | Self::DataMoved | Self::DataGroup | Self::DataContainer
+        )
+    }
 }
 
 /// What a row folds or unfolds when toggled.
@@ -280,13 +301,16 @@ impl Note {
     }
 
     /// What Enter does on the row, shown after its text: following a move to its other end,
-    /// or showing a collapsed unit's code.
+    /// showing a collapsed unit's code or a data entry's text, or showing or folding the moves
+    /// a data view's summary holds.
     #[must_use]
     pub fn hint(&self) -> Option<&'static str> {
         match self.kind {
             RowKind::Moved if self.link.is_some() => Some("⏎ follow"),
             RowKind::Collapsed => Some("⏎ shows the code"),
-            RowKind::DataPath => Some("⏎ text"),
+            RowKind::DataPath | RowKind::DataMoved | RowKind::DataContainer => Some("⏎ text"),
+            RowKind::DataGroup if self.folded => Some("⏎ expands"),
+            RowKind::DataGroup => Some("⏎ folds"),
             _ => None,
         }
     }

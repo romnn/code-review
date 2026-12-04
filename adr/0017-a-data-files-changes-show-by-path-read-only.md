@@ -12,8 +12,8 @@ the data they are.
 
 review-core compares two versions of a JSON document by path (`structure::diff_json`): values
 whose tokens are equal are unchanged however they are laid out, each change is an addition, a
-removal, a replacement or a key reorder at a JSON Pointer path with each side's bytes, and a
-document it cannot read exactly is a fallback with a reason. Review state lives on the units
+removal, a replacement, a key reorder or a move at a JSON Pointer path with each side's bytes,
+and a document it cannot read exactly is a fallback with a reason. Review state lives on the units
 of the text diff, and nothing maps a change in the data onto the units that approve it.
 
 ## Decision
@@ -54,6 +54,24 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   with other escapes shows its whole member, key and value. A key reorder names the kept keys in
   both orders, each a quoted JSON string, so no two keys read alike. Versions with the same data show one line saying only the
   layout changed. `j` and `k` step through the entries as through hunks.
+- **A value moved unchanged shows once, as a move, only on exact evidence.** A value removed at
+  one path and added at another pairs only when its tokens occur as a value exactly once in
+  each whole version, unchanged values counted, and one end was removed or added whole; the
+  match is confirmed token by token, never by hash alone. Anything less certain, such as an
+  entry edited while it moved, one with a second copy, or values inside a replacement, stays a
+  removal and an addition. A move's header names both paths, such as `/unreleased/3 →
+  /releases/0/entries/4`, and shows no value. A removed or added container that moves split
+  shows as a quiet header, `added · contains moved entries`, followed by its other values, so
+  every changed value still shows once and no moved one twice. All the moves between the same
+  two containers, told apart by their typed paths, fold under one summary, such as
+  `10 entries moved from /unreleased to /releases/0/entries`, however the values added or
+  removed among them break their run: it stands where the first of them is in the new version,
+  every other entry keeps its place around it, and expanded it lists all its moves in the new
+  version's order. Enter expands and folds it, kept for the pair of blobs; `j` and `k` step
+  over it folded as over one entry. Enter on a move leads, as on any entry, to the first
+  unit that changes its value's lines where it went, then where it was. Pairing has a budget of its own, and the edits it
+  makes count towards the comparison's bound on what its edits hold; past either, the changes
+  show without moves.
 - **A document the comparison cannot read shows its text, under why.** A comment, a syntax
   error, a version too large or not UTF-8, or a comparison past its bounds keeps the text and
   every key that marks it, with a line above it naming the reason and the file header saying
@@ -74,8 +92,10 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 - A data file's changes read by meaning, while its approval still reads its lines.
 - A live review that captures a new version of the file shows its text until the new version's
   data is read, never the old data under the new text.
-- An element that moved within an array, or a whole subtree moved to another path, shows as a
-  removal and an addition, as the engine reports it.
+- An entry edited while it moved shows as a removal and an addition, until an identity key
+  can pair it (#181). So does a move between two values that each lie inside a larger removed
+  or added one, such as an entry moved out of a removed object into another added one: pairing
+  it would pair the values around it by what they share, a guess at which became which.
 
 ## Rejected alternatives
 
@@ -86,13 +106,20 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   longest run of keys in the same order in both versions. The text diff aligns lines on its
   own, so it may keep such a key's line and move the keys around it instead, such as `a, c, b`
   becoming `b, a, c` where `b` holds a long array; no hunk then changes the key looked for.
+- **Pairing moved entries by similarity.** Two near-identical sources can each match one
+  edited destination, and a best match can pick the wrong one, so an entry would read as moved
+  from where it never was.
+- **Folding only consecutive moves between the same containers.** A reworded or new entry
+  among the released ones breaks the run, so one release read as several summaries and lone
+  moves between them, though every one of them went the same way.
 - **Folding re-indented lines in the text diff instead.** The text diff already shows a
   re-indent as reformatting where the language allows it, but it still reads by lines, so a
   reorder or a moved key reads as unrelated lines.
 
 ## References
 
-- `crates/review-core/src/structure/mod.rs` (`diff_json`), `crates/review-core/src/view.rs`
+- `crates/review-core/src/structure/mod.rs` (`diff_json`),
+  `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
   (`first_unit_showing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`)
