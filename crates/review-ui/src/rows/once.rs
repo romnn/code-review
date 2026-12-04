@@ -20,7 +20,7 @@
 
 use std::ops::Range;
 
-use review_core::analysis::{Chunk, EditKind, kept_code};
+use review_core::analysis::{Chunk, Edit, EditKind, kept_code};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::moves;
@@ -281,7 +281,7 @@ impl<'a> Shape<'a> {
         let spaces = chunk
             .edits
             .iter()
-            .filter(|edit| edit.kind == EditKind::Whitespace);
+            .filter(|edit| edit.kind == EditKind::Whitespace && indent(chunk, edit).is_none());
         Self {
             chunk,
             old: Side::new(
@@ -335,14 +335,17 @@ impl<'a> Shape<'a> {
                 .unwrap_or_default();
             let new_line = new.lines.of(deletion.at);
             let chars = text.chars().count();
+            // Lost indentation is no code, so it may be longer than the code its line keeps.
             let placeable = !deletion.across
                 && old.kept(old.lines.of(deletion.word.start)) > 0
                 && group.new.contains(&new_line)
-                && chars <= MAX_DELETION;
+                && (deletion.indent || chars <= MAX_DELETION);
             if !placeable {
                 return None;
             }
-            if let Some(total) = deleted_on.get_mut(new_line - group.new.start) {
+            if !deletion.indent
+                && let Some(total) = deleted_on.get_mut(new_line - group.new.start)
+            {
                 *total += chars;
             }
             deletions.push((new_line, deletion));
@@ -422,6 +425,10 @@ fn groups(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Group> {
                     }
                     at += piece.len();
                 }
+            }
+            // A re-indent ties the line it indents, not the line whose break comes before it.
+            EditKind::Whitespace if indent(chunk, edit).is_some() => {
+                sets.union(old.of(edit.removed.end), offset + new.of(edit.added.end));
             }
             EditKind::Changed | EditKind::Whitespace => {
                 let lines: Vec<usize> = old
@@ -518,12 +525,70 @@ impl Sets {
 type Word = Range<usize>;
 
 /// A deletion shown struck out: its bytes in the old text, where it stands in the new text,
-/// and whether its edit deleted code on more than one line, which no line can show.
+/// whether its edit deleted code on more than one line, which no line can show, and whether it
+/// is indentation a line lost.
 #[derive(Debug, Clone)]
 struct Deletion {
     word: Word,
     at: usize,
     across: bool,
+    indent: bool,
+}
+
+/// A whitespace change that only re-indents a line, so the line can show once with it marked.
+#[derive(Debug, Clone)]
+enum Indent {
+    /// The indentation the line gained, in the new text, after the indentation it kept.
+    Gained(Word),
+    /// The indentation the line lost, in the old text, and where it stands in the new text:
+    /// after the indentation the line kept.
+    Lost { word: Word, at: usize },
+}
+
+/// The re-indent `edit` makes, if it is one: the line breaks it spans are the same text on both
+/// sides, so only the indentation of the line after them changes, and one side's indentation
+/// starts with the other's, so the line shown once with the difference marked reads back as
+/// both versions.
+/// Indentation in tabs against spaces, or a line broken or joined, shows both versions.
+fn indent(chunk: &Chunk, edit: &Edit) -> Option<Indent> {
+    if edit.kind != EditKind::Whitespace {
+        return None;
+    }
+    let removed = chunk.removed.get(edit.removed.clone())?;
+    let added = chunk.added.get(edit.added.clone())?;
+    let breaks = |gap: &str| gap.rfind('\n').map_or(0, |at| at + 1);
+    let (old_breaks, new_breaks) = (breaks(removed), breaks(added));
+    if removed.get(..old_breaks) != added.get(..new_breaks) {
+        return None;
+    }
+    // Without a line break, the whitespace is indentation only at the start of a line.
+    let starts_line = |text: &str, at: usize| {
+        text.get(..at)
+            .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
+    };
+    if old_breaks == 0
+        && !(starts_line(&chunk.removed, edit.removed.start)
+            && starts_line(&chunk.added, edit.added.start))
+    {
+        return None;
+    }
+    let (old_indent, new_indent) = (removed.get(old_breaks..)?, added.get(new_breaks..)?);
+    if let Some(gained) = new_indent.strip_prefix(old_indent)
+        && !gained.is_empty()
+    {
+        return Some(Indent::Gained(
+            edit.added.end - gained.len()..edit.added.end,
+        ));
+    }
+    if let Some(lost) = old_indent.strip_prefix(new_indent)
+        && !lost.is_empty()
+    {
+        return Some(Indent::Lost {
+            word: edit.removed.end - lost.len()..edit.removed.end,
+            at: edit.added.end,
+        });
+    }
+    None
 }
 
 /// The words the edit script changed on each side, and where each deleted word stands in the
@@ -538,11 +603,25 @@ struct Marks {
 impl Marks {
     fn of(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Self {
         let mut marks = Self::default();
-        for edit in chunk
-            .edits
-            .iter()
-            .filter(|edit| edit.kind == EditKind::Changed)
-        {
+        for edit in &chunk.edits {
+            match (edit.kind, indent(chunk, edit)) {
+                (EditKind::Changed, _) => {}
+                (_, Some(Indent::Gained(word))) => {
+                    marks.new.push(word);
+                    continue;
+                }
+                (_, Some(Indent::Lost { word, at })) => {
+                    marks.deletions.push(Deletion {
+                        word: word.clone(),
+                        at,
+                        across: false,
+                        indent: true,
+                    });
+                    marks.old.push(word);
+                    continue;
+                }
+                (_, None) => continue,
+            }
             let old_words = old.parts(&edit.removed);
             let new_words = new.parts(&edit.added);
             // One line's code replaced by another's marks only what differs, of a word what it
@@ -559,6 +638,7 @@ impl Marks {
                         word: part.clone(),
                         at: new_word.start + at,
                         across: false,
+                        indent: false,
                     });
                     marks.old.push(part);
                 }
@@ -578,6 +658,7 @@ impl Marks {
                     word: word.clone(),
                     at,
                     across,
+                    indent: false,
                 });
                 marks.old.push(word);
             }
@@ -926,7 +1007,8 @@ mod tests {
     }
 
     /// Every chunk of every revision of the demo shows all it changed, byte for byte, as
-    /// [`read_back`] reads its rows, and a whitespace change always shows both versions.
+    /// [`read_back`] reads its rows, and a whitespace change other than a re-indent always shows
+    /// both versions.
     #[test]
     fn every_change_of_the_demo_shows() {
         // How many lines shown once inserted and deleted something, so the check checks.
@@ -947,7 +1029,12 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                for edit in chunk.edits.iter().filter(|edit| edit.kind == Whitespace) {
+                // A re-indent shows as marks, which the read back already checks.
+                for edit in chunk
+                    .edits
+                    .iter()
+                    .filter(|edit| edit.kind == Whitespace && indent(chunk, edit).is_none())
+                {
                     assert!(
                         old_side
                             .span(&edit.removed)
@@ -1174,19 +1261,39 @@ mod tests {
         );
     }
 
-    /// A whitespace change the proof cannot show means nothing, such as a dedent in Python,
-    /// shows both versions, even beside a rename.
+    /// A re-indent the proof cannot show means nothing, such as a dedent in Python, shows once
+    /// with the indentation it lost struck out as a change of its own, even beside a rename, and
+    /// the indentation a line gained marked.
     #[test]
-    fn a_whitespace_change_shows_both_versions() {
-        let chunk = chunk(&[
+    fn a_reindent_shows_once_with_its_indentation_marked() {
+        let dedented = chunk(&[
             (Whitespace, "    ", ""),
             (Changed, "send", "deliver"),
             (Same, "(payload)\n", "(payload)\n"),
         ]);
+        assert_eq!(shapes(&dedented), ["~ {    }{send}[deliver](payload)"]);
+        let indented = chunk(&[(Whitespace, "  ", "      "), (Same, "x: 1\n", "x: 1\n")]);
+        assert_eq!(shapes(&indented), ["~   [    ]x: 1"]);
+    }
+
+    /// Any other whitespace change the proof cannot show means nothing shows both versions:
+    /// indentation in tabs against spaces, or a line broken anew.
+    #[test]
+    fn a_whitespace_change_shows_both_versions() {
+        let tabbed = chunk(&[
+            (Whitespace, "    ", "\t"),
+            (Same, "send(payload)\n", "send(payload)\n"),
+        ]);
         assert_eq!(
-            shapes(&chunk),
-            ["-     [send](payload)", "+ [deliver](payload)"]
+            shapes(&tabbed),
+            ["-     send(payload)", "+ \tsend(payload)"]
         );
+        let broken = chunk(&[
+            (Same, "a", "a"),
+            (Whitespace, " ", "\n"),
+            (Same, "b\n", "b\n"),
+        ]);
+        assert_eq!(shapes(&broken), ["- a b", "+ a", "+ b"]);
     }
 
     /// A deletion across lines shows both versions; a line deleted whole is a removed line of
