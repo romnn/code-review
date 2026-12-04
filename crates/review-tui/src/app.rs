@@ -2527,6 +2527,25 @@ mod tests {
         let copied = drag_and_copy(&mut app, (x, y), (x + 8, y));
         assert_eq!(copied.as_deref(), Some("engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
+        // The bar at the shown file's row is a mark, not text: a drag across it copies the row
+        // without it, and a drag that starts on another file, which moves the bar there, still
+        // copies just what it covers.
+        let copied = drag_and_copy(&mut app, (tree.x, y), (x + 8, y));
+        assert!(
+            copied
+                .as_deref()
+                .is_some_and(|text| text.ends_with("M engine.rs") && !text.contains('▌')),
+            "{copied:?}"
+        );
+        settle(&mut app, &receiver, &mut terminal);
+        let below = (tree.top()..tree.bottom())
+            .find(|&y| screen(&terminal)[usize::from(y)].contains(" format.rs "))
+            .unwrap();
+        let x = cell_of(&terminal, below, "format.rs");
+        let copied = drag_and_copy(&mut app, (x, below), (x + 8, below));
+        assert_eq!(copied.as_deref(), Some("format.rs"));
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
 
         let y = panes.header.y;
         let x = cell_of(&terminal, y, "src/engine.rs");

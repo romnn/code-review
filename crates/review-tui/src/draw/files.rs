@@ -4,7 +4,7 @@ use review_ui::color::Rgba;
 use review_ui::frame::List;
 use review_ui::model::Model;
 use review_ui::paint::files::{self, ProgressLine, TreeRow};
-use review_ui::paint::{Bar, Palette, Piece, Room};
+use review_ui::paint::{Bar, Palette, Room};
 
 use super::painter::{Brush, Painter, ellipsize_end, width};
 use super::{ValueCells, first_row, opaque};
@@ -233,9 +233,10 @@ fn tree_row(
         .background
         .map_or(surface, |background| over(surface, background));
     painter.fill(ratatui::layout::Rect::new(x, y, cells, 1), bg);
-    // The shown file's mark, in the row's first cell, which is otherwise blank.
+    // The shown file's mark, in the row's first cell, which is otherwise blank and copies as
+    // one still.
     if let Some(edge) = row.edge {
-        painter.piece(x, y, 1, &Piece::new("▌", edge), bg);
+        painter.mark(x, y, "▌", Brush::new(edge, bg));
     }
     let right = x + cells;
     let indent = row.depth.saturating_mul(files::TREE_INDENT_CELLS);

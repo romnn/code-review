@@ -179,6 +179,9 @@ pub struct Painter<'a> {
     /// The cells whose colors [`Self::finish`] keeps as drawn, row by row: graphics, such as a
     /// hunk's bar or a swatch, and those a veil dimmed, whose text stays dim.
     kept: Vec<bool>,
+    /// The cells [`Self::text_at`] reads as blanks, row by row: marks drawn among a pane's text,
+    /// which copying its text leaves out.
+    blanks: Vec<bool>,
 }
 
 impl<'a> Painter<'a> {
@@ -193,6 +196,7 @@ impl<'a> Painter<'a> {
             code: Vec::new(),
             editor: None,
             kept: vec![false; cells],
+            blanks: vec![false; cells],
         }
     }
 
@@ -202,12 +206,17 @@ impl<'a> Painter<'a> {
         self.editor = Some(editor);
     }
 
-    /// Records whether [`Self::finish`] keeps the colors of the cell at `x`, `y` as drawn.
+    /// Records whether [`Self::finish`] keeps the colors of the cell at `x`, `y` as drawn; a
+    /// cell written anew, whose colors it does not keep, reads as what it shows again.
     fn set_kept(&mut self, x: u16, y: u16, kept: bool) {
-        if let Some(slot) =
-            index(self.buffer.area, Position::new(x, y)).and_then(|index| self.kept.get_mut(index))
-        {
+        let Some(index) = index(self.buffer.area, Position::new(x, y)) else {
+            return;
+        };
+        if let Some(slot) = self.kept.get_mut(index) {
             *slot = kept;
+        }
+        if let (false, Some(blank)) = (kept, self.blanks.get_mut(index)) {
+            *blank = false;
         }
     }
 
@@ -283,8 +292,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once, without
-    /// the blanks after it.
+    /// The text drawn in the `width` cells from `x` on row `y`, each wide glyph once and each
+    /// [mark](Self::mark) as a blank, without the blanks after it.
     #[must_use]
     pub fn text_at(&self, x: u16, y: u16, width: u16) -> String {
         let mut text = String::new();
@@ -293,7 +302,10 @@ impl<'a> Painter<'a> {
             let Some(cell) = self.buffer.cell((at, y)) else {
                 break;
             };
-            text.push_str(cell.symbol());
+            let blank = index(self.buffer.area, Position::new(at, y))
+                .and_then(|index| self.blanks.get(index).copied())
+                .unwrap_or(false);
+            text.push_str(if blank { " " } else { cell.symbol() });
             at = at.saturating_add(cell.symbol().cell_width().max(1));
         }
         text.truncate(text.trim_end().len());
@@ -410,6 +422,17 @@ impl<'a> Painter<'a> {
     pub fn graphic(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
         self.symbol(x, y, symbol, brush);
         self.set_kept(x, y, true);
+    }
+
+    /// Writes a graphic as [`Self::graphic`] does, that [`Self::text_at`] reads as a blank: a
+    /// mark among a pane's text, such as the bar at the files tree's row of the shown file.
+    pub fn mark(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
+        self.graphic(x, y, symbol, brush);
+        if let Some(blank) = index(self.buffer.area, Position::new(x, y))
+            .and_then(|index| self.blanks.get_mut(index))
+        {
+            *blank = true;
+        }
     }
 
     /// Writes `text` from `x` on row `y`, at most `width` cells of it, in `brush`; returns the

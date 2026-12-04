@@ -56,12 +56,14 @@ const FLASH_STEPS: f32 = 5.0;
 /// The most steps [`readable`] takes a color: the whole way from black to white.
 const READABLE_STEPS: usize = 20;
 
-/// How many steps the files tree's cursor lies from the files pane, in the accent's hue.
-const CURSOR_STEPS: f32 = 2.0;
+/// The contrast the files tree's cursor holds against the files pane, in the accent's hue:
+/// WCAG's floor for a control's state, so the row is found at a glance.
+const CURSOR_CONTRAST: f32 = 3.0;
 
-/// How many steps the files tree's row of the shown file lies from the files pane while the
-/// tree lacks the keys: a step nearer than the cursor, so the row stays marked but quieter.
-const SHOWN_CURSOR_STEPS: f32 = 1.0;
+/// The contrast the files tree's row of the shown file holds against the files pane while the
+/// tree lacks the keys: softer than the cursor, and stronger than a hovered row a step from the
+/// pane, so the row stays marked but quieter.
+const SHOWN_CURSOR_CONTRAST: f32 = 2.0;
 
 /// How far the selected approved hunk's band moves from the band toward the raised gray, a
 /// step brighter than the other approved hunks'.
@@ -100,11 +102,14 @@ pub struct Palette {
     /// than the selection, so the flash reads as more than it.
     pub copied: Hsla,
     copied_mark: Hsla,
-    /// The files tree's cursor: the accent 2 steps from the files pane.
+    /// The files tree's cursor: the accent at 3:1 against the files pane.
     pub cursor: Hsla,
-    /// The files tree's row of the shown file while the tree lacks the keys: the accent a step
-    /// from the files pane.
+    /// The files tree's row of the shown file while the tree lacks the keys: the accent at 2:1
+    /// against the files pane.
     pub shown_cursor: Hsla,
+    /// A files tree row under the pointer: the files pane a step toward the text, fainter than
+    /// either of the tree's bands.
+    pub hover: Hsla,
     /// A find match, translucent.
     pub find: Hsla,
     /// Failures.
@@ -203,7 +208,8 @@ impl Palette {
             .selection
             .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS));
         let copied = step(theme.ui.accent, editor, FLASH_STEPS);
-        let cursor = step(theme.ui.accent, theme.ui.panel, CURSOR_STEPS);
+        let band =
+            |floor: f32| tree_band(light, theme.ui.accent, theme.ui.panel, floor, |color| color);
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -220,8 +226,9 @@ impl Palette {
             selection_mark: step(selection, selection, -1.0),
             copied,
             copied_mark: step(copied, copied, -1.0),
-            cursor,
-            shown_cursor: step(theme.ui.accent, theme.ui.panel, SHOWN_CURSOR_STEPS),
+            cursor: band(CURSOR_CONTRAST),
+            shown_cursor: band(SHOWN_CURSOR_CONTRAST),
+            hover: step(theme.ui.panel, theme.ui.panel, 1.0),
             find: theme.ui.find.alpha(0.45),
             error: theme.ui.error,
             open: theme.review.open,
@@ -290,8 +297,14 @@ impl Palette {
         if theme.ui.selection.is_some() {
             tree_used.push(fill_index(palette.selection));
         }
-        palette.shown_cursor = reserve_fill(palette.shown_cursor, &mut tree_used);
-        palette.cursor = reserve_fill(palette.cursor, &mut tree_used);
+        // The bands hold their floors in the colors the terminal shows.
+        let shown = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
+        let band = |color: Hsla, floor: f32| lift(color, palette.surface, floor, shown);
+        palette.shown_cursor = reserve_fill(
+            band(palette.shown_cursor, SHOWN_CURSOR_CONTRAST),
+            &mut tree_used,
+        );
+        palette.cursor = reserve_fill(band(palette.cursor, CURSOR_CONTRAST), &mut tree_used);
         let surface = xterm_rgb(surface).into();
         if theme::contrast(palette.cursor, surface) < theme::contrast(palette.shown_cursor, surface)
         {
@@ -538,6 +551,18 @@ fn lift(color: Hsla, behind: Hsla, floor: f32, shown: impl Fn(Hsla) -> Hsla) -> 
     color
 }
 
+/// A band of the files tree: `accent` a step from the files pane `panel`, then made lighter or
+/// darker until it reads at `floor` against the pane as `shown` shows them.
+fn tree_band(
+    light: bool,
+    accent: Hsla,
+    panel: Hsla,
+    floor: f32,
+    shown: impl Fn(Hsla) -> Hsla,
+) -> Hsla {
+    lift(stepped(light, accent, panel, 1.0), panel, floor, shown)
+}
+
 /// `line` moved `share` of the way back to `background` in lightness, its hue kept.
 fn back(line: Hsla, background: Hsla, share: f32) -> Hsla {
     let lightness = line.lightness();
@@ -712,6 +737,41 @@ mod tests {
                             theme.name, palette.indexed
                         ));
                     }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// In every built-in theme, in 24-bit color and in xterm's 256: the files tree's cursor
+    /// reads at 3:1 against the files pane, the shown file's softer band at 2:1, and a hovered
+    /// row fainter than either, so no other row looks selected.
+    #[test]
+    fn the_tree_bands_hold_their_floors() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            for (mode, palette) in [
+                ("24-bit", Palette::new(theme, None, None, Background::Bold)),
+                ("256", Palette::indexed(theme, None, None, Background::Bold)),
+            ] {
+                let surface = if palette.indexed {
+                    xterm_rgb(fill_index(palette.surface)).into()
+                } else {
+                    palette.surface
+                };
+                let against = |color: Hsla| contrast(color, surface);
+                let (cursor, shown) = (against(palette.cursor), against(palette.shown_cursor));
+                let hover = against(palette.hover);
+                if cursor < CURSOR_CONTRAST - 0.01
+                    || shown < SHOWN_CURSOR_CONTRAST - 0.01
+                    || cursor <= shown
+                    || hover >= shown
+                {
+                    failures.push(format!(
+                        "{} {mode}: cursor {cursor:.2}, shown {shown:.2}, hover {hover:.2}",
+                        theme.name
+                    ));
                 }
             }
         }

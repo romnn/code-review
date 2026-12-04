@@ -717,10 +717,10 @@ impl ReviewApp {
         range
             .filter_map(|position| {
                 let row = files::tree_row(self, &colors, position)?;
-                // A row under the pointer shows the hairline, its inks made to read on it too,
+                // A row under the pointer shows the hover fill, its inks made to read on it too,
                 // and on the selection's tint where the selection paints over it.
                 let hovered = |piece: &Piece| {
-                    let hover = paint::composite(colors.surface.to_rgb(), colors.hairline);
+                    let hover = colors.hover.to_rgb();
                     let color = paint::composite(hover, piece.color).into();
                     let ink = colors.legible(color, hover.into());
                     to_gpui(self.selected_ink(Pane::Tree, position, ink))
@@ -751,7 +751,7 @@ impl ReviewApp {
                         .when_some(row.background.map(to_gpui), gpui::Styled::bg)
                         // A row with its own fill keeps it under the pointer.
                         .when(plain, |row| {
-                            row.hover(|hovered| hovered.bg(to_gpui(colors.hairline)))
+                            row.hover(|hovered| hovered.bg(to_gpui(colors.hover)))
                         })
                         .relative()
                         .children(row.edge.map(|edge| tree_edge(to_gpui(edge))))
