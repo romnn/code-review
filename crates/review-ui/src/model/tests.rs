@@ -23,6 +23,7 @@ use crate::look::{Appearance, Look};
 use crate::paint::code::{ClipMark, Clips};
 use crate::rows::Presentation;
 use crate::scroll;
+use crate::testing::review_of;
 use crate::text::{Column, Pane, SelectedText, TextPos, Value};
 
 /// The code cells a line has room for in the fixed window, across the diff and in the buffer.
@@ -5993,65 +5994,6 @@ fn enter_and_p_show_a_folded_hunk() {
         .flat_map(|binding| binding.keys.iter().map(String::as_str))
         .collect();
     assert_eq!(fold_keys, ["z a", "p"]);
-}
-
-/// A review of `main..feature` in a new repository under `dir`: `main` holds `base`, and
-/// `feature` changes it to `head`, each a list of paths and contents, a path renamed in `head`
-/// under the same content as git sees it.
-pub(crate) fn review_of<C: AsRef<[u8]>>(
-    dir: &Path,
-    base: &[(&str, C)],
-    head: &[(&str, C)],
-) -> Review {
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .envs(crate::testing::GIT_ENV)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-    };
-    let write = |files: &[(&str, C)]| {
-        for (path, content) in files {
-            let full = repo.join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, content).unwrap();
-        }
-    };
-    git(&["init", "--quiet", "--initial-branch=main"]);
-    write(base);
-    git(&["add", "--all"]);
-    git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
-    git(&["checkout", "--quiet", "-b", "feature"]);
-    for entry in std::fs::read_dir(&repo).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name() != ".git" {
-            let path = entry.path();
-            if path.is_dir() {
-                std::fs::remove_dir_all(path).unwrap();
-            } else {
-                std::fs::remove_file(path).unwrap();
-            }
-        }
-    }
-    write(head);
-    git(&["add", "--all"]);
-    git(&["commit", "--quiet", "--allow-empty", "-m", "head"]);
-    let review = Review::open(
-        &dir.join("data"),
-        review_core::Repo::discover(&repo).unwrap(),
-        review_core::ReviewTarget::Range {
-            base: "main".to_owned(),
-            head: "feature".to_owned(),
-        },
-    )
-    .unwrap();
-    review.refresh().unwrap();
-    review
 }
 
 /// The highlights of the version of `path` in the shown revision, head or base.

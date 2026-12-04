@@ -237,12 +237,6 @@ impl<'a> Side<'a> {
         if self.kept(line) == 0 {
             return Vec::new();
         }
-        self.runs(line)
-    }
-
-    /// The words line `line` changed, those with only whitespace between them joined into one
-    /// run, in the line's own bytes.
-    fn runs(&self, line: usize) -> Vec<Range<usize>> {
         let content = self
             .lines
             .text
@@ -369,7 +363,8 @@ impl<'a> Shape<'a> {
         if group
             .new
             .clone()
-            .any(|line| !self.one_interruption(line, &deletions))
+            .zip(&deleted_on)
+            .any(|(line, &deleted)| !self.one_interruption(line, deleted, &deletions))
         {
             return None;
         }
@@ -411,33 +406,26 @@ impl<'a> Shape<'a> {
 
 impl Shape<'_> {
     /// Whether new line `line` reads as itself with old text at one place at most: its
-    /// `deletions` other than lost indentation stand at one offset, and what they delete there
-    /// and the run the line inserts from there take at most [`MAX_DELETION`] characters
-    /// together. A line reworded in several places would make the reader switch between its two
-    /// versions word by word, so it shows old above new instead; insertions elsewhere are part
-    /// of the new line as written.
-    fn one_interruption(&self, line: usize, deletions: &[(usize, &Deletion)]) -> bool {
-        let mut on_line = deletions
+    /// `deletions` other than lost indentation stand at one offset, and the `deleted`
+    /// characters there and the word the line inserts from there take at most
+    /// [`MAX_DELETION`] characters together. A line reworded in several places would make the
+    /// reader switch between its two versions word by word, so it shows old above new instead;
+    /// insertions elsewhere are part of the new line as written.
+    fn one_interruption(
+        &self,
+        line: usize,
+        deleted: usize,
+        deletions: &[(usize, &Deletion)],
+    ) -> bool {
+        let mut offsets = deletions
             .iter()
             .filter(|(new_line, deletion)| *new_line == line && !deletion.indent)
-            .map(|(_, deletion)| deletion);
-        let Some(first) = on_line.next() else {
+            .map(|(_, deletion)| deletion.at);
+        let Some(at) = offsets.next() else {
             return true;
         };
-        let chars = |word: &Word| {
-            self.chunk
-                .removed
-                .get(word.clone())
-                .unwrap_or_default()
-                .chars()
-                .count()
-        };
-        let mut deleted = chars(&first.word);
-        for deletion in on_line {
-            if deletion.at != first.at {
-                return false;
-            }
-            deleted += chars(&deletion.word);
+        if offsets.any(|other| other != at) {
+            return false;
         }
         let start = self.new.lines.content(line).start;
         let content = self
@@ -447,11 +435,15 @@ impl Shape<'_> {
             .unwrap_or_default();
         let inserted = self
             .new
-            .runs(line)
-            .into_iter()
-            .find(|run| start + run.start == first.at)
-            .map_or(0, |run| {
-                content.get(run).unwrap_or_default().chars().count()
+            .marks(line)
+            .iter()
+            .find(|word| start + word.start == at)
+            .map_or(0, |word| {
+                content
+                    .get(word.clone())
+                    .unwrap_or_default()
+                    .chars()
+                    .count()
             });
         deleted + inserted <= MAX_DELETION
     }
@@ -1173,7 +1165,7 @@ mod tests {
     /// The shapes of every chunk of a review changing `path` from `old` to `new`.
     fn reviewed(path: &str, old: &str, new: &str) -> Vec<Vec<String>> {
         let dir = tempfile::tempdir().unwrap();
-        let review = crate::model::tests::review_of(dir.path(), &[(path, old)], &[(path, new)]);
+        let review = crate::testing::review_of(dir.path(), &[(path, old)], &[(path, new)]);
         let history = review.history().unwrap();
         let view = history.current_view().unwrap();
         view.analysis()
@@ -1212,6 +1204,28 @@ mod tests {
         assert_eq!(
             reviewed("changelog.json", new, &renamed),
             [[r#"~   "en": "Audits compare {booked}[posted] ledger with shipping costs""#]]
+        );
+    }
+
+    /// A short word replaced by a long one at one place, with an insertion just before it,
+    /// shows both versions: what it deletes and what it inserts there count together against
+    /// the budget, however the marks before it join for painting.
+    #[test]
+    fn a_long_replacement_at_one_place_shows_both_versions() {
+        let old = indoc! {r#"
+            {
+              "id": 7,
+              "en": "Default low for external accounts"
+            }
+        "#};
+        let new = old.replace(
+            "Default low",
+            "Default: maximum_throughput_for_priority_accounts",
+        );
+        let shapes = reviewed("settings.json", old, &new);
+        assert!(
+            shapes.iter().flatten().all(|line| !line.starts_with('~')),
+            "{shapes:#?}"
         );
     }
 
