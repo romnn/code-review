@@ -338,15 +338,26 @@ impl Palette {
     }
 
     /// Text on the solid `fill`, such as the hunk pill's: the theme's background or its text,
-    /// whichever reads better there, made lighter or darker until it reads at 4.5:1.
+    /// whichever reads better there, made lighter or darker until it reads at 4.5:1, in the
+    /// colors a terminal of 256 shows them in for an indexed palette.
     #[must_use]
     pub fn ink_on(&self, fill: Hsla) -> Hsla {
-        let ink = if theme::contrast(self.background, fill) >= theme::contrast(self.text, fill) {
+        let indexed = self.indexed;
+        let shown = move |color: Hsla| -> Hsla {
+            if indexed {
+                xterm_rgb(fill_index(color)).into()
+            } else {
+                color
+            }
+        };
+        let ink = if theme::contrast(shown(self.background), shown(fill))
+            >= theme::contrast(shown(self.text), shown(fill))
+        {
             self.background
         } else {
             self.text
         };
-        lift(ink, fill, theme::CODE, |color| color)
+        lift(ink, fill, theme::CODE, shown)
     }
 
     /// `line` in a hunk the bold style shows softer, while another is selected: part of the
@@ -671,18 +682,32 @@ mod tests {
         turned.min(360.0 - turned)
     }
 
-    /// In every built-in theme, text on each of a hunk's solid colors reads at 4.5:1.
+    /// In every built-in theme, in 24-bit color and in xterm's 256, text on each of a hunk's
+    /// solid colors reads at 4.5:1.
     #[test]
     fn ink_reads_on_every_hunk_color() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
+        let shown = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
         for theme in &themes {
-            let palette = Palette::new(theme, None, None, Background::Bold);
-            for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
-                let fill = palette.hunk_solid(tone);
-                let ink = contrast(palette.ink_on(fill), fill);
-                if ink < CODE - 0.01 {
-                    failures.push(format!("{} {tone:?}: {ink:.2}", theme.name));
+            for palette in [
+                Palette::new(theme, None, None, Background::Bold),
+                Palette::indexed(theme, None, None, Background::Bold),
+            ] {
+                for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
+                    let fill = palette.hunk_solid(tone);
+                    let ink = palette.ink_on(fill);
+                    let ink = if palette.indexed {
+                        contrast(shown(ink), shown(fill))
+                    } else {
+                        contrast(ink, fill)
+                    };
+                    if ink < CODE - 0.01 {
+                        failures.push(format!(
+                            "{} {tone:?} indexed {}: {ink:.2}",
+                            theme.name, palette.indexed
+                        ));
+                    }
                 }
             }
         }

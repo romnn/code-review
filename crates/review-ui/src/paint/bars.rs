@@ -116,21 +116,39 @@ pub struct HunkPill {
     pub ink: Hsla,
 }
 
-/// The pill of the selected hunk, if the shown diff has hunks; see [`HunkPill`].
+/// The selected hunk's place as the pill says it, and that hunk, if the pill shows: a diff with
+/// hunks is ready, and neither a buffer of another file nor the page viewer shows over it, which
+/// step through something else. See [`HunkPill`].
 #[must_use]
-pub fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
+pub fn hunk_place(model: &Model) -> Option<(String, Option<usize>)> {
     let count = model.rows.hunks.len();
-    if count == 0 || !matches!(model.phase, Phase::Ready) {
+    if count == 0 || !matches!(model.phase, Phase::Ready) || model.viewing_pages() {
         return None;
     }
-    let (text, hunk) = match model.mode {
+    Some(match model.mode {
         Mode::Tree => (plural(count, "hunk"), None),
         Mode::Diff => (format!("hunk {}/{count}", model.hunk + 1), Some(model.hunk)),
-        Mode::Buffer => match model.buffer_hunk() {
-            Some(hunk) => (format!("hunk {}/{count}", hunk + 1), Some(hunk)),
-            None => (format!("hunk –/{count}"), None),
-        },
-    };
+        Mode::Buffer => {
+            let reviewed = model
+                .selected
+                .clone()
+                .map(crate::model::buffer::Origin::Review);
+            let buffer = model.buffer.as_ref()?;
+            if reviewed.as_ref() != Some(&buffer.origin) {
+                return None;
+            }
+            match model.buffer_hunk() {
+                Some(hunk) => (format!("hunk {}/{count}", hunk + 1), Some(hunk)),
+                None => (format!("hunk –/{count}"), None),
+            }
+        }
+    })
+}
+
+/// The pill of the selected hunk, if it shows; see [`HunkPill`] and [`hunk_place`].
+#[must_use]
+pub fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
+    let (text, hunk) = hunk_place(model)?;
     let tone = hunk.map_or(HunkTone::Open, |hunk| super::code::hunk_tone(model, hunk));
     let fill = palette.hunk_solid(tone);
     Some(HunkPill {
@@ -156,9 +174,12 @@ pub fn bottom_bar(
 ) -> BottomBar {
     // The pill keeps its room; the hints and the left side share what it leaves.
     let pill = hunk_pill(model, palette);
-    let pill_width = pill
-        .as_ref()
-        .map_or(0.0, |pill| width(&pill.text) + room.pill);
+    // The room of the widest place among the hunks, so stepping from `9/11` to `10/11` leaves
+    // the hints as they are.
+    let count = model.rows.hunks.len();
+    let pill_width = pill.as_ref().map_or(0.0, |pill| {
+        width(&pill.text).max(width(&format!("hunk {count}/{count}"))) + room.pill
+    });
     let room = BarRoom {
         row: room.row - pill_width,
         hints: room.hints - pill_width,

@@ -5650,7 +5650,10 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             .sum::<f32>()
             + 2.0 * scroll::float(hints.len() - 1)
             + 3.0
-            + pill.map_or(0.0, |pill| cells(&pill.text) + 4.0);
+            + pill.map_or(0.0, |pill| {
+                let count = model.rows.hunks.len();
+                cells(&pill.text).max(cells(&format!("hunk {count}/{count}"))) + 4.0
+            });
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
     };
@@ -5731,6 +5734,17 @@ fn the_pill_says_which_hunk_is_selected() {
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 0);
     assert_eq!(pill(host.model()).text, "hunk –/3");
     assert_eq!(pill(host.model()).fill, palette.hunk_solid(HunkTone::Open));
+    // A buffer of another file, such as one the picker opened, steps through nothing of the
+    // diff, so no pill shows over it.
+    host.update(|model| {
+        model.buffer.as_mut().unwrap().origin =
+            crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
+    });
+    assert_eq!(hunk_pill(host.model(), &palette), None);
+    host.update(|model| {
+        model.buffer.as_mut().unwrap().origin =
+            crate::model::buffer::Origin::Review("src/engine.rs".to_owned());
+    });
 
     // A narrow bar drops hints before the pill.
     let cells = |text: &str| crate::scroll::float(text.chars().count());
