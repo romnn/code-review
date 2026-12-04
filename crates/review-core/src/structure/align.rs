@@ -206,9 +206,9 @@ fn stretch(stretch: Stretch<'_, '_>, budget: &Budget, may_anchor: bool, hunks: &
 
 /// An element that occurs once on each side, by its positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Anchor {
-    pub old: usize,
-    pub new: usize,
+struct Anchor {
+    old: usize,
+    new: usize,
 }
 
 /// How often the elements with one hash occur on each side, and where one last occurs on the
@@ -252,7 +252,7 @@ fn unique_anchors(old: &[Element<'_>], new: &[Element<'_>]) -> Vec<Anchor> {
 }
 
 /// The longest run of `anchors`, given in their new order, whose old positions increase too.
-pub(super) fn longest_increasing(anchors: &[Anchor]) -> Vec<Anchor> {
+fn longest_increasing(anchors: &[Anchor]) -> Vec<Anchor> {
     // `tails[length]` is the anchor ending the best run of `length + 1` anchors found so far.
     let mut tails: Vec<usize> = Vec::new();
     let mut previous: Vec<Option<usize>> = Vec::with_capacity(anchors.len());

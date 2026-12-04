@@ -16694,8 +16694,8 @@ fn enter_finds_a_hunk_only_the_old_version_has() {
     assert!(text.contains('['), "{text}");
 }
 
-/// Enter on a key reorder shows the hunk of the keys that moved, not of an edit to an earlier
-/// value of the same object.
+/// Enter on a key reorder shows the hunk that moves keys, not an edit to an earlier value of the
+/// same object.
 #[test]
 fn enter_on_a_key_reorder_finds_the_moved_keys() {
     let (host, text) = enter_on_first_entry(
@@ -16742,8 +16742,8 @@ fn enter_on_a_respelled_key_finds_its_line() {
     assert!(text.contains(&escaped), "{text}");
 }
 
-/// Enter on a key reorder lands on the hunk of the one key that moved, not on the value an
-/// edit changed among the keys whose index the move shifted.
+/// Enter on a key reorder lands on the hunk that inserts the key that moved, not on the value an
+/// edit changed on the line of a key before it.
 #[test]
 fn enter_on_a_key_moved_alone_finds_its_hunk() {
     let (host, text) = enter_on_first_entry(
@@ -16775,7 +16775,7 @@ fn enter_on_a_key_moved_alone_finds_its_hunk() {
 }
 
 /// Enter on a reorder of a large object returns at once and lands on the hunk of the one key
-/// that moved, whatever the number of keys its move shifted.
+/// that moved, whatever the number of keys before it.
 #[test]
 fn enter_on_a_large_reorder_is_prompt() {
     let count = 200_000;
@@ -16808,6 +16808,92 @@ fn enter_on_a_large_reorder_is_prompt() {
             .iter()
             .flat_map(rows::Row::cells)
             .any(|cell| cell.own_code() == r#"  "k0": 0"#),
+        "the hunk of the moved key"
+    );
+}
+
+/// Enter on a key reorder lands on a hunk that deletes or inserts a key, though the text diff
+/// keeps a longer value unchanged and moves the keys around it instead: here the hunk that
+/// inserts `"a"` and `"c"` after the array of `"b"`, which kept its place in the text.
+#[test]
+fn enter_on_a_key_reorder_finds_the_keys_the_text_moves() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "a": 1,
+              "c": 2,
+              "b": [
+                1,
+                2,
+                3
+              ],
+              "z": 0
+            }
+        "#},
+        indoc! {r#"
+            {
+              "b": [
+                1,
+                2,
+                3
+              ],
+              "a": 1,
+              "c": 2,
+              "z": 0
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    let model = host.model();
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let kinds: Vec<_> = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .filter(|cell| cell.own_code().contains(r#""a": 1,"#))
+        .map(|cell| cell.kind)
+        .collect();
+    assert_eq!(kinds, [rows::RowKind::Added], "{text}");
+}
+
+/// Enter on a key reorder returns at once however many keys before the one the text moves lie
+/// on lines a hunk changes: here every line, reindented.
+#[test]
+fn enter_past_many_changed_key_lines_is_prompt() {
+    let count = 20_000;
+    let members = |indent: &str, keys: &mut dyn Iterator<Item = usize>| {
+        let lines: Vec<String> = keys.map(|key| format!(r#"{indent}"k{key}": 0"#)).collect();
+        formatdoc! {"
+            {{
+            {}
+            }}
+        ", lines.join(",\n")}
+    };
+    let old = members("  ", &mut (0..count));
+    let new = members("    ", &mut (1..count).chain([0]));
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", &old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    let started = Instant::now();
+    host.dispatch(Action::Activate);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "Enter took {took:?}");
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    assert!(
+        model.rows.rows[rows]
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.own_code() == r#"    "k0": 0"#),
         "the hunk of the moved key"
     );
 }

@@ -28,17 +28,22 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   while it is held, not even on a folder selected next that holds the same units. Approving
   stays where the units are, so nothing can show reviewed that the reviewer did not read as
   text.
-- **Enter shows the text at the selected entry's hunk.** What the entry changed, its value, a
-  key spelled with other escapes, or the keys a reorder moved, leads to the first unit that
-  changes its lines, in the new version and then in the old one, which alone has what a change
-  only removed (`Changes::first_unit_touching`); the text shows at that hunk, revealed as a jump
-  is ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
-  marks nothing it did not begin on. The keys a reorder moved are the fewest that explain it:
-  those outside a longest run of keys in the same order in both versions, so a key moved alone
-  is the only one, whatever keys its move shifts. Each entry's lines are found as the data is
-  read, and Enter looks them up against the file's sorted chunks by binary search, so it stays
-  prompt on the largest document. `d` from the data view shows the text at the place it was
-  left, which a capture that keeps the file's data keeps too.
+- **Enter shows the text at the selected entry's hunk.** A key reorder leads to the first unit
+  that deletes or inserts a kept key's own text, an edit of changed tokens covering a byte of
+  it, looking through the keys in the new order and then in the old one; only when no unit does
+  is it the first that changes a key's line (`Changes::first_unit_showing`). So the hunk shows
+  keys the text diff moved, whichever those are, and never a value edited beside a key that
+  kept its place. Any other entry leads to the first unit that changes the lines of what it
+  changed, its value or a key spelled with other escapes, in the new version and then in the
+  old one, which alone has what a change only removed (`Changes::first_unit_touching`). An
+  entry that so leads to no unit leads to the first that changes any of its lines. The text
+  shows at that hunk, revealed as a jump is
+  ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
+  marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
+  and Enter looks each up against the file's sorted chunks by binary search, and a key's bytes
+  against its chunk's edits by another, so it stays prompt on the largest document. `d` from
+  the data view shows the text at the place it was left, which a capture that keeps the file's
+  data keeps too.
 - **Each entry is a header naming its path, then its values as a chunk in no file.** The header
   says the kind and each version's lines, such as `changed · L41 → L57`, and that Enter shows
   the text. Each version's value is cut from its file and dedented to its first line, so a value
@@ -77,6 +82,10 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 - **Approving entries in the data view.** An entry rarely matches a unit: one unit may hold
   several entries, and one entry's value may span several units, so approving an entry would
   approve lines the reviewer never read, or need a review state of its own beside the units'.
+- **Looking only for the keys a reorder moved,** the fewest that explain it: those outside a
+  longest run of keys in the same order in both versions. The text diff aligns lines on its
+  own, so it may keep such a key's line and move the keys around it instead, such as `a, c, b`
+  becoming `b, a, c` where `b` holds a long array; no hunk then changes the key looked for.
 - **Folding re-indented lines in the text diff instead.** The text diff already shows a
   re-indent as reformatting where the language allows it, but it still reads by lines, so a
   reorder or a moved key reads as unrelated lines.
@@ -84,7 +93,7 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 ## References
 
 - `crates/review-core/src/structure/mod.rs` (`diff_json`), `crates/review-core/src/view.rs`
-  (`first_unit_touching`)
+  (`first_unit_showing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `section`)

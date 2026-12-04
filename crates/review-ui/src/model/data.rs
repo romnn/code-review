@@ -29,7 +29,7 @@ use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::{Mode, Model};
 use crate::images::Encoded;
-use crate::rows::{self, DataEntry, DataShows, DataView};
+use crate::rows::{self, DataEntry, DataShows, DataView, Spot};
 
 /// What a data view shows of a pair, once its versions are read.
 #[derive(Debug, Clone)]
@@ -390,10 +390,13 @@ impl Model {
         }
     }
 
-    /// Enter in a data view: shows the text at the hunk of the selected entry, the first unit
-    /// that changes the lines of what it changed, looked for in the new version and then in the
-    /// old one, which alone has what a change only removed; the press revealed it, so no repeat
-    /// of a held review key marks it.
+    /// Enter in a data view: shows the text at the hunk of the selected entry; the press
+    /// revealed it, so no repeat of a held review key marks it.
+    ///
+    /// The hunk is the first unit that deletes or inserts a key of a reorder, else the first
+    /// that changes a key's line or the lines of what the entry changed, else any of the
+    /// entry's lines, each looked for in the new version and then in the old one, which alone
+    /// has what a change only removed.
     pub(super) fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
@@ -406,14 +409,28 @@ impl Model {
         };
         let target = self.laid_out().and_then(|laid| {
             let view = laid.source()?;
-            [(Side::Head, &entry.new), (Side::Base, &entry.old)]
-                .into_iter()
-                .find_map(|(side, spot)| {
-                    let (unit, lines) =
-                        view.first_unit_touching(&path, side, &spot.as_ref()?.changed)?;
-                    // A hunk starts at a line of the new version.
-                    Some((unit, (side == Side::Head).then_some(lines.start)))
+            let spots = || {
+                [(Side::Head, &entry.new), (Side::Base, &entry.old)]
+                    .into_iter()
+                    .filter_map(|(side, spot)| Some((side, spot.as_ref()?)))
+            };
+            let [head_keys, base_keys] = [&entry.new, &entry.old].map(|spot| {
+                spot.as_ref()
+                    .map(|spot| spot.keys.as_slice())
+                    .unwrap_or_default()
+            });
+            let touching = |lines: fn(&Spot) -> &[Range<usize>]| {
+                spots().find_map(|(side, spot)| {
+                    let (unit, lines) = view.first_unit_touching(&path, side, lines(spot))?;
+                    Some((unit, side, lines.start))
                 })
+            };
+            let (unit, side, line) = view
+                .first_unit_showing(&path, head_keys, base_keys)
+                .or_else(|| touching(|spot| &spot.changed))
+                .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))?;
+            // A hunk starts at a line of the new version.
+            Some((unit, (side == Side::Head).then_some(line)))
         });
         let Some((unit, line)) = target else {
             self.set_status("No hunk shows this entry's text.");

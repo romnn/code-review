@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use color_eyre::eyre;
 use indoc::indoc;
-use review_core::Side;
 use review_core::structure::{DataEdit, diff_json};
+use review_core::{LineBytes, Side};
 
 use crate::common::{TestRepo, refresh, summaries};
 
@@ -88,6 +88,64 @@ fn a_structural_edit_leads_to_its_text_hunk() -> eyre::Result<()> {
     let elsewhere = view.first_unit_touching("other.json", Side::Head, &[replaced]);
     assert_eq!(elsewhere, None);
     Ok(())
+}
+
+/// A stretch on one line leads first to the chunk that deletes or inserts its text, then, when
+/// no chunk does, to the chunk that changes its line for something else.
+#[test]
+fn a_stretch_leads_to_the_hunk_that_changes_its_text() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("settings.json", BEFORE)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("settings.json", AFTER)?;
+    repo.commit("change")?;
+    let review = repo.review()?;
+    let revision = refresh(&review)?;
+    let history = review.history()?;
+    let view = history.view(revision)?;
+    let units = summaries(&history, revision)?;
+    let summary = |unit| units.iter().find(|summary| summary.id == unit);
+
+    // The value beside `"level"` changed, not the key; the whole line of `"port"` was removed.
+    let level = stretch(AFTER, r#""level""#)?;
+    let port = stretch(BEFORE, r#""port""#)?;
+    let found = view.first_unit_showing(
+        "settings.json",
+        std::slice::from_ref(&level),
+        std::slice::from_ref(&port),
+    );
+    let Some((unit, side, line)) = found else {
+        eyre::bail!("no unit changes the key's text");
+    };
+    assert_eq!((side, line), (Side::Base, port.line));
+    assert!(summary(unit).is_some_and(|summary| summary.removed.contains(r#""port": 8080"#)));
+
+    // With no chunk changing the text, the chunk that changes the line is the one found.
+    let found = view.first_unit_showing("settings.json", std::slice::from_ref(&level), &[]);
+    let Some((unit, side, line)) = found else {
+        eyre::bail!("no unit changes the key's line");
+    };
+    assert_eq!((side, line), (Side::Head, level.line));
+    assert!(summary(unit).is_some_and(|summary| summary.added.contains(r#""level": "debug""#)));
+
+    // A stretch on an unchanged line leads nowhere.
+    let format = stretch(AFTER, r#""format""#)?;
+    let found = view.first_unit_showing("settings.json", &[format], &[]);
+    assert_eq!(found, None);
+    Ok(())
+}
+
+/// Where the first `needle` is in `text`, as a stretch of its line.
+fn stretch(text: &str, needle: &str) -> eyre::Result<LineBytes> {
+    let at = text
+        .find(needle)
+        .ok_or_else(|| eyre::eyre!("no {needle} in the text"))?;
+    let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    Ok(LineBytes {
+        line: text[..at].matches('\n').count(),
+        bytes: at - start..at - start + needle.len(),
+    })
 }
 
 /// The zero-based lines of `text` that hold a byte of `bytes`.

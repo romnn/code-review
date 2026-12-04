@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::align::{Anchor, Budget, Element, align, longest_increasing};
+use super::align::{Budget, Element, align};
 use super::json::{Document, Member, Shape, Value};
 use super::{DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart};
 
@@ -189,11 +189,10 @@ impl<'d> Comparison<'d> {
             if !self.fits(bytes) {
                 return;
             }
-            let (old_stays, new_stays) = in_order(&old_kept, &new_kept);
             self.edits.push(DataEdit::KeyOrder {
                 path: DataPath::from(self.new_path.clone()),
-                old: keys(&old_kept, &old_stays),
-                new: keys(&new_kept, &new_stays),
+                old: keys(&old_kept),
+                new: keys(&new_kept),
             });
         }
 
@@ -317,48 +316,13 @@ impl<'d> Comparison<'d> {
     }
 }
 
-/// Which of the kept members `old` and `new`, the same keys in each version's order, keep their
-/// place: those of a longest run of keys in the same order in both, so the others are the
-/// fewest that moved.
-///
-/// Returns a flag per member of each, in its order.
-fn in_order(old: &[&Member], new: &[&Member]) -> (Vec<bool>, Vec<bool>) {
-    let old_at: HashMap<&str, usize> = old
-        .iter()
-        .enumerate()
-        .map(|(at, member)| (member.key.as_str(), at))
-        .collect();
-    let anchors: Vec<Anchor> = new
-        .iter()
-        .enumerate()
-        .filter_map(|(new_at, member)| {
-            Some(Anchor {
-                old: *old_at.get(member.key.as_str())?,
-                new: new_at,
-            })
-        })
-        .collect();
-    let (mut old_stays, mut new_stays) = (vec![false; old.len()], vec![false; new.len()]);
-    for anchor in longest_increasing(&anchors) {
-        if let Some(stays) = old_stays.get_mut(anchor.old) {
-            *stays = true;
-        }
-        if let Some(stays) = new_stays.get_mut(anchor.new) {
-            *stays = true;
-        }
-    }
-    (old_stays, new_stays)
-}
-
-/// The keys of `members`, in their order, each moved unless `stays` says it kept its place.
-fn keys(members: &[&Member], stays: &[bool]) -> Vec<Key> {
+/// The keys of `members`, in their order.
+fn keys(members: &[&Member]) -> Vec<Key> {
     members
         .iter()
-        .zip(stays)
-        .map(|(member, &stays)| Key {
+        .map(|member| Key {
             name: member.key.clone(),
             bytes: member.key_bytes.clone(),
-            moved: !stays,
         })
         .collect()
 }

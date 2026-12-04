@@ -13,10 +13,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use review_core::UnitId;
 use review_core::analysis::Chunk;
 use review_core::split_line_ending;
 use review_core::structure::{DataEdit, Key, Location, StructuralDiff};
+use review_core::{LineBytes, UnitId};
 
 use super::{
     Cell, Folds, Layout, Note, OldLines, Pusher, RowKind, note_row, push_plain, with_ending,
@@ -78,9 +78,12 @@ pub struct Spot {
     /// The zero-based lines that hold what the entry shows of that version.
     pub lines: Range<usize>,
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
-    /// hunk, in order: those of the value; of the key, for a key spelled with other escapes;
-    /// or of each key that moved, for a key reorder.
+    /// hunk: those of the value, or of the key, for a key spelled with other escapes; none for
+    /// a key reorder, whose keys say where it is.
     pub changed: Vec<Range<usize>>,
+    /// The kept keys of a key reorder, in that version's order, each on its line, where Enter
+    /// looks first for a hunk that deletes or inserts one; none for any other entry.
+    pub keys: Vec<LineBytes>,
 }
 
 /// What an entry shows under its header.
@@ -309,18 +312,14 @@ impl Focus {
     }
 }
 
-/// Where the reordered `keys` are in one version: their lines, and the lines of the keys that
-/// moved as what changed.
+/// Where the reordered `keys` are in one version: their lines, and each key on its line.
 fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
     let start = keys.iter().map(|key| key.bytes.start).min()?;
     let end = keys.iter().map(|key| key.bytes.end).max()?;
     Some(Spot {
         lines: starts.spanned(&(start..end)),
-        changed: keys
-            .iter()
-            .filter(|key| key.moved)
-            .map(|key| starts.spanned(&key.bytes))
-            .collect(),
+        changed: Vec::new(),
+        keys: keys.iter().map(|key| starts.on_line(&key.bytes)).collect(),
     })
 }
 
@@ -355,11 +354,21 @@ impl LineStarts {
         first..last + 1
     }
 
+    /// `bytes`, which a line holds, by that line and their place in it.
+    fn on_line(&self, bytes: &Range<usize>) -> LineBytes {
+        let start = self.start_of(bytes.start);
+        LineBytes {
+            line: self.line(bytes.start),
+            bytes: bytes.start - start..bytes.end - start,
+        }
+    }
+
     /// Where `focus` is in this text.
     fn spot(&self, focus: &Focus) -> Spot {
         Spot {
             lines: self.spanned(&focus.shown),
             changed: vec![self.spanned(&focus.changed)],
+            keys: Vec::new(),
         }
     }
 

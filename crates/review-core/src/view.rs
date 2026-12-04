@@ -1,13 +1,14 @@
 //! A read-only view of one revision: its units with their states, interdiffs, notes, moves and
 //! progress counts.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::Serialize;
 
 use crate::analysis::{
-    Analysis, Chunk, EntrySide, FileChange, FileUnit, LineRange, Move, MoveKind, NoiseCategory,
-    Unit, UnitKind,
+    Analysis, Chunk, Edit, EditKind, EntrySide, FileChange, FileUnit, LineRange, Move, MoveKind,
+    NoiseCategory, Unit, UnitKind,
 };
 use crate::correspond::{LinkKind, same_entry};
 use crate::error::Error;
@@ -48,6 +49,15 @@ pub struct Location {
     pub line: usize,
     /// The last line, one-based and inclusive; equal to `line` for an empty range.
     pub end_line: usize,
+}
+
+/// A stretch of one line of a file version, such as an object's key in a data file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineBytes {
+    /// The zero-based line.
+    pub line: usize,
+    /// The bytes, from the line's start.
+    pub bytes: Range<usize>,
 }
 
 /// One line of an interdiff side.
@@ -1394,7 +1404,75 @@ impl Changes<'_> {
         side: Side,
         spans: &[Range<usize>],
     ) -> Option<(UnitId, Range<usize>)> {
-        let mut chunks: Vec<(LineRange, UnitId)> = self
+        let chunks = self.chunks_by_line(path, side);
+        spans.iter().find_map(|lines| {
+            let &(range, _, unit) = chunks.get(chunk_at(&chunks, lines.start))?;
+            range
+                .changes_within(lines.clone())
+                .then(|| (unit, lines.clone()))
+        })
+    }
+
+    /// Returns the unit of the file shown at `path` that shows the first of `head` and then of
+    /// `base`, stretches each on one line of that version, such as the keys of a reordered
+    /// object, with the side and the line of that stretch.
+    ///
+    /// The unit is the first whose chunk deletes or inserts a stretch's own text, an edit of
+    /// changed tokens covering a byte of it, so a chunk that changes only something else on its
+    /// line, such as a value beside a key, passes it by.
+    /// Only when no chunk changes the text of any is it the first whose chunk changes the line
+    /// of one.
+    /// That is navigation, never approval, as for [`Self::first_unit_touching`], and as fast:
+    /// each stretch looks its chunk up by binary search and the chunk's edit by another, and
+    /// each chunk's lines are found once.
+    #[must_use]
+    pub fn first_unit_showing(
+        &self,
+        path: &str,
+        head: &[LineBytes],
+        base: &[LineBytes],
+    ) -> Option<(UnitId, Side, usize)> {
+        let sides = [
+            (Side::Head, head, self.chunks_by_line(path, Side::Head)),
+            (Side::Base, base, self.chunks_by_line(path, Side::Base)),
+        ];
+        let changing = sides.iter().find_map(|(side, spans, chunks)| {
+            // The offset of each line of a chunk's text, by the chunk's place in `chunks`.
+            let mut line_starts: HashMap<usize, Vec<usize>> = HashMap::new();
+            spans.iter().find_map(|span| {
+                let at = chunk_at(chunks, span.line);
+                let &(range, chunk, unit) = chunks.get(at)?;
+                let line = span.line.checked_sub(range.start)?;
+                let text = match side {
+                    Side::Base => &chunk.removed,
+                    Side::Head => &chunk.added,
+                };
+                let starts = line_starts.entry(at).or_insert_with(|| {
+                    std::iter::once(0)
+                        .chain(text.match_indices('\n').map(|(newline, _)| newline + 1))
+                        .collect()
+                });
+                let start = *starts.get(line)?;
+                let bytes = start + span.bytes.start..start + span.bytes.end;
+                changes_text(chunk, *side, &bytes).then_some((unit, *side, span.line))
+            })
+        });
+        changing.or_else(|| {
+            sides.iter().find_map(|(side, spans, chunks)| {
+                spans.iter().find_map(|span| {
+                    let &(range, _, unit) = chunks.get(chunk_at(chunks, span.line))?;
+                    range
+                        .changes_within(span.line..span.line + 1)
+                        .then_some((unit, *side, span.line))
+                })
+            })
+        })
+    }
+
+    /// The chunks of the file shown at `path` with their units, sorted by their lines on
+    /// `side`.
+    fn chunks_by_line(&self, path: &str, side: Side) -> Vec<(LineRange, &Chunk, UnitId)> {
+        let mut chunks: Vec<(LineRange, &Chunk, UnitId)> = self
             .analysis
             .files
             .iter()
@@ -1406,20 +1484,11 @@ impl Changes<'_> {
                     Side::Base => chunk.old,
                     Side::Head => chunk.new,
                 };
-                Some((range, self.id(index)))
+                Some((range, chunk, self.id(index)))
             })
             .collect();
-        chunks.sort_by_key(|(range, _)| (range.start, range.len));
-        spans.iter().find_map(|lines| {
-            // The chunks of one side never overlap, so their ends rise with their starts: the
-            // first that ends past the span's start is the first that may change it, and when
-            // it does not, it and every later one start at or past the span's end.
-            let at = chunks.partition_point(|(range, _)| range.end() <= lines.start);
-            let &(range, unit) = chunks.get(at)?;
-            range
-                .changes_within(lines.clone())
-                .then(|| (unit, lines.clone()))
-        })
+        chunks.sort_by_key(|(range, ..)| (range.start, range.len));
+        chunks
     }
 
     /// Returns every unit of the files at `paths`, or below them when a path is a directory,
@@ -1530,6 +1599,40 @@ impl RevisionView<'_> {
             files,
         }
     }
+}
+
+/// The place in `chunks`, sorted by their lines on one side, of the first that may change
+/// `line` or a line after it.
+///
+/// The chunks of one side never overlap, so their ends rise with their starts: the first that
+/// ends past `line` is the first that may change it, and when it does not, it and every later
+/// one start past it.
+fn chunk_at(chunks: &[(LineRange, &Chunk, UnitId)], line: usize) -> usize {
+    chunks.partition_point(|(range, ..)| range.end() <= line)
+}
+
+/// Whether an edit of `chunk` that changes tokens covers a byte of `bytes`, a range of its text
+/// on `side`.
+fn changes_text(chunk: &Chunk, side: Side, bytes: &Range<usize>) -> bool {
+    let stretch = |edit: &Edit| match side {
+        Side::Base => edit.removed.clone(),
+        Side::Head => edit.added.clone(),
+    };
+    // The edits follow each other through both texts, so their stretches rise.
+    let first = chunk
+        .edits
+        .partition_point(|edit| stretch(edit).end <= bytes.start);
+    chunk
+        .edits
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|edit| stretch(edit).start < bytes.end)
+        .any(|edit| {
+            let stretch = stretch(edit);
+            edit.kind == EditKind::Changed
+                && stretch.start.max(bytes.start) < stretch.end.min(bytes.end)
+        })
 }
 
 fn side_diff(reviewed: &str, current: &str) -> SideDiff {
