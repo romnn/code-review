@@ -54,12 +54,16 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     backgrounds, so selected code stands out from them as from unchanged code, and the copy's
     flash the accent a step further; a mark or find match under either is it a step nearer
     the background, so all of it reads as selected;
-  - the files tree's cursor is the accent stepped from the files pane until it reads at 3:1
-    against it, WCAG's floor for a control's state, and the row of the file whose diff shows
-    the accent at 2:1 while the diff has the keys, in the colors a terminal of 256 shows too;
-    that row also carries the accent as a bar at its left edge, so it is found by its shape as
-    well as its color, and a row under the pointer is the pane a step toward the text, fainter
-    than either band;
+  - the files tree's bands are the one fill set by contrast rather than by a count of steps,
+    since a fixed count reads strongly in some themes and not at all in others: the cursor is
+    the accent stepped from the files pane until it reads at 3:1 against it, WCAG's floor for a
+    control's state, and the row of the file whose diff shows the accent at 2:1 while the diff
+    has the keys; a terminal of 256 colors takes the nearest entry that reads at the same
+    floor and keeps the accent's hue, as the nearest entry to a dark band can be a gray. The
+    row's inks read at 3:1 on its band, and on the selection laid over it. That row also
+    carries the accent as a bar at its left edge, so it is found by its shape as well as its
+    color, and a row under the pointer is the pane a step toward the text, fainter than either
+    band;
   - the soft style moves the line backgrounds halfway back to the editor's in lightness, and
     the bold style a hunk not selected 0.35 of the way.
 

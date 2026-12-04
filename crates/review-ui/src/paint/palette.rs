@@ -208,8 +208,12 @@ impl Palette {
             .selection
             .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS));
         let copied = step(theme.ui.accent, editor, FLASH_STEPS);
-        let band =
-            |floor: f32| tree_band(light, theme.ui.accent, theme.ui.panel, floor, |color| color);
+        // The tree's bands: the accent a step from the files pane, lifted until it reads at its
+        // floor against the pane.
+        let band = |floor: f32| {
+            let start = step(theme.ui.accent, theme.ui.panel, 1.0);
+            lift(start, theme.ui.panel, floor, |color| color)
+        };
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -297,15 +301,21 @@ impl Palette {
         if theme.ui.selection.is_some() {
             tree_used.push(fill_index(palette.selection));
         }
-        // The bands hold their floors in the colors the terminal shows.
-        let shown = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
-        let band = |color: Hsla, floor: f32| lift(color, palette.surface, floor, shown);
-        palette.shown_cursor = reserve_fill(
-            band(palette.shown_cursor, SHOWN_CURSOR_CONTRAST),
+        let surface = xterm_rgb(surface).into();
+        palette.shown_cursor = reserve_band(
+            palette.shown_cursor,
+            theme.ui.accent,
+            surface,
+            SHOWN_CURSOR_CONTRAST,
             &mut tree_used,
         );
-        palette.cursor = reserve_fill(band(palette.cursor, CURSOR_CONTRAST), &mut tree_used);
-        let surface = xterm_rgb(surface).into();
+        palette.cursor = reserve_band(
+            palette.cursor,
+            theme.ui.accent,
+            surface,
+            CURSOR_CONTRAST,
+            &mut tree_used,
+        );
         if theme::contrast(palette.cursor, surface) < theme::contrast(palette.shown_cursor, surface)
         {
             std::mem::swap(&mut palette.cursor, &mut palette.shown_cursor);
@@ -551,16 +561,26 @@ fn lift(color: Hsla, behind: Hsla, floor: f32, shown: impl Fn(Hsla) -> Hsla) -> 
     color
 }
 
-/// A band of the files tree: `accent` a step from the files pane `panel`, then made lighter or
-/// darker until it reads at `floor` against the pane as `shown` shows them.
-fn tree_band(
-    light: bool,
-    accent: Hsla,
-    panel: Hsla,
-    floor: f32,
-    shown: impl Fn(Hsla) -> Hsla,
-) -> Hsla {
-    lift(stepped(light, accent, panel, 1.0), panel, floor, shown)
+/// The least chroma, in Oklab, of a color that shows a hue rather than a gray.
+const HUED: f32 = 0.03;
+
+/// The xterm entry for the files tree's band `band`, reserved in `used`: the nearest free one
+/// that reads at `floor` against the pane `surface` as the terminal shows it, keeping a hue
+/// where `accent` has one, since the nearest entry to a dark band can be a gray; the nearest
+/// free one at the floor where none keeps a hue.
+fn reserve_band(band: Hsla, accent: Hsla, surface: Hsla, floor: f32, used: &mut Vec<u8>) -> Hsla {
+    let reads = |shown: Oklab| theme::contrast(shown.to_rgb().into(), surface) >= floor;
+    let hued = |shown: Oklab| shown.a.hypot(shown.b) >= HUED;
+    let accent_hued = hued(Oklab::from(accent));
+    let wanted = fill_bytes(band);
+    let Some(index) = xterm_matching(wanted, used, |shown| {
+        reads(shown) && (!accent_hued || hued(shown))
+    })
+    .or_else(|| xterm_matching(wanted, used, reads)) else {
+        return band;
+    };
+    used.push(index);
+    xterm_rgb(index).into()
 }
 
 /// `line` moved `share` of the way back to `background` in lightness, its hue kept.
@@ -744,8 +764,9 @@ mod tests {
     }
 
     /// In every built-in theme, in 24-bit color and in xterm's 256: the files tree's cursor
-    /// reads at 3:1 against the files pane, the shown file's softer band at 2:1, and a hovered
-    /// row fainter than either, so no other row looks selected.
+    /// reads at 3:1 against the files pane, the shown file's softer band at 2:1, both keep the
+    /// accent's hue in 256 colors rather than turning gray, and a hovered row is fainter than
+    /// either, so no other row looks selected.
     #[test]
     fn the_tree_bands_hold_their_floors() {
         let (themes, _) = theme::all(None);
@@ -763,10 +784,18 @@ mod tests {
                 let against = |color: Hsla| contrast(color, surface);
                 let (cursor, shown) = (against(palette.cursor), against(palette.shown_cursor));
                 let hover = against(palette.hover);
+                let hued = |color: Hsla| {
+                    let lab = Oklab::from(color);
+                    lab.a.hypot(lab.b) >= HUED
+                };
+                let gray = palette.indexed
+                    && hued(theme.ui.accent)
+                    && !(hued(palette.cursor) && hued(palette.shown_cursor));
                 if cursor < CURSOR_CONTRAST - 0.01
                     || shown < SHOWN_CURSOR_CONTRAST - 0.01
                     || cursor <= shown
                     || hover >= shown
+                    || gray
                 {
                     failures.push(format!(
                         "{} {mode}: cursor {cursor:.2}, shown {shown:.2}, hover {hover:.2}",

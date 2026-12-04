@@ -293,6 +293,10 @@ fn around(
             let width = u16::try_from(cells.len()).unwrap_or(u16::MAX);
             let cells = Rect::new(x, y, width, 1);
             painter.behind(cells, palette.selection_tint(model));
+            // The tree's inks read at 3:1 on whatever fill they stand on, a band's included.
+            if pane == Pane::Tree {
+                painter.legible(cells, palette);
+            }
             painter.select(cells, Column::Whole);
         }
     }

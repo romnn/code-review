@@ -15,7 +15,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::paint::display::DisplayLine;
-use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
+use review_ui::paint::{Flat, Ink, Layer, Palette, Piece, Run, Styled, Weight, flatten};
 use review_ui::text::{Column, SelectedText, Selection};
 
 use crate::color::{Colors, over};
@@ -179,9 +179,6 @@ pub struct Painter<'a> {
     /// The cells whose colors [`Self::finish`] keeps as drawn, row by row: graphics, such as a
     /// hunk's bar or a swatch, and those a veil dimmed, whose text stays dim.
     kept: Vec<bool>,
-    /// The cells [`Self::text_at`] reads as blanks, row by row: marks drawn among a pane's text,
-    /// which copying its text leaves out.
-    blanks: Vec<bool>,
 }
 
 impl<'a> Painter<'a> {
@@ -196,7 +193,6 @@ impl<'a> Painter<'a> {
             code: Vec::new(),
             editor: None,
             kept: vec![false; cells],
-            blanks: vec![false; cells],
         }
     }
 
@@ -206,17 +202,12 @@ impl<'a> Painter<'a> {
         self.editor = Some(editor);
     }
 
-    /// Records whether [`Self::finish`] keeps the colors of the cell at `x`, `y` as drawn; a
-    /// cell written anew, whose colors it does not keep, reads as what it shows again.
+    /// Records whether [`Self::finish`] keeps the colors of the cell at `x`, `y` as drawn.
     fn set_kept(&mut self, x: u16, y: u16, kept: bool) {
-        let Some(index) = index(self.buffer.area, Position::new(x, y)) else {
-            return;
-        };
-        if let Some(slot) = self.kept.get_mut(index) {
+        if let Some(slot) =
+            index(self.buffer.area, Position::new(x, y)).and_then(|index| self.kept.get_mut(index))
+        {
             *slot = kept;
-        }
-        if let (false, Some(blank)) = (kept, self.blanks.get_mut(index)) {
-            *blank = false;
         }
     }
 
@@ -279,6 +270,22 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Makes the text in `area` read at 3:1 on its background as [`Palette::legible`] does,
+    /// such as the files tree's inks on the selection's tint over a band, which they read on
+    /// before it was laid.
+    pub fn legible(&mut self, area: Rect, palette: &Palette) {
+        let area = area.intersection(self.buffer.area);
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                if let Some(cell) = self.buffer.cell_mut((x, y)) {
+                    let behind: Hsla = opaque(cell.bg).into();
+                    let ink = palette.legible(opaque(cell.fg).into(), behind);
+                    cell.fg = true_color(ink.to_rgb());
+                }
+            }
+        }
+    }
+
     /// Lays the translucent `color` over the background of every cell of `area`, behind its
     /// text, as a selection shows.
     pub fn behind(&mut self, area: Rect, color: Hsla) {
@@ -302,9 +309,10 @@ impl<'a> Painter<'a> {
             let Some(cell) = self.buffer.cell((at, y)) else {
                 break;
             };
+            // A cell holding a blank shows a space, but for a mark drawn among text.
             let blank = index(self.buffer.area, Position::new(at, y))
-                .and_then(|index| self.blanks.get(index).copied())
-                .unwrap_or(false);
+                .and_then(|index| self.marks.get(index))
+                .is_some_and(|mark| mark.holds == Holds::Blank);
             text.push_str(if blank { " " } else { cell.symbol() });
             at = at.saturating_add(cell.symbol().cell_width().max(1));
         }
@@ -424,14 +432,13 @@ impl<'a> Painter<'a> {
         self.set_kept(x, y, true);
     }
 
-    /// Writes a graphic as [`Self::graphic`] does, that [`Self::text_at`] reads as a blank: a
-    /// mark among a pane's text, such as the bar at the files tree's row of the shown file.
+    /// Writes a graphic as [`Self::graphic`] does that holds a blank: a mark among a pane's
+    /// text, such as the bar at the files tree's row of the shown file, which
+    /// [`Self::text_at`] reads as a blank and a selection leaves out.
     pub fn mark(&mut self, x: u16, y: u16, symbol: &str, brush: Brush) {
         self.graphic(x, y, symbol, brush);
-        if let Some(blank) = index(self.buffer.area, Position::new(x, y))
-            .and_then(|index| self.blanks.get_mut(index))
-        {
-            *blank = true;
+        if let Some(mark) = self.mark_mut(x, y) {
+            *mark = Mark::default();
         }
     }
 

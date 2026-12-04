@@ -2228,6 +2228,43 @@ mod tests {
         })
     }
 
+    /// Text selected on the tree's cursor row reads at 3:1 on the selection over the band in
+    /// every light theme, where the band lifts a review state's ink pale.
+    #[test]
+    fn selected_tree_text_reads_on_the_band() {
+        use review_ui::color::Hsla;
+        use review_ui::theme::contrast;
+
+        let _registry = crate::graphics::alone();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let rgb = |color: ratatui::style::Color| -> Hsla {
+            let ratatui::style::Color::Rgb(red, green, blue) = color else {
+                panic!("{color:?} is no 24-bit color");
+            };
+            review_ui::color::rgb(u32::from_be_bytes([0, red, green, blue])).into()
+        };
+        for theme in app.model().settings.themes.clone() {
+            if !theme.light() {
+                continue;
+            }
+            app.update(|model| {
+                model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
+                model.show_file("src/engine.rs");
+            });
+            app.dispatch(Action::FocusTree);
+            settle(&mut app, &receiver, &mut terminal);
+            let (x, y) = find_cell(&terminal, 0, "M engine.rs");
+            let name = x + 2;
+            select_cells(&mut app, &receiver, &mut terminal, (name, y), (name + 5, y));
+            let cell = terminal.backend().buffer()[(name + 2, y)].clone();
+            let reads = contrast(rgb(cell.fg), rgb(cell.bg));
+            assert!(reads >= 2.95, "{}: {reads:.2}", theme.name);
+        }
+    }
+
     /// Selects with a drag from `from` to `to`, then draws the frames after it.
     fn select_cells(
         app: &mut App,
