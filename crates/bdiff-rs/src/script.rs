@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::block::Run;
 use crate::lines::{Taken, Texts};
-use crate::select::Candidate;
+use crate::select::{Candidate, Chosen};
 
 /// What changed, as the actions [`diff`](crate::diff) found, in the order of the lines they
 /// touch in a unified view of both versions.
@@ -74,7 +74,7 @@ pub struct Block {
 }
 
 /// A line of the old version and the line it became in the new one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LinePair {
     /// The line before.
     pub left: usize,
@@ -84,49 +84,27 @@ pub struct LinePair {
 
 /// The actions the chosen candidates make, and a deletion or insertion for every removed or
 /// added line that neither they nor a split or merge explain.
-pub(crate) fn explain(texts: &Texts<'_>, taken: &Taken, chosen: &[Candidate]) -> Vec<Action> {
-    let mut explained_left = taken.left.clone();
-    let mut explained_right = taken.right.clone();
-    let mut explain = |left: Option<usize>, right: usize| {
-        if let Some(slot) = left.and_then(|left| explained_left.get_mut(left)) {
-            *slot = true;
-        }
-        if let Some(slot) = explained_right.get_mut(right) {
-            *slot = true;
-        }
-    };
-    let mut actions = Vec::new();
-    for candidate in chosen {
-        match candidate {
-            Candidate::Update(update) => {
-                explain(Some(update.left), update.right);
-                actions.push(Action::Update {
-                    left: update.left,
-                    right: update.right,
-                    indent: texts.shift(update.left, update.right),
-                });
-            }
-            Candidate::Move(run) => {
-                for pair in run.pairs() {
-                    explain(Some(pair.left), pair.right);
-                }
-                actions.push(Action::Move(block(texts, *run)));
-            }
-            Candidate::Copy(run) => {
-                for pair in run.pairs() {
-                    explain(None, pair.right);
-                }
-                actions.push(Action::Copy(block(texts, *run)));
-            }
-        }
-    }
-    for (left, (&removed, &explained)) in texts.removed.iter().zip(&explained_left).enumerate() {
-        if removed && !explained {
+pub(crate) fn explain(texts: &Texts<'_>, taken: &Taken, chosen: &Chosen) -> Vec<Action> {
+    let mut actions: Vec<Action> = chosen
+        .candidates
+        .iter()
+        .map(|candidate| match candidate {
+            Candidate::Update(update) => Action::Update {
+                left: update.left,
+                right: update.right,
+                indent: texts.shift(update.left, update.right),
+            },
+            Candidate::Move(run) => Action::Move(block(texts, *run)),
+            Candidate::Copy(run) => Action::Copy(block(texts, *run)),
+        })
+        .collect();
+    for left in 0..texts.left.len() {
+        if texts.removed(left) && !taken.left(left) && !chosen.used.left(left) {
             actions.push(Action::Delete { left });
         }
     }
-    for (right, (&added, &explained)) in texts.added.iter().zip(&explained_right).enumerate() {
-        if added && !explained {
+    for right in 0..texts.right.len() {
+        if texts.added(right) && !taken.right(right) && !chosen.used.right(right) {
             actions.push(Action::Insert { right });
         }
     }

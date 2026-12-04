@@ -1,9 +1,12 @@
 //! Lines updated in place: a removed and an added line of one hunk that are alike, kept only
 //! where no other such pair crosses them.
 
-use crate::MAX_UPDATE_PAIRS;
-use crate::lines::{Line, Taken, Texts, fraction};
+use crate::lines::{Line, MAX_HUNK_PAIRS, Taken, Texts, fraction};
 use crate::similarity::{Pattern, bound};
+
+/// The most candidate updates in one hunk; a hunk with more has none, since removing the ones
+/// that cross takes time growing with their square.
+const MAX_CANDIDATES: usize = 4096;
 
 /// A removed line and the added line it may have become, with how alike they are.
 #[derive(Debug, Clone)]
@@ -23,22 +26,23 @@ impl Update {
     }
 }
 
-/// Finds the candidate updates of every hunk that pairs at most [`MAX_UPDATE_PAIRS`] lines.
+/// Finds the candidate updates of every hunk that pairs at most [`MAX_HUNK_PAIRS`] lines and
+/// has at most [`MAX_CANDIDATES`] of them.
 pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Update> {
     let config = texts.config;
     let mut updates = Vec::new();
     for hunk in &texts.hunks {
         let removed: Vec<usize> = hunk.left.clone().filter(|&l| !taken.left(l)).collect();
         let added: Vec<usize> = hunk.right.clone().filter(|&r| !taken.right(r)).collect();
-        if removed.len().saturating_mul(added.len()) > MAX_UPDATE_PAIRS {
+        if removed.len().saturating_mul(added.len()) > MAX_HUNK_PAIRS {
             continue;
         }
         let mut candidates = Vec::new();
-        for &right in &added {
+        'pairs: for &right in &added {
             let Some(line) = texts.right(right) else {
                 continue;
             };
-            let pattern = Pattern::new(&line.chars);
+            let pattern = line.comparable().then(|| Pattern::new(&line.chars));
             for &left in &removed {
                 let Some(old) = texts.left(left) else {
                     continue;
@@ -49,12 +53,23 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &Taken) -> Vec<Update> {
                 if highest < config.update_threshold {
                     continue;
                 }
-                let score = config.line_weight * pattern.ratio(&old.chars)
+                let content = match &pattern {
+                    _ if old.code == line.code => 1.0,
+                    Some(pattern) if old.comparable() => pattern.ratio(&old.chars),
+                    _ => 0.0,
+                };
+                let score = config.line_weight * content
                     + (1.0 - config.line_weight) * context(texts, left, right);
                 if score >= config.update_threshold {
                     candidates.push(Update { left, right, score });
+                    if candidates.len() > MAX_CANDIDATES {
+                        break 'pairs;
+                    }
                 }
             }
+        }
+        if candidates.len() > MAX_CANDIDATES {
+            continue;
         }
         updates.extend(uncrossed(candidates));
     }
@@ -69,7 +84,7 @@ fn context(texts: &Texts<'_>, left: usize, right: usize) -> f64 {
         (line.saturating_sub(size)..line.min(lines.len())).collect()
     };
     let below = |lines: &[Line<'_>], line: usize| -> Vec<usize> {
-        (line + 1..(line + 1 + size).min(lines.len())).collect()
+        (line + 1..line.saturating_add(1).saturating_add(size).min(lines.len())).collect()
     };
     let mut matched = 0;
     let mut total = 0;

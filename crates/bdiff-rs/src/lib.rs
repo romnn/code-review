@@ -75,9 +75,16 @@
 //! - A line taken by a split or merge is part of no other action; a line of code holds a letter
 //!   or a digit, and only such lines count toward a block's size.
 //!
-//! Some work is bounded so that a large change stays fast: a hunk with more than
-//! [`MAX_UPDATE_PAIRS`] pairs of removed and added lines has no updates, and a set of competing
-//! candidates too large for the assignment is chosen greedily, cheapest first.
+//! Some work is bounded so that a large change stays fast, at the cost of explaining less of
+//! it, never of explaining it wrongly:
+//!
+//! - A hunk with more than a million pairs of removed and added lines has no splits, merges or
+//!   updates, and one with more than a few thousand candidate updates has no updates.
+//! - A line of code matching more than 64 lines seeds no block, though it may be part of one,
+//!   and similarity seeds blocks only within a budget of comparisons for the whole file.
+//! - A line longer than 2,048 characters is alike only to the same code.
+//! - A set of competing candidates too large for the assignment is chosen greedily, cheapest
+//!   first.
 //!
 //! [paper]: https://arxiv.org/abs/2510.21094
 
@@ -91,10 +98,6 @@ mod split;
 mod update;
 
 pub use script::{Action, Block, EditScript, LinePair};
-
-/// The most pairs of removed and added lines in one hunk that are compared for updates; a
-/// larger hunk has none.
-pub const MAX_UPDATE_PAIRS: usize = 1 << 20;
 
 /// How [`diff`] weighs lines; [`Config::default`] holds the paper's values.
 #[derive(Debug, Clone, PartialEq)]

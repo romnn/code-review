@@ -1,9 +1,10 @@
 //! Lines split into several, or several merged into one, with nothing else changed.
 
-use crate::lines::{Line, Taken, Texts};
+use crate::lines::{Line, MAX_HUNK_PAIRS, Taken, Texts};
 use crate::script::Action;
 
-/// Finds the splits within each hunk, then the merges, and takes their lines.
+/// Finds the splits within each hunk of at most [`MAX_HUNK_PAIRS`] pairs of lines, then the
+/// merges, and takes their lines.
 ///
 /// A removed line splits into the consecutive added lines whose code, joined, is its code; blank
 /// lines between them belong to the split but are not counted.
@@ -12,6 +13,9 @@ pub(crate) fn find(texts: &Texts<'_>, taken: &mut Taken) -> Vec<Action> {
     let max = texts.config.max_split_lines;
     let mut actions = Vec::new();
     for hunk in &texts.hunks {
+        if hunk.left.len().saturating_mul(hunk.right.len()) > MAX_HUNK_PAIRS {
+            continue;
+        }
         for left in hunk.left.clone() {
             let Some(line) = texts.left(left).filter(|line| !line.code.is_empty()) else {
                 continue;

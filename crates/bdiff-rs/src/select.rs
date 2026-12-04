@@ -15,8 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::assignment;
 use crate::block::Run;
-use crate::lines::{Texts, float, fraction};
-use crate::script::LinePair;
+use crate::lines::{Line, Texts, float, fraction};
 use crate::similarity::ratio;
 use crate::update::Update;
 
@@ -24,11 +23,20 @@ use crate::update::Update;
 /// a larger group is chosen greedily, cheapest first.
 const MAX_ASSIGNMENT: usize = 256;
 
-/// How much the paper's weight of a candidate counts against the actions it saves: little
-/// enough that it only decides between candidates that save as much.
-const TIE_BREAK: f64 = 1e-4;
+/// The steps a candidate's savings per added line are counted in: candidates whose savings per
+/// line differ by less than a step save as much.
+const SAVING_STEPS: f64 = 65_536.0;
 
-/// The highest weight that breaks a tie, so that a weight never outweighs an action.
+/// The steps the paper's weight, up to [`MAX_WEIGHT`], is counted in.
+const WEIGHT_STEPS: f64 = 4_096.0;
+
+/// What a step of savings costs: more than the weights of the most candidates one assignment
+/// takes, [`MAX_ASSIGNMENT`] times [`WEIGHT_STEPS`], so the weights decide only between choices
+/// that save as much.
+/// Every cost is a whole number far below 2^53, so costs add up exactly.
+const SAVING_STEP: f64 = 2_097_152.0;
+
+/// The highest weight counted; any higher one counts as it.
 const MAX_WEIGHT: f64 = 100.0;
 
 /// A candidate mapping from lines of the old version to added lines of the new one.
@@ -40,24 +48,26 @@ pub(crate) enum Candidate {
 }
 
 impl Candidate {
-    fn pairs(&self) -> Vec<LinePair> {
+    /// The lines it maps, line for line: one for an update.
+    pub(crate) fn span(&self) -> Run {
         match self {
-            Self::Update(update) => vec![LinePair {
+            Self::Update(update) => Run {
                 left: update.left,
                 right: update.right,
-            }],
-            Self::Move(run) | Self::Copy(run) => run.pairs().collect(),
+                len: 1,
+            },
+            Self::Move(run) | Self::Copy(run) => *run,
         }
     }
 
     /// Whether choosing it takes its left lines; a copy leaves them to be explained otherwise.
-    fn takes_left(&self) -> bool {
+    pub(crate) fn takes_left(&self) -> bool {
         !matches!(self, Self::Copy(_))
     }
 
-    /// What choosing it costs per line it explains, if it is worth taking: its edit actions
-    /// less the deletions and insertions they replace, which a candidate worth taking makes
-    /// negative, over its added lines, and the paper's weight to break ties.
+    /// What choosing it costs, if it is worth taking: its edit actions less the deletions and
+    /// insertions they replace, per added line it explains, which a candidate worth taking makes
+    /// negative, then the paper's weight to break ties.
     ///
     /// Per line, so that a long block goes before a short one and an update before a block
     /// that is mostly updates, as the paper's edits per line rank them: one round takes at most
@@ -79,29 +89,30 @@ impl Candidate {
                 (float(1 + updates) - float(replaced), run.len, weight)
             }
         };
-        (saving < 0.0).then(|| saving / float(lines) + TIE_BREAK * weight.min(MAX_WEIGHT))
+        let steps = (saving / float(lines) * SAVING_STEPS).trunc();
+        let weight = (weight.min(MAX_WEIGHT) / MAX_WEIGHT * WEIGHT_STEPS).round();
+        (steps < 0.0).then_some(steps * SAVING_STEP + weight)
     }
 
     /// What is left of it once the lines `used` holds are taken: an update whose lines are
     /// free, or the stretches of a block whose lines are free that still hold enough code.
     fn pieces(self, texts: &Texts<'_>, used: &Used) -> Vec<Self> {
-        let free = |pair: &LinePair| {
-            !used.right.get(pair.right).copied().unwrap_or(true)
-                && (!self.takes_left() || !used.left.get(pair.left).copied().unwrap_or(true))
-        };
+        let takes_left = self.takes_left();
+        let free =
+            |left: usize, right: usize| !used.right(right) && (!takes_left || !used.left(left));
         let (run, rebuild, min): (Run, fn(Run) -> Self, usize) = match self {
             Self::Update(ref update) => {
-                let pair = LinePair {
-                    left: update.left,
-                    right: update.right,
+                return if free(update.left, update.right) {
+                    vec![self]
+                } else {
+                    Vec::new()
                 };
-                return if free(&pair) { vec![self] } else { Vec::new() };
             }
             Self::Move(run) => (run, Self::Move, texts.config.min_move_lines),
             Self::Copy(run) => (run, Self::Copy, texts.config.min_copy_lines),
         };
         let mut stretches: Vec<Run> = Vec::new();
-        for pair in run.pairs().filter(free) {
+        for pair in run.pairs().filter(|pair| free(pair.left, pair.right)) {
             match stretches.last_mut() {
                 Some(stretch) if stretch.right + stretch.len == pair.right => stretch.len += 1,
                 _ => stretches.push(Run {
@@ -119,10 +130,40 @@ impl Candidate {
     }
 }
 
-/// The lines chosen candidates took.
-struct Used {
+/// The lines the chosen candidates took: the left lines of updates and moves, and the right
+/// lines of all.
+pub(crate) struct Used {
     left: Vec<bool>,
     right: Vec<bool>,
+}
+
+impl Used {
+    pub(crate) fn left(&self, line: usize) -> bool {
+        self.left.get(line).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn right(&self, line: usize) -> bool {
+        self.right.get(line).copied().unwrap_or(true)
+    }
+
+    fn take(&mut self, candidate: &Candidate) {
+        for pair in candidate.span().pairs() {
+            if candidate.takes_left()
+                && let Some(slot) = self.left.get_mut(pair.left)
+            {
+                *slot = true;
+            }
+            if let Some(slot) = self.right.get_mut(pair.right) {
+                *slot = true;
+            }
+        }
+    }
+}
+
+/// The candidates chosen, and the lines they took.
+pub(crate) struct Chosen {
+    pub candidates: Vec<Candidate>,
+    pub used: Used,
 }
 
 /// Chooses among `candidates`: the updates and moves in rounds until a round takes nothing, then
@@ -130,32 +171,29 @@ struct Used {
 ///
 /// A copy explains only its added lines and a move both sides, so a copy never takes added
 /// lines a move explains; it may still copy a block whose source moved.
-pub(crate) fn choose(texts: &Texts<'_>, candidates: Vec<Candidate>) -> Vec<Candidate> {
-    let mut used = Used {
-        left: vec![false; texts.left.len()],
-        right: vec![false; texts.right.len()],
+pub(crate) fn choose(texts: &Texts<'_>, candidates: Vec<Candidate>) -> Chosen {
+    let mut chosen = Chosen {
+        candidates: Vec::new(),
+        used: Used {
+            left: vec![false; texts.left.len()],
+            right: vec![false; texts.right.len()],
+        },
     };
-    let mut chosen = Vec::new();
     let (copies, others): (Vec<Candidate>, Vec<Candidate>) = candidates
         .into_iter()
         .partition(|candidate| !candidate.takes_left());
-    rounds(texts, others, &mut used, &mut chosen);
+    rounds(texts, others, &mut chosen);
     let copies = copies
         .into_iter()
-        .flat_map(|candidate| candidate.pieces(texts, &used))
+        .flat_map(|candidate| candidate.pieces(texts, &chosen.used))
         .collect();
-    rounds(texts, copies, &mut used, &mut chosen);
+    rounds(texts, copies, &mut chosen);
     chosen
 }
 
 /// Chooses among `candidates` in rounds until a round takes nothing, adding what each takes to
-/// `chosen` and its lines to `used`.
-fn rounds(
-    texts: &Texts<'_>,
-    mut candidates: Vec<Candidate>,
-    used: &mut Used,
-    chosen: &mut Vec<Candidate>,
-) {
+/// `chosen`.
+fn rounds(texts: &Texts<'_>, mut candidates: Vec<Candidate>, chosen: &mut Chosen) {
     loop {
         let picked = round(texts, &candidates);
         if !picked.contains(&true) {
@@ -163,25 +201,16 @@ fn rounds(
         }
         let mut rest = Vec::new();
         for (candidate, pick) in candidates.into_iter().zip(picked) {
-            if !pick {
+            if pick {
+                chosen.used.take(&candidate);
+                chosen.candidates.push(candidate);
+            } else {
                 rest.push(candidate);
-                continue;
             }
-            for pair in candidate.pairs() {
-                if candidate.takes_left()
-                    && let Some(slot) = used.left.get_mut(pair.left)
-                {
-                    *slot = true;
-                }
-                if let Some(slot) = used.right.get_mut(pair.right) {
-                    *slot = true;
-                }
-            }
-            chosen.push(candidate);
         }
         candidates = rest
             .into_iter()
-            .flat_map(|candidate| candidate.pieces(texts, used))
+            .flat_map(|candidate| candidate.pieces(texts, &chosen.used))
             .collect();
     }
 }
@@ -189,22 +218,26 @@ fn rounds(
 /// One round: for each candidate, whether the round takes it.
 fn round(texts: &Texts<'_>, candidates: &[Candidate]) -> Vec<bool> {
     let mut picked = vec![false; candidates.len()];
-    // The candidates worth taking, with their cost.
-    let costs: Vec<Option<f64>> = candidates
+    // The candidates worth taking, by the same rule for the assignment and the greedy choice.
+    let worth: Vec<Worth> = candidates
         .iter()
-        .map(|candidate| candidate.cost(texts))
+        .enumerate()
+        .filter_map(|(index, candidate)| {
+            Some(Worth {
+                candidate: index,
+                span: candidate.span(),
+                takes_left: candidate.takes_left(),
+                cost: candidate.cost(texts)?,
+            })
+        })
         .collect();
     // Sides that share a line are one vertex.
     let mut left_sets = Sets::new(texts.left.len());
     let mut right_sets = Sets::new(texts.right.len());
-    for (candidate, _) in candidates
-        .iter()
-        .zip(&costs)
-        .filter(|(_, cost)| cost.is_some())
-    {
-        let pairs = candidate.pairs();
-        for (first, second) in pairs.iter().zip(pairs.iter().skip(1)) {
-            if candidate.takes_left() {
+    for worth in &worth {
+        let span = worth.span;
+        for (first, second) in span.pairs().zip(span.pairs().skip(1)) {
+            if worth.takes_left {
                 left_sets.union(first.left, second.left);
             }
             right_sets.union(first.right, second.right);
@@ -212,26 +245,26 @@ fn round(texts: &Texts<'_>, candidates: &[Candidate]) -> Vec<bool> {
     }
     let mut left_ids: HashMap<usize, usize> = HashMap::new();
     let mut right_ids: HashMap<usize, usize> = HashMap::new();
-    // Each worth taking: its index, left vertex and right vertex.
     let mut edges: Vec<Edge> = Vec::new();
-    for (index, (candidate, cost)) in candidates.iter().zip(&costs).enumerate() {
-        let (Some(cost), Some(first)) = (*cost, candidate.pairs().first().copied()) else {
-            continue;
-        };
+    for Worth {
+        candidate,
+        span,
+        takes_left,
+        cost,
+    } in worth
+    {
         // A copy's left side is its own vertex, past every line of the old version.
-        let left_key = if candidate.takes_left() {
-            left_sets.find(first.left)
+        let left_key = if takes_left {
+            left_sets.find(span.left)
         } else {
-            texts.left.len() + index
+            texts.left.len() + candidate
         };
         let next = left_ids.len();
         let left = *left_ids.entry(left_key).or_insert(next);
         let next = right_ids.len();
-        let right = *right_ids
-            .entry(right_sets.find(first.right))
-            .or_insert(next);
+        let right = *right_ids.entry(right_sets.find(span.right)).or_insert(next);
         edges.push(Edge {
-            candidate: index,
+            candidate,
             left,
             right,
             cost,
@@ -259,6 +292,14 @@ fn round(texts: &Texts<'_>, candidates: &[Candidate]) -> Vec<bool> {
     picked
 }
 
+/// A candidate worth taking, by its index, with what it maps and costs.
+struct Worth {
+    candidate: usize,
+    span: Run,
+    takes_left: bool,
+    cost: f64,
+}
+
 /// A candidate worth taking between its two vertices.
 struct Edge {
     candidate: usize,
@@ -269,15 +310,13 @@ struct Edge {
 
 /// The candidates of one group the round takes: at most one per vertex, of the least total cost.
 fn solve(group: &[&Edge]) -> Vec<usize> {
-    let mut rows: Vec<usize> = Vec::new();
-    let mut columns: Vec<usize> = Vec::new();
+    let mut rows: HashMap<usize, usize> = HashMap::new();
+    let mut columns: HashMap<usize, usize> = HashMap::new();
     for edge in group {
-        if !rows.contains(&edge.left) {
-            rows.push(edge.left);
-        }
-        if !columns.contains(&edge.right) {
-            columns.push(edge.right);
-        }
+        let next = rows.len();
+        rows.entry(edge.left).or_insert(next);
+        let next = columns.len();
+        columns.entry(edge.right).or_insert(next);
     }
     let size = rows.len().max(columns.len());
     if size > MAX_ASSIGNMENT {
@@ -288,14 +327,9 @@ fn solve(group: &[&Edge]) -> Vec<usize> {
     let mut matrix = vec![0.0; size * size];
     let mut best: Vec<Option<usize>> = vec![None; size * size];
     for edge in group {
-        let row = rows
-            .iter()
-            .position(|&row| row == edge.left)
-            .unwrap_or_default();
-        let column = columns
-            .iter()
-            .position(|&column| column == edge.right)
-            .unwrap_or_default();
+        let (Some(&row), Some(&column)) = (rows.get(&edge.left), columns.get(&edge.right)) else {
+            continue;
+        };
         let cell = row * size + column;
         if let (Some(cost), Some(slot)) = (matrix.get_mut(cell), best.get_mut(cell))
             && edge.cost < *cost
@@ -320,13 +354,13 @@ fn greedy(group: &[&Edge]) -> Vec<usize> {
             .total_cmp(&right.cost)
             .then(left.candidate.cmp(&right.candidate))
     });
-    let mut rows = Vec::new();
-    let mut columns = Vec::new();
+    let mut rows = std::collections::HashSet::new();
+    let mut columns = std::collections::HashSet::new();
     let mut taken = Vec::new();
     for edge in order {
         if !rows.contains(&edge.left) && !columns.contains(&edge.right) {
-            rows.push(edge.left);
-            columns.push(edge.right);
+            rows.insert(edge.left);
+            columns.insert(edge.right);
             taken.push(edge.candidate);
         }
     }
@@ -337,13 +371,15 @@ fn greedy(group: &[&Edge]) -> Vec<usize> {
 /// below it, up to the context's size, joined.
 fn context(texts: &Texts<'_>, run: Run) -> f64 {
     let size = texts.config.context_lines;
-    let around = |lines: &[crate::lines::Line<'_>], start: usize| -> Vec<char> {
+    let around = |lines: &[Line<'_>], start: usize| -> Vec<char> {
         let end = start + run.len;
         let above = start.saturating_sub(size)..start;
-        let below = end..(end + size).min(lines.len());
+        let below = end..end.saturating_add(size).min(lines.len());
         let codes: Vec<&str> = above
             .chain(below)
-            .filter_map(|line| lines.get(line).map(|line| line.code))
+            .filter_map(|line| lines.get(line))
+            .filter(|line| line.comparable())
+            .map(|line| line.code)
             .collect();
         codes.join("\n").chars().collect()
     };
