@@ -59,7 +59,10 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   each whole version, unchanged values counted, and one end was removed or added whole; the
   match is confirmed token by token, never by hash alone. Anything less certain, such as an
   entry edited while it moved, one with a second copy, or values inside a replacement, stays a
-  removal and an addition. A move's header names both paths, such as `/unreleased/3 →
+  removal and an addition. So does a value removed and added at the same typed path, which
+  changed its place only among the values around it, and a member whose key keeps its name
+  but is spelled with other escapes where it went, a change that shows with the value
+  added or removed around it. A move's header names both paths, such as `/unreleased/3 →
   /releases/0/entries/4`, and shows no value. A removed or added container that moves split
   shows as a quiet header, `added · contains moved entries`, followed by its other values, so
   every changed value still shows once and no moved one twice. All the moves between the same
@@ -67,11 +70,14 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   `10 entries moved from /unreleased to /releases/0/entries`, however the values added or
   removed among them break their run: it stands where the first of them is in the new version,
   every other entry keeps its place around it, and expanded it lists all its moves in the new
-  version's order. Enter expands and folds it, kept for the pair of blobs; `j` and `k` step
-  over it folded as over one entry. Enter on a move leads, as on any entry, to the first
-  unit that changes its value's lines where it went, then where it was. Pairing has a budget of its own, and the edits it
-  makes count towards the comparison's bound on what its edits hold; past either, the changes
-  show without moves.
+  version's order. Enter expands and folds it, kept for the session for each file, for the
+  pair of blobs it was expanded in; `j` and `k` step over it folded as over one entry. Enter
+  on a move leads, as on any entry, to the first unit that changes its value's lines where it
+  went, then where it was; when the text diff keeps those lines, as for entries moved
+  between sibling arrays at one indent, to the first that changes a line of the brackets of
+  the array or object it went into, then of the one it came from. Pairing has a budget of its
+  own, and the edits it makes count towards the comparison's bound on what its edits hold;
+  past either, the changes show without moves.
 - **A document the comparison cannot read shows its text, under why.** A comment, a syntax
   error, a version too large or not UTF-8, or a comparison past its bounds keeps the text and
   every key that marks it, with a line above it naming the reason and the file header saying

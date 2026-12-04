@@ -17195,3 +17195,116 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         "the move shows, selected"
     );
 }
+
+/// The text of the selected hunk's rows, one line per row.
+fn selected_hunk_text(model: &Model) -> String {
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(rows::Cell::own_code)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Entries moved from one pretty-printed array into an empty sibling keep their lines in the
+/// text, whose diff changes only the arrays' brackets: Enter on either move, once their summary
+/// shows them, shows the hunk of the brackets of the array they went into.
+#[test]
+fn enter_on_a_move_the_text_keeps_finds_its_containers() {
+    let old = indoc! {r#"
+        {
+          "draft": [
+            "Fix login",
+            "Fix export"
+          ],
+          "released": []
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "draft": [],
+          "released": [
+            "Fix login",
+            "Fix export"
+          ]
+        }
+    "#};
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", old)], &[("data.json", new)]);
+    let mut host = data_shown(review, "data.json");
+    host.dispatch(Action::Activate);
+    for (step, pointer) in [(1, "/released/0"), (2, "/released/1")] {
+        for _ in 0..step {
+            host.dispatch(Action::NextHunk);
+        }
+        assert_eq!(selected_pointer(host.model()).as_deref(), Some(pointer));
+        host.dispatch(Action::Activate);
+        lay_out(&mut host);
+        let model = host.model();
+        assert!(!model.shows_data(), "{pointer}: {}", model.status);
+        assert!(
+            selected_hunk_text(model).contains(r#""released": ["#),
+            "{pointer}: {}",
+            selected_hunk_text(model)
+        );
+        host.dispatch(Action::ToggleData);
+        host.settle();
+        lay_out(&mut host);
+        assert!(host.model().shows_data());
+        host.dispatch(Action::FirstHunk);
+    }
+}
+
+/// Whether the data view shows the moves of an expanded summary.
+fn shows_moves(model: &Model) -> bool {
+    model
+        .rows
+        .rows
+        .iter()
+        .filter_map(rows::Row::note)
+        .any(|note| note.kind == rows::RowKind::DataMoved)
+}
+
+/// A summary expanded in one file stays expanded after one in another file is expanded too.
+#[test]
+fn expanded_moves_stay_so_in_each_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = MOVES_NEW.replace(r#""footer": "new""#, r#""footer": "other""#);
+    let review = review_of(
+        dir.path(),
+        &[("a.json", MOVES_OLD), ("b.json", MOVES_OLD)],
+        &[("a.json", MOVES_NEW), ("b.json", &other)],
+    );
+    let mut host = data_shown(review, "a.json");
+    let expand = |host: &mut Host| {
+        for _ in 0..6 {
+            host.dispatch(Action::NextHunk);
+        }
+        assert_eq!(
+            selected_pointer(host.model()).as_deref(),
+            Some("/releases/0/entries")
+        );
+        host.dispatch(Action::Activate);
+        lay_out(host);
+        assert!(shows_moves(host.model()));
+    };
+    expand(&mut host);
+    host.update(|model| model.show_file("b.json"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(!shows_moves(host.model()), "folded in the other file");
+    expand(&mut host);
+    host.update(|model| model.show_file("a.json"));
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    assert!(
+        shows_moves(host.model()),
+        "still expanded in the first file"
+    );
+}

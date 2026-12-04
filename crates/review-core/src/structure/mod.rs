@@ -16,9 +16,10 @@
 //! - Array elements align by a sequence diff over equal elements; a lone changed element
 //!   compares in place, and every other change is removals and additions.
 //! - A value removed at one path and added unchanged at another is a [`DataEdit::Move`] only
-//!   when its tokens occur as a value exactly once in each version, and one of its ends was
-//!   removed or added whole.
-//!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added.
+//!   when its tokens occur as a value exactly once in each version, one of its ends was
+//!   removed or added whole, and a member that keeps its name keeps its key's spelling.
+//!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
+//!   and so does one removed and added at the same path.
 
 mod align;
 mod compare;
@@ -137,13 +138,17 @@ pub enum DataEdit {
         new: Vec<Key>,
     },
     /// A value removed at one path and added at another, unchanged: its tokens are equal and
-    /// occur as a value exactly once in each version, and one of its ends was removed or added
-    /// whole.
+    /// occur as a value exactly once in each version, one of its ends was removed or added
+    /// whole, and a member that keeps its name keeps its key's spelling.
     Move {
         /// Where it was in the old version.
         old: Location,
         /// Where it is in the new version.
         new: Location,
+        /// The object or array it was in, as byte offsets into the old version's source.
+        old_container: Range<usize>,
+        /// The object or array it is in, as byte offsets into the new version's source.
+        new_container: Range<usize>,
     },
     /// An object or array removed or added, of which moves took or brought some values.
     ///
@@ -409,10 +414,8 @@ mod tests {
                 DataEdit::Move {
                     old: before,
                     new: after,
-                } => {
-                    assert_eq!(slice(old, before), slice(new, after), "a move is exact");
-                    format!("move {} -> {}", before.path, after.path)
-                }
+                    ..
+                } => format!("move {} -> {}", before.path, after.path),
                 DataEdit::Container {
                     side, path, open, ..
                 } => {

@@ -15,10 +15,11 @@
 //! there, and Enter shows the text of the selected entry's hunk, where it is marked as any
 //! hunk is.
 //! The moves between the same two containers show as one summary, folded until Enter on it
-//! shows its moves; what is expanded is kept for the pair it was expanded in.
+//! shows its moves; what is expanded is kept for the session, for each file's pair it was
+//! expanded in.
 //! A document the comparison cannot read exactly shows its text, under a line that says why.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::{Mode, Model};
 use crate::images::Encoded;
-use crate::rows::{self, DataEntry, DataShows, DataView, EntryKind, Spot};
+use crate::rows::{self, DataEntry, DataShows, DataStop, DataView, EntryKind, Spot};
 
 /// What a data view shows of a pair, once its versions are read.
 #[derive(Debug, Clone)]
@@ -84,8 +85,9 @@ pub(super) struct Data {
     reading: Option<Running>,
     /// The selected entry.
     entry: usize,
-    /// The summaries of moves the reviewer expanded, and the pair they are of.
-    expanded: Option<Expanded>,
+    /// The summaries of moves the reviewer expanded, by the display path of their file, for the
+    /// session: one entry per file, for the pair it was last expanded in.
+    expanded: HashMap<String, Expanded>,
 }
 
 /// The summaries of moves expanded in one pair's data view, by entry.
@@ -125,10 +127,10 @@ impl Data {
         (self.wanted.as_ref() == Some(&read.pair)).then_some(&read.shows)
     }
 
-    /// The summaries of moves expanded in the pair wanted.
-    fn expanded(&self) -> HashSet<usize> {
+    /// The summaries of moves expanded in the pair wanted, the data view of `path`.
+    fn expanded(&self, path: &str) -> HashSet<usize> {
         self.expanded
-            .as_ref()
+            .get(path)
             .filter(|expanded| self.wanted.as_ref() == Some(&expanded.pair))
             .map(|expanded| expanded.summaries.clone())
             .unwrap_or_default()
@@ -288,7 +290,7 @@ impl Model {
         let shows = match self.data.shown()? {
             Structured::Entries(entries) => DataShows::Entries {
                 entries: Arc::clone(entries),
-                expanded: self.data.expanded(),
+                expanded: self.data.expanded(path),
             },
             Structured::Fallback(why) => DataShows::Fallback(format!(
                 "No data view: {why} · {} hides this",
@@ -368,9 +370,9 @@ impl Model {
     /// moves standing for its moves.
     pub(super) fn step_entry(&mut self, forward: bool) {
         let stops = self.entry_stops();
-        let here = stops.partition_point(|&entry| entry < self.data.entry);
+        let here = stops.partition_point(|stop| stop.entry < self.data.entry);
         let next = if forward {
-            let after = if stops.get(here) == Some(&self.data.entry) {
+            let after = if stops.get(here).map(|stop| stop.entry) == Some(self.data.entry) {
                 here + 1
             } else {
                 here
@@ -379,9 +381,10 @@ impl Model {
         } else {
             here.checked_sub(1).and_then(|before| stops.get(before))
         };
+        let (next, none) = (next.map(|stop| stop.entry), stops.is_empty());
         match next {
-            Some(&next) => self.select_entry(next),
-            None if stops.is_empty() => {
+            Some(next) => self.select_entry(next),
+            None if none => {
                 self.set_status("The data is the same: there is no entry.");
             }
             None => self.set_status(if forward {
@@ -394,11 +397,11 @@ impl Model {
 
     /// The entries that show in the data view, in order: all but the moves a folded summary
     /// holds.
-    fn entry_stops(&self) -> Vec<usize> {
+    fn entry_stops(&self) -> &[DataStop] {
         self.rows
             .data
             .as_ref()
-            .map(|data| data.stops.iter().map(|stop| stop.entry).collect())
+            .map(|data| data.stops.as_slice())
             .unwrap_or_default()
     }
 
@@ -406,11 +409,14 @@ impl Model {
     /// last of all for `usize::MAX`, and scrolls it into view as a hunk scrolls.
     pub(super) fn select_entry(&mut self, entry: usize) {
         let stops = self.entry_stops();
-        let Some(&shown) = stops.get(
-            stops
-                .partition_point(|&stop| stop <= entry)
-                .saturating_sub(1),
-        ) else {
+        let Some(shown) = stops
+            .get(
+                stops
+                    .partition_point(|stop| stop.entry <= entry)
+                    .saturating_sub(1),
+            )
+            .map(|stop| stop.entry)
+        else {
             return;
         };
         self.data.entry = shown;
@@ -441,15 +447,16 @@ impl Model {
         let stops = self.entry_stops();
         let rows: Vec<Range<usize>> = stops
             .iter()
-            .filter_map(|&entry| self.rows.entry_screen_rows(entry))
+            .filter_map(|stop| self.rows.entry_screen_rows(stop.entry))
             .collect();
         let selected = stops
             .iter()
-            .position(|&entry| entry == self.data.entry)
+            .position(|stop| stop.entry == self.data.entry)
             .unwrap_or(usize::MAX);
-        if let Some(&entry) = self
+        if let Some(entry) = self
             .nearest_stop(&rows, selected)
             .and_then(|stop| stops.get(stop))
+            .map(|stop| stop.entry)
         {
             self.data.entry = entry;
         }
@@ -487,10 +494,10 @@ impl Model {
 
     /// Shows the moves of the selected summary, or folds them, in place.
     fn toggle_moves(&mut self) {
-        let Some(pair) = self.data.wanted.clone() else {
+        let (Some(path), Some(pair)) = (self.selected.clone(), self.data.wanted.clone()) else {
             return;
         };
-        let expanded = self.data.expanded.get_or_insert_with(|| Expanded {
+        let expanded = self.data.expanded.entry(path).or_insert_with(|| Expanded {
             pair: pair.clone(),
             summaries: HashSet::new(),
         });
@@ -513,7 +520,8 @@ impl Model {
     /// that changes a key's line or the lines of what the entry changed, else any of the
     /// entry's lines, each looked for in the new version and then in the old one, which alone
     /// has what a change only removed; a move's are its value's lines where it went, then
-    /// where it was.
+    /// where it was, and last the lines of the brackets of the containers it went into and
+    /// came from, which the text diff changes when it keeps the value's lines.
     fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
@@ -545,7 +553,8 @@ impl Model {
             let (unit, side, line) = view
                 .first_unit_showing(&path, head_keys, base_keys)
                 .or_else(|| touching(|spot| &spot.changed))
-                .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))?;
+                .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))
+                .or_else(|| touching(|spot| &spot.brackets))?;
             // A hunk starts at a line of the new version.
             Some((unit, (side == Side::Head).then_some(line)))
         });

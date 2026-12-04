@@ -7,8 +7,13 @@
 //! - one of them is a whole removal or addition, and the other is that or lies anywhere inside
 //!   a removed or an added value on its side;
 //! - their tokens are equal, confirmed token by token, never by hash alone;
-//! - and those tokens occur as a value exactly once in each whole version, unchanged values
-//!   counted too, so no other copy could be the one that moved.
+//! - those tokens occur as a value exactly once in each whole version, unchanged values
+//!   counted too, so no other copy could be the one that moved;
+//! - their typed paths differ: a value removed and added at one path changed its place only
+//!   among its neighbors, which its removal and addition show and a move to its own path
+//!   would not;
+//! - and they are not members of one name whose keys are spelled with other escapes: such a
+//!   key is a change, which shows with the removed or added value that holds it.
 //!
 //! Two values that each lie inside a larger removed or added value never pair: that would pair
 //! the values around them by what they still share, a guess at which edited value became which,
@@ -25,7 +30,8 @@
 //! The edits it makes are charged to the comparison's output budget before they are made, as
 //! the comparison's own are, and past that budget the comparison's edits stand too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::ops::Range;
 
 use super::align::Budget;
 use super::compare::path_bytes;
@@ -124,14 +130,23 @@ impl<'p> Tally<'p> {
 struct Bucket<'p> {
     old: Tally<'p>,
     new: Tally<'p>,
-    /// Whether the bucket was resolved already.
-    resolved: bool,
 }
 
-/// A value that moved: where it was and where it is.
-struct Moved<'p> {
-    old: Occurrence<'p>,
-    new: Occurrence<'p>,
+/// A value that moved, by where it starts in each version.
+struct Moved {
+    old: usize,
+    new: usize,
+    arrival: Arrival,
+}
+
+/// What a move's edit holds beyond where it went, which the new version's edits locate.
+struct Arrival {
+    /// Where the value was.
+    from: Location,
+    /// The object or array it was in.
+    old_container: Range<usize>,
+    /// The object or array it is in.
+    new_container: Range<usize>,
 }
 
 /// One version's side of the pass: its document and its removed or added values.
@@ -152,6 +167,43 @@ impl Version<'_, '_, '_> {
             .get(at)
             .is_some_and(|root| root.value.bytes.start == start)
             .then_some(at)
+    }
+}
+
+/// The way to a value from the root it lies in: that root's location, the steps below it and
+/// the value's key, when it is a member.
+struct Walk<'w, 'p> {
+    root: &'w Location,
+    steps: Vec<Step<'p>>,
+    key: Option<Range<usize>>,
+}
+
+impl Walk<'_, '_> {
+    /// How many steps its path has.
+    fn len(&self) -> usize {
+        self.root
+            .path
+            .parts()
+            .len()
+            .saturating_add(self.steps.len())
+    }
+
+    /// The steps of its path, outermost first.
+    fn parts(&self) -> impl Iterator<Item = Step<'_>> {
+        self.root
+            .path
+            .parts()
+            .iter()
+            .map(Step::of)
+            .chain(self.steps.iter().copied())
+    }
+
+    /// The last step of its path, which names its member or element.
+    fn last(&self) -> Option<Step<'_>> {
+        self.steps
+            .last()
+            .copied()
+            .or_else(|| self.root.path.parts().last().map(Step::of))
     }
 }
 
@@ -201,7 +253,7 @@ impl<'p, 'd> Pass<'p, 'd> {
                 DataEdit::Add { new: location } => (&mut new, location),
                 _ => continue,
             };
-            let value = self.find(&version.document.root, location.bytes.start)?;
+            let (value, _) = self.find(&version.document.root, location.bytes.start)?;
             version.roots.push(Root { location, value });
         }
         if old.roots.is_empty() || new.roots.is_empty() {
@@ -214,37 +266,27 @@ impl<'p, 'd> Pass<'p, 'd> {
         if moves.is_empty() {
             return Ok(None);
         }
-        self.edits(edits, &old, &new, &moves).map(Some)
+        self.edits(edits, &old, &new, moves).map(Some)
     }
 
-    /// The value under `root` that starts at byte `start`.
-    fn find(&mut self, root: &'p Value, start: usize) -> Result<&'p Value, Stopped> {
+    /// The value under `root` that starts at byte `start`, and the object or array that holds
+    /// it there, if any.
+    fn find(
+        &mut self,
+        root: &'p Value,
+        start: usize,
+    ) -> Result<(&'p Value, Option<&'p Value>), Stopped> {
         let mut value = root;
+        let mut container = None;
         while value.bytes.start != start {
             self.spend(1)?;
-            value = match &value.shape {
-                Shape::Object(members) => {
-                    let at = members
-                        .partition_point(|member| member.value.bytes.start <= start)
-                        .checked_sub(1)
-                        .ok_or(Stopped)?;
-                    &members.get(at).ok_or(Stopped)?.value
-                }
-                Shape::Array(elements) => {
-                    let at = elements
-                        .partition_point(|element| element.bytes.start <= start)
-                        .checked_sub(1)
-                        .ok_or(Stopped)?;
-                    elements.get(at).ok_or(Stopped)?
-                }
-                Shape::Scalar => return Err(Stopped),
-            };
+            container = Some(value);
+            (_, value, _) = towards(value, start).ok_or(Stopped)?;
         }
-        Ok(value)
+        Ok((value, container))
     }
 
-    /// The moves between the removed values of `old` and the added values of `new`, in the
-    /// order of their roots.
+    /// The moves between the removed values of `old` and the added values of `new`.
     ///
     /// A move always has a whole removal or addition at one end, whose roots never nest, and
     /// its value is the only one of its kind on each side, so no two moves overlap: a move
@@ -253,7 +295,7 @@ impl<'p, 'd> Pass<'p, 'd> {
         &mut self,
         old: &Version<'p, 'd, '_>,
         new: &Version<'p, 'd, '_>,
-    ) -> Result<Vec<Moved<'p>>, Stopped> {
+    ) -> Result<Vec<Moved>, Stopped> {
         // Only a hash that a whole removal or addition has can pair, since every move has one at
         // an end; every value of both versions counts towards those.
         let mut buckets: HashMap<u64, Bucket<'p>> = HashMap::new();
@@ -264,30 +306,44 @@ impl<'p, 'd> Pass<'p, 'd> {
         self.tally(old, &old.document.root, None, &mut buckets)?;
         self.tally(new, &new.document.root, None, &mut buckets)?;
 
+        // The pass ends with every move or none, so the order the buckets come in is moot.
         let mut moves = Vec::new();
-        for root in old.roots.iter().chain(&new.roots) {
-            let Some(bucket) = buckets.get_mut(&root.value.hash) else {
-                continue;
-            };
-            if std::mem::replace(&mut bucket.resolved, true) {
-                continue;
-            }
+        for bucket in buckets.values() {
             let (Some(before), Some(after)) = (bucket.old.only(), bucket.new.only()) else {
                 continue;
             };
             let whole_at_an_end =
                 matches!(before.place, Place::Root(_)) || matches!(after.place, Place::Root(_));
             let movable = |place: Place| !matches!(place, Place::Elsewhere);
-            if whole_at_an_end
+            if !(whole_at_an_end
                 && movable(before.place)
                 && movable(after.place)
-                && self.same(before.value, after.value)?
+                && self.same(before.value, after.value)?)
             {
-                moves.push(Moved {
-                    old: before,
-                    new: after,
-                });
+                continue;
             }
+            let (from, to) = (self.walk(old, before)?, self.walk(new, after)?);
+            self.spend(from.len().saturating_add(to.len()))?;
+            // A value removed and added at one path changed its place only among its neighbors,
+            // which its removal and addition show. A member whose key is respelled did not move
+            // token for token: the respelled key shows with the value that holds it.
+            if from.parts().eq(to.parts()) || self.respelled(&from, &to) {
+                continue;
+            }
+            let (_, old_container) = self.find(&old.document.root, before.value.bytes.start)?;
+            let (_, new_container) = self.find(&new.document.root, after.value.bytes.start)?;
+            let (Some(old_container), Some(new_container)) = (old_container, new_container) else {
+                return Err(Stopped);
+            };
+            moves.push(Moved {
+                old: before.value.bytes.start,
+                new: after.value.bytes.start,
+                arrival: Arrival {
+                    from: self.locate(&from, before.value)?,
+                    old_container: old_container.bytes.clone(),
+                    new_container: new_container.bytes.clone(),
+                },
+            });
         }
         Ok(moves)
     }
@@ -348,49 +404,51 @@ impl<'p, 'd> Pass<'p, 'd> {
             .all(|(before, after)| self.old.token(before) == self.new.token(after)))
     }
 
-    /// Where `occurrence` of `version` is: its root's location, or a path below it.
-    fn locate(
+    /// Whether `from`, in the old version, and `to`, in the new one, are members of the same
+    /// name whose keys are spelled with other escapes.
+    fn respelled(&self, from: &Walk<'_, '_>, to: &Walk<'_, '_>) -> bool {
+        let same_name = matches!(
+            (from.last(), to.last()),
+            (Some(Step::Key(before)), Some(Step::Key(after))) if before == after
+        );
+        let spelling = |source: &'d str, key: &Option<Range<usize>>| {
+            key.clone().and_then(|key| source.get(key))
+        };
+        same_name && spelling(self.old.source, &from.key) != spelling(self.new.source, &to.key)
+    }
+
+    /// The way to `occurrence` of `version` from the root it lies in.
+    fn walk<'v>(
         &mut self,
-        version: &Version<'p, 'd, '_>,
+        version: &'v Version<'p, 'd, '_>,
         occurrence: Occurrence<'p>,
-    ) -> Result<Location, Stopped> {
+    ) -> Result<Walk<'v, 'p>, Stopped> {
         let root = match occurrence.place {
             Place::Root(root) | Place::Inside(root) => version.roots.get(root).ok_or(Stopped)?,
             Place::Elsewhere => return Err(Stopped),
         };
         let start = occurrence.value.bytes.start;
-        // The steps are found first, so the path is charged before it is copied.
-        let mut steps = Vec::new();
-        let mut key = root.location.key.clone();
+        let mut walk = Walk {
+            root: root.location,
+            steps: Vec::new(),
+            key: root.location.key.clone(),
+        };
         let mut value = root.value;
         while value.bytes.start != start {
             self.spend(1)?;
-            match &value.shape {
-                Shape::Object(members) => {
-                    let at = members
-                        .partition_point(|member| member.value.bytes.start <= start)
-                        .checked_sub(1)
-                        .ok_or(Stopped)?;
-                    let member = members.get(at).ok_or(Stopped)?;
-                    steps.push(Step::Key(&member.key));
-                    key = Some(member.key_bytes.clone());
-                    value = &member.value;
-                }
-                Shape::Array(elements) => {
-                    let at = elements
-                        .partition_point(|element| element.bytes.start <= start)
-                        .checked_sub(1)
-                        .ok_or(Stopped)?;
-                    steps.push(Step::Index(at));
-                    key = None;
-                    value = elements.get(at).ok_or(Stopped)?;
-                }
-                Shape::Scalar => return Err(Stopped),
-            }
+            let (step, child, key) = towards(value, start).ok_or(Stopped)?;
+            walk.steps.push(step);
+            walk.key = key;
+            value = child;
         }
-        let root_parts = root.location.path.parts();
-        self.spend(root_parts.len().saturating_add(steps.len()))?;
-        let bytes = steps
+        Ok(walk)
+    }
+
+    /// The location of `value` at the end of `walk`, once its path is charged.
+    fn locate(&mut self, walk: &Walk<'_, '_>, value: &Value) -> Result<Location, Stopped> {
+        let root_parts = walk.root.path.parts();
+        let bytes = walk
+            .steps
             .iter()
             .map(Step::bytes)
             .fold(path_bytes(root_parts), usize::saturating_add);
@@ -398,12 +456,12 @@ impl<'p, 'd> Pass<'p, 'd> {
         let parts = root_parts
             .iter()
             .cloned()
-            .chain(steps.iter().map(Step::part))
+            .chain(walk.steps.iter().map(Step::part))
             .collect::<Vec<_>>();
         Ok(Location {
             path: DataPath::from(parts),
             bytes: value.bytes.clone(),
-            key,
+            key: walk.key.clone(),
         })
     }
 
@@ -414,21 +472,18 @@ impl<'p, 'd> Pass<'p, 'd> {
         edits: &[DataEdit],
         old: &Version<'p, 'd, '_>,
         new: &Version<'p, 'd, '_>,
-        moves: &[Moved<'p>],
+        moves: Vec<Moved>,
     ) -> Result<Vec<DataEdit>, Stopped> {
-        let mut arrivals = HashMap::with_capacity(moves.len());
-        let mut departures = HashSet::with_capacity(moves.len());
-        for moved in moves {
-            let from = self.locate(old, moved.old)?;
-            arrivals.insert(moved.new.value.bytes.start, from);
-            departures.insert(moved.old.value.bytes.start);
-        }
         let mut split = Split {
-            arrivals,
-            arrival_starts: sorted(moves.iter().map(|moved| moved.new.value.bytes.start)),
-            departures,
-            departure_starts: sorted(moves.iter().map(|moved| moved.old.value.bytes.start)),
-            edits: Vec::with_capacity(edits.len()),
+            departures: Ends::new(moves.iter().map(|moved| (moved.old, ())).collect()),
+            arrivals: Ends::new(
+                moves
+                    .into_iter()
+                    .map(|moved| (moved.new, Some(moved.arrival)))
+                    .collect(),
+            ),
+            // Each edit is charged before it is pushed, as the comparison's own are.
+            edits: Vec::new(),
         };
         for edit in edits {
             match edit {
@@ -462,15 +517,17 @@ impl<'p, 'd> Pass<'p, 'd> {
         value: &Value,
         location: Location,
     ) -> Result<(), Stopped> {
-        if let Some(from) = split.arrivals.remove(&value.bytes.start) {
+        if let Some(arrival) = split.arrivals.at(value).and_then(Option::take) {
             self.charge_edit(0)?;
             split.edits.push(DataEdit::Move {
-                old: from,
+                old: arrival.from,
                 new: location,
+                old_container: arrival.old_container,
+                new_container: arrival.new_container,
             });
             return Ok(());
         }
-        if !holds(&split.arrival_starts, value) {
+        if !split.arrivals.inside(value) {
             self.charge_edit(0)?;
             split.edits.push(DataEdit::Add { new: location });
             return Ok(());
@@ -491,10 +548,10 @@ impl<'p, 'd> Pass<'p, 'd> {
         value: &Value,
         location: Location,
     ) -> Result<(), Stopped> {
-        if split.departures.contains(&value.bytes.start) {
+        if split.departures.at(value).is_some() {
             return Ok(());
         }
-        if !holds(&split.departure_starts, value) {
+        if !split.departures.inside(value) {
             self.charge_edit(0)?;
             split.edits.push(DataEdit::Remove { old: location });
             return Ok(());
@@ -550,14 +607,46 @@ impl<'p, 'd> Pass<'p, 'd> {
     }
 }
 
+/// The member or element of `value` that holds byte `start`: the step to it, its value, and
+/// its key when it is a member.
+fn towards(value: &Value, start: usize) -> Option<(Step<'_>, &Value, Option<Range<usize>>)> {
+    match &value.shape {
+        Shape::Object(members) => {
+            let at = members
+                .partition_point(|member| member.value.bytes.start <= start)
+                .checked_sub(1)?;
+            let member = members.get(at)?;
+            Some((
+                Step::Key(&member.key),
+                &member.value,
+                Some(member.key_bytes.clone()),
+            ))
+        }
+        Shape::Array(elements) => {
+            let at = elements
+                .partition_point(|element| element.bytes.start <= start)
+                .checked_sub(1)?;
+            Some((Step::Index(at), elements.get(at)?, None))
+        }
+        Shape::Scalar => None,
+    }
+}
+
 /// One step of a path not yet copied: a member's key or an element's index.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step<'v> {
     Key(&'v str),
     Index(usize),
 }
 
-impl Step<'_> {
+impl<'v> Step<'v> {
+    fn of(part: &'v PathPart) -> Self {
+        match part {
+            PathPart::Key(key) => Step::Key(key),
+            PathPart::Index(index) => Step::Index(*index),
+        }
+    }
+
     /// The bytes its copy holds, as [`path_bytes`] counts them.
     fn bytes(&self) -> usize {
         let key = match self {
@@ -581,17 +670,43 @@ struct Child<'v> {
     location: Location,
 }
 
-/// The edits made so far, and where the moves start on each side.
+/// The edits made so far, and the moves' ends in each version.
 struct Split {
-    /// Each moved value's old location, by where it starts in the new version.
-    arrivals: HashMap<usize, Location>,
-    /// Where each moved value starts in the new version, in order.
-    arrival_starts: Vec<usize>,
     /// Where each moved value starts in the old version.
-    departures: HashSet<usize>,
-    /// Where each moved value starts in the old version, in order.
-    departure_starts: Vec<usize>,
+    departures: Ends<()>,
+    /// Where each moved value starts in the new version, with what its move takes until it is
+    /// made.
+    arrivals: Ends<Option<Arrival>>,
     edits: Vec<DataEdit>,
+}
+
+/// The moved values' ends in one version, ordered by where each starts, with what each holds.
+struct Ends<T>(Vec<(usize, T)>);
+
+impl<T> Ends<T> {
+    fn new(mut ends: Vec<(usize, T)>) -> Self {
+        ends.sort_unstable_by_key(|&(start, _)| start);
+        Self(ends)
+    }
+
+    /// What the end whose value starts where `value` does holds.
+    fn at(&mut self, value: &Value) -> Option<&mut T> {
+        let at = self
+            .0
+            .binary_search_by_key(&value.bytes.start, |&(start, _)| start)
+            .ok()?;
+        self.0.get_mut(at).map(|(_, end)| end)
+    }
+
+    /// Whether an end's value lies inside `value`.
+    fn inside(&self, value: &Value) -> bool {
+        let after = self
+            .0
+            .partition_point(|&(start, _)| start <= value.bytes.start);
+        self.0
+            .get(after)
+            .is_some_and(|&(start, _)| start < value.bytes.end)
+    }
 }
 
 /// The bytes a copy of `edit` holds beyond its slot: its paths, their keys' text and its keys'
@@ -600,7 +715,7 @@ fn held(edit: &DataEdit) -> usize {
     let path = |location: &Location| path_bytes(location.path.parts());
     match edit {
         DataEdit::Add { new: location } | DataEdit::Remove { old: location } => path(location),
-        DataEdit::Replace { old, new } | DataEdit::Move { old, new } => {
+        DataEdit::Replace { old, new } | DataEdit::Move { old, new, .. } => {
             path(old).saturating_add(path(new))
         }
         DataEdit::KeyOrder { path, old, new } => old
@@ -610,21 +725,6 @@ fn held(edit: &DataEdit) -> usize {
             .fold(path_bytes(path.parts()), usize::saturating_add),
         DataEdit::Container { path, .. } => path_bytes(path.parts()),
     }
-}
-
-/// `starts` in increasing order.
-fn sorted(starts: impl Iterator<Item = usize>) -> Vec<usize> {
-    let mut starts: Vec<usize> = starts.collect();
-    starts.sort_unstable();
-    starts
-}
-
-/// Whether a value that starts at one of `starts`, which are in order, lies inside `value`.
-fn holds(starts: &[usize], value: &Value) -> bool {
-    let after = starts.partition_point(|&start| start <= value.bytes.start);
-    starts
-        .get(after)
-        .is_some_and(|&start| start < value.bytes.end)
 }
 
 /// The edit that marks `value`, at `location` in the `side` version, as split.
@@ -1001,6 +1101,92 @@ mod tests {
             described(old, new)?,
             ["container new /done", "move /draft -> /done/0"]
         );
+        Ok(())
+    }
+
+    /// A value removed and added at one path did not move, however unique it is: the values
+    /// around it did. The alignment keeps `30, 40` here, so `99` is removed before them and
+    /// added after them at the same index, and it shows as removed and added, the way it moved
+    /// among them; dropping both would read as `[99, 30, 40, 10, 20]`.
+    #[test]
+    fn a_value_removed_and_added_at_one_path_never_moves() -> eyre::Result<()> {
+        assert_eq!(
+            described("[10, 20, 99, 30, 40]", "[30, 40, 99, 10, 20]")?,
+            [
+                "remove /2 99",
+                "add /2 99",
+                "move /0 -> /3",
+                "move /1 -> /4"
+            ]
+        );
+        Ok(())
+    }
+
+    /// A member whose key is respelled at its destination did not move token for token, so it
+    /// stays inside the addition that shows its new key; spelled alike, it moves.
+    #[test]
+    fn a_member_with_a_respelled_key_never_moves() -> eyre::Result<()> {
+        let old = r#"{"draft": {"title": {"id": 17}}, "done": []}"#;
+        // The escape is written out here, so the source holds the six characters it is.
+        let respelled = format!(r#"{{"t{}u0069tle": {{"id": 17}}}}"#, '\\');
+        let new = format!(r#"{{"draft": {{}}, "done": [{respelled}]}}"#);
+        assert_eq!(
+            described(old, &new)?,
+            [
+                r#"remove /draft/title {"id": 17}"#.to_owned(),
+                format!("add /done/0 {respelled}"),
+            ]
+        );
+        let plain = r#"{"draft": {}, "done": [{"title": {"id": 17}}]}"#;
+        assert_eq!(
+            described(old, plain)?,
+            [
+                "container new /done/0",
+                "move /draft/title -> /done/0/title"
+            ]
+        );
+        Ok(())
+    }
+
+    /// A move compares tokens, not text: a value laid out anew where it went still moves, and
+    /// the move names the containers it went between.
+    #[test]
+    fn a_move_laid_out_anew_is_a_move() -> eyre::Result<()> {
+        let old = r#"{"draft": [{"t": "a", "tags": [1, 2]}], "done": []}"#;
+        let new = indoc! {r#"
+            {
+              "draft": [],
+              "done": [
+                {
+                  "t": "a",
+                  "tags": [
+                    1,
+                    2
+                  ]
+                }
+              ]
+            }
+        "#};
+        let diff = diff_json(old, new)?;
+        assert_eq!(describe(old, new, &diff), ["move /draft/0 -> /done/0"]);
+        let [
+            DataEdit::Move {
+                old_container,
+                new_container,
+                ..
+            },
+        ] = diff.edits.as_slice()
+        else {
+            eyre::bail!("expected one move, got {:?}", diff.edits);
+        };
+        assert_eq!(
+            &old[old_container.clone()],
+            r#"[{"t": "a", "tags": [1, 2]}]"#
+        );
+        let open = new.find(r#""done": ["#).map(|at| at + r#""done": "#.len());
+        let close = new.rfind(']').map(|at| at + 1);
+        assert_eq!(Some(new_container.start), open);
+        assert_eq!(Some(new_container.end), close);
         Ok(())
     }
 

@@ -101,6 +101,10 @@ pub struct Spot {
     /// The kept keys of a key reorder, in that version's order, each on its line, where Enter
     /// looks first for a hunk that deletes or inserts one; none for any other entry.
     pub keys: Vec<LineBytes>,
+    /// The lines of the brackets of the object or array a move's value is in, where Enter looks
+    /// last: the text diff may keep a moved value's lines and change only the containers around
+    /// them. None for any other entry.
+    pub brackets: Vec<Range<usize>>,
 }
 
 /// What an entry shows under its header.
@@ -129,8 +133,6 @@ pub enum EntryShows {
     /// The moves between the same two containers, summed up: the entries right after it, in
     /// the new version's order, which show only while it is expanded.
     Moves {
-        /// The moves, as entry indices.
-        members: Range<usize>,
         /// What the summary says, such as `10 entries moved from /unreleased to
         /// /releases/0/entries`.
         summary: String,
@@ -316,8 +318,7 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
             continue;
         }
         let summary = entries.len();
-        let members = summary + 1..summary + 1 + moves.len();
-        entries.push(moves_summary(moves, members, &lines));
+        entries.push(moves_summary(moves, &lines));
         for &moved in moves {
             entries.push(DataEntry {
                 within: Some(summary),
@@ -340,7 +341,7 @@ impl<'e> Containers<'e> {
     /// The containers of `edit`, when it is a move.
     fn of(edit: &'e DataEdit) -> Option<Self> {
         match edit {
-            DataEdit::Move { old, new } => Some(Self {
+            DataEdit::Move { old, new, .. } => Some(Self {
                 old: parent(&old.path),
                 new: parent(&new.path),
             }),
@@ -373,9 +374,8 @@ fn parent(path: &DataPath) -> &[PathPart] {
         .unwrap_or_default()
 }
 
-/// The entry that sums up `moves`, the moves between the same two containers, which are the
-/// entries `members`.
-fn moves_summary(moves: &[&DataEdit], members: Range<usize>, lines: &Lines) -> DataEntry {
+/// The entry that sums up `moves`, the moves between the same two containers.
+fn moves_summary(moves: &[&DataEdit], lines: &Lines) -> DataEntry {
     let ends = |side: Side| -> Option<Spot> {
         let bytes = moves.iter().filter_map(|edit| match (edit, side) {
             (DataEdit::Move { old, .. }, Side::Base) => Some(&old.bytes),
@@ -387,7 +387,7 @@ fn moves_summary(moves: &[&DataEdit], members: Range<usize>, lines: &Lines) -> D
         Some(lines.of(side).spot(&Focus::span(start..end)))
     };
     let (from, to, noun) = match moves.first().copied() {
-        Some(DataEdit::Move { old, new }) => {
+        Some(DataEdit::Move { old, new, .. }) => {
             let pointer = |path: &DataPath| DataPath::from(parent(path).to_vec()).to_string();
             let indexed = |path: &DataPath| matches!(path.parts().last(), Some(PathPart::Index(_)));
             let noun = if indexed(&old.path) && indexed(&new.path) {
@@ -411,7 +411,7 @@ fn moves_summary(moves: &[&DataEdit], members: Range<usize>, lines: &Lines) -> D
         kind: EntryKind::Moved,
         old: ends(Side::Base),
         new: ends(Side::Head),
-        shows: EntryShows::Moves { members, summary },
+        shows: EntryShows::Moves { summary },
         within: None,
     }
 }
@@ -473,12 +473,20 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
         DataEdit::Move {
             old: before,
             new: after,
+            old_container,
+            new_container,
         } => DataEntry {
             pointer: after.path.to_string(),
             from: Some(before.path.to_string()),
             kind: EntryKind::Moved,
-            old: Some(old_lines.spot(&Focus::value(before))),
-            new: Some(new_lines.spot(&Focus::value(after))),
+            old: Some(Spot {
+                brackets: old_lines.brackets(old_container),
+                ..old_lines.spot(&Focus::value(before))
+            }),
+            new: Some(Spot {
+                brackets: new_lines.brackets(new_container),
+                ..new_lines.spot(&Focus::value(after))
+            }),
             shows: EntryShows::Nothing,
             within: None,
         },
@@ -580,6 +588,7 @@ fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
         lines: starts.spanned(&(start..end)),
         changed: Vec::new(),
         keys: keys.iter().map(|key| starts.on_line(&key.bytes)).collect(),
+        brackets: Vec::new(),
     })
 }
 
@@ -629,7 +638,17 @@ impl LineStarts {
             lines: self.spanned(&focus.shown),
             changed: vec![self.spanned(&focus.changed)],
             keys: Vec::new(),
+            brackets: Vec::new(),
         }
+    }
+
+    /// The lines of the opening and the closing bracket of the object or array at `bytes`.
+    fn brackets(&self, bytes: &Range<usize>) -> Vec<Range<usize>> {
+        let close = bytes.end.saturating_sub(1).max(bytes.start);
+        vec![
+            self.spanned(&(bytes.start..bytes.start + 1)),
+            self.spanned(&(close..close + 1)),
+        ]
     }
 
     /// Where the line that holds byte `byte` starts.
@@ -1157,6 +1176,40 @@ mod tests {
         assert_eq!(
             layout.entry_at(layout.rows.len() - 1),
             Some(entries.len() - 1)
+        );
+        Ok(())
+    }
+
+    /// A value removed and added at one index, as the values around it moved, shows as removed
+    /// and added, its value under each; and a member whose key is respelled where it went shows
+    /// inside the addition that holds it, its new key spelled as it is.
+    #[test]
+    fn what_never_moves_shows_its_text() -> eyre::Result<()> {
+        let layout = rows_of("[10, 20, 99, 30, 40]", "[30, 40, 99, 10, 20]")?;
+        assert_eq!(
+            shown(&layout).get(..4),
+            Some(
+                [
+                    (RowKind::DataPath, "/2 [removed · L1]".to_owned()),
+                    (RowKind::Removed, "99".to_owned()),
+                    (RowKind::DataPath, "/2 [added · L1]".to_owned()),
+                    (RowKind::Added, "99".to_owned()),
+                ]
+                .as_slice()
+            )
+        );
+
+        let old = r#"{"draft": {"title": {"id": 17}}, "done": []}"#;
+        // The escape is written out here, so the source holds the six characters it is.
+        let respelled = format!(r#"{{"t{}u0069tle": {{"id": 17}}}}"#, '\\');
+        let new = format!(r#"{{"draft": {{}}, "done": [{respelled}]}}"#);
+        let layout = rows_of(old, &new)?;
+        assert!(
+            shown(&layout)
+                .iter()
+                .any(|(kind, text)| *kind == RowKind::Added && *text == respelled),
+            "{:?}",
+            shown(&layout)
         );
         Ok(())
     }
