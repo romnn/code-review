@@ -23,23 +23,25 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   are both regular files; on anything else the status line says why and nothing changes. It
   stays on for that file, by display path, for the session.
 - **The data view is read only.** Its rows belong to no hunk: no bars, badges, ruler marks or
-  hunk headers show, Space, `!` and `u` refuse there, in the diff and on its file in the tree,
-  and say to show the text first. Approving stays where the units are, so nothing can show
-  reviewed that the reviewer did not read as text.
-- **Enter shows the text at the selected entry's hunk.** The entry's value leads to the units
-  whose lines it overlaps, in the new version, or the old one for a removal
-  (`RevisionView::units_touching`); the text shows at that hunk, revealed as a jump is
-  ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
+  hunk headers show, and while it shows every mark refuses, Space, `!` and `u` in the diff or the
+  files and `gA` alike, and says to show the text first. Approving stays where the units are, so
+  nothing can show reviewed that the reviewer did not read as text.
+- **Enter shows the text at the selected entry's hunk.** What the entry changed, its value, a
+  key spelled with other escapes, or the keys a reorder moved, leads to the first unit that
+  changes its lines, in the new version and then in the old one, which alone has what a change
+  only removed (`RevisionView::units_touching`); the text shows at that hunk, revealed as a jump
+  is ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
   marks nothing it did not begin on. `d` from the data view shows the text at the place it was
-  left.
+  left, which a capture that keeps the file's data keeps too.
 - **Each entry is a header naming its path, then its values as a chunk in no file.** The header
   says the kind and each version's lines, such as `changed · L41 → L57`, and that Enter shows
   the text. Each version's value is cut from its file and dedented to its first line, so a value
   moved deeper reads as it did, and the two are compared as any changed lines are, through the
   engine's edit script: a short reword shows once with its words marked, a longer one old above
   new, an added or removed value whole
-  ([ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A key reorder
-  names the kept keys in both orders. Versions with the same data show one line saying only the
+  ([ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A key spelled
+  with other escapes shows its whole member, key and value. A key reorder names the kept keys in
+  both orders, each a quoted JSON string, so no two keys read alike. Versions with the same data show one line saying only the
   layout changed. `j` and `k` step through the entries as through hunks.
 - **A document the comparison cannot read shows its text, under why.** A comment, a syntax
   error, a version too large or not UTF-8, or a comparison past its bounds keeps the text and

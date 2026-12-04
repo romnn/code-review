@@ -1111,6 +1111,8 @@ impl Model {
         moved: &Moved,
     ) {
         self.drop_list_selection();
+        // A data view shows no place in the text: the place `d` comes back to stays kept.
+        let data = self.shows_data();
         let reviewed = |buffer: &super::buffer::Buffer| matches!(buffer.origin, Origin::Review(_));
         if self.buffer.as_ref().is_some_and(reviewed) {
             self.set_buffer(None);
@@ -1133,7 +1135,11 @@ impl Model {
         }
         // The place taken from the screen is the shown file's; behind a folder's diff, the
         // selected file keeps its own, which follows its units below as every other does.
-        if let Some(path) = self.selected.clone().filter(|_| self.folder.is_none()) {
+        if let Some(path) = self
+            .selected
+            .clone()
+            .filter(|_| self.folder.is_none() && !data)
+        {
             self.places.remove(&path);
         }
         // Places kept for other files name units of the old snapshot; each follows its unit to

@@ -91,6 +91,15 @@ pub struct Location {
     pub key: Option<Range<usize>>,
 }
 
+/// An object member's key in one version of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    /// The key with its escapes decoded.
+    pub name: String,
+    /// The key with its quotes, as byte offsets into that version's source.
+    pub bytes: Range<usize>,
+}
+
 /// One change between two versions of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataEdit {
@@ -118,10 +127,10 @@ pub enum DataEdit {
     KeyOrder {
         /// The object's path in the new version.
         path: DataPath,
-        /// The kept members in their old order.
-        old: Vec<Location>,
-        /// The kept members in their new order.
-        new: Vec<Location>,
+        /// The keys of the kept members in their old order.
+        old: Vec<Key>,
+        /// The keys of the kept members in their new order.
+        new: Vec<Key>,
     },
 }
 
@@ -243,9 +252,10 @@ pub(crate) struct Limits {
     /// histogram diff aligns, across the whole comparison; stretches beyond it align more
     /// coarsely.
     pub alignment: usize,
-    /// The most path steps the edits' locations may hold in all, which bounds the memory of a
-    /// result with many edits deep in a document.
-    pub steps: usize,
+    /// The most bytes the edits' locations and keys may hold in all, their paths' keys among
+    /// them, which bounds the memory of a result with many edits under long keys or deep in a
+    /// document.
+    pub output: usize,
 }
 
 impl Default for Limits {
@@ -255,7 +265,7 @@ impl Default for Limits {
             values: 1 << 20,
             work: 1 << 26,
             alignment: 1 << 26,
-            steps: 1 << 24,
+            output: 1 << 27,
         }
     }
 }
@@ -265,8 +275,8 @@ impl Default for Limits {
 /// Both versions must be strict RFC 8259 JSON of one top-level value, without comments or
 /// duplicate keys.
 /// The work is bounded for any document under the blob ceiling: nesting depth and value count
-/// per version, the tokens compared to confirm equal values, and the size of the array stretches
-/// a histogram diff aligns.
+/// per version, the tokens compared to confirm equal values, the size of the array stretches a
+/// histogram diff aligns, and the bytes the edits hold.
 /// A long stretch past that budget is cut at the elements that occur once on each side, and
 /// what is still past it shows as removals and additions.
 ///
@@ -298,7 +308,7 @@ mod tests {
     use indoc::indoc;
 
     use super::{
-        DataEdit, DataPath, Fallback, Limits, Location, PathPart, diff_json, diff_json_within,
+        DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart, diff_json, diff_json_within,
     };
     use crate::view::Side;
 
@@ -335,10 +345,9 @@ mod tests {
                     old: before,
                     new: after,
                 } => {
-                    let keys = |locations: &[Location]| {
-                        locations
-                            .iter()
-                            .map(|location| location.path.to_string())
+                    let keys = |keys: &[Key]| {
+                        keys.iter()
+                            .map(|key| key.name.as_str())
                             .collect::<Vec<_>>()
                             .join(",")
                     };
@@ -353,7 +362,13 @@ mod tests {
     fn a_reorder_alone_is_one_key_order_edit() -> eyre::Result<()> {
         let old = r#"{"a": 1, "b": {"x": true}, "c": null}"#;
         let new = r#"{"c": null, "a": 1, "b": {"x": true}}"#;
-        assert_eq!(described(old, new)?, ["order  /a,/b,/c -> /c,/a,/b"]);
+        assert_eq!(described(old, new)?, ["order  a,b,c -> c,a,b"]);
+        let diff = diff_json(old, new)?;
+        let [DataEdit::KeyOrder { new: keys, .. }] = diff.edits.as_slice() else {
+            eyre::bail!("expected one key order, got {:?}", diff.edits);
+        };
+        let spelled: Vec<&str> = keys.iter().map(|key| &new[key.bytes.clone()]).collect();
+        assert_eq!(spelled, [r#""c""#, r#""a""#, r#""b""#]);
         Ok(())
     }
 
@@ -472,6 +487,50 @@ mod tests {
             [r#"replace /k "a" -> /k "\u0061""#]
         );
         assert_eq!(described("[1e2]", "[1E2]")?, ["replace /0 1e2 -> /0 1E2"]);
+        Ok(())
+    }
+
+    /// An exponent may have a `+` sign, as RFC 8259 allows, though the grammar takes only `-`;
+    /// a sign without digits, or two signs, still fall back.
+    #[test]
+    fn exponents_take_either_sign() -> eyre::Result<()> {
+        assert_eq!(
+            described("[1e+20, 1E+5, -0.5e+3]", "[1e+20, 1E+6, -0.5e+3]")?,
+            ["replace /1 1E+5 -> /1 1E+6"]
+        );
+        assert_eq!(described("[1e+2]", "[1e2]")?, ["replace /0 1e+2 -> /0 1e2"]);
+        assert_eq!(
+            described(r#"{"1e+2": ["2e+3", 0]}"#, r#"{"1e+2": ["2e+3", 1]}"#)?,
+            ["replace /1e+2/1 0 -> /1e+2/1 1"]
+        );
+        for invalid in ["[1e+]", "[1e++5]", "[1e+-5]", "[+1]", "[1+5]", "[e+5]"] {
+            assert!(
+                matches!(
+                    diff_json("[]", invalid),
+                    Err(Fallback::Syntax { .. } | Fallback::Number { .. })
+                ),
+                "{invalid}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Reading an object with many members takes time in proportion to its size, not to the
+    /// square of its size.
+    #[test]
+    fn many_members_read_quickly() -> eyre::Result<()> {
+        let members: Vec<String> = (0..200_000)
+            .map(|index| format!(r#""k{index}": 0"#))
+            .collect();
+        let old = format!("{{{}}}", members.join(", "));
+        let new = old.replacen(r#""k0": 0"#, r#""k0": 1"#, 1);
+        let started = Instant::now();
+        assert_eq!(described(&old, &new)?, ["replace /k0 0 -> /k0 1"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
         Ok(())
     }
 
@@ -681,13 +740,22 @@ mod tests {
                 limit: 8
             })
         );
-        let steps = Limits {
-            steps: 3,
+        // A few edits under a long key would hold a copy of the key each.
+        let output = Limits {
+            output: 4096,
             ..Limits::default()
         };
+        let key = "k".repeat(256);
+        let zeroes = format!(r#"{{"{key}": [{}]}}"#, ["0"; 8].join(", "));
+        let ones = format!(r#"{{"{key}": [{}]}}"#, ["1"; 8].join(", "));
         assert_eq!(
-            diff_json_within(r#"{"a": {"b": 1}}"#, r#"{"a": {"b": 2}}"#, &steps).err(),
+            diff_json_within(&zeroes, &ones, &output).err(),
             Some(Fallback::TooComplex)
+        );
+        assert_eq!(
+            diff_json_within(r#"{"k": [0, 0]}"#, r#"{"k": [1, 1]}"#, &output)
+                .map(|diff| diff.edits.len()),
+            Ok(4)
         );
         // Confirming that each of the two equal leading elements is equal compares five tokens.
         let work = Limits {

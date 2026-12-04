@@ -4,7 +4,10 @@
 //! numbers such as `1.`, raw control characters in strings and any Unicode whitespace.
 //! Reading checks each of those against RFC 8259 on top of the parse, so a document reads only
 //! when it is strict JSON, and anything else is a [`Fallback`] that names the problem.
+//! In one place the grammar is stricter than the RFC, an exponent's `+`, which reading lets it
+//! parse.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
@@ -85,7 +88,7 @@ pub(super) fn read<'a>(
         .set_language(&tree_sitter_json::LANGUAGE.into())
         .map_err(|_| Fallback::Syntax { side, line: 1 })?;
     let tree = parser
-        .parse(source, None)
+        .parse(parseable(source).as_ref(), None)
         .ok_or(Fallback::Syntax { side, line: 1 })?;
     let root = tree.root_node();
     if root.has_error() {
@@ -121,6 +124,34 @@ pub(super) fn read<'a>(
         tokens: reader.tokens,
         root,
     })
+}
+
+/// The text the grammar parses for `source`: the same bytes, but `-` for each `+` that follows
+/// a digit and an `e` or `E`, as an exponent's sign does.
+///
+/// RFC 8259 lets an exponent's sign be `+` or `-`, but the pinned grammar's numbers take only
+/// `-`, so it would read `1e+5` as an error.
+/// The two signs parse alike, and the swap keeps every byte where it was, so the tree's ranges
+/// hold in `source` too.
+/// Reading takes every token's text from `source` itself, where [`is_number`] checks each
+/// number as it is spelled, so the swap accepts no number the RFC forbids; inside a string or
+/// a comment it changes nothing the grammar tells apart.
+fn parseable(source: &str) -> Cow<'_, str> {
+    let signed =
+        |window: &[u8]| matches!(window, [digit, b'e' | b'E', b'+'] if digit.is_ascii_digit());
+    if !source.as_bytes().windows(3).any(signed) {
+        return Cow::Borrowed(source);
+    }
+    let mut bytes = source.as_bytes().to_vec();
+    for end in 3..=bytes.len() {
+        if bytes.get(end - 3..end).is_some_and(signed)
+            && let Some(sign) = bytes.get_mut(end - 1)
+        {
+            *sign = b'-';
+        }
+    }
+    // Swapping one ASCII byte for another keeps the text UTF-8.
+    String::from_utf8(bytes).map_or(Cow::Borrowed(source), Cow::Owned)
 }
 
 /// The one-based line of `byte` in `source`.
@@ -275,15 +306,17 @@ impl Reader<'_, '_> {
     }
 
     fn member(&mut self, node: Node<'_>, depth: usize) -> Result<Member, Fallback> {
-        let syntax = Fallback::Syntax {
-            side: self.side,
-            line: self.line(node.start_byte()),
+        // The line is counted only for an error: counting it for every member would scan the
+        // source before it once per key.
+        let syntax = |reader: &Self| Fallback::Syntax {
+            side: reader.side,
+            line: reader.line(node.start_byte()),
         };
         let (Some(key_node), Some(value_node)) = (
             node.child_by_field_name("key"),
             node.child_by_field_name("value"),
         ) else {
-            return Err(syntax);
+            return Err(syntax(self));
         };
         let raw_key = self.source.get(key_node.byte_range()).unwrap_or_default();
         let mut key = String::new();
@@ -309,7 +342,7 @@ impl Reader<'_, '_> {
         Ok(Member {
             key,
             key_bytes: key_node.byte_range(),
-            value: value.ok_or(syntax)?,
+            value: value.ok_or_else(|| syntax(self))?,
         })
     }
 

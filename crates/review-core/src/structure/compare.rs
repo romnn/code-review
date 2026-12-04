@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::align::{Budget, Element, align};
 use super::json::{Document, Member, Shape, Value};
-use super::{DataEdit, DataPath, Fallback, Limits, Location, PathPart};
+use super::{DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart};
 
 /// The state of one comparison.
 pub(super) struct Comparison<'d> {
@@ -54,16 +54,28 @@ impl<'d> Comparison<'d> {
     }
 
     /// Where `value` is, at the current path of `version`, with `member`'s key if it is one.
+    ///
+    /// Past the output budget the comparison falls back, so the path is not copied.
     fn locate(&self, version: Version, value: &Value, member: Option<&Member>) -> Location {
-        let path = match version {
-            Version::Old => &self.old_path,
-            Version::New => &self.new_path,
-        };
-        self.budget.spend_steps(path.len());
+        let path = self.path(version);
+        let fits = self
+            .budget
+            .spend_output(size_of::<Location>().saturating_add(path_bytes(path)));
         Location {
-            path: DataPath::from(path.clone()),
+            path: if fits {
+                DataPath::from(path.clone())
+            } else {
+                DataPath::default()
+            },
             bytes: value.bytes.clone(),
             key: member.map(|member| member.key_bytes.clone()),
+        }
+    }
+
+    fn path(&self, version: Version) -> &Vec<PathPart> {
+        match version {
+            Version::Old => &self.old_path,
+            Version::New => &self.new_path,
         }
     }
 
@@ -126,13 +138,23 @@ impl<'d> Comparison<'d> {
             .zip(&new_kept)
             .any(|(old_member, new_member)| old_member.key != new_member.key);
         if reordered {
-            let old_order = self.member_locations(Version::Old, &old_kept);
-            let new_order = self.member_locations(Version::New, &new_kept);
-            self.edits.push(DataEdit::KeyOrder {
-                path: DataPath::from(self.new_path.clone()),
-                old: old_order,
-                new: new_order,
-            });
+            let keys_bytes = |members: &[&Member]| {
+                members
+                    .iter()
+                    .map(|member| size_of::<Key>().saturating_add(member.key.len()))
+                    .fold(0, usize::saturating_add)
+            };
+            let bytes = path_bytes(&self.new_path)
+                .saturating_add(keys_bytes(&old_kept))
+                .saturating_add(keys_bytes(&new_kept));
+            // Past the output budget the comparison falls back, so nothing is copied.
+            if self.budget.spend_output(bytes) {
+                self.edits.push(DataEdit::KeyOrder {
+                    path: DataPath::from(self.new_path.clone()),
+                    old: keys(&old_kept),
+                    new: keys(&new_kept),
+                });
+            }
         }
 
         let mut removed_up_to = 0;
@@ -201,27 +223,6 @@ impl<'d> Comparison<'d> {
         }
     }
 
-    /// Where each of `members` of the object at the current path of `version` is.
-    fn member_locations(&mut self, version: Version, members: &[&Member]) -> Vec<Location> {
-        members
-            .iter()
-            .map(|member| {
-                self.path_mut(version)
-                    .push(PathPart::Key(member.key.clone()));
-                let location = self.locate(version, &member.value, Some(member));
-                self.path_mut(version).pop();
-                location
-            })
-            .collect()
-    }
-
-    fn path_mut(&mut self, version: Version) -> &mut Vec<PathPart> {
-        match version {
-            Version::Old => &mut self.old_path,
-            Version::New => &mut self.new_path,
-        }
-    }
-
     /// Aligns the elements of two arrays by a sequence diff over equal elements.
     ///
     /// A gap of one old and one new element compares the two in place: two objects or two
@@ -270,6 +271,30 @@ impl<'d> Comparison<'d> {
             }
         }
     }
+}
+
+/// The keys of `members`, in their order.
+fn keys(members: &[&Member]) -> Vec<Key> {
+    members
+        .iter()
+        .map(|member| Key {
+            name: member.key.clone(),
+            bytes: member.key_bytes.clone(),
+        })
+        .collect()
+}
+
+/// The bytes a copy of `path` holds: its steps and their keys' text.
+fn path_bytes(path: &[PathPart]) -> usize {
+    path.iter()
+        .map(|part| {
+            let key = match part {
+                PathPart::Key(key) => key.len(),
+                PathPart::Index(_) => 0,
+            };
+            size_of::<PathPart>().saturating_add(key)
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// Which version a path or a location belongs to.

@@ -412,9 +412,10 @@ impl Model {
         }
     }
 
-    /// Enter in a data view: shows the text at the hunk of the selected entry, the new
-    /// version's or the old one's for a removal; the press revealed it, so no repeat of a held
-    /// review key marks it.
+    /// Enter in a data view: shows the text at the hunk of the selected entry, the first unit
+    /// that changes the lines of what it changed, looked for in the new version and then in the
+    /// old one, which alone has what a change only removed; the press revealed it, so no repeat
+    /// of a held review key marks it.
     pub(super) fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
@@ -425,28 +426,36 @@ impl Model {
         let Some(entry) = entries.get(self.data.entry) else {
             return;
         };
-        let Some((head, spot)) = entry.jump() else {
-            return;
-        };
-        let (side, text) = if head {
-            (Side::Head, &versions.new)
-        } else {
-            (Side::Base, &versions.old)
-        };
-        let units = self
-            .laid_out()
-            .and_then(|laid| {
-                let view = laid.source()?;
-                Some(view.units_touching(&path, side, text, spot.bytes.clone()))
+        let target = self.laid_out().and_then(|laid| {
+            let view = laid.source()?;
+            [
+                (Side::Head, &entry.new, &versions.new),
+                (Side::Base, &entry.old, &versions.old),
+            ]
+            .into_iter()
+            .filter_map(|(side, spot, text)| Some((side, spot.as_ref()?, text)))
+            .flat_map(|(side, spot, text)| {
+                spot.changed.iter().map(move |bytes| (side, text, bytes))
             })
-            .unwrap_or_default();
-        let Some(&unit) = units.first() else {
+            .find_map(|(side, text, bytes)| {
+                let unit = *view
+                    .units_touching(&path, side, text, bytes.clone())
+                    .first()?;
+                // A hunk starts at a line of the new version.
+                let line = (side == Side::Head).then(|| {
+                    text.get(..bytes.start)
+                        .map_or(0, |before| before.matches('\n').count())
+                });
+                Some((unit, line))
+            })
+        });
+        let Some((unit, line)) = target else {
             self.set_status("No hunk shows this entry's text.");
             return;
         };
         self.data.on.remove(&path);
         self.rebuild();
-        if let Some(hunk) = self.rows.hunk_of(unit, head.then_some(spot.lines.start)) {
+        if let Some(hunk) = self.rows.hunk_of(unit, line) {
             self.select_hunk_at_once(hunk);
         }
         self.revealed();
@@ -457,11 +466,10 @@ impl Model {
         ));
     }
 
-    /// Why the review keys refuse to mark `path`, the file under the tree cursor or the one
-    /// whose diff shows, while its data view shows.
-    pub(super) fn data_refusal(&self, path: Option<&str>) -> Option<String> {
-        let shown = self.rows.files.first().map(|section| section.path.as_str());
-        (self.shows_data() && (path.is_none() || path == shown)).then(|| {
+    /// Why no mark is taken while a data view shows: what shows was not read as text, and
+    /// every mark, whatever it acts on, waits until it is.
+    pub(super) fn data_refusal(&self) -> Option<String> {
+        self.shows_data().then(|| {
             // The buffer's text shows no hunks while its diff shows the data.
             let back = if self.mode == Mode::Buffer {
                 "leave the file and press"

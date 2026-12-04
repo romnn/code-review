@@ -16319,7 +16319,7 @@ fn the_data_view_lists_changes_by_path() {
     );
     assert_eq!(model.rows.rows[entry + 1].kind(), rows::RowKind::Added);
     let order = header("/order");
-    assert_eq!(model.rows.rows[order + 1].text(), "a, b → b, a");
+    assert_eq!(model.rows.rows[order + 1].text(), r#""a", "b" → "b", "a""#);
     assert!(model.rows.hunks.is_empty() && model.hunk_rows.is_empty());
     assert!(model.rows.rows.iter().all(|row| row.hunk.is_none()));
     assert!(!model.look().wrap, "long lines do not wrap");
@@ -16564,4 +16564,180 @@ fn a_data_read_for_another_file_never_shows() {
     host.update(|model| model.show_file("data.json"));
     host.settle();
     assert!(host.model().shows_data(), "its own file shows it");
+}
+
+/// The window over the checkout's review on a branch whose commit changes `data.json` from
+/// [`DATA_OLD`] to [`DATA_NEW`], with the text of that file showing, settled.
+/// Returns it with the working tree.
+fn checkout_data_host(dir: &Path) -> (Host, std::path::PathBuf) {
+    let (loaded, repo) = open_checkout(dir);
+    std::fs::write(repo.join("data.json"), DATA_OLD).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "data"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&repo, &["checkout", "--quiet", "-b", "feat"]);
+    std::fs::write(repo.join("data.json"), DATA_NEW).unwrap();
+    git_in(&repo, &["commit", "--quiet", "-am", "feature"]);
+    let mut host = Host::open_loaded(loaded, settings());
+    host.update(Model::changed);
+    host.settle();
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    (host, repo)
+}
+
+/// Approving everything committed refuses while a data view shows, as every review key does:
+/// the file it shows was not read as text.
+#[test]
+fn approving_what_is_committed_refuses_in_a_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = checkout_data_host(dir.path());
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+
+    host.dispatch(Action::ApproveCommitted);
+    let model = host.model();
+    assert_eq!(model.saves_waiting(), 0, "{}", model.status);
+    assert_eq!(
+        status_text(model),
+        "The data view is read-only: press d to show the text, then mark it."
+    );
+    host.dispatch(Action::FocusTree);
+    host.dispatch(Action::ApproveCommitted);
+    assert_eq!(host.model().saves_waiting(), 0, "nor from the files");
+
+    // With the text back, the same key approves.
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    host.dispatch(Action::ApproveCommitted);
+    assert_eq!(host.model().saves_waiting(), 1);
+}
+
+/// A capture that changes nothing the data view shows keeps the place in the text that `d`
+/// comes back to.
+#[test]
+fn a_capture_keeps_the_text_place_of_a_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_data_host(dir.path());
+    host.dispatch(Action::LastHunk);
+    host.update(|model| model.diff_scroll.stop());
+    lay_out(&mut host);
+    let hunk = host.model().hunk;
+    let line = host.model().rows.hunks[hunk].at();
+    assert!(hunk > 0, "the file has hunks to move through");
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+
+    std::fs::write(repo.join("b.rs"), "fn local() {}\n").unwrap();
+    host.update(Model::changed);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data(), "the data still shows");
+    assert!(
+        host.model().tree.iter().any(|node| node.path == "b.rs"),
+        "the capture shows"
+    );
+
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    assert_eq!(model.hunk, hunk);
+    assert_eq!(model.rows.hunks[model.hunk].at(), line);
+}
+
+/// The data view of `old` changed to `new` in `data.json`, its first entry's text shown with
+/// Enter; returns the text of the selected hunk's rows.
+fn enter_on_first_entry(old: &str, new: &str) -> (Host, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", old)], &[("data.json", new)]);
+    let mut host = data_shown(review, "data.json");
+    assert!(host.model().shows_data());
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let text = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(rows::Cell::own_code)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (host, text)
+}
+
+/// Enter finds the hunk of a change whose lines only the old version has: the brackets
+/// around a value that is all the new version keeps.
+#[test]
+fn enter_finds_a_hunk_only_the_old_version_has() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {"
+            [
+            1
+            ]
+        "},
+        "1\n",
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains('['), "{text}");
+}
+
+/// Enter on a key reorder shows the hunk of the keys that moved, not of an edit to an earlier
+/// value of the same object.
+#[test]
+fn enter_on_a_key_reorder_finds_the_moved_keys() {
+    let (host, text) = enter_on_first_entry(
+        indoc! {r#"
+            {
+              "a": 1,
+              "x": 0,
+              "y": 0,
+              "b": 2,
+              "c": 3
+            }
+        "#},
+        indoc! {r#"
+            {
+              "a": 9,
+              "x": 0,
+              "y": 0,
+              "c": 3,
+              "b": 2
+            }
+        "#},
+    );
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""c": 3,"#), "{text}");
+    assert!(!text.contains(r#""a": 9"#), "{text}");
+}
+
+/// Enter on a key spelled with other escapes, on a line of its own, shows the hunk of the key,
+/// though its value's line is unchanged.
+#[test]
+fn enter_on_a_respelled_key_finds_its_line() {
+    let old = indoc! {r#"
+        {
+          "a":
+            1
+        }
+    "#};
+    let escaped = format!(r#""{}u0061""#, '\\');
+    let new = old.replace(r#""a""#, &escaped);
+    let (_host, text) = enter_on_first_entry(old, &new);
+    assert!(text.contains(&escaped), "{text}");
 }

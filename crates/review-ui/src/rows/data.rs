@@ -16,7 +16,7 @@ use std::sync::Arc;
 use review_core::UnitId;
 use review_core::analysis::Chunk;
 use review_core::split_line_ending;
-use review_core::structure::{DataEdit, Location, PathPart, StructuralDiff};
+use review_core::structure::{DataEdit, Key, Location, StructuralDiff};
 
 use super::{
     Cell, Folds, Layout, Note, OldLines, Pusher, RowKind, note_row, push_plain, with_ending,
@@ -52,7 +52,8 @@ pub enum EntryKind {
     Added,
     /// A value only the old version has.
     Removed,
-    /// A value replaced whole: a scalar spelled differently, or a value of another type.
+    /// A value replaced whole: a scalar spelled differently, a value of another type, or a
+    /// member whose key is spelled with other escapes.
     Changed,
     /// An object whose kept members appear in another order.
     KeyOrder,
@@ -74,10 +75,12 @@ impl EntryKind {
 /// Where an entry is in one version of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
-    /// Its bytes in that version.
-    pub bytes: Range<usize>,
-    /// The zero-based lines that hold them.
+    /// The zero-based lines that hold what the entry shows of that version.
     pub lines: Range<usize>,
+    /// The bytes whose change the entry shows, where Enter looks for the text's hunk, in
+    /// order: the value; the key, for a key spelled with other escapes; or the keys whose
+    /// place changed, for a key reorder.
+    pub changed: Vec<Range<usize>>,
 }
 
 /// What an entry shows under its header.
@@ -92,7 +95,8 @@ pub enum EntryShows {
         /// The changes from the old version's text to the new one's.
         chunks: Vec<Chunk>,
     },
-    /// An object's kept members by key, in each version's order.
+    /// An object's kept members by key, each a quoted JSON string with its escapes, in each
+    /// version's order.
     Order {
         /// The keys in the old order.
         old: Vec<String>,
@@ -138,17 +142,6 @@ impl DataEntry {
             .collect::<Vec<_>>()
             .join(" → ");
         format!("{} · {lines}", self.kind.label())
-    }
-
-    /// Where the entry is in the version its text jumps to: the new one, or the old one for a
-    /// removal; `true` with the new one.
-    #[must_use]
-    pub fn jump(&self) -> Option<(bool, &Spot)> {
-        match (&self.new, &self.old) {
-            (Some(new), _) => Some((true, new)),
-            (None, Some(old)) => Some((false, old)),
-            (None, None) => None,
-        }
     }
 }
 
@@ -211,10 +204,6 @@ impl Layout {
 #[must_use]
 pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntry> {
     let (old_lines, new_lines) = (LineStarts::of(old), LineStarts::of(new));
-    let spot = |starts: &LineStarts, bytes: Range<usize>| Spot {
-        lines: starts.spanned(&bytes),
-        bytes,
-    };
     diff.edits
         .iter()
         .map(|edit| match edit {
@@ -224,7 +213,7 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
                     pointer: added.path.to_string(),
                     kind: EntryKind::Added,
                     old: None,
-                    new: Some(spot(&new_lines, added.bytes.clone())),
+                    new: Some(new_lines.spot(&Focus::value(added))),
                     shows: EntryShows::Value {
                         chunks: Chunk::between("", &text),
                         text,
@@ -236,7 +225,7 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
                 DataEntry {
                     pointer: removed.path.to_string(),
                     kind: EntryKind::Removed,
-                    old: Some(spot(&old_lines, removed.bytes.clone())),
+                    old: Some(old_lines.spot(&Focus::value(removed))),
                     new: None,
                     shows: EntryShows::Value {
                         chunks: Chunk::between(&text, ""),
@@ -248,13 +237,26 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
                 old: before,
                 new: after,
             } => {
-                let before_text = value_text(old, &old_lines, &before.bytes);
-                let text = value_text(new, &new_lines, &after.bytes);
+                // The engine replaces a member whose key is spelled with other escapes whatever
+                // its value, so the key is what changed and shows with it.
+                let respelled = before.key.as_ref().zip(after.key.as_ref()).is_some_and(
+                    |(old_key, new_key)| old.get(old_key.clone()) != new.get(new_key.clone()),
+                );
+                let focus = |location| {
+                    if respelled {
+                        Focus::member(location)
+                    } else {
+                        Focus::value(location)
+                    }
+                };
+                let (old_focus, new_focus) = (focus(before), focus(after));
+                let before_text = value_text(old, &old_lines, &old_focus.shown);
+                let text = value_text(new, &new_lines, &new_focus.shown);
                 DataEntry {
                     pointer: after.path.to_string(),
                     kind: EntryKind::Changed,
-                    old: Some(spot(&old_lines, before.bytes.clone())),
-                    new: Some(spot(&new_lines, after.bytes.clone())),
+                    old: Some(old_lines.spot(&old_focus)),
+                    new: Some(new_lines.spot(&new_focus)),
                     shows: EntryShows::Value {
                         chunks: Chunk::between(&before_text, &text),
                         text,
@@ -268,39 +270,65 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
             } => DataEntry {
                 pointer: path.to_string(),
                 kind: EntryKind::KeyOrder,
-                old: members(before).map(|bytes| spot(&old_lines, bytes)),
-                new: members(after).map(|bytes| spot(&new_lines, bytes)),
+                old: order_spot(&old_lines, before, after),
+                new: order_spot(&new_lines, after, before),
                 shows: EntryShows::Order {
-                    old: before.iter().map(key_name).collect(),
-                    new: after.iter().map(key_name).collect(),
+                    old: before.iter().map(quoted).collect(),
+                    new: after.iter().map(quoted).collect(),
                 },
             },
         })
         .collect()
 }
 
-/// The bytes from the first of `members`' keys to the end of the last of their values.
-fn members(members: &[Location]) -> Option<Range<usize>> {
-    let start = members
-        .iter()
-        .map(|member| {
-            member
-                .key
-                .as_ref()
-                .map_or(member.bytes.start, |key| key.start)
-        })
-        .min()?;
-    let end = members.iter().map(|member| member.bytes.end).max()?;
-    Some(start..end)
+/// What an entry shows of a value in one version, and the bytes of its change there.
+struct Focus {
+    shown: Range<usize>,
+    changed: Range<usize>,
 }
 
-/// The key of an object member, as its path's last step names it.
-fn key_name(member: &Location) -> String {
-    match member.path.parts().last() {
-        Some(PathPart::Key(key)) => key.clone(),
-        Some(PathPart::Index(index)) => index.to_string(),
-        None => String::new(),
+impl Focus {
+    /// The value at `location`, which is what changed.
+    fn value(location: &Location) -> Self {
+        Self {
+            shown: location.bytes.clone(),
+            changed: location.bytes.clone(),
+        }
     }
+
+    /// The member at `location`, key and value, whose key is what changed; the value alone
+    /// when it is no member.
+    fn member(location: &Location) -> Self {
+        match &location.key {
+            Some(key) => Self {
+                shown: key.start..location.bytes.end,
+                changed: key.clone(),
+            },
+            None => Self::value(location),
+        }
+    }
+}
+
+/// Where the reordered `keys` are in one version, `others` being the same keys in the other
+/// version's order: their lines, and the keys whose place changed as what changed.
+fn order_spot(starts: &LineStarts, keys: &[Key], others: &[Key]) -> Option<Spot> {
+    let start = keys.iter().map(|key| key.bytes.start).min()?;
+    let end = keys.iter().map(|key| key.bytes.end).max()?;
+    Some(Spot {
+        lines: starts.spanned(&(start..end)),
+        changed: keys
+            .iter()
+            .zip(others)
+            .filter(|(key, other)| key.name != other.name)
+            .map(|(key, _)| key.bytes.clone())
+            .collect(),
+    })
+}
+
+/// `key` as a quoted JSON string with its escapes, so keys that differ never read alike and
+/// a key holding `, ` reads as one key.
+fn quoted(key: &Key) -> String {
+    serde_json::Value::from(key.name.as_str()).to_string()
 }
 
 /// Where each line of a text starts, to find the lines of a byte range in one search.
@@ -326,6 +354,14 @@ impl LineStarts {
         let first = self.line(bytes.start);
         let last = self.line(bytes.end.saturating_sub(1).max(bytes.start));
         first..last + 1
+    }
+
+    /// Where `focus` is in this text.
+    fn spot(&self, focus: &Focus) -> Spot {
+        Spot {
+            lines: self.spanned(&focus.shown),
+            changed: vec![focus.changed.clone()],
+        }
     }
 
     /// Where the line that holds byte `byte` starts.
@@ -590,9 +626,48 @@ mod tests {
                     RowKind::DataPath,
                     "(the whole document) [key order · L1 → L1]".to_owned()
                 ),
-                (RowKind::Info, "a, b, c → b, a, c".to_owned()),
+                (RowKind::Info, r#""a", "b", "c" → "b", "a", "c""#.to_owned()),
             ]
         );
+        Ok(())
+    }
+
+    /// Keys show as quoted JSON strings, so a key that holds a comma reads as one key and a
+    /// swap never reads as the same order.
+    #[test]
+    fn a_key_reorder_quotes_its_keys() -> eyre::Result<()> {
+        let layout = rows_of(r#"{"a": 1, "a, a": 2}"#, r#"{"a, a": 2, "a": 1}"#)?;
+        let order = layout.rows.get(1).map(row_text);
+        assert_eq!(order.as_deref(), Some(r#""a", "a, a" → "a, a", "a""#));
+        Ok(())
+    }
+
+    /// A key spelled with other escapes shows its whole member in each version, and its key is
+    /// what changed; the value alone, unchanged, would show nothing.
+    #[test]
+    fn a_respelled_key_shows_its_member() -> eyre::Result<()> {
+        let old = r#"{"a": 1}"#;
+        let escaped = format!(r#""{}u0061""#, '\\');
+        let new = old.replace(r#""a""#, &escaped);
+        let diff = diff_json(old, &new)?;
+        let entries = data_entries(old, &new, &diff);
+        let [entry] = entries.as_slice() else {
+            eyre::bail!("expected one entry, got {entries:?}");
+        };
+        let EntryShows::Value { text, chunks } = &entry.shows else {
+            eyre::bail!("expected a value, got {:?}", entry.shows);
+        };
+        assert_eq!(text, &format!("{escaped}: 1\n"));
+        assert!(!chunks.is_empty(), "the member changed");
+        let changed = |spot: &Option<Spot>| {
+            spot.as_ref()
+                .map(|spot| spot.changed.clone())
+                .unwrap_or_default()
+        };
+        let start = new.find(&escaped).unwrap_or_default();
+        let (old_key, new_key) = (1..4, start..start + escaped.len());
+        assert_eq!(changed(&entry.old), [old_key]);
+        assert_eq!(changed(&entry.new), [new_key]);
         Ok(())
     }
 

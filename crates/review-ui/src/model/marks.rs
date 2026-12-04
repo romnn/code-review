@@ -59,10 +59,6 @@ impl Model {
             Mode::Tree => {
                 let index = self.tree_index().ok_or_else(nothing)?;
                 let node = self.tree.get(index).ok_or_else(nothing)?;
-                // A file whose data view shows was not read as text.
-                if let Some(refusal) = self.data_refusal(Some(&node.path)) {
-                    return Err(refusal);
-                }
                 if node.kind == review_core::tree::NodeKind::Directory {
                     // A filtered folder shows only some of its files; marking it would mark
                     // the hidden ones.
@@ -117,9 +113,6 @@ impl Model {
                     format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
                 ))
             }
-            Mode::Diff | Mode::Buffer if self.shows_data() => {
-                Err(self.data_refusal(None).unwrap_or_else(nothing))
-            }
             Mode::Diff | Mode::Buffer
                 if self.folder.is_some() || shown.is_none() || shown != selected =>
             {
@@ -149,6 +142,13 @@ impl Model {
         }
     }
 
+    /// Why no mark is taken now, whatever it would act on; every mark asks here first.
+    fn mark_refusal(&self) -> Option<String> {
+        self.refusal()
+            .map(str::to_owned)
+            .or_else(|| self.data_refusal())
+    }
+
     /// Toggles the current target toward `toward`: everything at `toward` goes back to
     /// unreviewed, anything else takes `toward`.
     pub(super) fn review(&mut self, toward: MarkVerdict) {
@@ -176,7 +176,7 @@ impl Model {
             ));
             return;
         }
-        if let Some(why) = self.refusal() {
+        if let Some(why) = self.mark_refusal() {
             self.set_status(why);
             return;
         }
@@ -335,7 +335,7 @@ impl Model {
             self.set_status("Not marked: the key is held down; press it again.");
             return;
         }
-        if let Some(why) = self.refusal() {
+        if let Some(why) = self.mark_refusal() {
             self.set_status(why);
             return;
         }

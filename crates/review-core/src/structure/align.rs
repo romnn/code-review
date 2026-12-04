@@ -23,8 +23,8 @@ pub(super) struct Budget {
     work: Cell<usize>,
     /// The products of the lengths of the stretches diffed so far.
     cells: Cell<usize>,
-    /// The path steps of the locations made so far.
-    steps: Cell<usize>,
+    /// The bytes of the locations and keys made so far.
+    output: Cell<usize>,
 }
 
 impl Budget {
@@ -33,19 +33,22 @@ impl Budget {
             limits: limits.clone(),
             work: Cell::new(0),
             cells: Cell::new(0),
-            steps: Cell::new(0),
+            output: Cell::new(0),
         }
     }
 
     /// Whether confirming equal values took more work than allowed, so some equal values may
-    /// have compared unequal, or the edits hold more path steps than allowed.
+    /// have compared unequal, or the edits would hold more bytes than allowed.
     pub fn exceeded(&self) -> bool {
-        self.work.get() > self.limits.work || self.steps.get() > self.limits.steps
+        self.work.get() > self.limits.work || self.output.get() > self.limits.output
     }
 
-    /// Counts the `steps` of a location's path.
-    pub fn spend_steps(&self, steps: usize) {
-        self.steps.set(self.steps.get().saturating_add(steps));
+    /// Spends `bytes` on the edits before they are made; returns whether they fit, so nothing
+    /// past the budget is allocated.
+    pub fn spend_output(&self, bytes: usize) -> bool {
+        let spent = self.output.get().saturating_add(bytes);
+        self.output.set(spent);
+        spent <= self.limits.output
     }
 
     /// Spends `cells` on a diff, if they fit.
@@ -208,7 +211,8 @@ struct Anchor {
     new: usize,
 }
 
-/// How often one distinct element occurs on each side, and where it last occurs on the old one.
+/// How often the elements with one hash occur on each side, and where one last occurs on the
+/// old one.
 #[derive(Default)]
 struct Occurrences {
     old: usize,
@@ -216,63 +220,29 @@ struct Occurrences {
     old_at: usize,
 }
 
-/// The distinct elements of both sides, each numbered by its first occurrence.
-///
-/// They are grouped by hash rather than kept as map keys, because comparing two elements counts
-/// its work in the budget.
-#[derive(Default)]
-struct Classes<'d> {
-    by_hash: HashMap<u64, Vec<Class<'d>>>,
-    occurrences: Vec<Occurrences>,
-}
-
-/// One distinct element and its number.
-struct Class<'d> {
-    element: Element<'d>,
-    id: usize,
-}
-
-impl<'d> Classes<'d> {
-    /// The number of the class `element` belongs to, a new one if none does yet.
-    fn id(&mut self, element: Element<'d>) -> usize {
-        let group = self.by_hash.entry(element.value.hash).or_default();
-        if let Some(class) = group.iter().find(|class| class.element == element) {
-            return class.id;
-        }
-        let id = self.occurrences.len();
-        group.push(Class { element, id });
-        self.occurrences.push(Occurrences::default());
-        id
-    }
-}
-
 /// The elements that occur exactly once on each side, the longest run of them in the same order
 /// on both, as patience diff anchors a diff.
+///
+/// Elements are counted by hash, which equal elements share, and only an element whose hash
+/// occurs once on each side is compared with its counterpart: a collision can cost an anchor,
+/// never make one.
 fn unique_anchors(old: &[Element<'_>], new: &[Element<'_>]) -> Vec<Anchor> {
-    let mut classes = Classes::default();
-    for (index, &element) in old.iter().enumerate() {
-        let id = classes.id(element);
-        if let Some(occurrences) = classes.occurrences.get_mut(id) {
-            occurrences.old += 1;
-            occurrences.old_at = index;
-        }
+    let mut by_hash: HashMap<u64, Occurrences> = HashMap::new();
+    for (index, element) in old.iter().enumerate() {
+        let occurrences = by_hash.entry(element.value.hash).or_default();
+        occurrences.old += 1;
+        occurrences.old_at = index;
     }
-    let new_ids: Vec<usize> = new
+    for element in new {
+        by_hash.entry(element.value.hash).or_default().new += 1;
+    }
+    let unique: Vec<Anchor> = new
         .iter()
-        .map(|&element| {
-            let id = classes.id(element);
-            if let Some(occurrences) = classes.occurrences.get_mut(id) {
-                occurrences.new += 1;
-            }
-            id
-        })
-        .collect();
-    let unique: Vec<Anchor> = new_ids
-        .into_iter()
         .enumerate()
-        .filter_map(|(new_at, id)| {
-            let occurrences = classes.occurrences.get(id)?;
-            (occurrences.old == 1 && occurrences.new == 1).then_some(Anchor {
+        .filter_map(|(new_at, element)| {
+            let occurrences = by_hash.get(&element.value.hash)?;
+            let once = occurrences.old == 1 && occurrences.new == 1;
+            (once && old.get(occurrences.old_at)? == element).then_some(Anchor {
                 old: occurrences.old_at,
                 new: new_at,
             })
@@ -317,7 +287,54 @@ fn longest_increasing(anchors: &[Anchor]) -> Vec<Anchor> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Anchor, longest_increasing};
+    use super::super::Limits;
+    use super::super::json::{self, Document, Shape, Value};
+    use super::{Anchor, Budget, Element, longest_increasing, unique_anchors};
+    use crate::view::Side;
+
+    /// The elements of the array `document` holds.
+    fn elements<'d>(document: &'d Document<'d>, budget: &'d Budget) -> Vec<Element<'d>> {
+        let Shape::Array(values) = &document.root.shape else {
+            return Vec::new();
+        };
+        values
+            .iter()
+            .map(|value| Element {
+                document,
+                value,
+                budget,
+            })
+            .collect()
+    }
+
+    /// An element unique on each side anchors only when its tokens are equal too: two values
+    /// whose hashes collide never align.
+    #[test]
+    fn a_hash_collision_never_anchors() -> Result<(), super::super::Fallback> {
+        let limits = Limits::default();
+        let budget = Budget::new(&limits);
+        let old = json::read("[1, 2, 3]", Side::Base, &limits)?;
+        let mut new = json::read("[4, 2, 5]", Side::Head, &limits)?;
+        let anchors = unique_anchors(&elements(&old, &budget), &elements(&new, &budget));
+        assert_eq!(anchors, [Anchor { old: 1, new: 1 }]);
+
+        // The new `4` and `5` take the hashes of the old `1` and `3`.
+        let Shape::Array(values) = &mut new.root.shape else {
+            panic!("an array");
+        };
+        let hash = |document: &Document<'_>, index: usize| match &document.root.shape {
+            Shape::Array(values) => values.get(index).map(|value: &Value| value.hash),
+            _ => None,
+        };
+        for (index, collides) in [(0, hash(&old, 0)), (2, hash(&old, 2))] {
+            if let (Some(value), Some(collides)) = (values.get_mut(index), collides) {
+                value.hash = collides;
+            }
+        }
+        let anchors = unique_anchors(&elements(&old, &budget), &elements(&new, &budget));
+        assert_eq!(anchors, [Anchor { old: 1, new: 1 }]);
+        Ok(())
+    }
 
     /// The anchors keep the longest run of unique elements in the same order on both sides.
     #[test]
