@@ -34,7 +34,8 @@ impl<'a, T: Copy + Hash + Eq> TokenSource for Tokens<'a, T> {
     }
 }
 
-/// Diffs two line sequences with the histogram algorithm and git's indentation heuristic.
+/// Diffs two line sequences byte for byte with the histogram algorithm and git's indentation
+/// heuristic.
 pub(crate) fn diff_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
     let input = InternedInput::new(Tokens(before), Tokens(after));
     line_hunks(&input)
@@ -44,6 +45,171 @@ fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
     let mut diff = Diff::compute(Algorithm::Histogram, input);
     diff.postprocess_lines(input);
     collect_hunks(&diff)
+}
+
+/// Aligns the lines of two versions of a file to cut its changes into chunks: outside the hunks,
+/// the lines of both are equal byte for byte.
+///
+/// Lines align by their code, without the whitespace around it, and by the kind of their line
+/// ending, so code that is only re-indented keeps its place.
+/// A byte-exact alignment cannot match a re-indented line to its old version, so an unchanged
+/// line nearby, such as `"releases": [` above a block of JSON nested one level deeper, anchors
+/// the alignment instead and splits the change into a removal and an addition.
+/// Hunks slide only across lines equal byte for byte, where git's indentation heuristic places
+/// them, so sliding never pairs two lines that differ.
+///
+/// Each run of aligned lines of code that differ only in their whitespace is a hunk of its own,
+/// apart from any hunk it touches, so the formatting proof judges it on its own.
+/// A run of only blank lines and brackets joins the hunks it touches instead: such lines mark no
+/// place, and pairing two blank lines must not split the code replaced around them.
+///
+/// Where hunks touch, the byte-exact diff of their lines replaces them when it changes no more
+/// lines, a line that only changed its whitespace counting once and a line removed and another
+/// added counting twice, so an exact match is never given up for one that only trims alike.
+pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+    let exact = InternedInput::new(Tokens(before), Tokens(after));
+    let before_keys: Vec<LineKey<'_>> = before.iter().map(|line| LineKey::of(line)).collect();
+    let after_keys: Vec<LineKey<'_>> = after.iter().map(|line| LineKey::of(line)).collect();
+    let keyed = InternedInput::new(Tokens(&before_keys), Tokens(&after_keys));
+    let mut diff = Diff::compute(Algorithm::Histogram, &keyed);
+    // The exact input's tokens decide what may slide, and its lines their indentation.
+    diff.postprocess_lines(&exact);
+    let mut pieces: Vec<Piece> = Vec::new();
+    let (mut old, mut new) = (0, 0);
+    for hunk in collect_hunks(&diff) {
+        for run in whitespace_runs(before, after, old..hunk.before.start, new) {
+            join(&mut pieces, run);
+        }
+        (old, new) = (hunk.before.end, hunk.after.end);
+        join(&mut pieces, Piece { hunk, alone: false });
+    }
+    for run in whitespace_runs(before, after, old..before.len(), new) {
+        join(&mut pieces, run);
+    }
+    let mut hunks = Vec::with_capacity(pieces.len());
+    for region in pieces.chunk_by(|left, right| touches(&left.hunk, &right.hunk)) {
+        let (Some(first), Some(last)) = (region.first(), region.last()) else {
+            continue;
+        };
+        let (old, new) = (
+            first.hunk.before.start..last.hunk.before.end,
+            first.hunk.after.start..last.hunk.after.end,
+        );
+        let exact = diff_lines(
+            before.get(old.clone()).unwrap_or_default(),
+            after.get(new.clone()).unwrap_or_default(),
+        );
+        let cost = |hunk: &Hunk| hunk.before.len() + hunk.after.len();
+        if exact.iter().map(cost).sum::<usize>() <= region.iter().map(Piece::cost).sum() {
+            hunks.extend(exact.into_iter().map(|hunk| Hunk {
+                before: old.start + hunk.before.start..old.start + hunk.before.end,
+                after: new.start + hunk.after.start..new.start + hunk.after.end,
+            }));
+        } else {
+            hunks.extend(region.iter().map(|piece| piece.hunk.clone()));
+        }
+    }
+    hunks
+}
+
+/// What [`align_lines`] compares a line by: its code without the whitespace around it, and its
+/// line ending, which a whitespace change must never turn into another kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct LineKey<'a> {
+    code: &'a str,
+    ending: &'a str,
+}
+
+impl<'a> LineKey<'a> {
+    fn of(line: &'a str) -> Self {
+        let content = line.strip_suffix('\n').map_or(line, |content| {
+            content.strip_suffix('\r').unwrap_or(content)
+        });
+        let ending = line.get(content.len()..).unwrap_or_default();
+        Self {
+            code: content.trim(),
+            ending,
+        }
+    }
+}
+
+/// A hunk of [`align_lines`] as it is built, and whether it stays apart from the hunks it
+/// touches.
+struct Piece {
+    hunk: Hunk,
+    /// Whether it is a run of re-indented code, which is a hunk of its own.
+    alone: bool,
+}
+
+impl Piece {
+    /// How many lines it changes: a line that only changed its whitespace once, a line removed
+    /// or added once each.
+    fn cost(&self) -> usize {
+        if self.alone {
+            self.hunk.before.len()
+        } else {
+            self.hunk.before.len() + self.hunk.after.len()
+        }
+    }
+}
+
+/// Whether hunk `right` starts where hunk `left` ends, on both sides.
+fn touches(left: &Hunk, right: &Hunk) -> bool {
+    left.before.end == right.before.start && left.after.end == right.after.start
+}
+
+/// Appends `piece` to `pieces`, joining it to the last one when they touch and neither stays
+/// apart: the hunks of the alignment never touch each other, nor do two whitespace runs, so this
+/// joins a run of blank lines and brackets to the hunks beside it.
+fn join(pieces: &mut Vec<Piece>, piece: Piece) {
+    match pieces.last_mut() {
+        Some(last) if !last.alone && !piece.alone && touches(&last.hunk, &piece.hunk) => {
+            last.hunk.before.end = piece.hunk.before.end;
+            last.hunk.after.end = piece.hunk.after.end;
+        }
+        _ => pieces.push(piece),
+    }
+}
+
+/// The runs of lines among the aligned lines `aligned` of `before`, the first of which pairs with
+/// line `after_start` of `after`, that differ from the lines they pair with; a run that holds a
+/// line of code stays apart.
+fn whitespace_runs(
+    before: &[&str],
+    after: &[&str],
+    aligned: Range<usize>,
+    after_start: usize,
+) -> Vec<Piece> {
+    let mut runs: Vec<Piece> = Vec::new();
+    for (offset, line) in aligned.enumerate() {
+        let new = after_start + offset;
+        let old_text = before.get(line);
+        if old_text == after.get(new) {
+            continue;
+        }
+        let code = old_text.is_some_and(|text| anchorable(text));
+        match runs.last_mut() {
+            Some(run) if run.hunk.before.end == line => {
+                run.hunk.before.end = line + 1;
+                run.hunk.after.end = new + 1;
+                run.alone |= code;
+            }
+            _ => runs.push(Piece {
+                hunk: Hunk {
+                    before: line..line + 1,
+                    after: new..new + 1,
+                },
+                alone: code,
+            }),
+        }
+    }
+    runs
+}
+
+/// Whether `line` is code rather than a blank line or a lone bracket: it holds a letter or a
+/// digit.
+pub(crate) fn anchorable(line: &str) -> bool {
+    line.chars().any(char::is_alphanumeric)
 }
 
 /// Diffs two token sequences with the histogram algorithm.
@@ -233,7 +399,7 @@ pub(crate) fn generic_tokens(text: &str) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::*;
 
@@ -285,6 +451,168 @@ mod tests {
         assert_eq!(map.gap_exact(3), None);
         assert_eq!(map.gap_exact(4), Some(4));
         assert_eq!(map.gap_lenient(3), Some(3));
+    }
+
+    fn hunks(before: &str, after: &str) -> Vec<(Range<usize>, Range<usize>)> {
+        align_lines(&split_lines(before), &split_lines(after))
+            .into_iter()
+            .map(|Hunk { before, after }| (before, after))
+            .collect()
+    }
+
+    /// Entries nested one level deeper stay where they are, re-indented, rather than leaving
+    /// past the `"r": [` line both versions share and arriving again below it.
+    #[test]
+    fn a_reindented_block_keeps_its_place() {
+        let before = indoc! {r#"
+            {
+              "u": [
+                "x1",
+                "x2",
+                "x3"
+              ],
+              "r": [
+                "y"
+              ]
+            }
+        "#};
+        let after = indoc! {r#"
+            {
+              "u": [],
+              "r": [
+                {
+                  "e": [
+                    "x1",
+                    "x2",
+                    "x3"
+                  ]
+                },
+                "y"
+              ]
+            }
+        "#};
+        // The new structure around the entries, the re-indented entries as a hunk of their
+        // own, and the old structure after them.
+        assert_eq!(
+            hunks(before, after),
+            [(1..2, 1..5), (2..5, 5..8), (5..7, 8..10)]
+        );
+    }
+
+    /// The closing brace of a new block pairs with nothing, rather than sliding down to pair with
+    /// the function's own brace and reading as that brace re-indented.
+    #[test]
+    fn hunks_slide_only_across_equal_lines() {
+        let before = indoc! {"
+            fn f() {
+                a();
+                b();
+            }
+        "};
+        let after = indoc! {"
+            fn f() {
+                a();
+                if c {
+                    b();
+                }
+            }
+        "};
+        assert_eq!(
+            hunks(before, after),
+            [(2..2, 2..3), (2..3, 3..4), (3..3, 4..5)]
+        );
+    }
+
+    /// Lines that differ only in their whitespace are changes too, even with no other change
+    /// beside them.
+    #[test]
+    fn whitespace_alone_is_a_hunk() {
+        let before = indoc! {"
+            a
+              b
+            c
+        "};
+        let after = indoc! {"
+            a
+                b
+            c
+        "};
+        assert_eq!(hunks(before, after), [(1..2, 1..2)]);
+    }
+
+    /// Deleting an indented call above an identical one at the top level deletes the indented
+    /// one, rather than dedenting it and deleting the other.
+    #[test]
+    fn an_exact_match_wins_over_a_trimmed_one() {
+        let before = indoc! {"
+            def f():
+                hook()
+            hook()
+        "};
+        let after = indoc! {"
+            def f():
+            hook()
+        "};
+        assert_eq!(hunks(before, after), [(1..2, 1..1)]);
+    }
+
+    /// A line whose ending changes kind, or loses it, is a change of its own and never aligns as
+    /// a re-indent.
+    #[test]
+    fn line_endings_never_align_as_whitespace() {
+        let text = indoc! {"
+            a
+            b
+            c
+        "};
+        // Only the second line ends in CRLF.
+        let crlf = text.replacen("b\n", "b\r\n", 1);
+        assert_eq!(hunks(text, &crlf), [(1..2, 1..2)]);
+        // The re-indent stays a run of its own, and the brace that lost its line ending is a
+        // change beside it.
+        let before = indoc! {r#"
+            {
+              "a": 1
+            }
+        "#};
+        let after = indoc! {r#"
+            {
+                "a": 1
+            }"#};
+        assert_eq!(hunks(before, after), [(1..2, 1..2), (2..3, 2..3)]);
+    }
+
+    /// A blank line of spaces that pairs with an empty one inside replaced code keeps the
+    /// replacement one hunk: blank lines and brackets mark no place.
+    #[test]
+    fn blank_lines_never_split_a_hunk() {
+        let before = formatdoc! {"
+            a
+            old 1
+            {spaces}
+            old 2
+            b
+        ", spaces = "  "};
+        let after = indoc! {"
+            a
+            new 1
+
+            new 2
+            b
+        "};
+        assert_eq!(hunks(&before, after), [(1..4, 1..4)]);
+        // A blank line that only lost its spaces, with nothing changed beside it, is a hunk too.
+        let spaced = formatdoc! {"
+            a
+            {spaces}
+            b
+        ", spaces = "  "};
+        let empty = indoc! {"
+            a
+
+            b
+        "};
+        assert_eq!(hunks(&spaced, empty), [(1..2, 1..2)]);
     }
 
     #[test]

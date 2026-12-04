@@ -806,7 +806,7 @@ mod tests {
     use color_eyre::eyre;
 
     use super::*;
-    use crate::analysis::ANALYSIS_FORMAT;
+    use crate::analysis::{ANALYSIS_FORMAT, Alignment};
 
     /// The revision numbered `number`, of a head of its own.
     fn revision(number: u32) -> eyre::Result<Event> {
@@ -841,6 +841,7 @@ mod tests {
                 format: ANALYSIS_FORMAT,
                 base: revision.base.clone(),
                 head: revision.head.clone(),
+                alignment: Alignment::Code,
                 files: Vec::new(),
                 units: Vec::new(),
                 moves: Vec::new(),

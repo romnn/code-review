@@ -1,5 +1,6 @@
 //! Acceptance tests for the review engine, each against temporary git repositories.
 
+mod alignment;
 mod auto_approval;
 mod carry;
 mod checkout;

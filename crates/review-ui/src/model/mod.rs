@@ -1826,6 +1826,7 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
             .unwrap_or(review.repo().git_dir())
             .to_path_buf(),
         target: review.target().clone(),
+        alignment: review.alignment(),
     };
     Ok(Opened {
         engine: engine::Engine::new(review, checkout, generation),

@@ -38,9 +38,11 @@ cancellation and per-queue limits to a job scheduler, for moving and scrolling t
 long file. Two of its changes re-indent code where it stands, which is never a move:
 `line_error` leaves `mod config` for the top level as the module's closing brace moves above it,
 and `occupancy_line` ends up in `mod worker` as that module's brace moves below it, where rustfmt
-wraps one of its lines anew. In `tools/stats.py`, `spread` moves past `def main():` into `main`,
-a move, re-indented; in Python that makes it a function of `main`, so its syntax tree changes and
-the move keeps its edits, each line shown once with the indentation it gained marked. Both sort
+wraps one of its lines anew; each re-indent is reformatting of its own between the brace removed
+and the brace added. In `tools/stats.py`, `def main():` moves above `spread`, which re-indents
+into `main` where it stands; in Python that makes it a function of `main`, so its syntax tree
+changes and the re-indent is a change to review, each line shown once with the indentation it
+gained marked. Both sort
 after every other file but the root's, so most tree rows the QA scripts click stay where they
 are.
 

@@ -1,0 +1,155 @@
+//! How a review aligns the lines of a file to cut its chunks: a new review aligns them by code,
+//! and a review an earlier version stored keeps aligning them byte for byte, so the marks it
+//! recorded still name its chunks.
+
+use color_eyre::eyre;
+use googletest::prelude::*;
+use indoc::indoc;
+use review_core::analysis::Alignment;
+use review_core::store::ReviewDir;
+use review_core::{MarkVerdict, UnitState, Verdict};
+
+use crate::common::{TestRepo, mark_all, refresh, summaries};
+
+/// A changelog whose unreleased entries move into a new release, one level deeper, with one
+/// entry reworded.
+const BEFORE: &str = indoc! {r#"
+    {
+      "unreleased": [
+        {
+          "title": "The first entry of the release",
+          "tag": "feature"
+        },
+        {
+          "title": "The second entry of the release",
+          "tag": "fix"
+        }
+      ],
+      "releases": [
+        {
+          "version": "v0.0.1"
+        }
+      ]
+    }
+"#};
+
+const AFTER: &str = indoc! {r#"
+    {
+      "unreleased": [],
+      "releases": [
+        {
+          "version": "v0.1.0",
+          "entries": [
+            {
+              "title": "The first entry of the release",
+              "tag": "feature"
+            },
+            {
+              "title": "The second entry, reworded",
+              "tag": "fix"
+            }
+          ]
+        },
+        {
+          "version": "v0.0.1"
+        }
+      ]
+    }
+"#};
+
+/// A repository whose `feature` branch makes the change.
+fn changelog() -> eyre::Result<TestRepo> {
+    let repo = TestRepo::new()?;
+    repo.write("changelog.json", BEFORE)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("changelog.json", AFTER)?;
+    repo.commit("release")?;
+    Ok(repo)
+}
+
+/// A new review keeps the re-indented entries where they are: each run of them is a chunk of
+/// its own, only reformatted, and the reworded title is a change of its own.
+#[test]
+fn a_new_review_aligns_lines_by_code() -> eyre::Result<()> {
+    let repo = changelog()?;
+    let review = repo.review()?;
+    assert_that!(review.alignment(), eq(Alignment::Code));
+    let revision = refresh(&review)?;
+    let history = review.history()?;
+    let units = summaries(&history, revision)?;
+    // The first entry is only re-indented: the unit that holds it holds it on both sides and
+    // is only reformatted, rather than removing it and adding it anew.
+    let first: Vec<_> = units
+        .iter()
+        .filter(|unit| {
+            unit.removed.contains("The first entry") || unit.added.contains("The first entry")
+        })
+        .collect();
+    assert!(!first.is_empty());
+    assert!(first.iter().all(|unit| unit.unit.formatting_only
+        && unit.removed.contains("The first entry")
+        && unit.added.contains("The first entry")));
+    assert!(
+        units
+            .iter()
+            .any(|unit| unit.removed.contains("The second entry of")
+                && unit.added.contains("The second entry, reworded"))
+    );
+    Ok(())
+}
+
+/// A review an earlier version stored, whose metadata names no alignment, keeps cutting its
+/// chunks byte for byte when this version opens it, so every mark it recorded still lands on
+/// the chunk it was made on.
+#[test]
+fn a_review_an_earlier_version_stored_keeps_its_chunks() -> eyre::Result<()> {
+    let repo = changelog()?;
+    let review = repo.review()?;
+    // The metadata as an earlier version wrote it, without an alignment.
+    let meta = ReviewDir::new(repo.data_dir(), review.key()).meta();
+    let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta)?)?;
+    if let Some(fields) = stored.as_object_mut() {
+        fields.remove("alignment");
+    }
+    std::fs::write(&meta, serde_json::to_vec(&stored)?)?;
+
+    let review = repo.review()?;
+    assert_that!(review.alignment(), eq(Alignment::Bytes));
+    let revision = refresh(&review)?;
+    let history = review.history()?;
+    let units = summaries(&history, revision)?;
+    // Byte for byte, the entries leave as one removal and arrive again as one addition.
+    assert!(
+        units
+            .iter()
+            .any(|unit| unit.removed.contains("The first entry"))
+    );
+    assert!(
+        units
+            .iter()
+            .any(|unit| unit.added.contains("The first entry"))
+    );
+    assert!(units.iter().all(|unit| !unit.unit.formatting_only));
+    mark_all(&review, revision, MarkVerdict::Accepted)?;
+
+    // Opened again, the review still aligns bytes and every mark still holds.
+    let review = repo.review()?;
+    assert_that!(review.alignment(), eq(Alignment::Bytes));
+    let history = review.history()?;
+    for unit in summaries(&history, revision)? {
+        assert!(
+            matches!(
+                unit.state,
+                UnitState::Reviewed {
+                    verdict: Verdict::Accepted,
+                    ..
+                }
+            ),
+            "{}: {:?}",
+            unit.id,
+            unit.state
+        );
+    }
+    Ok(())
+}

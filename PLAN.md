@@ -220,7 +220,10 @@ Whether a working tree has uncommitted changes is decided by the same capture: i
 ### Line diff and units
 
 For each changed entry, diff old and new blobs line by line with imara-diff (Histogram). Each
-change region with zero context becomes a chunk. Path, mode, type and opaque-content changes become
+change region with zero context becomes a chunk. Lines align by their code, without the
+whitespace around it, so each run of re-indented code is a chunk of its own; a review stored
+before keeps aligning them byte for byte
+([ADR 6](adr/0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). Path, mode, type and opaque-content changes become
 file units (see "Review unit"), identified by their old and new paths, modes, types and object IDs;
 an entry can have both chunks and file units.
 

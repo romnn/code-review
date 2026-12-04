@@ -33,7 +33,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::build::{FileChunkCache, analyze_with_cache};
-use crate::analysis::{ANALYSIS_FORMAT, Analysis};
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
@@ -190,6 +190,10 @@ pub struct ReviewMeta {
     pub repo: PathBuf,
     /// What is reviewed.
     pub target: ReviewTarget,
+    /// How the review cuts its chunks, for as long as it lasts: its recorded marks, notes and
+    /// partial approvals name chunks cut this way.
+    #[serde(default = "Alignment::stored_before")]
+    pub alignment: Alignment,
 }
 
 /// The snapshot pair of a revision to record.
@@ -359,10 +363,11 @@ impl Review {
         let key = target.key(&repo)?;
         let dir = storage(data_dir, &key, &repo)?;
         let stored = dir.clone();
-        let meta = ReviewMeta {
+        let opened = ReviewMeta {
             key,
             repo: repo.work_tree().unwrap_or(repo.git_dir()).to_path_buf(),
             target,
+            alignment: Alignment::Code,
         };
         let open = move || {
             // Two first opens of colliding targets must not both find no metadata and both
@@ -371,14 +376,21 @@ impl Review {
                 tracing::info_span!("review_lock").in_scope(|| LockGuard::acquire(&dir.lock()))?;
             let stored = store::read_json::<ReviewMeta>(&dir.meta())?;
             if let Some(stored) = &stored
-                && stored.target != meta.target
+                && stored.target != opened.target
             {
-                return Err(Error::KeyConflict(meta.key.as_str().to_owned()));
+                return Err(Error::KeyConflict(opened.key.as_str().to_owned()));
             }
+            // A stored review keeps its alignment; a new one takes the current one.
+            let meta = ReviewMeta {
+                alignment: stored
+                    .as_ref()
+                    .map_or(opened.alignment, |stored| stored.alignment),
+                ..opened.clone()
+            };
             if stored.as_ref() != Some(&meta) {
                 store::write_json_atomic(&dir.meta(), &meta, "review metadata")?;
             }
-            let archive = Self::open_archive(&dir, &repo, &lock)?;
+            let archive = Self::open_archive(&dir, &repo, meta.alignment, &lock)?;
             drop(lock);
             Ok(Self {
                 dir: dir.clone(),
@@ -430,7 +442,7 @@ impl Review {
                 clone::ensure_clone_id(dir.data_dir(), &repo)?;
             }
             let lock = LockGuard::acquire(&dir.lock())?;
-            let archive = Self::open_archive(&dir, &repo, &lock)?;
+            let archive = Self::open_archive(&dir, &repo, meta.alignment, &lock)?;
             drop(lock);
             Ok(Self {
                 dir,
@@ -457,6 +469,12 @@ impl Review {
     #[must_use]
     pub fn target(&self) -> &ReviewTarget {
         &self.meta.target
+    }
+
+    /// Returns how the review cuts its chunks.
+    #[must_use]
+    pub fn alignment(&self) -> Alignment {
+        self.meta.alignment
     }
 
     /// Returns the reviewed repository, which the review only reads: its working tree, branches
@@ -920,10 +938,10 @@ impl Review {
     #[must_use]
     #[tracing::instrument(skip_all)]
     pub fn cached_analysis(&self, record: &RevisionRecord) -> Option<Arc<Analysis>> {
-        let analysis = self
-            .memo
-            .analysis(&record.base, &record.head)
-            .or_else(|| cached_analysis(&self.dir, &record.base, &record.head).map(Arc::new))?;
+        let analysis = self.memo.analysis(&record.base, &record.head).or_else(|| {
+            cached_analysis(&self.dir, &record.base, &record.head, self.meta.alignment)
+                .map(Arc::new)
+        })?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Some(analysis)
     }
@@ -1171,11 +1189,17 @@ impl Review {
         if let Some(remembered) = self.memo.analysis(base, head) {
             return Ok(remembered);
         }
-        if let Some(cached) = cached_analysis(&self.dir, base, head) {
+        if let Some(cached) = cached_analysis(&self.dir, base, head, self.meta.alignment) {
             return Ok(Arc::new(cached));
         }
         progress(RefreshStep::Analyzing);
-        let analysis = analyze_with_cache(self.archive.repo(), base, head, chunk_cache)?;
+        let analysis = analyze_with_cache(
+            self.archive.repo(),
+            base,
+            head,
+            self.meta.alignment,
+            chunk_cache,
+        )?;
         if publish == Publish::Now {
             cache::install(&self.dir, &self.dir.analysis(base, head), &analysis);
         }
@@ -1616,13 +1640,22 @@ fn storage(data_dir: &Path, key: &ReviewKey, repo: &Repo) -> Result<ReviewDir, E
     Ok(dir)
 }
 
-/// The analysis of `(base, head)` the cache in `dir` holds, if it holds one this version reads;
-/// a cache file that fails to decode is computed again rather than trusted.
+/// The analysis of `(base, head)` with chunks cut by `alignment` the cache in `dir` holds, if it
+/// holds one this version reads; a cache file that fails to decode is computed again rather than
+/// trusted.
 ///
 /// One an earlier version wrote without its digest gets it now.
-fn cached_analysis(dir: &ReviewDir, base: &ObjectId, head: &ObjectId) -> Option<Analysis> {
+fn cached_analysis(
+    dir: &ReviewDir,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+) -> Option<Analysis> {
     let cached = cache::read(dir, &dir.analysis(base, head), |cached: &Analysis| {
-        cached.format == ANALYSIS_FORMAT && &cached.base == base && &cached.head == head
+        cached.format == ANALYSIS_FORMAT
+            && cached.alignment == alignment
+            && &cached.base == base
+            && &cached.head == head
     })?;
     if cached.digest.is_empty() {
         cached.sealed().ok()

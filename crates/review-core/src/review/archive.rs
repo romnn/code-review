@@ -18,7 +18,8 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::{Review, cached_analysis, revision_events};
-use crate::analysis::{ANALYSIS_FORMAT, Analysis, analyze};
+use crate::analysis::build::analyze_with_cache;
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{Link, Renames, correspond_before_archive};
 use crate::error::Error;
 use crate::git::{PrivateRepo, Repo};
@@ -46,6 +47,7 @@ impl Review {
     pub(super) fn open_archive(
         dir: &ReviewDir,
         repo: &Repo,
+        alignment: Alignment,
         lock: &LockGuard,
     ) -> Result<PrivateRepo, Error> {
         let archive = PrivateRepo::open(&dir.archive(), repo)?;
@@ -93,9 +95,9 @@ impl Review {
         if !revisions.is_empty() {
             let prefix = Prefix::of(&bytes);
             let seen = tracing::info_span!("replay", from = "repository")
-                .in_scope(|| replay(repo, Some(dir), events.clone(), prefix))?;
+                .in_scope(|| replay(repo, Some(dir), alignment, events.clone(), prefix))?;
             let derived = tracing::info_span!("replay", from = "archive")
-                .in_scope(|| replay(archive.repo(), None, events, prefix))?;
+                .in_scope(|| replay(archive.repo(), None, alignment, events, prefix))?;
             if derived != seen {
                 return Err(Error::ArchiveMismatch {
                     path: dir.root().to_path_buf(),
@@ -120,6 +122,7 @@ pub(super) fn pin_ref(oid: &ObjectId) -> String {
 fn replay(
     repo: &Repo,
     cache: Option<&ReviewDir>,
+    alignment: Alignment,
     events: Vec<Event>,
     prefix: Prefix,
 ) -> Result<History, Error> {
@@ -130,11 +133,18 @@ fn replay(
         analysis: &mut |revision| {
             let span = tracing::info_span!("analysis", cached = tracing::field::Empty);
             let _entered = span.enter();
-            let cached = cache.and_then(|dir| cached_analysis(dir, &revision.base, &revision.head));
+            let cached = cache
+                .and_then(|dir| cached_analysis(dir, &revision.base, &revision.head, alignment));
             span.record("cached", cached.is_some());
             match cached {
                 Some(cached) => Ok(Arc::new(cached)),
-                None => Ok(Arc::new(analyze(repo, &revision.base, &revision.head)?)),
+                None => Ok(Arc::new(analyze_with_cache(
+                    repo,
+                    &revision.base,
+                    &revision.head,
+                    alignment,
+                    None,
+                )?)),
             }
         },
         links: &|_, older, newer| {
