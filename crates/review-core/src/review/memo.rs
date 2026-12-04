@@ -38,6 +38,14 @@ pub(super) struct Read {
     pub tail: LogTail,
 }
 
+/// Where a review's next read of its log goes on from.
+pub(super) enum Start {
+    /// The history read last, with the reader of the log at its version.
+    Replayed(Arc<Replayed>),
+    /// What was read of the log before any history was.
+    Read(Arc<Read>),
+}
+
 /// What the memo keeps.
 #[derive(Debug, Clone, Default)]
 struct Kept {
@@ -66,10 +74,17 @@ pub(super) struct Memo {
 }
 
 impl Memo {
-    /// Returns the history of the recorded revisions read last, with the reader of the log at
-    /// its version.
-    pub(super) fn replayed(&self) -> Option<Arc<Replayed>> {
-        self.lock().replayed.clone()
+    /// Returns where the next read of the log goes on from, or `None` before anything was read.
+    ///
+    /// Both are taken under one lock: a clone that keeps its history meanwhile drops what was
+    /// read before it, and a read that found neither would start the log over, taking a log
+    /// replaced since for the one the review opened.
+    pub(super) fn start(&self) -> Option<Start> {
+        let kept = self.lock();
+        kept.replayed
+            .clone()
+            .map(Start::Replayed)
+            .or_else(|| kept.read.clone().map(Start::Read))
     }
 
     /// Keeps `replayed` unless a history of more of the log is kept; what was read before any
@@ -85,11 +100,6 @@ impl Memo {
         }
         kept.read = None;
         kept.analysis = None;
-    }
-
-    /// Returns what was read of the log before any history was.
-    pub(super) fn read(&self) -> Option<Arc<Read>> {
-        self.lock().read.clone()
     }
 
     /// Keeps `read`, the log as read before any history was.

@@ -49,7 +49,7 @@ use crate::store::{self, ReviewDir};
 use crate::view::{FileStatus, RevisionView, ShownRun, SinceReviewed};
 use crate::walkthrough;
 use checkout::{Looks, Observed};
-use memo::{Read, Replayed};
+use memo::{Read, Replayed, Start};
 
 /// What a review covers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -884,8 +884,8 @@ impl Review {
         if self.memo.replaced() {
             return Err(self.log_replaced());
         }
-        let (mut tail, read) = match (self.memo.replayed(), self.memo.read()) {
-            (Some(replayed), _) => (
+        let (mut tail, read) = match self.memo.start() {
+            Some(Start::Replayed(replayed)) => (
                 replayed.tail.clone(),
                 replayed
                     .history
@@ -893,8 +893,8 @@ impl Review {
                     .last()
                     .map(|&last| last.clone()),
             ),
-            (None, Some(read)) => (read.tail.clone(), last_record(&read.events)),
-            (None, None) => (LogTail::new(&self.dir), None),
+            Some(Start::Read(read)) => (read.tail.clone(), last_record(&read.events)),
+            None => (LogTail::new(&self.dir), None),
         };
         let events = self.memo.note_replaced(tail.poll())?;
         Ok(last_record(&events).or(read))
@@ -913,7 +913,7 @@ impl Review {
     /// the one it read, and an error when the log cannot be read or is corrupt.
     #[tracing::instrument(skip_all)]
     pub fn last_recorded(&self) -> Result<Option<RevisionRecord>, Error> {
-        if self.memo.replayed().is_some() || self.memo.read().is_some() {
+        if self.memo.start().is_some() {
             return self.last_revision();
         }
         if self.memo.replaced() {
@@ -1245,16 +1245,16 @@ impl Review {
             return Err(self.log_replaced());
         }
         // A review that read its log before any history starts from what it read.
-        let (mut replayed, mut events) = match (self.memo.replayed(), self.memo.read()) {
-            (Some(kept), _) => (Replayed::clone(&kept), Vec::new()),
-            (None, Some(read)) => (
+        let (mut replayed, mut events) = match self.memo.start() {
+            Some(Start::Replayed(kept)) => (Replayed::clone(&kept), Vec::new()),
+            Some(Start::Read(read)) => (
                 Replayed {
                     history: History::empty(self.history_order()),
                     tail: read.tail.clone(),
                 },
                 read.events.clone(),
             ),
-            (None, None) => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
+            None => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
         };
         events.extend(self.memo.note_replaced(replayed.tail.poll())?);
         if events.is_empty() {

@@ -96,31 +96,26 @@ impl Review {
             .map(|oid| (pin_ref(oid), oid.clone()))
             .collect();
         archive.update_refs(&pins)?;
-        let opened = |archive| OpenedArchive {
+        if !moved {
+            if !revisions.is_empty() {
+                let prefix = tail.prefix();
+                let seen = tracing::info_span!("replay", from = "repository")
+                    .in_scope(|| replay(repo, Some(dir), alignment, events.clone(), prefix))?;
+                let derived = tracing::info_span!("replay", from = "archive")
+                    .in_scope(|| replay(archive.repo(), None, alignment, events.clone(), prefix))?;
+                if derived != seen {
+                    return Err(Error::ArchiveMismatch {
+                        path: dir.root().to_path_buf(),
+                    });
+                }
+            }
+            crate::store::write_atomic(&cutover, b"")?;
+        }
+        Ok(OpenedArchive {
             archive,
             alignment,
-            read: Read {
-                events: events.clone(),
-                tail: tail.clone(),
-            },
-        };
-        if moved {
-            return Ok(opened(archive));
-        }
-        if !revisions.is_empty() {
-            let prefix = tail.prefix();
-            let seen = tracing::info_span!("replay", from = "repository")
-                .in_scope(|| replay(repo, Some(dir), alignment, events.clone(), prefix))?;
-            let derived = tracing::info_span!("replay", from = "archive")
-                .in_scope(|| replay(archive.repo(), None, alignment, events.clone(), prefix))?;
-            if derived != seen {
-                return Err(Error::ArchiveMismatch {
-                    path: dir.root().to_path_buf(),
-                });
-            }
-        }
-        crate::store::write_atomic(&cutover, b"")?;
-        Ok(opened(archive))
+            read: Read { events, tail },
+        })
     }
 }
 
