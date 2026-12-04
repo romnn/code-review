@@ -174,12 +174,19 @@ pub fn bottom_bar(
 ) -> BottomBar {
     // The pill keeps its room; the hints and the left side share what it leaves.
     let pill = hunk_pill(model, palette);
-    // The room of the widest place among the hunks, so stepping from `9/11` to `10/11` leaves
-    // the hints as they are.
+    // A place takes the room of the widest among the hunks, so stepping from `9/11` to `10/11`
+    // leaves the hints as they are; the tree's count does not step.
     let count = model.rows.hunks.len();
-    let pill_width = pill.as_ref().map_or(0.0, |pill| {
-        width(&pill.text).max(width(&format!("hunk {count}/{count}"))) + room.pill
-    });
+    let widest = |text: &str| {
+        if model.mode == Mode::Tree {
+            width(text)
+        } else {
+            width(text).max(width(&format!("hunk {count}/{count}")))
+        }
+    };
+    let pill_width = pill
+        .as_ref()
+        .map_or(0.0, |pill| widest(&pill.text) + room.pill);
     let room = BarRoom {
         row: room.row - pill_width,
         hints: room.hints - pill_width,

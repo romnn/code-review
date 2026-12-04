@@ -5652,7 +5652,12 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             + 3.0
             + pill.map_or(0.0, |pill| {
                 let count = model.rows.hunks.len();
-                cells(&pill.text).max(cells(&format!("hunk {count}/{count}"))) + 4.0
+                let widest = if model.mode == crate::model::Mode::Tree {
+                    0.0
+                } else {
+                    cells(&format!("hunk {count}/{count}"))
+                };
+                cells(&pill.text).max(widest) + 4.0
             });
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
