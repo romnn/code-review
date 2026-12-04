@@ -56,8 +56,7 @@ and the front ends paint it.
   (`text::align_lines`). Code that is only re-indented keeps its place, and each run of it is a
   chunk of its own, which the formatting proof judges like any other, so a proven re-indent is
   reformatting and folds. A run of only blank lines and brackets joins the chunks beside it,
-  since such lines mark no place, and a run that starts where lines were only removed joins that
-  removal, which stands at the line after it. Chunks slide only across lines equal byte for byte, and where
+  since such lines mark no place. Chunks slide only across lines equal byte for byte, and where
   chunks touch, the byte-exact diff of their lines wins when it changes no more lines, a
   re-indented line counting once and a line removed and another added twice, so an exact match
   is never given up for one that only trims alike. A review keeps the alignment it started with,

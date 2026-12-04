@@ -528,6 +528,8 @@ fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
             {{"event":"trust","trusted":true,"at":0,"scope":{{"kind":"checkout"}}}}
         "#},
     )?;
+    // Opened again, as a log replaced under an open review is refused.
+    let review = open(&test)?;
     expect_false!(review.trusted()?);
     expect_that!(review.history()?.revisions().len(), eq(0));
 

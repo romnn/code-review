@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::{Review, aligned, cached_analysis, revision_events};
+use super::memo::Read;
+use super::{Review, cached_analysis, record_alignment, recorded_alignment, revision_events};
 use crate::analysis::build::analyze_with_cache;
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{Link, Renames, correspond_before_archive};
@@ -26,7 +27,7 @@ use crate::git::{PrivateRepo, Repo};
 use crate::history::{History, HistoryInput, HistoryOrder, Links};
 use crate::ids::ObjectId;
 use crate::store::events::Event;
-use crate::store::log::{self, LockGuard, Prefix};
+use crate::store::log::{LockGuard, LogTail, Prefix};
 use crate::store::{self, ReviewDir};
 
 /// The file whose presence says the review moved into its archive.
@@ -35,8 +36,8 @@ pub(super) const CUTOVER: &str = "cutover";
 impl Review {
     /// Opens the archive of the review in `dir` under its `lock`, creating it on first use,
     /// importing from `repo` every snapshot the log records whose commit it lacks, and pinning
-    /// every one it does not pin; with it, how the review cuts its chunks, as [`aligned`] reads
-    /// it from the same log.
+    /// every one it does not pin; with it, what it read of the log, and how the review cuts its
+    /// chunks as that read records, a new review's log recording [`Alignment::Code`] first.
     ///
     /// # Errors
     ///
@@ -49,10 +50,15 @@ impl Review {
         dir: &ReviewDir,
         repo: &Repo,
         lock: &LockGuard,
-    ) -> Result<(PrivateRepo, Alignment), Error> {
+    ) -> Result<OpenedArchive, Error> {
         let archive = PrivateRepo::open(&dir.archive(), repo)?;
-        let (events, bytes) = log::read_complete(&dir.events(), lock)?;
-        let alignment = aligned(dir, lock, &events)?;
+        let mut tail = LogTail::new(dir);
+        let mut events = tail.read_locked(lock)?;
+        if events.is_empty() {
+            record_alignment(dir, lock)?;
+            events = tail.read_locked(lock)?;
+        }
+        let alignment = recorded_alignment(&events);
         let revisions = revision_events(&dir.events(), &events, 0)?;
         let mut snapshots: Vec<ObjectId> = revisions
             .iter()
@@ -90,15 +96,23 @@ impl Review {
             .map(|oid| (pin_ref(oid), oid.clone()))
             .collect();
         archive.update_refs(&pins)?;
+        let opened = |archive| OpenedArchive {
+            archive,
+            alignment,
+            read: Read {
+                events: events.clone(),
+                tail: tail.clone(),
+            },
+        };
         if moved {
-            return Ok((archive, alignment));
+            return Ok(opened(archive));
         }
         if !revisions.is_empty() {
-            let prefix = Prefix::of(&bytes);
+            let prefix = tail.prefix();
             let seen = tracing::info_span!("replay", from = "repository")
                 .in_scope(|| replay(repo, Some(dir), alignment, events.clone(), prefix))?;
             let derived = tracing::info_span!("replay", from = "archive")
-                .in_scope(|| replay(archive.repo(), None, alignment, events, prefix))?;
+                .in_scope(|| replay(archive.repo(), None, alignment, events.clone(), prefix))?;
             if derived != seen {
                 return Err(Error::ArchiveMismatch {
                     path: dir.root().to_path_buf(),
@@ -106,8 +120,18 @@ impl Review {
             }
         }
         crate::store::write_atomic(&cutover, b"")?;
-        Ok((archive, alignment))
+        Ok(opened(archive))
     }
+}
+
+/// A review's archive as [`Review::open_archive`] opens it, with what it read of the log.
+pub(super) struct OpenedArchive {
+    pub archive: PrivateRepo,
+    /// How the review cuts its chunks, as the log it read records.
+    pub alignment: Alignment,
+    /// The log it read, which the review's first history goes on from, so a log replaced since
+    /// is found replaced rather than read under this one's alignment.
+    pub read: Read,
 }
 
 /// The ref of the archive that pins snapshot `oid` for the review's recorded history.

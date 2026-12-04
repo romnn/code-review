@@ -62,8 +62,6 @@ fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
 /// apart from any hunk it touches, so the formatting proof judges it on its own.
 /// A run of only blank lines and brackets joins the hunks it touches instead: such lines mark no
 /// place, and pairing two blank lines must not split the code replaced around them.
-/// A run that starts where lines were only removed joins that removal too, since a removal
-/// stands at the line after it and no other change may stand there.
 ///
 /// Where hunks touch, the byte-exact diff of their lines replaces them when it changes no more
 /// lines, a line that only changed its whitespace counting once and a line removed and another
@@ -162,19 +160,13 @@ fn touches(left: &Hunk, right: &Hunk) -> bool {
 }
 
 /// Appends `piece` to `pieces`, joining it to the last one when they touch and neither stays
-/// apart, or when the last one only removes lines: the hunks of the alignment never touch each
-/// other, nor do two whitespace runs, so this joins a run of blank lines and brackets to the
-/// hunks beside it, and a run of re-indented code to a removal right before it.
+/// apart: the hunks of the alignment never touch each other, nor do two whitespace runs, so this
+/// joins a run of blank lines and brackets to the hunks beside it.
 fn join(pieces: &mut Vec<Piece>, piece: Piece) {
     match pieces.last_mut() {
-        Some(last)
-            if touches(&last.hunk, &piece.hunk)
-                && (!last.alone && !piece.alone || last.hunk.after.is_empty()) =>
-        {
+        Some(last) if !last.alone && !piece.alone && touches(&last.hunk, &piece.hunk) => {
             last.hunk.before.end = piece.hunk.before.end;
             last.hunk.after.end = piece.hunk.after.end;
-            // A removal that took a run along stays apart as the run did.
-            last.alone |= piece.alone;
             last.cost += piece.cost;
         }
         _ => pieces.push(piece),
@@ -594,10 +586,10 @@ mod tests {
         assert_eq!(hunks(before, after), [(1..2, 1..2), (2..3, 2..3)]);
     }
 
-    /// Lines removed right before re-indented code take the re-indent along, so no other change
-    /// stands where the removal does: at the line after it.
+    /// Lines removed around re-indented code stay hunks of their own, so the proof judges the
+    /// re-indent alone, though the first removal stands at the re-indent's first line.
     #[test]
-    fn a_removal_takes_the_reindent_after_it_along() {
+    fn removals_beside_a_reindent_stay_apart() {
         let before = indoc! {"
             fn f() {
                 if ready {
@@ -612,8 +604,10 @@ mod tests {
                 log();
             }
         "};
-        // The `if` goes with the dedented body; its closing brace goes on its own.
-        assert_eq!(hunks(before, after), [(1..4, 1..3), (4..5, 3..3)]);
+        assert_eq!(
+            hunks(before, after),
+            [(1..2, 1..1), (2..4, 1..3), (4..5, 3..3)]
+        );
     }
 
     /// A blank line of spaces that pairs with an empty one inside replaced code keeps the

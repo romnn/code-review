@@ -319,6 +319,8 @@ fn crash_after_pinning_recovers() -> eyre::Result<()> {
     )?;
     std::fs::write(review.dir().events(), b"")?;
 
+    // Opened again, as a log replaced under an open review is refused.
+    let review = repo.review()?;
     let recorded = review.refresh()?;
     assert!(recorded.created);
     assert_that!(recorded.number, eq(RevisionNumber::FIRST));

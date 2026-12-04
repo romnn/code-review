@@ -32,6 +32,7 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use self::archive::OpenedArchive;
 use crate::analysis::build::{FileChunkCache, analyze_with_cache};
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
@@ -380,17 +381,14 @@ impl Review {
             if stored.as_ref() != Some(&meta) {
                 store::write_json_atomic(&dir.meta(), &meta, "review metadata")?;
             }
-            let (archive, alignment) = Self::open_archive(&dir, &repo, &lock)?;
+            let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self {
-                dir: dir.clone(),
-                repo: repo.clone(),
-                archive,
-                meta: meta.clone(),
-                alignment,
-                memo: memo::Memo::default(),
-                limit: retention::RETAINED_LIMIT,
-            })
+            Ok(Self::opened(
+                dir.clone(),
+                repo.clone(),
+                meta.clone(),
+                opened,
+            ))
         };
         // A review a drop takes meanwhile is made anew.
         loop {
@@ -399,6 +397,22 @@ impl Review {
                 return Ok(review);
             }
         }
+    }
+
+    /// The review in `dir` of `repo`, described by `meta`, whose archive and log are `opened`:
+    /// its first history goes on from the log it read.
+    fn opened(dir: ReviewDir, repo: Repo, meta: ReviewMeta, opened: OpenedArchive) -> Self {
+        let review = Self {
+            dir,
+            repo,
+            archive: opened.archive,
+            meta,
+            alignment: opened.alignment,
+            memo: memo::Memo::default(),
+            limit: retention::RETAINED_LIMIT,
+        };
+        review.memo.keep_read(Arc::new(opened.read));
+        review
     }
 
     /// Loads the stored review `key`.
@@ -433,17 +447,9 @@ impl Review {
                 clone::ensure_clone_id(dir.data_dir(), &repo)?;
             }
             let lock = LockGuard::acquire(&dir.lock())?;
-            let (archive, alignment) = Self::open_archive(&dir, &repo, &lock)?;
+            let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self {
-                dir,
-                repo,
-                archive,
-                meta,
-                alignment,
-                memo: memo::Memo::default(),
-                limit: retention::RETAINED_LIMIT,
-            })
+            Ok(Self::opened(dir, repo, meta, opened))
         };
         if !stored.meta().exists() {
             return Err(unknown());
@@ -1626,33 +1632,31 @@ fn storage(data_dir: &Path, key: &ReviewKey, repo: &Repo) -> Result<ReviewDir, E
     Ok(dir)
 }
 
-/// How the review whose log in `dir` holds `events` cuts its chunks: as its last
-/// [`Event::Aligned`] says, and byte for byte for a log an earlier version wrote without one.
-///
-/// A log with nothing in it yet takes [`Alignment::Code`] and records it first, under `lock`, so
+/// How a review whose log holds `events` cuts its chunks: as its last [`Event::Aligned`] says,
+/// and byte for byte for a log an earlier version wrote without one.
+fn recorded_alignment(events: &[Event]) -> Alignment {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Aligned(aligned) => Some(aligned.alignment),
+            _ => None,
+        })
+        .unwrap_or_else(Alignment::stored_before)
+}
+
+/// Records [`Alignment::Code`] as the first event of the new review in `dir`, under `lock`, so
 /// every event after it names chunks cut that way and a binary that predates the alignment never
 /// writes to the log.
 ///
 /// # Errors
 ///
 /// Returns an error when the log cannot be written.
-fn aligned(dir: &ReviewDir, lock: &LockGuard, events: &[Event]) -> Result<Alignment, Error> {
-    let recorded = events.iter().rev().find_map(|event| match event {
-        Event::Aligned(aligned) => Some(aligned.alignment),
-        _ => None,
-    });
-    match recorded {
-        Some(alignment) => Ok(alignment),
-        None if events.is_empty() => {
-            let mut log = LogWriter::open(&dir.events(), lock, None)?;
-            log.append(Event::Aligned(AlignedEvent {
-                alignment: Alignment::Code,
-                at: store::now_seconds(),
-            }))?;
-            Ok(Alignment::Code)
-        }
-        None => Ok(Alignment::stored_before()),
-    }
+fn record_alignment(dir: &ReviewDir, lock: &LockGuard) -> Result<(), Error> {
+    LogWriter::open(&dir.events(), lock, None)?.append(Event::Aligned(AlignedEvent {
+        alignment: Alignment::Code,
+        at: store::now_seconds(),
+    }))
 }
 
 /// The analysis of `(base, head)` with chunks cut by `alignment` the cache in `dir` holds, if it
