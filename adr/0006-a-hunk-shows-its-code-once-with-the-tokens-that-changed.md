@@ -56,13 +56,15 @@ and the front ends paint it.
   (`text::align_lines`). Code that is only re-indented keeps its place, and each run of it is a
   chunk of its own, which the formatting proof judges like any other, so a proven re-indent is
   reformatting and folds. A run of only blank lines and brackets joins the chunks beside it,
-  since such lines mark no place. Chunks slide only across lines equal byte for byte, and where
+  since such lines mark no place, and a run that starts where lines were only removed joins that
+  removal, which stands at the line after it. Chunks slide only across lines equal byte for byte, and where
   chunks touch, the byte-exact diff of their lines wins when it changes no more lines, a
   re-indented line counting once and a line removed and another added twice, so an exact match
-  is never given up for one that only trims alike. A review keeps the alignment it started with
-  (`ReviewMeta::alignment`): its marks, notes and partial approvals name chunks by their exact
-  lines, which another alignment would cut differently, so a review an earlier version stored
-  keeps aligning lines byte for byte. Interdiffs, the runs a partial approval takes, the line
+  is never given up for one that only trims alike. A review keeps the alignment it started with,
+  recorded first in its log (`Event::Aligned`): its marks, notes and partial approvals name chunks
+  by their exact lines, which another alignment would cut differently, so a review an earlier
+  version stored keeps aligning lines byte for byte, and a binary that predates the record fails
+  to read the log rather than marking chunks the review does not cut. Interdiffs, the runs a partial approval takes, the line
   maps of correspondence and a move's inner diff stay byte-exact.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
@@ -179,7 +181,7 @@ and the front ends paint it.
 ## References
 
 - `crates/review-core/src/text.rs` (`align_lines`, the alignment chunks are cut from)
-- `crates/review-core/src/review/mod.rs` (`ReviewMeta::alignment`, kept for a review's life)
+- `crates/review-core/src/review/mod.rs` (`aligned`, the alignment a review keeps for its life)
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)

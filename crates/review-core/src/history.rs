@@ -349,8 +349,9 @@ impl History {
                     Arc::make_mut(&mut history.walkthroughs).push(walkthrough);
                     None
                 }
-                // Trust gates tools in the front ends; it does not change review state.
-                Event::Trust(_) => None,
+                // Trust gates tools in the front ends, and the alignment how analyses cut chunks;
+                // neither changes review state.
+                Event::Trust(_) | Event::Aligned(_) => None,
             };
             if let Some(index) = acted_on {
                 from = from.min(index);

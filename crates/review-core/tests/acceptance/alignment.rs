@@ -99,24 +99,26 @@ fn a_new_review_aligns_lines_by_code() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A review an earlier version stored, whose metadata names no alignment, keeps cutting its
-/// chunks byte for byte when this version opens it, so every mark it recorded still lands on
-/// the chunk it was made on.
+/// A review an earlier version stored, whose log records no alignment, keeps cutting its
+/// chunks byte for byte when this version opens it, the analyses it cached of the other
+/// alignment set aside, so every mark it recorded still lands on the chunk it was made on.
 #[test]
 fn a_review_an_earlier_version_stored_keeps_its_chunks() -> eyre::Result<()> {
     let repo = changelog()?;
     let review = repo.review()?;
-    // The metadata as an earlier version wrote it, without an alignment.
-    let meta = ReviewDir::new(repo.data_dir(), review.key()).meta();
-    let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta)?)?;
-    if let Some(fields) = stored.as_object_mut() {
-        fields.remove("alignment");
-    }
-    std::fs::write(&meta, serde_json::to_vec(&stored)?)?;
+    let revision = refresh(&review)?;
+    // The log as an earlier version wrote it: a revision, and no alignment before it.
+    let events = ReviewDir::new(repo.data_dir(), review.key()).events();
+    let log = std::fs::read_to_string(&events)?;
+    let earlier: String = log
+        .split_inclusive('\n')
+        .filter(|record| !record.contains(r#""event":"aligned""#))
+        .collect();
+    assert_ne!(earlier, log, "the new review recorded its alignment");
+    std::fs::write(&events, earlier)?;
 
     let review = repo.review()?;
     assert_that!(review.alignment(), eq(Alignment::Bytes));
-    let revision = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, revision)?;
     // Byte for byte, the entries leave as one removal and arrive again as one addition.
@@ -135,6 +137,7 @@ fn a_review_an_earlier_version_stored_keeps_its_chunks() -> eyre::Result<()> {
 
     // Opened again, the review still aligns bytes and every mark still holds.
     let review = repo.review()?;
+    assert!(!std::fs::read_to_string(&events)?.contains(r#""event":"aligned""#));
     assert_that!(review.alignment(), eq(Alignment::Bytes));
     let history = review.history()?;
     for unit in summaries(&history, revision)? {

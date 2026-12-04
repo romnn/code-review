@@ -775,7 +775,12 @@ pub(super) mod tests {
             full.mark(&view, &view.unit_ids(), MarkVerdict::Accepted),
             Err(Error::StorageFull { .. })
         ));
-        assert_eq!(std::fs::read(review.dir.events()).unwrap_or_default(), b"");
+        // Nothing but the alignment the review recorded when it was opened.
+        let log = std::fs::read_to_string(review.dir.events()).unwrap_or_default();
+        assert!(
+            log.lines()
+                .all(|record| record.contains(r#""event":"aligned""#))
+        );
         assert_eq!(capture(&review)?, shown);
 
         // Another window records the capture; this one's mark then records nothing.

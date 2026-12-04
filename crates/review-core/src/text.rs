@@ -62,11 +62,17 @@ fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
 /// apart from any hunk it touches, so the formatting proof judges it on its own.
 /// A run of only blank lines and brackets joins the hunks it touches instead: such lines mark no
 /// place, and pairing two blank lines must not split the code replaced around them.
+/// A run that starts where lines were only removed joins that removal too, since a removal
+/// stands at the line after it and no other change may stand there.
 ///
 /// Where hunks touch, the byte-exact diff of their lines replaces them when it changes no more
 /// lines, a line that only changed its whitespace counting once and a line removed and another
 /// added counting twice, so an exact match is never given up for one that only trims alike.
 pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+    // Lines only added or only removed align one way.
+    if before.is_empty() || after.is_empty() {
+        return diff_lines(before, after);
+    }
     let exact = InternedInput::new(Tokens(before), Tokens(after));
     let before_keys: Vec<LineKey<'_>> = before.iter().map(|line| LineKey::of(line)).collect();
     let after_keys: Vec<LineKey<'_>> = after.iter().map(|line| LineKey::of(line)).collect();
@@ -81,7 +87,14 @@ pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
             join(&mut pieces, run);
         }
         (old, new) = (hunk.before.end, hunk.after.end);
-        join(&mut pieces, Piece { hunk, alone: false });
+        join(
+            &mut pieces,
+            Piece {
+                cost: hunk.before.len() + hunk.after.len(),
+                hunk,
+                alone: false,
+            },
+        );
     }
     for run in whitespace_runs(before, after, old..before.len(), new) {
         join(&mut pieces, run);
@@ -100,7 +113,7 @@ pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
             after.get(new.clone()).unwrap_or_default(),
         );
         let cost = |hunk: &Hunk| hunk.before.len() + hunk.after.len();
-        if exact.iter().map(cost).sum::<usize>() <= region.iter().map(Piece::cost).sum() {
+        if exact.iter().map(cost).sum::<usize>() <= region.iter().map(|piece| piece.cost).sum() {
             hunks.extend(exact.into_iter().map(|hunk| Hunk {
                 before: old.start + hunk.before.start..old.start + hunk.before.end,
                 after: new.start + hunk.after.start..new.start + hunk.after.end,
@@ -133,24 +146,14 @@ impl<'a> LineKey<'a> {
     }
 }
 
-/// A hunk of [`align_lines`] as it is built, and whether it stays apart from the hunks it
-/// touches.
+/// A hunk of [`align_lines`] as it is built.
 struct Piece {
     hunk: Hunk,
     /// Whether it is a run of re-indented code, which is a hunk of its own.
     alone: bool,
-}
-
-impl Piece {
     /// How many lines it changes: a line that only changed its whitespace once, a line removed
     /// or added once each.
-    fn cost(&self) -> usize {
-        if self.alone {
-            self.hunk.before.len()
-        } else {
-            self.hunk.before.len() + self.hunk.after.len()
-        }
-    }
+    cost: usize,
 }
 
 /// Whether hunk `right` starts where hunk `left` ends, on both sides.
@@ -159,13 +162,20 @@ fn touches(left: &Hunk, right: &Hunk) -> bool {
 }
 
 /// Appends `piece` to `pieces`, joining it to the last one when they touch and neither stays
-/// apart: the hunks of the alignment never touch each other, nor do two whitespace runs, so this
-/// joins a run of blank lines and brackets to the hunks beside it.
+/// apart, or when the last one only removes lines: the hunks of the alignment never touch each
+/// other, nor do two whitespace runs, so this joins a run of blank lines and brackets to the
+/// hunks beside it, and a run of re-indented code to a removal right before it.
 fn join(pieces: &mut Vec<Piece>, piece: Piece) {
     match pieces.last_mut() {
-        Some(last) if !last.alone && !piece.alone && touches(&last.hunk, &piece.hunk) => {
+        Some(last)
+            if touches(&last.hunk, &piece.hunk)
+                && (!last.alone && !piece.alone || last.hunk.after.is_empty()) =>
+        {
             last.hunk.before.end = piece.hunk.before.end;
             last.hunk.after.end = piece.hunk.after.end;
+            // A removal that took a run along stays apart as the run did.
+            last.alone |= piece.alone;
+            last.cost += piece.cost;
         }
         _ => pieces.push(piece),
     }
@@ -193,6 +203,7 @@ fn whitespace_runs(
                 run.hunk.before.end = line + 1;
                 run.hunk.after.end = new + 1;
                 run.alone |= code;
+                run.cost += 1;
             }
             _ => runs.push(Piece {
                 hunk: Hunk {
@@ -200,6 +211,7 @@ fn whitespace_runs(
                     after: new..new + 1,
                 },
                 alone: code,
+                cost: 1,
             }),
         }
     }
@@ -580,6 +592,28 @@ mod tests {
                 "a": 1
             }"#};
         assert_eq!(hunks(before, after), [(1..2, 1..2), (2..3, 2..3)]);
+    }
+
+    /// Lines removed right before re-indented code take the re-indent along, so no other change
+    /// stands where the removal does: at the line after it.
+    #[test]
+    fn a_removal_takes_the_reindent_after_it_along() {
+        let before = indoc! {"
+            fn f() {
+                if ready {
+                    send();
+                    log();
+                }
+            }
+        "};
+        let after = indoc! {"
+            fn f() {
+                send();
+                log();
+            }
+        "};
+        // The `if` goes with the dedented body; its closing brace goes on its own.
+        assert_eq!(hunks(before, after), [(1..4, 1..3), (4..5, 3..3)]);
     }
 
     /// A blank line of spaces that pairs with an empty one inside replaced code keeps the

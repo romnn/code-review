@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use super::{Review, cached_analysis, revision_events};
+use super::{Review, aligned, cached_analysis, revision_events};
 use crate::analysis::build::analyze_with_cache;
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{Link, Renames, correspond_before_archive};
@@ -35,7 +35,8 @@ pub(super) const CUTOVER: &str = "cutover";
 impl Review {
     /// Opens the archive of the review in `dir` under its `lock`, creating it on first use,
     /// importing from `repo` every snapshot the log records whose commit it lacks, and pinning
-    /// every one it does not pin.
+    /// every one it does not pin; with it, how the review cuts its chunks, as [`aligned`] reads
+    /// it from the same log.
     ///
     /// # Errors
     ///
@@ -47,11 +48,11 @@ impl Review {
     pub(super) fn open_archive(
         dir: &ReviewDir,
         repo: &Repo,
-        alignment: Alignment,
         lock: &LockGuard,
-    ) -> Result<PrivateRepo, Error> {
+    ) -> Result<(PrivateRepo, Alignment), Error> {
         let archive = PrivateRepo::open(&dir.archive(), repo)?;
         let (events, bytes) = log::read_complete(&dir.events(), lock)?;
+        let alignment = aligned(dir, lock, &events)?;
         let revisions = revision_events(&dir.events(), &events, 0)?;
         let mut snapshots: Vec<ObjectId> = revisions
             .iter()
@@ -90,7 +91,7 @@ impl Review {
             .collect();
         archive.update_refs(&pins)?;
         if moved {
-            return Ok(archive);
+            return Ok((archive, alignment));
         }
         if !revisions.is_empty() {
             let prefix = Prefix::of(&bytes);
@@ -105,7 +106,7 @@ impl Review {
             }
         }
         crate::store::write_atomic(&cutover, b"")?;
-        Ok(archive)
+        Ok((archive, alignment))
     }
 }
 
