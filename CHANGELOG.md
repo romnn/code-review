@@ -10,6 +10,9 @@
   filled in the color of that hunk's review state. It counts a folder's hunks across its files,
   names the hunk under the cursor in the whole file, and shows the file's hunk count in the
   tree. Key hints make way for it on a narrow screen.
+- **A line reworded in several places shows old above new.** A sentence rewritten word by word,
+  such as a changelog string in JSON, no longer shows as one line with struck and marked words
+  running together. A line shows once only where it holds old text at one place.
 
 ## v0.1.0
 
