@@ -157,3 +157,206 @@ fn lines_of(text: &str, bytes: &Range<usize>) -> Range<usize> {
     let line = |byte: usize| text[..byte].matches('\n').count();
     line(bytes.start)..line(bytes.end.saturating_sub(1).max(bytes.start)) + 1
 }
+
+/// The units of `data.json` changed from `old` to `new`, as the text of their removed and added
+/// lines, split into those a data view that shows the edits `visible` accepts shows whole and
+/// those only the text shows.
+fn units_shown(
+    old: &str,
+    new: &str,
+    visible: fn(&DataEdit) -> bool,
+) -> eyre::Result<(Vec<String>, Vec<String>)> {
+    let repo = TestRepo::new()?;
+    repo.write("data.json", old)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("data.json", new)?;
+    repo.commit("change")?;
+    let review = repo.review()?;
+    let revision = refresh(&review)?;
+    let history = review.history()?;
+    let view = history.view(revision)?;
+    let units = summaries(&history, revision)?;
+    let diff = diff_json(old, new)?;
+    let shown = view.units_shown("data.json", old, new, &diff, &|index| {
+        diff.edits.get(index).is_some_and(visible)
+    });
+    let text = |ids: &[review_core::UnitId]| {
+        ids.iter()
+            .filter_map(|id| units.iter().find(|unit| unit.id == *id))
+            .map(|unit| format!("{}=>{}", unit.removed, unit.added))
+            .collect()
+    };
+    assert_eq!(shown.whole.len() + shown.text_only.len(), units.len());
+    Ok((text(&shown.whole), text(&shown.text_only)))
+}
+
+/// Every edit shows.
+fn all(_: &DataEdit) -> bool {
+    true
+}
+
+/// Every edit shows but the key reorders.
+fn no_order(edit: &DataEdit) -> bool {
+    !matches!(edit, DataEdit::KeyOrder { .. })
+}
+
+/// Every edit shows but the moves.
+fn no_moves(edit: &DataEdit) -> bool {
+    !matches!(edit, DataEdit::Move { .. })
+}
+
+/// A data view that shows every edit shows every unit of a change to values whole: a removed
+/// section and an edited value.
+#[test]
+fn a_data_view_shows_changed_values_whole() -> eyre::Result<()> {
+    let (whole, text_only) = units_shown(BEFORE, AFTER, all)?;
+    assert!(text_only.is_empty(), "{text_only:?}");
+    assert_eq!(whole.len(), 2, "{whole:?}");
+    Ok(())
+}
+
+/// A changelog whose unreleased entries move into a new release, re-indented, shows whole
+/// while its moves show, and leaves the units that move them to the text while they are
+/// hidden.
+#[test]
+fn moved_entries_show_whole_only_while_their_moves_show() -> eyre::Result<()> {
+    let old = indoc! {r#"
+        {
+          "unreleased": [
+            {
+              "title": "The first entry of the release",
+              "tag": "feature"
+            },
+            {
+              "title": "The second entry of the release",
+              "tag": "fix"
+            }
+          ],
+          "releases": [
+            {
+              "version": "v0.0.1"
+            }
+          ]
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "unreleased": [],
+          "releases": [
+            {
+              "version": "v0.1.0",
+              "entries": [
+                {
+                  "title": "The first entry of the release",
+                  "tag": "feature"
+                },
+                {
+                  "title": "The second entry, reworded",
+                  "tag": "fix"
+                }
+              ]
+            },
+            {
+              "version": "v0.0.1"
+            }
+          ]
+        }
+    "#};
+    let (_, text_only) = units_shown(old, new, all)?;
+    assert!(text_only.is_empty(), "{text_only:?}");
+    let (_, text_only) = units_shown(old, new, no_moves)?;
+    assert!(
+        text_only
+            .iter()
+            .any(|unit| unit.contains("The first entry")),
+        "{text_only:?}"
+    );
+    Ok(())
+}
+
+/// A key reorder the view hides keeps the unit that reorders open, though edits it shows
+/// replace both values on the same line.
+#[test]
+fn a_hidden_key_reorder_keeps_its_unit_open() -> eyre::Result<()> {
+    let old = "{\"a\": 1, \"b\": 2}\n";
+    let new = "{\"b\": 20, \"a\": 10}\n";
+    let (whole, _) = units_shown(old, new, all)?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    let (whole, text_only) = units_shown(old, new, no_order)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{text_only:?}");
+    Ok(())
+}
+
+/// A change of layout away from every edit the view shows needs the text, and so does a blank
+/// line after the document; the edited value beside them shows whole.
+#[test]
+fn layout_away_from_the_changes_needs_the_text() -> eyre::Result<()> {
+    let old = indoc! {r#"
+        {
+          "list": [1, 2, 3],
+          "spacer": 0,
+          "value": "old"
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "list": [
+            1,
+            2,
+            3
+          ],
+          "spacer": 0,
+          "value": "new"
+        }
+
+    "#};
+    let (whole, text_only) = units_shown(old, new, all)?;
+    assert!(
+        whole.iter().all(|unit| unit.contains("\"value\"")),
+        "{whole:?}"
+    );
+    assert!(
+        text_only.iter().any(|unit| unit.contains("[1, 2, 3]")),
+        "{text_only:?}"
+    );
+    assert!(
+        text_only.iter().any(|unit| unit.ends_with("=>\n")),
+        "{text_only:?}"
+    );
+    Ok(())
+}
+
+/// Values folded away as moves keep open the brackets that wrap them into a new array, which
+/// say in the text which values it holds.
+#[test]
+fn hidden_moves_keep_their_containers_brackets_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        [
+          1,
+          2
+        ]
+    "};
+    let new = indoc! {"
+        [
+          [
+          1,
+          2
+          ]
+        ]
+    "};
+    let diff = diff_json(old, new)?;
+    assert!(
+        diff.edits
+            .iter()
+            .any(|edit| matches!(edit, DataEdit::Move { .. })),
+        "{:?}",
+        diff.edits
+    );
+    let (_, text_only) = units_shown(old, new, all)?;
+    assert!(text_only.is_empty(), "{text_only:?}");
+    let (whole, _) = units_shown(old, new, no_moves)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    Ok(())
+}

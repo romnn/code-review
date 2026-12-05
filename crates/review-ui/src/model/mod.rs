@@ -1270,7 +1270,7 @@ impl Model {
         // other layout, such as a folder's, keeps them.
         self.folds.pdf = self.pdf_rows(&path);
         // Likewise the data view's rows, of the pair read for this view.
-        self.folds.data = self.data_view(&path);
+        self.folds.data = self.data_view(view, &path);
         let layout = rows::build(view, &units, &self.folds);
         self.folds.pdf = None;
         self.folds.data = None;

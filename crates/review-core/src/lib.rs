@@ -87,5 +87,6 @@ pub use view::{
     ChangeKind, Changes, Collapse, Counts, Delta, DiffLine, DiffLineKind, FileChangeSummary,
     FileStatus, FileTone, Interdiff, LineBytes, LineEnding, LineRun, Location, MoveEnd, MoveView,
     NoteAttachment, Reopened, ResolvedNote, ReviewedBaseline, ReviewedHead, RevisionView,
-    ScopeAnchor, ShownRun, Side, SideDiff, SinceReviewed, SplitLine, Status, split_line_ending,
+    ScopeAnchor, ShownRun, Side, SideDiff, SinceReviewed, SplitLine, Status, UnitsShown,
+    split_line_ending,
 };

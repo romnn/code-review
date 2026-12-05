@@ -413,7 +413,7 @@ fn file_details(model: &Model, section: &FileSection) -> Vec<String> {
         details.push("unified · too narrow for side by side".to_owned());
     }
     if model.shows_data() {
-        details.push("data · read-only".to_owned());
+        details.push("data view".to_owned());
     } else if let Some(why) = model.data_fallback() {
         details.push(format!("no data view: {why}"));
     }

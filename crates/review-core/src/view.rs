@@ -51,6 +51,15 @@ pub struct Location {
     pub end_line: usize,
 }
 
+/// The units of a data file, split by whether its data view shows them whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitsShown {
+    /// The units every change of which the data view shows, in the file's order.
+    pub whole: Vec<UnitId>,
+    /// The units with a change only the text shows, in the file's order.
+    pub text_only: Vec<UnitId>,
+}
+
 /// A stretch of one line of a file version, such as an object's key in a data file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineBytes {
@@ -1386,6 +1395,52 @@ impl Changes<'_> {
             .filter(|file| file.display_path() == path)
             .flat_map(|file| file.units.iter().map(|&index| self.id(index)))
             .collect()
+    }
+
+    /// Splits the units of the JSON file shown at `path` into those its data view shows whole
+    /// and those it does not, for approving from that view.
+    ///
+    /// `diff` is the comparison of `old` with `new`, the file's two versions, and `visible`
+    /// says which of its edits, by index, the view shows: one it hides, such as a key reorder
+    /// the reviewer hid or a move folded under a summary, keeps every chunk that changes its
+    /// tokens open.
+    /// A chunk is shown whole when its lines are those of `old` and `new` and every token it
+    /// changes lies inside a visible edit's key or value, or is punctuation, which the
+    /// visible edits account for; whitespace the formatting proof shows means nothing counts
+    /// only inside a visible edit or beside one.
+    /// Whitespace the proof cannot judge, and every unit that is not a chunk, needs the text.
+    #[must_use]
+    pub fn units_shown(
+        &self,
+        path: &str,
+        old: &str,
+        new: &str,
+        diff: &crate::structure::StructuralDiff,
+        visible: &dyn Fn(usize) -> bool,
+    ) -> UnitsShown {
+        let coverage = crate::structure::coverage::Coverage::new(old, new, diff, visible);
+        let mut shown = UnitsShown::default();
+        for file in self
+            .analysis
+            .files
+            .iter()
+            .filter(|file| file.display_path() == path)
+        {
+            for &index in &file.units {
+                let whole = self
+                    .analysis
+                    .unit(index)
+                    .and_then(Unit::chunk)
+                    .is_some_and(|chunk| coverage.shows(chunk));
+                let units = if whole {
+                    &mut shown.whole
+                } else {
+                    &mut shown.text_only
+                };
+                units.push(self.id(index));
+            }
+        }
+        shown
     }
 
     /// Returns the first of `spans`, ranges of zero-based lines on `side` of the file shown at
