@@ -364,6 +364,13 @@ impl Oklab {
         ]
     }
 
+    /// The relative luminance, as WCAG defines it, of the color clamped to sRGB's gamut.
+    #[must_use]
+    pub fn luminance(self) -> f32 {
+        let [red, green, blue] = self.linear().map(|channel| channel.clamp(0.0, 1.0));
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
     /// The chroma: how far the color is from the gray of its lightness.
     #[must_use]
     pub fn chroma(self) -> f32 {

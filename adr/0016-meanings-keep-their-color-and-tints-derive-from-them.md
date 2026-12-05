@@ -55,16 +55,41 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     flash the accent a step further; a mark or find match under either is it a step nearer
     the background, so all of it reads as selected;
   - the files tree's bands are the one fill set by contrast rather than by a count of steps,
-    since a fixed count reads strongly in some themes and not at all in others: the cursor is
-    the accent stepped from the files pane until it reads at 3:1 against it, WCAG's floor for a
-    control's state, and the row of the file whose diff shows the accent at 2:1 while the diff
-    has the keys; a terminal of 256 colors takes the nearest entry that reads at the same
-    floor and keeps the accent's hue, as the nearest entry to a dark band can be a gray. The
-    row's inks read at 3:1 on its band, made lighter or darker toward the theme's text where
-    they do not, so they read on the selection laid over it too; in 256 colors each takes the
-    nearest entry that reads at 3:1 on that side of the band and keeps its color's hue where
-    xterm has one, as the bands do, since the nearest entry to a lifted ink can fall just below
-    the floor and the terminal would step it to white. That row also
+    since a fixed count reads strongly in some themes and not at all in others. On a dark
+    theme the cursor is the accent stepped from the files pane until it reads at 3:1 against
+    it, WCAG's floor for a control's state, and the row of the file whose diff shows the
+    accent at 2:1 while the diff has the keys. On a light theme both are pale neutral grays, a
+    gentle step darker than the pane, the cursor at 1.25:1 and the shown file's band at 1.15:1,
+    since a band at 3:1 there is a heavy slate behind the names' dark inks: the accent bar and
+    the bold name mark the row, the names keep their colors on it, an open name reads at
+    4.5:1, and the selection and the flash, light blues, show on it at 1.3:1. A terminal of 256
+    colors takes a neutral gray for each, since the names on a band carry the review states'
+    colors and a colored band only competes with them, of xterm's grays, the cube's six and
+    the ramp's 24, between the pane and the text. On a dark theme, after the editor's
+    overlays and not their entries, the shown file's band reads at 1.4:1 against the pane,
+    softer than the cursor and two ramp steps from it, and the cursor leaves it that room;
+    each band is the one nearest in Oklab lightness to the theme's own band among the grays
+    that leave the most review states an ink in their hue, and of those the grays at 1.3:1
+    from the selection and the flash. On a light theme the bands come first: the cursor is the
+    gray nearest the theme's pale band among those where every review state's ink keeps its
+    hue and flagged's and changed's stand 20 degrees apart, else the palest where the most of
+    that holds, and the shown file's band the darkest gray two ramp steps paler and a step
+    from the pane; the selection and the flash then take entries at 1.3:1 from both bands,
+    the flash at 1.3:1 from the selection too. Bands kept in the accent's hue were rejected: they left only
+    saturated entries, louder than the theme's own muted bands, and the reds, oranges and
+    yellows of the names too few entries that read on them.
+    The row's inks read at 3:1 on its band, made lighter or darker toward the theme's
+    text where they do not, so they read on the selection laid over it too; in 256 colors
+    each takes the nearest entry that reads at 3:1 on that side of the band, in its color's
+    hue where xterm has one, within an eighth of the circle, and else a gray; where entries
+    within a twelfth of the circle read it takes the nearest of those with hue weighed
+    double, so an approved green does not turn khaki beside a partly reviewed yellow. The
+    nearest entry to a lifted ink can fall just below the floor, and the terminal would step
+    it to white. On a band the review states' inks are chosen together, the open state first,
+    then flagged, changed, partly reviewed and approved, each standing 20 degrees in hue from
+    the inks of the states before it whose colors stand that far apart, then passing over the
+    entries those took, while it can, so changed's orange stays apart from flagged's red and
+    states the theme tells apart stay apart. That row also
     carries the accent as a bar at its left edge, so it is found by its shape as well as its
     color, and a row under the pointer is the pane a step toward the text, fainter than either
     band;
@@ -105,10 +130,17 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   (`color::xterm`) and draws the soft style and unselected hunks with the bold fills.
   `Palette::indexed` reserves the entries of fixed fills using the exact RGB bytes that
   reach the terminal. Derived line, cursor, selection and copy fills take the nearest entry
-  that keeps them distinguishable where they can meet. The editor's fills and overlays are
-  reserved first, as they would be with no files tree, and the tree's bands then take the
-  nearest entries around them, so a band never moves an overlay and the selection and the
-  copy's flash laid over a band still show on it. A changed word takes a different
+  that keeps them distinguishable where they can meet; the selection, the flash and the marks
+  under them stay within an eighth of the circle of their own hue or turn gray, with no more
+  than 0.02 more chroma than in 24-bit color, where that keeps them apart, so a soft blue
+  selection does not turn a vivid teal or a teal-gray flash a pink. The selection and the
+  flash take the nearest such entry in hue first, five degrees weighed as a step of
+  lightness, then in lightness, a slate blue rather than a teal; the marks the nearest. On a
+  dark theme the editor's fills and overlays are reserved first, as they would be with no
+  files tree, and the tree's bands then avoid only the entries of the overlays laid over
+  them, the selection and the flash, so a band never moves an overlay and either still shows
+  on it as another color; a light theme's pale bands come first instead, and the selection
+  and the flash show on them. A changed word takes a different
   entry from its actual row fill and the selection over it. The overlays and the marks
   under them prefer a step of lightness separation where xterm has room for it. Explicit
   theme and user fills keep their own nearest entries, so a pair of fixed colors can still

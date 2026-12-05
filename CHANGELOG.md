@@ -15,9 +15,11 @@
   running together. A line shows once only where it holds old text at one place.
 - **The selected file stands out in the files tree.** Its row has an accent bar at the left
   edge, on an accent tint that is stronger while the tree has the keys.
-- **Colors hold in 256-color terminals.** A file's review state keeps its color in the files
-  tree, on the selected file's band too, rather than turning white or gray, and that band no
-  longer changes the colors of selected and copied code.
+- **Light themes' files tree bands are pale.** The selected file's row is a light gray rather
+  than a heavy slate, in 24-bit color and in 256, so names keep their colors on it. In
+  256-color terminals a file's review state keeps its color in the tree, on the selected
+  file's band too, rather than turning white or gray, and that band no longer changes the
+  colors of selected and copied code.
 
 ## v0.1.0
 
