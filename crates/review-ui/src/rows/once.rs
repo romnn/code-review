@@ -1,6 +1,6 @@
 //! A chunk's lines as the unified layout shows them, from its edit script (ADR 6): where the
 //! change is tokens inserted and a few short ones deleted, each new line shows once, the
-//! tokens it inserted marked and the deleted ones struck out where they stood; everywhere else
+//! tokens it inserted marked and the deleted ones shown deleted where they stood; everywhere else
 //! the old lines show above the new ones, with the words that changed marked.
 //!
 //! Lines go together when kept code joins them, an old line with the new line its kept tokens
@@ -27,7 +27,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::moves;
 
-/// The longest deletion a line shows struck out, in characters.
+/// The longest deletion a line shows deleted, in characters.
 const MAX_DELETION: usize = 32;
 
 /// How one line of a chunk shows.
@@ -579,7 +579,7 @@ impl Sets {
 /// A word to mark on one side: its bytes in that side's text.
 type Word = Range<usize>;
 
-/// A deletion shown struck out: its bytes in the old text, where it stands in the new text,
+/// A deletion shown deleted: its bytes in the old text, where it stands in the new text,
 /// whether its edit deleted code on more than one line, which no line can show, and whether it
 /// is indentation a line lost.
 #[derive(Debug, Clone)]
@@ -1144,7 +1144,7 @@ mod tests {
         );
     }
 
-    /// A short deletion shows struck out where it stood, before what took its place.
+    /// A short deletion shows deleted where it stood, before what took its place.
     #[test]
     fn a_short_deletion_shows_in_place() {
         let chunk = chunk(&[
@@ -1415,7 +1415,7 @@ mod tests {
     }
 
     /// A re-indent the proof cannot show means nothing, such as a dedent in Python, shows once
-    /// with the indentation it lost struck out as a change of its own, even beside a rename, and
+    /// with the indentation it lost shown deleted as a change of its own, even beside a rename, and
     /// the indentation a line gained marked.
     #[test]
     fn a_reindent_shows_once_with_its_indentation_marked() {

@@ -206,8 +206,8 @@ pub struct TreeRow {
     /// One cell: a folder's lazygit arrow, `▶` when folded and `▼` when open, or a file's
     /// change kind letter, colored by kind.
     pub marker: Piece,
-    /// Whether the file was deleted, which strikes its name through.
-    pub deleted: bool,
+    /// Whether its name is struck through: a deleted file's, while strikethrough is on.
+    pub struck: bool,
     /// The name, colored by review state and bold while its diff shows.
     /// A folder's is a little quieter and, as in lazygit, has no trailing `/`.
     pub name: Piece,
@@ -275,10 +275,11 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         index,
         depth: node.depth,
         marker,
-        deleted: node
-            .change
-            .as_ref()
-            .is_some_and(|change| change.kind == ChangeKind::Deleted),
+        struck: model.look().strikethrough
+            && node
+                .change
+                .as_ref()
+                .is_some_and(|change| change.kind == ChangeKind::Deleted),
         name: Piece::new(
             tree_name(node, model.settings.shorten_chains),
             folder_color.unwrap_or(name_color),

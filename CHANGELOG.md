@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Deleted text is no longer struck through.** The deleted words of a line shown once and a
+  deleted file's name in the files pane keep their red mark without a line through them, which
+  was harder to read. `[view] strikethrough = true`, or `Deleted text` in the settings list
+  (`T`), turns it back on.
 - **See a JSON file's changes by path.** Press `d` on a changed JSON file to list each changed
   value under its path, such as `/entries/2/title`, with only its changed words marked, so
   re-indenting shows nothing. The data view is read only: Enter shows the entry's hunk in the

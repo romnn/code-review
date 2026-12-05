@@ -42,6 +42,8 @@ pub enum Choice {
     CrossFiles(bool),
     /// Whether changed tokens are underlined.
     Emphasis(bool),
+    /// Whether deleted text is struck through.
+    Strikethrough(bool),
     /// Whether long lines wrap onto more rows.
     Wrap(bool),
     /// Whether approved hunks fold to their header.
@@ -227,6 +229,18 @@ const OPTIONS: &[(&str, &str, &str, Choice)] = &[
         "on",
         "mark the words removed and added lines changed",
         Choice::Emphasis(true),
+    ),
+    (
+        "Deleted text",
+        "plain",
+        "red marks it, nothing strikes it out",
+        Choice::Strikethrough(false),
+    ),
+    (
+        "Deleted text",
+        "struck through",
+        "deleted words in a line and deleted files' names",
+        Choice::Strikethrough(true),
     ),
     (
         "Approved hunks",
@@ -460,6 +474,10 @@ impl Model {
                 token_emphasis: *on,
                 ..applied.clone()
             },
+            Choice::Strikethrough(on) => Look {
+                strikethrough: *on,
+                ..applied.clone()
+            },
             Choice::Wrap(on) => Look {
                 wrap: *on,
                 ..applied.clone()
@@ -572,6 +590,7 @@ impl Model {
             Choice::HunkPosition(position) => applied.hunk_position == *position,
             Choice::CrossFiles(on) => applied.cross_files == *on,
             Choice::Emphasis(on) => applied.token_emphasis == *on,
+            Choice::Strikethrough(on) => applied.strikethrough == *on,
             Choice::Wrap(on) => applied.wrap == *on,
             Choice::Approved(approved) => self.approved_in_use() == *approved,
             Choice::AutoApprove(on) => self.policy_in_use().auto_approve_formatting == *on,
@@ -705,6 +724,9 @@ impl Model {
                 }],
                 format!("Token emphasis {}", if *on { "on" } else { "off" }),
             ),
+            Choice::Strikethrough(on) => {
+                return self.apply_strikethrough(*on);
+            }
             Choice::FontSize(size) => {
                 let pixels = points_to_pixels(f32::from(*size));
                 if let Some(panel) = &mut self.settings_panel {
@@ -857,6 +879,25 @@ impl Model {
             "Long lines wrap"
         } else {
             "Long lines are cut; pan sideways to read them"
+        };
+        self.apply_look(look, &remembered, what);
+    }
+
+    /// Strikes deleted text through, or leaves it to its mark, everywhere it shows.
+    fn apply_strikethrough(&mut self, on: bool) {
+        let look = Look {
+            strikethrough: on,
+            ..self.settings.appearance.applied.clone()
+        };
+        let remembered = [Remembered {
+            table: "view",
+            key: "strikethrough",
+            value: on.into(),
+        }];
+        let what = if on {
+            "Deleted text is struck through"
+        } else {
+            "Deleted text shows in its mark alone"
         };
         self.apply_look(look, &remembered, what);
     }

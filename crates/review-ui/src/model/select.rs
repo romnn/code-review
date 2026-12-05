@@ -497,7 +497,7 @@ impl Model {
         match self.selected_text().filter(|_| visible) {
             // So the clipboard keeps what it held.
             Some(text) if text.is_empty() => {
-                self.set_status("Nothing to copy: struck-out text is never copied.");
+                self.set_status("Nothing to copy: deleted text is never copied.");
             }
             Some(text) => {
                 self.copy_text(text);
@@ -955,7 +955,7 @@ mod tests {
         })
     }
 
-    /// Copying an edited line takes its code, never the deleted text struck out in it.
+    /// Copying an edited line takes its code, never the deleted text shown in it.
     #[test]
     fn copying_an_edited_line_leaves_out_its_deleted_text() {
         let row = Row {

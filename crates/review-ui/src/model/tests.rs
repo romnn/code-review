@@ -341,6 +341,7 @@ fn settings() -> Settings {
                 cross_files: config.cross_files,
                 soft_unselected: config.soft_unselected,
                 token_emphasis: config.token_emphasis,
+                strikethrough: config.strikethrough,
                 wrap: config.wrap,
             },
             preview: None,
@@ -17453,4 +17454,65 @@ fn enter_on_a_move_between_renamed_arrays_finds_their_keys() {
     assert!(!model.shows_data(), "{}", model.status);
     let text = selected_hunk_text(model);
     assert!(text.contains(r#""released": ["#), "{text}");
+}
+
+/// Deleted text is struck through only while strikethrough is on: by default the deleted words
+/// of a line shown once and a deleted file's name keep their red without a line through them.
+#[test]
+fn strikethrough_is_off_until_turned_on() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    use crate::paint::files::tree_row;
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("gone.txt", "old\n"), ("note.txt", "the quick brown fox\n")],
+        &[("note.txt", "the slow brown fox\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("note.txt"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let struck = |model: &Model| {
+        let palette = Palette::of(model);
+        let words = model.rows.rows.iter().enumerate().any(|(index, row)| {
+            row.cells()
+                .filter(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())
+                .any(|cell| {
+                    let at = At {
+                        row: index,
+                        file: row.file,
+                        column: Column::Whole,
+                    };
+                    code_cell(model, &palette, at, cell)
+                        .layers
+                        .iter()
+                        .flatten()
+                        .any(|run| run.style.strikethrough)
+                })
+        });
+        let tree = model.visible_tree();
+        let name = (0..tree.len())
+            .any(|position| tree_row(model, &palette, position).is_some_and(|row| row.struck));
+        (words, name)
+    };
+    assert!(
+        host.model()
+            .rows
+            .rows
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty()),
+        "the reword shows once with its deleted word"
+    );
+    assert_eq!(struck(host.model()), (false, false), "off by default");
+    host.update(|model| {
+        let look = Look {
+            strikethrough: true,
+            ..model.settings.appearance.applied.clone()
+        };
+        model.apply_look(look, &[], "Strikethrough on");
+    });
+    lay_out(&mut host);
+    assert_eq!(struck(host.model()), (true, true), "on, everywhere");
 }
