@@ -17527,9 +17527,34 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
         dir.path(),
         &[(
             "note.txt",
-            "the quick brown fox\n1\n2\n3\n4\n5\n6\n7\n8\nlast\n",
+            indoc! {"
+                the quick brown fox
+                1
+                2
+                3
+                4
+                5
+                6
+                7
+                8
+                last
+            "},
         )],
-        &[("note.txt", "the brown fox\n1\n2\n3\n4\n5\n6\n7\n8\nend\n")],
+        &[(
+            "note.txt",
+            indoc! {"
+                the brown fox
+                1
+                2
+                3
+                4
+                5
+                6
+                7
+                8
+                end
+            "},
+        )],
     );
     let mut host = Host::open(review);
     host.update(|model| model.show_file("note.txt"));
