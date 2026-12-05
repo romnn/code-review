@@ -454,6 +454,45 @@ fn toml_tokens() {
     );
 }
 
+/// A hellnah policy file reads as TOML whose `when` values are CEL, in a one-line string and in
+/// a multi-line one, their quotes still TOML's; the same text in another TOML file is a string.
+#[test]
+fn hellnah_policies_highlight_their_when_values_as_cel() {
+    let text = indoc! {r#"
+        [[rule]]
+        name = "no force push"
+        when = 'command.name == "git" && "--force" in command.args'
+
+        [[rule]]
+        when = """
+        size(command.args) > 2
+        """
+    "#};
+    expect_tones(
+        "config/hellnah/policy.toml",
+        text,
+        &tree("hellnah"),
+        &[
+            ("[[⟨rule⟩", Tone::Type),
+            ("⟨when⟩ = '", Tone::Property),
+            ("⟨'⟩command", Tone::String),
+            ("'⟨command⟩.name", Tone::Type),
+            ("command.⟨name⟩", Tone::Property),
+            ("⟨==⟩", Tone::Operator),
+            ("== ⟨\"git\"⟩", Tone::String),
+            ("\"--force\" ⟨in⟩", Tone::Keyword),
+            ("⟨size⟩(", Tone::Function),
+            ("> ⟨2⟩", Tone::Constant),
+        ],
+    );
+    expect_tones(
+        "config/policy.toml",
+        text,
+        &tree("toml"),
+        &[("'command.⟨name⟩", Tone::String), ("⟨size⟩(", Tone::String)],
+    );
+}
+
 /// Bash: an expansion inside a string resets to plain, as Helix's `@none` asks.
 #[test]
 fn bash_tokens() {

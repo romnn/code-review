@@ -177,6 +177,30 @@ filenames = [
 ]
 globs = ["containers.conf.d/*.conf", "containers.conf.modules/*.conf"]
 
+# hellnah's policy files are TOML whose `when` values are CEL expressions (romnn/hellnah#106):
+# the TOML grammar parses them, and cr's own queries highlight them as TOML and inject CEL into
+# each `when` value, its quotes left out.
+[[language]]
+name = "hellnah"
+tier = "tree-house"
+queries = "hellnah"
+local-queries = true
+proof = "toml"
+globs = ["hellnah/*.toml"]
+
+[[language]]
+name = "cel"
+tier = "tree-house"
+queries = "cel"
+injection-regex = "cel"
+extensions = ["cel"]
+
+[language.grammar]
+git = "https://github.com/bufbuild/tree-sitter-cel"
+rev = "9f2b65da14c216df53933748e489db0f11121464"
+sources = ["parser.c"]
+license = "Apache-2.0"
+
 [[language]]
 name = "bash"
 tier = "tree-house"

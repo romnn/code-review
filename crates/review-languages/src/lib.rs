@@ -140,6 +140,11 @@ mod tests {
         let samples = [
             ("bash", BASH, "echo hi\n"),
             ("c", C, "int main(void) { return 0; }\n"),
+            (
+                "cel",
+                CEL,
+                "command.name == \"git\" && size(command.args) > 2\n",
+            ),
             ("cpp", CPP, "class A { int f(); };\n"),
             ("css", CSS, "a { color: red; }\n"),
             (
@@ -212,7 +217,7 @@ mod tests {
     /// tier's, a grammar that rows share, such as ERB's and EJS's, once.
     #[test]
     fn the_table_is_the_manifests() {
-        assert_eq!(LANGUAGES.len(), 35);
+        assert_eq!(LANGUAGES.len(), 37);
         let mut compiled = std::collections::HashSet::new();
         for language in LANGUAGES {
             match language.tier {
