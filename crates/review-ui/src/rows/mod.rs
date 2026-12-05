@@ -32,7 +32,8 @@ mod present;
 mod wrap;
 
 pub use data::{
-    DataEntry, DataRows, DataShows, DataStop, DataView, EntryKind, EntryShows, Spot, data_entries,
+    DataEntry, DataRows, DataShows, DataStop, DataView, EntryKind, EntryShows, Spot, TEXT_ONLY,
+    TextOnly, data_entries,
 };
 pub use present::{Presentation, present};
 pub use wrap::{ScreenRow, WrapRoom, project};
@@ -308,7 +309,12 @@ impl Note {
         match self.kind {
             RowKind::Moved if self.link.is_some() => Some("⏎ follow"),
             RowKind::Collapsed => Some("⏎ shows the code"),
-            RowKind::DataPath | RowKind::DataMoved | RowKind::DataContainer => Some("⏎ text"),
+            // An entry's header has a tag; the row that names a list has none.
+            RowKind::DataPath | RowKind::DataMoved | RowKind::DataContainer
+                if self.tag.is_some() =>
+            {
+                Some("⏎ text")
+            }
             RowKind::DataGroup if self.folded => Some("⏎ expands"),
             RowKind::DataGroup => Some("⏎ folds"),
             _ => None,

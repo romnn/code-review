@@ -35,7 +35,7 @@ own, a resize would change what they mean.
   still pan as far as they run past their room.
 - **A data view always wraps,** whatever `w` says, so a long value shows whole: it lists values
   apart from their lines, where panning would hide the end of one
-  ([ADR 17](0017-a-data-files-changes-show-by-path-read-only.md)).
+  ([ADR 17](0017-a-data-files-changes-show-by-path.md)).
 - **A cut never hides a change silently.** A line cut at its room's right edge ends in a quiet
   `…`; when the cut hides a change (a changed word, an edited line's deleted text, a move's
   edit), the `…` stands on the mark of the nearest hidden change, in the text color. While the

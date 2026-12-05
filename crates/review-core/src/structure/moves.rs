@@ -737,11 +737,10 @@ fn held(edit: &DataEdit) -> usize {
 
 /// The edit that marks `value`, at `location` in the `side` version, as split.
 fn container(side: Side, value: &Value, location: &Location) -> DataEdit {
-    let start = value.bytes.start;
     DataEdit::Container {
         side,
         path: location.path.clone(),
-        open: start..start + 1,
+        bytes: value.bytes.clone(),
         key: location.key.clone(),
     }
 }
@@ -875,7 +874,7 @@ mod tests {
             for edit in &diff.edits {
                 let DataEdit::Container {
                     side: container_side,
-                    open,
+                    bytes,
                     key,
                     ..
                 } = edit
@@ -887,7 +886,7 @@ mod tests {
                 }
                 covered.extend(key.clone());
                 // The container's own tokens: everything in it but its values and their keys.
-                let container = value_at(document, open.start)?;
+                let container = value_at(document, bytes.start)?;
                 let inner: Vec<Range<usize>> = match &container.shape {
                     Shape::Object(members) => members
                         .iter()

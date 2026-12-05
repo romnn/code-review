@@ -154,7 +154,7 @@ and the front ends paint it.
   word diff for moves (`rows/moves.rs`) give way to it. `SideDiff` keeps its lines, which
   `cr show --json` prints. A data file's changed values in its data view are chunks of the same
   script, in no file
-  ([ADR 17](0017-a-data-files-changes-show-by-path-read-only.md)).
+  ([ADR 17](0017-a-data-files-changes-show-by-path.md)).
 - **Side by side keeps both versions,** each column its own side's text, marked from the same
   alignment, each group's old lines beside its new ones. It is the layout for reading the old code whole, so the one-copy view has no setting
   of its own.

@@ -322,6 +322,7 @@ fn keys(members: &[&Member]) -> Vec<Key> {
         .map(|member| Key {
             name: member.key.clone(),
             bytes: member.key_bytes.clone(),
+            value: member.value.bytes.clone(),
         })
         .collect()
 }

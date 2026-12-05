@@ -437,8 +437,15 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
             model.view().is_some()
                 && match model.mode {
                     Mode::Buffer => model.buffer_hunk().is_some(),
-                    Mode::Diff => !model.rows.hunks.is_empty(),
-                    Mode::Tree => !model.shows_data(),
+                    Mode::Diff => match &model.rows.data {
+                        Some(data) => data.marks(),
+                        None => !model.rows.hunks.is_empty(),
+                    },
+                    Mode::Tree => model
+                        .rows
+                        .data
+                        .as_ref()
+                        .is_none_or(crate::rows::DataRows::marks),
                 }
         }
         // A data view has nothing to review or fold.

@@ -46,17 +46,18 @@ action ToggleChangedPixels
 state
 expect "tinted":false
 
-# d shows a JSON file's changes by path, read only. The demo's settings only took another
-# layout in revision 1, so the data is the same; the review keys refuse while the data shows,
-# and d shows the text again. A file that is no JSON has no data view.
+# d shows a JSON file's changes by path. The demo's settings only took another layout in
+# revision 1, so the data is the same, and its one hunk shows only in the text view: Space
+# approves nothing there, and d shows the text again. A file that is no JSON has no data view.
 file config/settings.json
 action ToggleData
 state
-expect "data":\{"state":"shown","entries":0,"moves":0,"entry":0,"pointer":null\}
+expect "data":\{"state":"shown","entries":0,"moves":0,"entry":0,"pointer":null,"text_only":1\}
 expect "text":"The data is the same: only its layout changed\."
+expect "text":"Shown only in the text view"
 action ToggleApprove
 state
-expect "status":"The data view is read-only: press d to show the text, then mark it\."
+expect "status":"Nothing here shows whole in the data view: 1 hunk shows only in the text view; Enter on one shows its text\."
 action ToggleData
 state
 expect "data":null

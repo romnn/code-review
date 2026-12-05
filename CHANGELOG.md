@@ -4,8 +4,11 @@
 
 - **See a JSON file's changes by path.** Press `d` on a changed JSON file to list each changed
   value under its path, such as `/entries/2/title`, with only its changed words marked, so
-  re-indenting shows nothing. The data view is read only: Enter shows the entry's hunk in the
-  text, where it is approved, and `d` shows the text again.
+  re-indenting shows nothing. Enter shows the entry's hunk in the text, and `d` shows the text
+  again. Space there approves every hunk whose changes the view shows whole, once every summary
+  of moves is expanded; hunks with a change it cannot show, such as reformatting elsewhere,
+  stay open and are listed under `Shown only in the text view`. `K` hides key reorders, which
+  then leaves their hunks to the text instead of approving them.
 - **See moved JSON entries as moves.** In the data view, an entry moved unchanged to another
   path, such as from `/unreleased` into a new release, shows once with both paths instead of
   removed and added, and all of them between the same two places fold into one line such as
