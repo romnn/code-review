@@ -304,21 +304,18 @@ pub fn mix(from: Hsla, to: Hsla, share: f32) -> Hsla {
 /// The WCAG contrast ratio of two colors, from 1 to 21.
 #[must_use]
 pub fn contrast(one: Hsla, other: Hsla) -> f32 {
-    let (one, other) = (luminance(one), luminance(other));
+    luminance_contrast(luminance(one), luminance(other))
+}
+
+/// The WCAG contrast ratio of two colors of the relative luminances `one` and `other`.
+#[must_use]
+pub(crate) fn luminance_contrast(one: f32, other: f32) -> f32 {
     (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
 /// The relative luminance of a color, as WCAG defines it.
 fn luminance(color: Hsla) -> f32 {
-    let rgb = color.to_rgb();
-    let linear = |channel: f32| {
-        if channel <= 0.040_45 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    color.to_rgb().luminance()
 }
 
 /// Parses a `#rrggbb` color.

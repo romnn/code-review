@@ -2200,6 +2200,56 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
     }
 }
 
+/// A front end's palette cache gives the palette of the look on screen in the colors asked
+/// for, and a new one once the theme, the diff style's fills, the configured line colors or
+/// the terminal's colors change.
+#[test]
+fn the_palette_cache_follows_the_look() {
+    use crate::paint::{Palette, PaletteCache};
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let mut cache = PaletteCache::default();
+    let fresh = |model: &Model, indexed: bool| {
+        if indexed {
+            Palette::indexed(
+                model.theme(),
+                model.settings.removed,
+                model.settings.added,
+                model.look().style.background,
+            )
+        } else {
+            Palette::of(model)
+        }
+    };
+    let mut check = |host: &Host, what: &str| {
+        for indexed in [false, true, true, false] {
+            let model = host.model();
+            assert_eq!(
+                cache.palette(model, indexed),
+                fresh(model, indexed),
+                "{what}"
+            );
+        }
+    };
+    check(&host, "the opened look");
+    let themes = host.model().settings.themes.clone();
+    let light = themes.iter().find(|theme| theme.light()).unwrap().clone();
+    host.update(|model| model.settings.appearance.applied.theme = Arc::new(light));
+    check(&host, "another theme");
+    host.update(|model| model.settings.added = Some(0x0028_5538));
+    check(&host, "a configured added line");
+    host.update(|model| model.settings.removed = Some(0x0055_2828));
+    check(&host, "a configured removed line");
+    // The soft style's lines differ from the bold and plain styles', which share theirs.
+    let soft = crate::look::styles(&BTreeMap::new())
+        .into_iter()
+        .find(|style| style.background == crate::config::Background::Muted)
+        .unwrap();
+    assert_ne!(host.model().look().style.background, soft.background);
+    host.update(|model| model.settings.appearance.applied.style = soft);
+    check(&host, "the soft style");
+}
+
 /// The files tree's letters, names and review states read at 3:1 on every fill a row of the
 /// tree is drawn on, in every built-in theme: the cursor's, the shown row's, the pane's, and
 /// the hairline a window's pointer shows over a row, as review-gui makes them read there.

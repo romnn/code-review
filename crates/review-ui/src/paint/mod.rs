@@ -32,7 +32,7 @@ pub mod settings;
 pub mod trust;
 
 pub use flatten::{Flat, Ink, composite, flatten};
-pub use palette::{HunkTone, Palette, readable};
+pub use palette::{HunkTone, Palette, PaletteCache, readable};
 
 /// How a stretch of text is styled over its line's own colors; a field left out keeps what is
 /// under it.

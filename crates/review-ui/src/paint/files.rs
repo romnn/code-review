@@ -260,17 +260,16 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
         let opaque = super::composite(behind.to_rgb(), color).into();
         palette.tree_ink(opaque, behind)
     };
-    let name_color = palette.progress(progress);
+    let name_color = palette.progress_ink(progress, false, background);
     // A folder's name is a little quieter than a file's.
-    let folder_color = ink(name_color.alpha(0.8));
-    let name_color = ink(name_color);
-    let marker = match (&node.change, directory) {
-        (_, true) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
-        (Some(change), false) => Piece::new(
+    let folder_color = directory.then(|| palette.progress_ink(progress, true, background));
+    let marker = match (&node.change, folder_color) {
+        (_, Some(folder_color)) => Piece::new(if collapsed { "▶" } else { "▼" }, folder_color),
+        (Some(change), None) => Piece::new(
             change.kind.letter().to_string(),
             ink(palette.kind(change.kind)),
         ),
-        (None, false) => Piece::new(" ", palette.faint),
+        (None, None) => Piece::new(" ", palette.faint),
     };
     Some(TreeRow {
         index,
@@ -282,7 +281,7 @@ pub fn tree_row(model: &Model, palette: &Palette, position: usize) -> Option<Tre
             .is_some_and(|change| change.kind == ChangeKind::Deleted),
         name: Piece::new(
             tree_name(node, model.settings.shorten_chains),
-            if directory { folder_color } else { name_color },
+            folder_color.unwrap_or(name_color),
         )
         .weighted(if shown { Weight::Bold } else { Weight::Regular }),
         whole_name: node.name.clone(),
