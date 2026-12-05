@@ -44,9 +44,6 @@ pub(super) struct Press {
 pub(super) enum Aim {
     Change(ShownRun),
     Units(Vec<UnitId>),
-    /// The units a data view shows whole: never the target of a press made on the text, though
-    /// they may be the same units.
-    Data(Vec<UnitId>),
 }
 
 impl Model {
@@ -121,8 +118,11 @@ impl Model {
     /// a key pressed on the pending view acts once the verified review shows.
     fn aim(&self) -> Option<Aim> {
         self.snapshot.as_ref()?;
+        // A data view's keys act on every unit it shows whole at once, so a press there aims
+        // at nothing a repeat could act on, and a repeat of a press on the text acts on nothing
+        // there, though it would resolve to the same units.
         if self.shows_data() && self.mode != super::Mode::Buffer {
-            return self.review_target().ok().map(|(units, _)| Aim::Data(units));
+            return None;
         }
         if let Some(hunk) = self.target_hunk() {
             return Some(match &hunk.change {

@@ -152,6 +152,11 @@ impl Model {
         }
     }
 
+    /// Whether the review keys mark anything in the data view that shows, for the bar.
+    pub(crate) fn data_view_marks(&self) -> bool {
+        self.data_marks().is_ok()
+    }
+
     /// The units a review key acts on in a data view, those it shows whole, or why there are
     /// none: a folded summary hides where its moves went, so nothing is marked until each is
     /// expanded.
@@ -208,11 +213,6 @@ impl Model {
         if let Some(why) = self.held_refusal() {
             self.set_status(why);
             return;
-        }
-        // A data view's keys act on every unit it shows whole at once, so each takes a fresh
-        // press: none of its repeats acts on anything, whatever shows next.
-        if self.shows_data() && self.mode != Mode::Buffer {
-            self.revealed();
         }
         // The selected hunk must be on screen; one scrolled away is shown first, not marked.
         // A diff without rows yet has no hunk to show.

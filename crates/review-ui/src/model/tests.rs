@@ -17400,13 +17400,20 @@ fn a_key_held_from_the_text_marks_nothing_in_the_data_view() {
     host.update(|model| model.show_file("data.json"));
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
+    // The data is read in the background while the text still shows, where Space is pressed;
+    // the view shows before the key's next repeat, which no other key came between.
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    assert!(
+        !host.model().shows_data(),
+        "the text shows until the data is read"
+    );
     host.key(Action::ToggleApprove, false);
     let unit = host.model().hunk_units()[0];
     assert_eq!(
         host.model().pending.get(&unit),
         Some(&MarkVerdict::Accepted)
     );
-    host.dispatch(Action::ToggleData);
     host.settle();
     lay_out(&mut host);
     assert!(host.model().shows_data());

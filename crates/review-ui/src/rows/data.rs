@@ -216,8 +216,6 @@ pub struct DataEntry {
     /// A split container's key as its version spells it, when that has escapes, which the
     /// path, naming the key decoded, does not show.
     pub spelled: Option<String>,
-    /// The comparison's edit it shows, as an index into its edits; none for a summary.
-    pub edit: Option<usize>,
 }
 
 impl DataEntry {
@@ -374,10 +372,7 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
             .and_then(|containers| groups.get(&containers))
             .filter(|moves| moves.len() >= 2);
         let Some(moves) = group else {
-            entries.push(DataEntry {
-                edit: Some(index),
-                ..entry(old, new, edit, &lines)
-            });
+            entries.push(entry(old, new, edit, &lines));
             continue;
         };
         // The group shows where its first move is, and its other moves already show there.
@@ -387,10 +382,9 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
         let summary = entries.len();
         let edits: Vec<&DataEdit> = moves.iter().map(|&(_, moved)| moved).collect();
         entries.push(moves_summary(&edits, &lines));
-        for &(at, moved) in moves {
+        for &(_, moved) in moves {
             entries.push(DataEntry {
                 within: Some(summary),
-                edit: Some(at),
                 ..entry(old, new, moved, &lines)
             });
         }
@@ -483,7 +477,6 @@ fn moves_summary(moves: &[&DataEdit], lines: &Lines) -> DataEntry {
         shows: EntryShows::Moves { summary },
         within: None,
         spelled: None,
-        edit: None,
     }
 }
 
@@ -506,7 +499,6 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                 },
                 within: None,
                 spelled: None,
-                edit: None,
             }
         }
         DataEdit::Remove { old: removed } => {
@@ -524,7 +516,6 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                 },
                 within: None,
                 spelled: None,
-                edit: None,
             }
         }
         DataEdit::Replace {
@@ -547,7 +538,6 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             },
             within: None,
             spelled: None,
-            edit: None,
         },
         DataEdit::Move {
             old: before,
@@ -563,7 +553,6 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             shows: EntryShows::Nothing,
             within: None,
             spelled: None,
-            edit: None,
         },
         DataEdit::Container {
             side,
@@ -612,7 +601,6 @@ fn split(
         shows: EntryShows::Nothing,
         within: None,
         spelled,
-        edit: None,
     }
 }
 
@@ -647,7 +635,6 @@ fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &L
         },
         within: None,
         spelled: None,
-        edit: None,
     }
 }
 

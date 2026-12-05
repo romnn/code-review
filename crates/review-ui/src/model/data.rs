@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use review_core::structure::{StructuralDiff, diff_json};
 use review_core::syntax::Language;
-use review_core::{Changes, LineBytes, MarkVerdict, Review, Side, Standing, UnitId, UnitsShown};
+use review_core::{Changes, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -336,16 +336,12 @@ impl Model {
                             },
                         ),
                         // A mark still saving decides before the saved standing.
-                        open: match self.pending.get(&unit) {
-                            Some(MarkVerdict::Accepted | MarkVerdict::Seen) => false,
-                            Some(MarkVerdict::Flagged | MarkVerdict::Unseen) => true,
-                            None => view
-                                .review()
-                                .and_then(|review| review.standing(unit).ok())
-                                .is_none_or(|standing| {
-                                    matches!(standing, Standing::Open | Standing::Changed)
-                                }),
-                        },
+                        open: self
+                            .pending
+                            .get(&unit)
+                            .map(|&verdict| crate::state::pending_standing(verdict))
+                            .or_else(|| view.review().and_then(|review| review.standing(unit).ok()))
+                            .is_none_or(Standing::needs_review),
                     })
                     .collect();
                 let hidden = self.data.orders_hidden.contains(path).then(|| {
