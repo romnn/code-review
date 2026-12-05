@@ -1432,11 +1432,61 @@ impl Changes<'_> {
         head: &[LineBytes],
         base: &[LineBytes],
     ) -> Option<(UnitId, Side, usize)> {
-        let sides = [
-            (Side::Head, head, self.chunks_by_line(path, Side::Head)),
-            (Side::Base, base, self.chunks_by_line(path, Side::Base)),
-        ];
-        let changing = sides.iter().find_map(|(side, spans, chunks)| {
+        let sides = self.sides(path, head, base);
+        Self::changing(&sides).or_else(|| {
+            sides.iter().find_map(|stretches| {
+                let Stretches {
+                    side,
+                    spans,
+                    chunks,
+                } = stretches;
+                spans.iter().find_map(|span| {
+                    let &(range, _, unit) = chunks.get(chunk_at(chunks, span.line))?;
+                    range
+                        .changes_within(span.line..span.line + 1)
+                        .then_some((unit, *side, span.line))
+                })
+            })
+        })
+    }
+
+    /// Returns the unit of the file shown at `path` whose chunk deletes or inserts the text of
+    /// the first of `head` and then of `base`, as [`Self::first_unit_showing`] looks first, but
+    /// never one that only changes a stretch's line: for stretches such as brackets, whose line
+    /// may hold any change.
+    #[must_use]
+    pub fn first_unit_changing(
+        &self,
+        path: &str,
+        head: &[LineBytes],
+        base: &[LineBytes],
+    ) -> Option<(UnitId, Side, usize)> {
+        Self::changing(&self.sides(path, head, base))
+    }
+
+    /// `head` and `base` with the chunks of their version of the file shown at `path`.
+    fn sides<'s>(
+        &self,
+        path: &str,
+        head: &'s [LineBytes],
+        base: &'s [LineBytes],
+    ) -> [Stretches<'s, '_>; 2] {
+        [(Side::Head, head), (Side::Base, base)].map(|(side, spans)| Stretches {
+            side,
+            spans,
+            chunks: self.chunks_by_line(path, side),
+        })
+    }
+
+    /// The unit whose chunk deletes or inserts the text of the first of the stretches of
+    /// `sides`, with the side and the line of that stretch.
+    fn changing(sides: &[Stretches<'_, '_>]) -> Option<(UnitId, Side, usize)> {
+        sides.iter().find_map(|stretches| {
+            let Stretches {
+                side,
+                spans,
+                chunks,
+            } = stretches;
             // The offset of each line of a chunk's text, by the chunk's place in `chunks`.
             let mut line_starts: HashMap<usize, Vec<usize>> = HashMap::new();
             spans.iter().find_map(|span| {
@@ -1455,16 +1505,6 @@ impl Changes<'_> {
                 let start = *starts.get(line)?;
                 let bytes = start + span.bytes.start..start + span.bytes.end;
                 changes_text(chunk, *side, &bytes).then_some((unit, *side, span.line))
-            })
-        });
-        changing.or_else(|| {
-            sides.iter().find_map(|(side, spans, chunks)| {
-                spans.iter().find_map(|span| {
-                    let &(range, _, unit) = chunks.get(chunk_at(chunks, span.line))?;
-                    range
-                        .changes_within(span.line..span.line + 1)
-                        .then_some((unit, *side, span.line))
-                })
             })
         })
     }
@@ -1607,6 +1647,14 @@ impl RevisionView<'_> {
 /// The chunks of one side never overlap, so their ends rise with their starts: the first that
 /// ends past `line` is the first that may change it, and when it does not, it and every later
 /// one start past it.
+/// Stretches of one version of a file, each on one line, with that version's chunks sorted by
+/// their lines.
+struct Stretches<'s, 'c> {
+    side: Side,
+    spans: &'s [LineBytes],
+    chunks: Vec<(LineRange, &'c Chunk, UnitId)>,
+}
+
 fn chunk_at(chunks: &[(LineRange, &Chunk, UnitId)], line: usize) -> usize {
     chunks.partition_point(|(range, ..)| range.end() <= line)
 }

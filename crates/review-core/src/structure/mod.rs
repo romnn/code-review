@@ -17,7 +17,7 @@
 //!   compares in place, and every other change is removals and additions.
 //! - A value removed at one path and added unchanged at another is a [`DataEdit::Move`] only
 //!   when its tokens occur as a value exactly once in each version, one of its ends was
-//!   removed or added whole, and a member that keeps its name keeps its key's spelling.
+//!   removed or added whole, and its keys are spelled alike if either has escapes.
 //!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
 //!   and so does one removed and added at the same path.
 
@@ -139,7 +139,7 @@ pub enum DataEdit {
     },
     /// A value removed at one path and added at another, unchanged: its tokens are equal and
     /// occur as a value exactly once in each version, one of its ends was removed or added
-    /// whole, and a member that keeps its name keeps its key's spelling.
+    /// whole, and its keys are spelled alike if either has escapes.
     Move {
         /// Where it was in the old version.
         old: Location,

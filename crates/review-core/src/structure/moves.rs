@@ -12,8 +12,8 @@
 //! - their typed paths differ: a value removed and added at one path changed its place only
 //!   among its neighbors, which its removal and addition show and a move to its own path
 //!   would not;
-//! - and they are not members of one name whose keys are spelled with other escapes: such a
-//!   key is a change, which shows with the removed or added value that holds it.
+//! - and neither is a member whose key is spelled with escapes the other's is not: a path names
+//!   a key decoded, so that spelling shows only with the removed or added value that holds it.
 //!
 //! Two values that each lie inside a larger removed or added value never pair: that would pair
 //! the values around them by what they still share, a guess at which edited value became which,
@@ -81,6 +81,8 @@ struct Root<'p, 'e> {
     /// Where the edit says it is.
     location: &'e Location,
     value: &'p Value,
+    /// The object or array that holds it.
+    container: &'p Value,
 }
 
 /// Where a value is in its version, as far as moves go.
@@ -170,12 +172,13 @@ impl Version<'_, '_, '_> {
     }
 }
 
-/// The way to a value from the root it lies in: that root's location, the steps below it and
-/// the value's key, when it is a member.
+/// The way to a value from the root it lies in: that root's location, the steps below it, the
+/// value's key, when it is a member, and the object or array that holds it.
 struct Walk<'w, 'p> {
     root: &'w Location,
     steps: Vec<Step<'p>>,
     key: Option<Range<usize>>,
+    container: &'p Value,
 }
 
 impl Walk<'_, '_> {
@@ -196,14 +199,6 @@ impl Walk<'_, '_> {
             .iter()
             .map(Step::of)
             .chain(self.steps.iter().copied())
-    }
-
-    /// The last step of its path, which names its member or element.
-    fn last(&self) -> Option<Step<'_>> {
-        self.steps
-            .last()
-            .copied()
-            .or_else(|| self.root.path.parts().last().map(Step::of))
     }
 }
 
@@ -253,8 +248,13 @@ impl<'p, 'd> Pass<'p, 'd> {
                 DataEdit::Add { new: location } => (&mut new, location),
                 _ => continue,
             };
-            let (value, _) = self.find(&version.document.root, location.bytes.start)?;
-            version.roots.push(Root { location, value });
+            let (value, container) = self.find(&version.document.root, location.bytes.start)?;
+            let container = container.ok_or(Stopped)?;
+            version.roots.push(Root {
+                location,
+                value,
+                container,
+            });
         }
         if old.roots.is_empty() || new.roots.is_empty() {
             return Ok(None);
@@ -325,23 +325,18 @@ impl<'p, 'd> Pass<'p, 'd> {
             let (from, to) = (self.walk(old, before)?, self.walk(new, after)?);
             self.spend(from.len().saturating_add(to.len()))?;
             // A value removed and added at one path changed its place only among its neighbors,
-            // which its removal and addition show. A member whose key is respelled did not move
-            // token for token: the respelled key shows with the value that holds it.
-            if from.parts().eq(to.parts()) || self.respelled(&from, &to) {
+            // which its removal and addition show. A member whose key took or lost escapes did
+            // not move token for token: its key shows with the value that holds it.
+            if from.parts().eq(to.parts()) || self.escaped(&from, &to) {
                 continue;
             }
-            let (_, old_container) = self.find(&old.document.root, before.value.bytes.start)?;
-            let (_, new_container) = self.find(&new.document.root, after.value.bytes.start)?;
-            let (Some(old_container), Some(new_container)) = (old_container, new_container) else {
-                return Err(Stopped);
-            };
             moves.push(Moved {
                 old: before.value.bytes.start,
                 new: after.value.bytes.start,
                 arrival: Arrival {
                     from: self.locate(&from, before.value)?,
-                    old_container: old_container.bytes.clone(),
-                    new_container: new_container.bytes.clone(),
+                    old_container: from.container.bytes.clone(),
+                    new_container: to.container.bytes.clone(),
                 },
             });
         }
@@ -404,17 +399,22 @@ impl<'p, 'd> Pass<'p, 'd> {
             .all(|(before, after)| self.old.token(before) == self.new.token(after)))
     }
 
-    /// Whether `from`, in the old version, and `to`, in the new one, are members of the same
-    /// name whose keys are spelled with other escapes.
-    fn respelled(&self, from: &Walk<'_, '_>, to: &Walk<'_, '_>) -> bool {
-        let same_name = matches!(
-            (from.last(), to.last()),
-            (Some(Step::Key(before)), Some(Step::Key(after))) if before == after
-        );
+    /// Whether the key of `from`, in the old version, or of `to`, in the new one, is spelled
+    /// with escapes the other's is not: a path names a key decoded, so a move would show that
+    /// spelling nowhere.
+    fn escaped(&self, from: &Walk<'_, '_>, to: &Walk<'_, '_>) -> bool {
         let spelling = |source: &'d str, key: &Option<Range<usize>>| {
             key.clone().and_then(|key| source.get(key))
         };
-        same_name && spelling(self.old.source, &from.key) != spelling(self.new.source, &to.key)
+        let (before, after) = (
+            spelling(self.old.source, &from.key),
+            spelling(self.new.source, &to.key),
+        );
+        before != after
+            && before
+                .into_iter()
+                .chain(after)
+                .any(|key| key.contains('\\'))
     }
 
     /// The way to `occurrence` of `version` from the root it lies in.
@@ -432,6 +432,7 @@ impl<'p, 'd> Pass<'p, 'd> {
             root: root.location,
             steps: Vec::new(),
             key: root.location.key.clone(),
+            container: root.container,
         };
         let mut value = root.value;
         while value.bytes.start != start {
@@ -439,6 +440,7 @@ impl<'p, 'd> Pass<'p, 'd> {
             let (step, child, key) = towards(value, start).ok_or(Stopped)?;
             walk.steps.push(step);
             walk.key = key;
+            walk.container = value;
             value = child;
         }
         Ok(walk)
@@ -1122,8 +1124,10 @@ mod tests {
         Ok(())
     }
 
-    /// A member whose key is respelled at its destination did not move token for token, so it
-    /// stays inside the addition that shows its new key; spelled alike, it moves.
+    /// A member whose key is respelled at its destination, or renamed to a key with escapes,
+    /// did not move token for token, so it stays inside the addition that shows its new key;
+    /// spelled alike, it moves. Beside a member that does move, it stays an addition of its
+    /// own, under the container the move splits.
     #[test]
     fn a_member_with_a_respelled_key_never_moves() -> eyre::Result<()> {
         let old = r#"{"draft": {"title": {"id": 17}}, "done": []}"#;
@@ -1137,12 +1141,35 @@ mod tests {
                 format!("add /done/0 {respelled}"),
             ]
         );
+        let renamed = r#"{"draft": {"name": {"id": 17}}, "done": []}"#;
+        assert_eq!(
+            described(renamed, &new)?,
+            [
+                r#"remove /draft/name {"id": 17}"#.to_owned(),
+                format!("add /done/0 {respelled}"),
+            ]
+        );
         let plain = r#"{"draft": {}, "done": [{"title": {"id": 17}}]}"#;
         assert_eq!(
             described(old, plain)?,
             [
                 "container new /done/0",
                 "move /draft/title -> /done/0/title"
+            ]
+        );
+
+        let old = r#"{"draft": {"title": 17, "keep": 42}, "done": []}"#;
+        let new = format!(
+            r#"{{"draft": {{}}, "done": [{{"t{}u0069tle": 17, "keep": 42}}]}}"#,
+            '\\'
+        );
+        assert_eq!(
+            described(old, &new)?,
+            [
+                "remove /draft/title 17",
+                "container new /done/0",
+                "add /done/0/title 17",
+                "move /draft/keep -> /done/0/keep",
             ]
         );
         Ok(())

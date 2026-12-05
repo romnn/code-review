@@ -33,10 +33,16 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   it, looking through the keys in the new order and then in the old one; only when no unit does
   is it the first that changes a key's line (`Changes::first_unit_showing`). So the hunk shows
   keys the text diff moved, whichever those are, and never a value edited beside a key that
-  kept its place. Any other entry leads to the first unit that changes the lines of what it
-  changed, its value or a key spelled with other escapes, in the new version and then in the
-  old one, which alone has what a change only removed (`Changes::first_unit_touching`). An
-  entry that so leads to no unit leads to the first that changes any of its lines. The text
+  kept its place. A moved member leads first to the unit that deletes or inserts its key's own
+  text, where it went and then where it was, as when only the key was renamed
+  (`Changes::first_unit_changing`). Any other entry, and a move whose key no unit changes,
+  leads to the first unit that changes the lines of what it changed, its value or a key spelled
+  with other escapes, in the new version and then in the old one, which alone has what a
+  change only removed (`Changes::first_unit_touching`). An entry that so leads to no unit leads
+  to the first that changes any of its lines. A move that still leads nowhere, its lines kept
+  by the text diff as for entries moved between sibling arrays at one indent, leads to the
+  first unit that deletes or inserts a bracket of the array or object it went into, then of the
+  one it came from, never to one that only changes a bracket's line for something else. The text
   shows at that hunk, revealed as a jump is
   ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
   marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
@@ -51,7 +57,9 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   engine's edit script: a short reword shows once with its words marked, a longer one old above
   new, an added or removed value whole
   ([ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A key spelled
-  with other escapes shows its whole member, key and value. A key reorder names the kept keys in
+  with other escapes shows its whole member, key and value, and so does an added or removed
+  member whose key is spelled with escapes, such as one left beside a move that split the
+  object holding it. A key reorder names the kept keys in
   both orders, each a quoted JSON string, so no two keys read alike. Versions with the same data show one line saying only the
   layout changed. `j` and `k` step through the entries as through hunks.
 - **A value moved unchanged shows once, as a move, only on exact evidence.** A value removed at
@@ -60,9 +68,9 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   match is confirmed token by token, never by hash alone. Anything less certain, such as an
   entry edited while it moved, one with a second copy, or values inside a replacement, stays a
   removal and an addition. So does a value removed and added at the same typed path, which
-  changed its place only among the values around it, and a member whose key keeps its name
-  but is spelled with other escapes where it went, a change that shows with the value
-  added or removed around it. A move's header names both paths, such as `/unreleased/3 →
+  changed its place only among the values around it, and a member whose key is spelled with
+  escapes at one end and otherwise at the other, since a path names a key decoded and that
+  spelling would show nowhere. A move's header names both paths, such as `/unreleased/3 →
   /releases/0/entries/4`, and shows no value. A removed or added container that moves split
   shows as a quiet header, `added · contains moved entries`, followed by its other values, so
   every changed value still shows once and no moved one twice. All the moves between the same
@@ -71,11 +79,8 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   removed among them break their run: it stands where the first of them is in the new version,
   every other entry keeps its place around it, and expanded it lists all its moves in the new
   version's order. Enter expands and folds it, kept for the session for each file, for the
-  pair of blobs it was expanded in; `j` and `k` step over it folded as over one entry. Enter
-  on a move leads, as on any entry, to the first unit that changes its value's lines where it
-  went, then where it was; when the text diff keeps those lines, as for entries moved
-  between sibling arrays at one indent, to the first that changes a line of the brackets of
-  the array or object it went into, then of the one it came from. Pairing has a budget of its
+  pair of blobs it was expanded in; `j` and `k` step over it folded as over one entry. Pairing
+  has a budget of its
   own, and the edits it makes count towards the comparison's bound on what its edits hold;
   past either, the changes show without moves.
 - **A document the comparison cannot read shows its text, under why.** A comment, a syntax
@@ -126,7 +131,7 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 
 - `crates/review-core/src/structure/mod.rs` (`diff_json`),
   `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
-  (`first_unit_showing`, `first_unit_touching`)
+  (`first_unit_showing`, `first_unit_changing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `section`)

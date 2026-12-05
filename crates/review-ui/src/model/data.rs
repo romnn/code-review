@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use review_core::structure::diff_json;
 use review_core::syntax::Language;
-use review_core::{Review, Side};
+use review_core::{LineBytes, Review, Side};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -516,12 +516,13 @@ impl Model {
     /// Shows the text at the hunk of the selected entry; the press revealed it, so no repeat
     /// of a held review key marks it.
     ///
-    /// The hunk is the first unit that deletes or inserts a key of a reorder, else the first
-    /// that changes a key's line or the lines of what the entry changed, else any of the
-    /// entry's lines, each looked for in the new version and then in the old one, which alone
-    /// has what a change only removed; a move's are its value's lines where it went, then
-    /// where it was, and last the lines of the brackets of the containers it went into and
-    /// came from, which the text diff changes when it keeps the value's lines.
+    /// The hunk is the first unit that deletes or inserts a key of a reorder or a moved
+    /// member's key, else the first that changes a reordered key's line or the lines of what
+    /// the entry changed, else any of the entry's lines, each looked for in the new version and
+    /// then in the old one, which alone has what a change only removed; a move's are its
+    /// value's lines where it went, then where it was, and last a unit that deletes or inserts
+    /// a bracket of the container it went into or came from, which the text diff changes when
+    /// it keeps the value's lines.
     fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
@@ -539,9 +540,16 @@ impl Model {
                     .into_iter()
                     .filter_map(|(side, spot)| Some((side, spot.as_ref()?)))
             };
-            let [head_keys, base_keys] = [&entry.new, &entry.old].map(|spot| {
-                spot.as_ref()
-                    .map(|spot| spot.keys.as_slice())
+            let spans = |stretches: fn(&Spot) -> &[LineBytes]| {
+                [&entry.new, &entry.old]
+                    .map(|spot| spot.as_ref().map(stretches).unwrap_or_default())
+            };
+            let [head_keys, base_keys] = spans(|spot| &spot.keys);
+            let [head_key, base_key] = spans(|spot| spot.key.as_slice());
+            let [head_brackets, base_brackets] = spans(|spot| {
+                spot.brackets
+                    .as_ref()
+                    .map(<[LineBytes; 2]>::as_slice)
                     .unwrap_or_default()
             });
             let touching = |lines: fn(&Spot) -> &[Range<usize>]| {
@@ -552,9 +560,10 @@ impl Model {
             };
             let (unit, side, line) = view
                 .first_unit_showing(&path, head_keys, base_keys)
+                .or_else(|| view.first_unit_changing(&path, head_key, base_key))
                 .or_else(|| touching(|spot| &spot.changed))
                 .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))
-                .or_else(|| touching(|spot| &spot.brackets))?;
+                .or_else(|| view.first_unit_changing(&path, head_brackets, base_brackets))?;
             // A hunk starts at a line of the new version.
             Some((unit, (side == Side::Head).then_some(line)))
         });

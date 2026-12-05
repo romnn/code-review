@@ -17308,3 +17308,50 @@ fn expanded_moves_stay_so_in_each_file() {
         "still expanded in the first file"
     );
 }
+
+/// Enter on a member moved by renaming its key alone shows the hunk that changes the key, the
+/// one line the text changes; with an unrelated change on the line of the object's opening
+/// brace, it still does.
+#[test]
+fn enter_on_a_renamed_member_finds_its_key() {
+    let old = indoc! {r#"
+        {
+          "draft":
+            [17]
+        }
+    "#};
+    let new = old.replace("draft", "released");
+    let (host, text) = enter_on_first_entry(old, &new);
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of /draft → /released · d shows the data again"
+    );
+    assert!(text.contains(r#""released":"#), "{text}");
+
+    let members = (0..10)
+        .map(|at| format!(r#"  "m{at}": {at},"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let old = formatdoc! {r#"
+        {{ "revision": 1,
+        {members}
+          "draft":
+            [17]
+        }}
+    "#};
+    let new = old
+        .replace("draft", "released")
+        .replace(r#""revision": 1"#, r#""revision": 2"#);
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", &old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    host.dispatch(Action::NextHunk);
+    assert_eq!(selected_pointer(host.model()).as_deref(), Some("/released"));
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let text = selected_hunk_text(host.model());
+    assert!(
+        text.contains(r#""released":"#) && !text.contains("revision"),
+        "{text}"
+    );
+}

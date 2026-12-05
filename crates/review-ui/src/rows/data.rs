@@ -94,17 +94,22 @@ pub struct Spot {
     /// The zero-based lines that hold what the entry shows of that version.
     pub lines: Range<usize>,
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
-    /// hunk: those of the value, moved or not, or of the key, for a key spelled with other
-    /// escapes, and that of a split container's opening bracket; none for a key reorder, whose
-    /// keys say where it is.
+    /// hunk: those of the value, moved or not, of the whole member, for one added or removed
+    /// whose key is spelled with escapes, or of the key, for a key spelled with other escapes,
+    /// and that of a split container's opening bracket; none for a key reorder, whose keys say
+    /// where it is.
     pub changed: Vec<Range<usize>>,
     /// The kept keys of a key reorder, in that version's order, each on its line, where Enter
     /// looks first for a hunk that deletes or inserts one; none for any other entry.
     pub keys: Vec<LineBytes>,
-    /// The lines of the brackets of the object or array a move's value is in, where Enter looks
-    /// last: the text diff may keep a moved value's lines and change only the containers around
-    /// them. None for any other entry.
-    pub brackets: Vec<Range<usize>>,
+    /// A moved member's key on its line, where Enter looks first for a hunk that deletes or
+    /// inserts it, as when only the key changed; none for any other entry.
+    pub key: Option<LineBytes>,
+    /// The opening and the closing bracket of the object or array a moved value is in, each on
+    /// its line, where Enter looks last for a hunk that deletes or inserts one: the text diff may
+    /// keep a moved value's lines and change only the containers around them. None for any
+    /// other entry.
+    pub brackets: Option<[LineBytes; 2]>,
 }
 
 /// What an entry shows under its header.
@@ -421,13 +426,14 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
     let (old_lines, new_lines) = (&lines.old, &lines.new);
     match edit {
         DataEdit::Add { new: added } => {
-            let text = value_text(new, new_lines, &added.bytes);
+            let focus = Focus::whole(new, added);
+            let text = value_text(new, new_lines, &focus.shown);
             DataEntry {
                 pointer: added.path.to_string(),
                 from: None,
                 kind: EntryKind::Added,
                 old: None,
-                new: Some(new_lines.spot(&Focus::value(added))),
+                new: Some(new_lines.spot(&focus)),
                 shows: EntryShows::Value {
                     chunks: Chunk::between("", &text),
                     text,
@@ -436,12 +442,13 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             }
         }
         DataEdit::Remove { old: removed } => {
-            let text = value_text(old, old_lines, &removed.bytes);
+            let focus = Focus::whole(old, removed);
+            let text = value_text(old, old_lines, &focus.shown);
             DataEntry {
                 pointer: removed.path.to_string(),
                 from: None,
                 kind: EntryKind::Removed,
-                old: Some(old_lines.spot(&Focus::value(removed))),
+                old: Some(old_lines.spot(&focus)),
                 new: None,
                 shows: EntryShows::Value {
                     chunks: Chunk::between(&text, ""),
@@ -479,14 +486,8 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             pointer: after.path.to_string(),
             from: Some(before.path.to_string()),
             kind: EntryKind::Moved,
-            old: Some(Spot {
-                brackets: old_lines.brackets(old_container),
-                ..old_lines.spot(&Focus::value(before))
-            }),
-            new: Some(Spot {
-                brackets: new_lines.brackets(new_container),
-                ..new_lines.spot(&Focus::value(after))
-            }),
+            old: Some(old_lines.moved_spot(before, old_container)),
+            new: Some(new_lines.moved_spot(after, new_container)),
             shows: EntryShows::Nothing,
             within: None,
         },
@@ -567,6 +568,17 @@ impl Focus {
         }
     }
 
+    /// The value at `location` of `text`, added or removed whole: with its key when that is
+    /// spelled with escapes, which its path, naming the key decoded, would not show.
+    fn whole(text: &str, location: &Location) -> Self {
+        match &location.key {
+            Some(key) if text.get(key.clone()).is_some_and(|key| key.contains('\\')) => {
+                Self::span(key.start..location.bytes.end)
+            }
+            _ => Self::value(location),
+        }
+    }
+
     /// The member at `location`, key and value, whose key is what changed; the value alone
     /// when it is no member.
     fn member(location: &Location) -> Self {
@@ -588,7 +600,8 @@ fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
         lines: starts.spanned(&(start..end)),
         changed: Vec::new(),
         keys: keys.iter().map(|key| starts.on_line(&key.bytes)).collect(),
-        brackets: Vec::new(),
+        key: None,
+        brackets: None,
     })
 }
 
@@ -638,17 +651,23 @@ impl LineStarts {
             lines: self.spanned(&focus.shown),
             changed: vec![self.spanned(&focus.changed)],
             keys: Vec::new(),
-            brackets: Vec::new(),
+            key: None,
+            brackets: None,
         }
     }
 
-    /// The lines of the opening and the closing bracket of the object or array at `bytes`.
-    fn brackets(&self, bytes: &Range<usize>) -> Vec<Range<usize>> {
-        let close = bytes.end.saturating_sub(1).max(bytes.start);
-        vec![
-            self.spanned(&(bytes.start..bytes.start + 1)),
-            self.spanned(&(close..close + 1)),
-        ]
+    /// Where a value moved from or to `location` is, in `container`, the object or array at
+    /// those bytes.
+    fn moved_spot(&self, location: &Location, container: &Range<usize>) -> Spot {
+        let close = container.end.saturating_sub(1).max(container.start);
+        Spot {
+            key: location.key.as_ref().map(|key| self.on_line(key)),
+            brackets: Some([
+                self.on_line(&(container.start..container.start + 1)),
+                self.on_line(&(close..close + 1)),
+            ]),
+            ..self.spot(&Focus::value(location))
+        }
     }
 
     /// Where the line that holds byte `byte` starts.
@@ -1210,6 +1229,34 @@ mod tests {
                 .any(|(kind, text)| *kind == RowKind::Added && *text == respelled),
             "{:?}",
             shown(&layout)
+        );
+        Ok(())
+    }
+
+    /// An added member whose key is spelled with escapes shows key and value, since its path
+    /// names the key decoded: here the one left beside a move that split the object holding
+    /// both; a plainly spelled one shows its value alone.
+    #[test]
+    fn an_added_member_shows_its_escaped_key() -> eyre::Result<()> {
+        let old = r#"{"draft": {"title": 17, "keep": 42}, "done": []}"#;
+        // The escape is written out here, so the source holds the six characters it is.
+        let key = format!(r#""t{}u0069tle""#, '\\');
+        let new = format!(r#"{{"draft": {{}}, "done": [{{{key}: 17, "keep": 42}}]}}"#);
+        let layout = rows_of(old, &new)?;
+        let rows = shown(&layout);
+        let at = rows
+            .iter()
+            .position(|(_, text)| text.starts_with("/done/0/title "))
+            .ok_or_else(|| eyre::eyre!("no entry for the member: {rows:?}"))?;
+        assert_eq!(
+            rows.get(at + 1),
+            Some(&(RowKind::Added, format!("{key}: 17"))),
+            "{rows:?}"
+        );
+        let layout = rows_of(r#"{"a": 1}"#, r#"{"a": 1, "b": 2}"#)?;
+        assert_eq!(
+            shown(&layout).get(1),
+            Some(&(RowKind::Added, "2".to_owned()))
         );
         Ok(())
     }
