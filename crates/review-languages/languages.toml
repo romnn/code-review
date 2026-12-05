@@ -177,9 +177,9 @@ filenames = [
 ]
 globs = ["containers.conf.d/*.conf", "containers.conf.modules/*.conf"]
 
-# hellnah's policy files are TOML whose `when` values are CEL expressions (romnn/hellnah#106):
-# the TOML grammar parses them, and cr's own queries highlight them as TOML and inject CEL into
-# each `when` value, its quotes left out.
+# hellnah's policy files are TOML whose `when` values are CEL expressions (romnn/hellnah#106),
+# parsed with the TOML grammar under cr's own queries. The glob's `*` also crosses folders, so a
+# `.toml` file deeper in a `hellnah` folder, which hellnah does not read, is one too.
 [[language]]
 name = "hellnah"
 tier = "tree-house"

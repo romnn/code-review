@@ -41,7 +41,8 @@ the project whose work it uses: `tree-house` and `bat`.
   Make, Just, Lua, Ruby, Java, PowerShell and CEL, the template languages Go templates, Helm,
   Jinja, ERB, EJS and Twig, and hellnah's policy files: TOML on TOML's grammar, with cr's own
   queries that inherit TOML's and inject CEL into each `when` value, its quotes left out with
-  `#offset!`, which cr's tree-house fork adds.
+  `#offset!`, which cr's tree-house fork adds and keeps inside the node. A basic string with an
+  escape stays a string, since CEL would read the escape's bytes rather than its character.
   A language bat has a fitting syntax for goes to the bat tier, and one it has none for takes a
   tree-house row only when its grammar is worth its size: JSON5's is 56 KB of C and Just's
   578 KB.
@@ -77,7 +78,8 @@ the project whose work it uses: `tree-house` and `bat`.
   JavaScript, which Helix gives a language of its own, `.h` and `.h.in` for C, `.tmpl` for Go
   templates, `.njk` for Jinja and `.eslintrc.json` for JSON with comments.
   A row Helix has no language for, such as hellnah's, keeps the detection its row gives, which
-  sync leaves alone: hellnah's policy files are the `.toml` files of a `hellnah` folder.
+  sync leaves alone: hellnah's policy files are the `.toml` files of a `hellnah` folder, and of
+  its subfolders too, since a glob's `*` crosses folders.
   Reading the manifest folds `add` into Helix's lists, a name in both counting once, as when
   Helix adopts one, and checks the result before review-languages generates the table, so both
   tiers see one detection per row.

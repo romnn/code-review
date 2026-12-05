@@ -7786,7 +7786,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -8292,7 +8292,7 @@ dependencies = [
 [[package]]
 name = "tree-house"
 version = "0.4.0"
-source = "git+https://github.com/romnn/tree-house?branch=main#383d540a6818babf8c3e608e8d9c7ed778b9f1fc"
+source = "git+https://github.com/romnn/tree-house?branch=main#7cedd058fe5e567c61597f407cb7e86f44761f7f"
 dependencies = [
  "arc-swap",
  "hashbrown 0.15.5",
@@ -8307,7 +8307,7 @@ dependencies = [
 [[package]]
 name = "tree-house-bindings"
 version = "0.3.2"
-source = "git+https://github.com/romnn/tree-house?branch=main#383d540a6818babf8c3e608e8d9c7ed778b9f1fc"
+source = "git+https://github.com/romnn/tree-house?branch=main#7cedd058fe5e567c61597f407cb7e86f44761f7f"
 dependencies = [
  "libloading",
  "regex-cursor",

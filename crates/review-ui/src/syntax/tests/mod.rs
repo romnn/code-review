@@ -454,8 +454,9 @@ fn toml_tokens() {
     );
 }
 
-/// A hellnah policy file reads as TOML whose `when` values are CEL, in a one-line string and in
-/// a multi-line one, their quotes still TOML's; the same text in another TOML file is a string.
+/// A hellnah policy file reads as TOML whose `when` values are CEL, under a bare or a quoted
+/// key and in one-line and multi-line strings, their quotes still TOML's; a basic string with an
+/// escape stays a string, and the same text in another TOML file is one too.
 #[test]
 fn hellnah_policies_highlight_their_when_values_as_cel() {
     let text = indoc! {r#"
@@ -465,8 +466,17 @@ fn hellnah_policies_highlight_their_when_values_as_cel() {
 
         [[rule]]
         when = """
-        size(command.args) > 2
-        """
+        size(command.args) > 2"""
+
+        [[rule]]
+        "when" = 'read_only'
+
+        [[rule]]
+        when = '''
+        cwd.matches("^/tmp")'''
+
+        [[rule]]
+        when = "flag(\"--squash\")"
     "#};
     expect_tones(
         "config/hellnah/policy.toml",
@@ -483,6 +493,11 @@ fn hellnah_policies_highlight_their_when_values_as_cel() {
             ("\"--force\" ⟨in⟩", Tone::Keyword),
             ("⟨size⟩(", Tone::Function),
             ("> ⟨2⟩", Tone::Constant),
+            ("2⟨\"\"\"⟩", Tone::String),
+            ("'⟨read_only⟩'", Tone::Property),
+            ("⟨matches⟩(", Tone::Function),
+            (")⟨'''⟩", Tone::String),
+            ("⟨flag⟩(", Tone::String),
         ],
     );
     expect_tones(
