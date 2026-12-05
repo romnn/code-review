@@ -17517,6 +17517,35 @@ fn strikethrough_is_off_until_turned_on() {
     assert_eq!(struck(host.model()), (true, true), "on, everywhere");
 }
 
+/// A note whose first line loses a word, and whose last line changes far below it, so the two
+/// changes are hunks of their own.
+const DELETION_OLD: &str = indoc! {"
+    the quick brown fox
+    1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    last
+"};
+
+/// [`DELETION_OLD`] with the word deleted and the last line changed.
+const DELETION_NEW: &str = indoc! {"
+    the brown fox
+    1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    end
+"};
+
 /// With no line through it, deleted text in an approved hunk still stands out from the band it
 /// sits on once another hunk is selected: its gray mark is a step from that band, in every
 /// built-in theme.
@@ -17525,36 +17554,8 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
     let dir = tempfile::tempdir().unwrap();
     let review = review_of(
         dir.path(),
-        &[(
-            "note.txt",
-            indoc! {"
-                the quick brown fox
-                1
-                2
-                3
-                4
-                5
-                6
-                7
-                8
-                last
-            "},
-        )],
-        &[(
-            "note.txt",
-            indoc! {"
-                the brown fox
-                1
-                2
-                3
-                4
-                5
-                6
-                7
-                8
-                end
-            "},
-        )],
+        &[("note.txt", DELETION_OLD)],
+        &[("note.txt", DELETION_NEW)],
     );
     let mut host = Host::open(review);
     host.update(|model| model.show_file("note.txt"));
