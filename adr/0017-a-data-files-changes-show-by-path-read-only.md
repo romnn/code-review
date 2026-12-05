@@ -42,7 +42,9 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   to the first that changes any of its lines. A move that still leads nowhere, its lines kept
   by the text diff as for entries moved between sibling arrays at one indent, leads to the
   first unit that deletes or inserts a bracket of the array or object it went into, then of the
-  one it came from, never to one that only changes a bracket's line for something else. The text
+  one it came from, never to one that only changes a bracket's line for something else, and
+  then to the first that deletes or inserts that array's or object's own key, as when two
+  arrays only swapped names. The text
   shows at that hunk, revealed as a jump is
   ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
   marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
@@ -73,7 +75,8 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   spelling would show nowhere. A move's header names both paths, such as `/unreleased/3 →
   /releases/0/entries/4`, and shows no value. A removed or added container that moves split
   shows as a quiet header, `added · contains moved entries`, followed by its other values, so
-  every changed value still shows once and no moved one twice. All the moves between the same
+  every changed value still shows once and no moved one twice; a key spelled with escapes
+  shows on that header as its version spells it, since its path names the key decoded. All the moves between the same
   two containers, told apart by their typed paths, fold under one summary, such as
   `10 entries moved from /unreleased to /releases/0/entries`, however the values added or
   removed among them break their run: it stands where the first of them is in the new version,

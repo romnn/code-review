@@ -105,6 +105,16 @@ pub struct Key {
     pub bytes: Range<usize>,
 }
 
+/// The object or array that holds a moved value, in one version of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// The whole object or array, as byte offsets into that version's source.
+    pub bytes: Range<usize>,
+    /// Its key with its quotes, as byte offsets into that version's source, when it is an
+    /// object member.
+    pub key: Option<Range<usize>>,
+}
+
 /// One change between two versions of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataEdit {
@@ -145,10 +155,10 @@ pub enum DataEdit {
         old: Location,
         /// Where it is in the new version.
         new: Location,
-        /// The object or array it was in, as byte offsets into the old version's source.
-        old_container: Range<usize>,
-        /// The object or array it is in, as byte offsets into the new version's source.
-        new_container: Range<usize>,
+        /// The object or array it was in, in the old version.
+        old_container: Holder,
+        /// The object or array it is in, in the new version.
+        new_container: Holder,
     },
     /// An object or array removed or added, of which moves took or brought some values.
     ///

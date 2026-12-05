@@ -520,9 +520,10 @@ impl Model {
     /// member's key, else the first that changes a reordered key's line or the lines of what
     /// the entry changed, else any of the entry's lines, each looked for in the new version and
     /// then in the old one, which alone has what a change only removed; a move's are its
-    /// value's lines where it went, then where it was, and last a unit that deletes or inserts
-    /// a bracket of the container it went into or came from, which the text diff changes when
-    /// it keeps the value's lines.
+    /// value's lines where it went, then where it was, then a unit that deletes or inserts a
+    /// bracket of the container it went into or came from, which the text diff changes when it
+    /// keeps the value's lines, and last one that deletes or inserts that container's key, as
+    /// when two arrays only swapped names.
     fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
@@ -552,6 +553,7 @@ impl Model {
                     .map(<[LineBytes; 2]>::as_slice)
                     .unwrap_or_default()
             });
+            let [head_holder, base_holder] = spans(|spot| spot.container_key.as_slice());
             let touching = |lines: fn(&Spot) -> &[Range<usize>]| {
                 spots().find_map(|(side, spot)| {
                     let (unit, lines) = view.first_unit_touching(&path, side, lines(spot))?;
@@ -563,7 +565,8 @@ impl Model {
                 .or_else(|| view.first_unit_changing(&path, head_key, base_key))
                 .or_else(|| touching(|spot| &spot.changed))
                 .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))
-                .or_else(|| view.first_unit_changing(&path, head_brackets, base_brackets))?;
+                .or_else(|| view.first_unit_changing(&path, head_brackets, base_brackets))
+                .or_else(|| view.first_unit_changing(&path, head_holder, base_holder))?;
             // A hunk starts at a line of the new version.
             Some((unit, (side == Side::Head).then_some(line)))
         });

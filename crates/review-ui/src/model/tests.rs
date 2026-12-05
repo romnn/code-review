@@ -17355,3 +17355,52 @@ fn enter_on_a_renamed_member_finds_its_key() {
         "{text}"
     );
 }
+
+/// Enter on an element of one of two arrays that only swapped names, which the text diff shows
+/// as the two keys changed and nothing else, shows the hunk of the key of the array it went
+/// into.
+#[test]
+fn enter_on_a_move_between_renamed_arrays_finds_their_keys() {
+    let old = indoc! {r#"
+        {
+          "draft": [
+            11,
+            12,
+            13
+          ],
+          "released": [
+            21,
+            22,
+            23
+          ]
+        }
+    "#};
+    let new = old
+        .replace("draft", "swap")
+        .replace("released", "draft")
+        .replace("swap", "released");
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(dir.path(), &[("data.json", old)], &[("data.json", &new)]);
+    let mut host = data_shown(review, "data.json");
+    while selected_pointer(host.model()).as_deref() != Some("/released") {
+        let before = selected_entry(host.model());
+        host.dispatch(Action::NextHunk);
+        assert_ne!(
+            selected_entry(host.model()),
+            before,
+            "no summary of the moves"
+        );
+    }
+    host.dispatch(Action::Activate);
+    host.dispatch(Action::NextHunk);
+    assert_eq!(
+        selected_pointer(host.model()).as_deref(),
+        Some("/released/0")
+    );
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data(), "{}", model.status);
+    let text = selected_hunk_text(model);
+    assert!(text.contains(r#""released": ["#), "{text}");
+}

@@ -36,7 +36,7 @@ use std::ops::Range;
 use super::align::Budget;
 use super::compare::path_bytes;
 use super::json::{Document, Shape, Value};
-use super::{DataEdit, DataPath, Key, Location, PathPart};
+use super::{DataEdit, DataPath, Holder, Key, Location, PathPart};
 use crate::view::Side;
 
 /// Pairs the moves among `edits`, the path comparison of `old` with `new`, spending at most
@@ -82,7 +82,7 @@ struct Root<'p, 'e> {
     location: &'e Location,
     value: &'p Value,
     /// The object or array that holds it.
-    container: &'p Value,
+    container: Holder,
 }
 
 /// Where a value is in its version, as far as moves go.
@@ -146,9 +146,9 @@ struct Arrival {
     /// Where the value was.
     from: Location,
     /// The object or array it was in.
-    old_container: Range<usize>,
+    old_container: Holder,
     /// The object or array it is in.
-    new_container: Range<usize>,
+    new_container: Holder,
 }
 
 /// One version's side of the pass: its document and its removed or added values.
@@ -178,7 +178,7 @@ struct Walk<'w, 'p> {
     root: &'w Location,
     steps: Vec<Step<'p>>,
     key: Option<Range<usize>>,
-    container: &'p Value,
+    container: Holder,
 }
 
 impl Walk<'_, '_> {
@@ -269,19 +269,23 @@ impl<'p, 'd> Pass<'p, 'd> {
         self.edits(edits, &old, &new, moves).map(Some)
     }
 
-    /// The value under `root` that starts at byte `start`, and the object or array that holds
-    /// it there, if any.
+    /// The value under `root`, a document's root, that starts at byte `start`, and the object
+    /// or array that holds it there, if any.
     fn find(
         &mut self,
         root: &'p Value,
         start: usize,
-    ) -> Result<(&'p Value, Option<&'p Value>), Stopped> {
-        let mut value = root;
+    ) -> Result<(&'p Value, Option<Holder>), Stopped> {
+        let (mut value, mut key) = (root, None);
         let mut container = None;
         while value.bytes.start != start {
             self.spend(1)?;
-            container = Some(value);
-            (_, value, _) = towards(value, start).ok_or(Stopped)?;
+            let (_, child, child_key) = towards(value, start).ok_or(Stopped)?;
+            container = Some(Holder {
+                bytes: value.bytes.clone(),
+                key: std::mem::replace(&mut key, child_key),
+            });
+            value = child;
         }
         Ok((value, container))
     }
@@ -335,8 +339,8 @@ impl<'p, 'd> Pass<'p, 'd> {
                 new: after.value.bytes.start,
                 arrival: Arrival {
                     from: self.locate(&from, before.value)?,
-                    old_container: from.container.bytes.clone(),
-                    new_container: to.container.bytes.clone(),
+                    old_container: from.container.clone(),
+                    new_container: to.container.clone(),
                 },
             });
         }
@@ -432,15 +436,17 @@ impl<'p, 'd> Pass<'p, 'd> {
             root: root.location,
             steps: Vec::new(),
             key: root.location.key.clone(),
-            container: root.container,
+            container: root.container.clone(),
         };
         let mut value = root.value;
         while value.bytes.start != start {
             self.spend(1)?;
             let (step, child, key) = towards(value, start).ok_or(Stopped)?;
             walk.steps.push(step);
-            walk.key = key;
-            walk.container = value;
+            walk.container = Holder {
+                bytes: value.bytes.clone(),
+                key: std::mem::replace(&mut walk.key, key),
+            };
             value = child;
         }
         Ok(walk)
@@ -752,7 +758,7 @@ mod tests {
     use super::super::json::{self, Document, Shape, Value};
     use super::super::tests::{describe, described};
     use super::super::{
-        DataEdit, Limits, Location, StructuralDiff, compare, compare_read, diff_json,
+        DataEdit, Holder, Limits, Location, StructuralDiff, compare, compare_read, diff_json,
         diff_json_within,
     };
     use crate::view::Side;
@@ -1207,13 +1213,41 @@ mod tests {
             eyre::bail!("expected one move, got {:?}", diff.edits);
         };
         assert_eq!(
-            &old[old_container.clone()],
+            &old[old_container.bytes.clone()],
             r#"[{"t": "a", "tags": [1, 2]}]"#
         );
         let open = new.find(r#""done": ["#).map(|at| at + r#""done": "#.len());
         let close = new.rfind(']').map(|at| at + 1);
-        assert_eq!(Some(new_container.start), open);
-        assert_eq!(Some(new_container.end), close);
+        assert_eq!(Some(new_container.bytes.start), open);
+        assert_eq!(Some(new_container.bytes.end), close);
+        let key = |holder: &Holder| holder.key.clone().unwrap_or_default();
+        assert_eq!(&old[key(old_container)], r#""draft""#);
+        assert_eq!(&new[key(new_container)], r#""done""#);
+        Ok(())
+    }
+
+    /// A move names the key of each container it went between, found from the whole removal
+    /// or addition at its end or from the value it lies inside.
+    #[test]
+    fn a_move_names_its_containers_keys() -> eyre::Result<()> {
+        let old = r#"{"draft": {"entries": [42]}, "done": []}"#;
+        let new = r#"{"draft": {"entries": []}, "done": [{"items": [42, 43]}]}"#;
+        let diff = diff_json(old, new)?;
+        let keys = diff.edits.iter().find_map(|edit| match edit {
+            DataEdit::Move {
+                old_container,
+                new_container,
+                ..
+            } => Some((old_container.key.clone()?, new_container.key.clone()?)),
+            _ => None,
+        });
+        let Some((before, after)) = keys else {
+            eyre::bail!(
+                "expected a move with keyed containers, got {:?}",
+                diff.edits
+            );
+        };
+        assert_eq!((&old[before], &new[after]), (r#""entries""#, r#""items""#));
         Ok(())
     }
 

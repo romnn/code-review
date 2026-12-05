@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use review_core::analysis::Chunk;
-use review_core::structure::{DataEdit, DataPath, Key, Location, PathPart, StructuralDiff};
+use review_core::structure::{DataEdit, DataPath, Holder, Key, Location, PathPart, StructuralDiff};
 use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
 use super::{
@@ -106,10 +106,14 @@ pub struct Spot {
     /// inserts it, as when only the key changed; none for any other entry.
     pub key: Option<LineBytes>,
     /// The opening and the closing bracket of the object or array a moved value is in, each on
-    /// its line, where Enter looks last for a hunk that deletes or inserts one: the text diff may
-    /// keep a moved value's lines and change only the containers around them. None for any
-    /// other entry.
+    /// its line, where Enter looks next to last for a hunk that deletes or inserts one: the text
+    /// diff may keep a moved value's lines and change only the containers around them. None
+    /// for any other entry.
     pub brackets: Option<[LineBytes; 2]>,
+    /// The key of the object or array a moved value is in, on its line, where Enter looks last
+    /// for a hunk that deletes or inserts it, as when two arrays only swapped names; none for
+    /// any other entry, or for a container that is no member.
+    pub container_key: Option<LineBytes>,
 }
 
 /// What an entry shows under its header.
@@ -163,6 +167,9 @@ pub struct DataEntry {
     /// The summary that folds it, as an entry index, when it is one of several moves between
     /// the same two containers.
     pub within: Option<usize>,
+    /// A split container's key as its version spells it, when that has escapes, which the
+    /// path, naming the key decoded, does not show.
+    pub spelled: Option<String>,
 }
 
 impl DataEntry {
@@ -174,9 +181,10 @@ impl DataEntry {
             return summary.clone();
         }
         let path = pointer_title(&self.pointer);
-        match &self.from {
-            Some(from) => format!("{} → {path}", pointer_title(from)),
-            None => path,
+        match (&self.from, &self.spelled) {
+            (Some(from), _) => format!("{} → {path}", pointer_title(from)),
+            (None, Some(key)) => format!("{path} · {key}"),
+            (None, None) => path,
         }
     }
 
@@ -418,6 +426,7 @@ fn moves_summary(moves: &[&DataEdit], lines: &Lines) -> DataEntry {
         new: ends(Side::Head),
         shows: EntryShows::Moves { summary },
         within: None,
+        spelled: None,
     }
 }
 
@@ -439,6 +448,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                     text,
                 },
                 within: None,
+                spelled: None,
             }
         }
         DataEdit::Remove { old: removed } => {
@@ -455,6 +465,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                     text: String::new(),
                 },
                 within: None,
+                spelled: None,
             }
         }
         DataEdit::Replace {
@@ -476,6 +487,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                 new: after.iter().map(quoted).collect(),
             },
             within: None,
+            spelled: None,
         },
         DataEdit::Move {
             old: before,
@@ -490,25 +502,51 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             new: Some(new_lines.moved_spot(after, new_container)),
             shows: EntryShows::Nothing,
             within: None,
+            spelled: None,
         },
         DataEdit::Container {
-            side, path, open, ..
+            side,
+            path,
+            open,
+            key,
         } => {
-            let spot = Some(lines.of(*side).spot(&Focus::span(open.clone())));
-            let (old, new) = match side {
-                Side::Base => (spot, None),
-                Side::Head => (None, spot),
+            let source = match side {
+                Side::Base => old,
+                Side::Head => new,
             };
-            DataEntry {
-                pointer: path.to_string(),
-                from: None,
-                kind: EntryKind::Container(*side),
-                old,
-                new,
-                shows: EntryShows::Nothing,
-                within: None,
-            }
+            split(source, *side, path, open, key.as_ref(), lines.of(*side))
         }
+    }
+}
+
+/// The entry of a container split by moves, with its opening bracket at `open` and its key at
+/// `key` in `source`, the `side` version.
+fn split(
+    source: &str,
+    side: Side,
+    path: &DataPath,
+    open: &Range<usize>,
+    key: Option<&Range<usize>>,
+    lines: &LineStarts,
+) -> DataEntry {
+    let spelled = key
+        .and_then(|key| source.get(key.clone()))
+        .filter(|key| key.contains('\\'))
+        .map(str::to_owned);
+    let spot = Some(lines.spot(&Focus::span(open.clone())));
+    let (old, new) = match side {
+        Side::Base => (spot, None),
+        Side::Head => (None, spot),
+    };
+    DataEntry {
+        pointer: path.to_string(),
+        from: None,
+        kind: EntryKind::Container(side),
+        old,
+        new,
+        shows: EntryShows::Nothing,
+        within: None,
+        spelled,
     }
 }
 
@@ -542,6 +580,7 @@ fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &L
             text,
         },
         within: None,
+        spelled: None,
     }
 }
 
@@ -602,6 +641,7 @@ fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
         keys: keys.iter().map(|key| starts.on_line(&key.bytes)).collect(),
         key: None,
         brackets: None,
+        container_key: None,
     })
 }
 
@@ -653,19 +693,21 @@ impl LineStarts {
             keys: Vec::new(),
             key: None,
             brackets: None,
+            container_key: None,
         }
     }
 
-    /// Where a value moved from or to `location` is, in `container`, the object or array at
-    /// those bytes.
-    fn moved_spot(&self, location: &Location, container: &Range<usize>) -> Spot {
-        let close = container.end.saturating_sub(1).max(container.start);
+    /// Where a value moved from or to `location` is, in `container`.
+    fn moved_spot(&self, location: &Location, container: &Holder) -> Spot {
+        let bytes = &container.bytes;
+        let close = bytes.end.saturating_sub(1).max(bytes.start);
         Spot {
             key: location.key.as_ref().map(|key| self.on_line(key)),
             brackets: Some([
-                self.on_line(&(container.start..container.start + 1)),
+                self.on_line(&(bytes.start..bytes.start + 1)),
                 self.on_line(&(close..close + 1)),
             ]),
+            container_key: container.key.as_ref().map(|key| self.on_line(key)),
             ..self.spot(&Focus::value(location))
         }
     }
@@ -1257,6 +1299,40 @@ mod tests {
         assert_eq!(
             shown(&layout).get(1),
             Some(&(RowKind::Added, "2".to_owned()))
+        );
+        Ok(())
+    }
+
+    /// A container a move split shows its key on its header as its version spells it, when
+    /// that has escapes, which its path, naming the key decoded, would not show; a plainly
+    /// spelled one shows its path alone.
+    #[test]
+    fn a_split_container_shows_its_escaped_key() -> eyre::Result<()> {
+        let old = r#"{"draft": {"entries": [42]}, "done": []}"#;
+        // The escape is written out here, so the source holds the six characters it is.
+        let key = format!(r#""entr{}u0069es""#, '\\');
+        let new = format!(r#"{{"draft": {{"entries": []}}, "done": [{{{key}: [42, 43]}}]}}"#);
+        let containers = |layout: &Layout| -> Vec<String> {
+            shown(layout)
+                .into_iter()
+                .filter(|(kind, _)| *kind == RowKind::DataContainer)
+                .map(|(_, text)| text)
+                .collect()
+        };
+        assert_eq!(
+            containers(&rows_of(old, &new)?),
+            [
+                "/done/0 [added · contains moved entries · L1]".to_owned(),
+                format!("/done/0/entries · {key} [added · contains moved entries · L1]"),
+            ]
+        );
+        let plain = new.replace(&key, r#""entries""#);
+        assert_eq!(
+            containers(&rows_of(old, &plain)?),
+            [
+                "/done/0 [added · contains moved entries · L1]",
+                "/done/0/entries [added · contains moved entries · L1]",
+            ]
         );
         Ok(())
     }

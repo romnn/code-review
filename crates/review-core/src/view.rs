@@ -1471,10 +1471,15 @@ impl Changes<'_> {
         head: &'s [LineBytes],
         base: &'s [LineBytes],
     ) -> [Stretches<'s, '_>; 2] {
+        // A side without stretches needs no chunks, which are collected and sorted per call.
         [(Side::Head, head), (Side::Base, base)].map(|(side, spans)| Stretches {
             side,
             spans,
-            chunks: self.chunks_by_line(path, side),
+            chunks: if spans.is_empty() {
+                Vec::new()
+            } else {
+                self.chunks_by_line(path, side)
+            },
         })
     }
 
