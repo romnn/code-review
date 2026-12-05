@@ -48,7 +48,7 @@ pub struct Style {
     pub italic: bool,
     /// The color of a line under the text, one pixel thick in a window.
     pub underline: Option<Hsla>,
-    /// Whether a line strikes the text out, as deleted text shows.
+    /// Whether a line strikes the text out, as deleted text shows while strikethrough is on.
     pub strikethrough: bool,
 }
 

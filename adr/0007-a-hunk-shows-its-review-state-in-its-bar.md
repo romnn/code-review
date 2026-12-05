@@ -24,8 +24,8 @@ of approved in several, such as Rosé Pine and Nightfox.
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
   nor green and softer than a removed or added line's, so open code shows wherever it is.
-- **Approved deleted text is struck out in gray,** not in red, so nothing in an approved hunk
-  still reads as a change to review; the gray tint still marks a deleted space.
+- **Approved deleted text is gray,** not red, so nothing in an approved hunk still reads as a
+  change to review; the gray tint still marks a deleted space.
 - **review-gui marks each open or flagged hunk on the diff's scrollbar track** in its state's
   color, so what is left of a long diff shows without scrolling to it.
 

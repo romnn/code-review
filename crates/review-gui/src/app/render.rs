@@ -785,7 +785,7 @@ impl ReviewApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .when(row.deleted, gpui::Styled::line_through),
+                            .when(row.struck, gpui::Styled::line_through),
                         )
                         .child(
                             self.around_piece(Pane::Tree, position, row.glyph)

@@ -11,6 +11,7 @@ use super::{Layer, Palette, Piece, Run, Style, merge};
 use crate::color::Hsla;
 use crate::config::Background;
 use crate::find::Match;
+use crate::look::Look;
 use crate::model::buffer::Marker;
 use crate::model::{Mode, Model};
 use crate::rows::{Cell, FullText, RowKind};
@@ -392,7 +393,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     // Under the find matches and the selection, which tint behind the text and leave deleted
     // text its red and its line.
     layers.push(marks_layer(
-        model.look().style.syntax,
+        model.look(),
         cell,
         palette,
         approved,
@@ -767,10 +768,10 @@ fn mark_words(model: &Model, cell: &Cell, approved: bool) -> bool {
 }
 
 /// The words a line changed, in their `mark` style, and an edited line's deleted text, struck
-/// out and never read as code: on a removed line's mark until approved, in the text color, or
+/// out while `look` has strikethrough on, and never read as code: on a removed line's mark until approved, in the text color, or
 /// in red in a style without syntax colors, and in gray on a gray step after.
 fn marks_layer(
-    syntax: bool,
+    look: &Look,
     cell: &Cell,
     palette: &Palette,
     approved: bool,
@@ -784,7 +785,7 @@ fn marks_layer(
         // any deleted text in a terminal that draws no line through it, has no other cue.
         let color = if approved {
             palette.faint
-        } else if syntax {
+        } else if look.style.syntax {
             palette.text
         } else {
             palette.removed_text
@@ -792,7 +793,7 @@ fn marks_layer(
         let deleted = Style {
             color: Some(color),
             background: Some(deleted_mark()),
-            strikethrough: true,
+            strikethrough: look.strikethrough,
             ..Style::default()
         };
         layer.extend(within_bounds(&cell.deleted, bounds).map(|range| Run {

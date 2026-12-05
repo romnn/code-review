@@ -10,6 +10,8 @@
 //! [view]
 //! context = 3       # unchanged lines around each hunk
 //! shorten_chains = true # folder chains as `first/s/p/last` in the files and the file header
+//! strikethrough = false # draw deleted text struck through: deleted words in a line shown
+//!                       # once and deleted files' names; off, their red alone says so
 //!
 //! [diff]
 //! style = "bold"    # plain, bold, soft or one of [styles]; `S` cycles them
@@ -248,6 +250,7 @@ impl Default for LayoutConfig {
 struct ViewSection {
     context: Option<usize>,
     shorten_chains: Option<bool>,
+    strikethrough: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -583,6 +586,9 @@ pub struct Config {
     /// Whether the files pane and the file header shorten a folder chain's middle folders to
     /// their first letters, as `airtype-oauth/s/p/europace`.
     pub shorten_chains: bool,
+    /// Whether deleted text is struck through: the deleted words of a line shown once, and a
+    /// deleted file's name in the files pane.
+    pub strikethrough: bool,
     /// The diff style's name, checked against the styles; `None` for the default.
     pub diff_style: Option<String>,
     /// How much air the diff's rows have.
@@ -641,6 +647,7 @@ impl Default for Config {
             font: FontConfig::default(),
             context: 3,
             shorten_chains: true,
+            strikethrough: false,
             diff_style: None,
             density: Density::default(),
             diff_layout: DiffLayout::Unified,
@@ -997,6 +1004,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         font: parse_font(file.font)?,
         context: file.view.context.unwrap_or(defaults.context).min(1000),
         shorten_chains: file.view.shorten_chains.unwrap_or(defaults.shorten_chains),
+        strikethrough: file.view.strikethrough.unwrap_or(defaults.strikethrough),
         diff_style: file.diff.style,
         density: file.diff.density.unwrap_or(defaults.density),
         diff_layout: file.diff.layout.unwrap_or(defaults.diff_layout),
@@ -1347,6 +1355,17 @@ mod tests {
             wide.err().as_deref(),
             Some("[layout] tui_sidebar = \"wide\" is neither a width nor \"fit\"")
         );
+    }
+
+    /// Strikethrough is off unless `[view] strikethrough` turns it on.
+    #[test]
+    fn strikethrough_is_off_by_default() {
+        assert!(!parse("").unwrap().strikethrough);
+        let on = parse(indoc! {"
+            [view]
+            strikethrough = true
+        "});
+        assert!(on.unwrap().strikethrough);
     }
 
     /// A header with a comment is the same table, so remembering a value never appends a
