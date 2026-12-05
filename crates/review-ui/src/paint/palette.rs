@@ -1,5 +1,6 @@
 //! The window's colors by role, from the theme and the diff style.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use review_core::{ChangeKind, FileTone};
@@ -78,6 +79,10 @@ const LIGHT_CURSOR_CONTRAST: f32 = 1.25;
 /// The contrast the shown file's band holds against the files pane on a light theme, softer
 /// than [`LIGHT_CURSOR_CONTRAST`].
 const LIGHT_SHOWN_CURSOR_CONTRAST: f32 = 1.15;
+
+/// The least contrast a light theme's band holds against the files pane where it moves off a
+/// theme's own selection: still a gentle step darker than the pane.
+const LIGHT_BAND_STEP: f32 = 1.05;
 
 /// The contrast the selection and the copy's flash hold against both of the files tree's bands
 /// in xterm's 256 colors, so either shows laid over a band.
@@ -319,16 +324,34 @@ impl Palette {
         let copied = step(theme.ui.accent, editor, FLASH_STEPS);
         // The tree's bands: on a dark theme the accent a step from the files pane, lifted until
         // it reads at its floor against the pane; on a light one a pale gray a gentle step
-        // darker than the pane, so the names on it keep their colors.
-        let band = |floor: f32, light_floor: f32| {
+        // darker than the pane, so the names on it keep their colors, moved where a theme's own
+        // selection would not show on it.
+        let pane = theme.ui.panel;
+        let band = |floor: f32, light_floor: f32, range: Range<f32>| {
             if light {
-                pale_gray(theme.ui.panel, light_floor)
+                let band = pale_gray(pane, light_floor);
+                theme
+                    .ui
+                    .selection
+                    .map_or(band, |selection| clear_of(band, selection, pane, range))
             } else {
-                let start = step(theme.ui.accent, theme.ui.panel, 1.0);
-                lift(start, theme.ui.panel, floor, |color| color)
+                let start = step(theme.ui.accent, pane, 1.0);
+                lift(start, pane, floor, |color| color)
             }
         };
-        let shown_cursor = band(SHOWN_CURSOR_CONTRAST, LIGHT_SHOWN_CURSOR_CONTRAST);
+        // A light cursor moving off the selection stays stronger than the shown file's band and
+        // softer than a dark theme's shown band, short of a heavy slate; the shown file's band
+        // stays softer than the cursor.
+        let cursor = band(
+            CURSOR_CONTRAST,
+            LIGHT_CURSOR_CONTRAST,
+            LIGHT_SHOWN_CURSOR_CONTRAST..SHOWN_CURSOR_CONTRAST,
+        );
+        let shown_cursor = band(
+            SHOWN_CURSOR_CONTRAST,
+            LIGHT_SHOWN_CURSOR_CONTRAST,
+            LIGHT_BAND_STEP..theme::contrast(cursor, pane),
+        );
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -345,7 +368,7 @@ impl Palette {
             selection_mark: step(selection, selection, -1.0),
             copied,
             copied_mark: step(copied, copied, -1.0),
-            cursor: band(CURSOR_CONTRAST, LIGHT_CURSOR_CONTRAST),
+            cursor,
             shown_cursor,
             hover: if light {
                 theme::mix(theme.ui.panel, shown_cursor, 0.5)
@@ -509,49 +532,82 @@ impl Palette {
     /// editor's cues: the selection a step toward the text from the editor's background, the
     /// flash a step beyond the selection, and each mark a step nearer the background than its
     /// overlay, the flash's a step beyond the selection's.
+    /// Each also keeps the theme's text on its side, white reading at 3:1 on a dark theme's
+    /// overlay and black on a light one's, so the terminal's pass that makes text read lifts the
+    /// text further rather than turning light text dark or dark text light, and the selection
+    /// leaves a step beyond it for a flash that does.
     /// The selection and the flash also stand a step of lightness from each fill `used` holds
-    /// and show on the `bands` at [`OVERLAY_CONTRAST`].
+    /// and show on the `bands` at [`OVERLAY_CONTRAST`], and each overlay a step from those it
+    /// lies beside, as its cues put it where they hold.
     /// Where no entry does all of that, the one that misses the fewest of those neighbors takes
-    /// the place, and a cue is given up last.
+    /// the place, and the cues are given up last.
     fn reserve_overlays(&mut self, derive_selection: bool, bands: &[Hsla], used: &mut Vec<u8>) {
         let fills: Vec<f32> = used.iter().copied().map(indexed_lightness).collect();
         let bands: Vec<&XtermEntry> = bands.iter().copied().filter_map(fill_entry).collect();
         used.extend(bands.iter().map(|band| band.index));
+        let lightness = |fill: Hsla| indexed_lightness(fill_index(fill));
         let toward = if self.light { -1.0 } else { 1.0 };
-        let editor = indexed_lightness(fill_index(self.background));
+        let editor = lightness(self.background);
         // How far an entry lies from the editor's background toward the text.
         let depth = |lab: Oklab| (lab.l - editor) * toward;
-        let shown_depth = |fill: Hsla| depth(Oklab::from(xterm_rgb(fill_index(fill))));
-        let missed = |entry: &XtermEntry| {
-            let fills = fills
+        let shown_depth = |fill: Hsla| (lightness(fill) - editor) * toward;
+        // White on a dark theme, black on a light one: what the theme's text is lifted toward.
+        let end = if self.light { 0.0 } else { 1.0 };
+        let keeps_text =
+            |entry: &XtermEntry| theme::luminance_contrast(end, entry.luminance) >= theme::LEGIBLE;
+        // How many of an entry's cues fail: the bounds on its depth, and the text's side.
+        let broken = |entry: &XtermEntry, least: f32, most: f32| {
+            let depth = depth(entry.lab);
+            [depth >= least, depth <= most, keeps_text(entry)]
+                .into_iter()
+                .filter(|&kept| !kept)
+                .count()
+        };
+        // The deepest a flash that keeps the text on its side can lie, which the selection
+        // leaves a step of room under.
+        let flash_base = Oklab::from(fill_bytes(self.copied));
+        let room = xterm_entries()
+            .iter()
+            .filter(|entry| {
+                !used.contains(&entry.index) && calm(entry.lab, flash_base) && keeps_text(entry)
+            })
+            .map(|entry| depth(entry.lab))
+            .fold(f32::NEG_INFINITY, f32::max);
+        // How many of the lightnesses `beside` an entry stands less than a step from.
+        let crowded = |entry: &XtermEntry, beside: &[f32]| {
+            beside
                 .iter()
                 .filter(|&&fill| (entry.lab.l - fill).abs() < STEP)
-                .count();
+                .count()
+        };
+        let missed = |entry: &XtermEntry| {
             let bands = bands
                 .iter()
                 .filter(|band| contrast_of(entry, band) < OVERLAY_CONTRAST - 0.005)
                 .count();
-            fills + bands
+            crowded(entry, &fills) + bands
         };
         if derive_selection {
             self.selection = reserve_overlay(self.selection, used, |entry| Fit {
-                breaks_cue: depth(entry.lab) < STEP,
+                broken_cues: broken(entry, STEP, room - STEP),
                 missed: missed(entry),
             });
         }
         let selection = shown_depth(self.selection);
+        let selected = [lightness(self.selection)];
         self.copied = reserve_overlay(self.copied, used, |entry| Fit {
-            breaks_cue: depth(entry.lab) < selection + STEP,
-            missed: missed(entry),
+            broken_cues: broken(entry, selection + STEP, f32::INFINITY),
+            missed: missed(entry) + crowded(entry, &selected),
         });
         self.selection_mark = reserve_overlay(self.selection_mark, used, |entry| Fit {
-            breaks_cue: !(STEP..=selection - STEP).contains(&depth(entry.lab)),
-            missed: 0,
+            broken_cues: broken(entry, STEP, selection - STEP),
+            missed: crowded(entry, &selected),
         });
         let (mark, flash) = (shown_depth(self.selection_mark), shown_depth(self.copied));
+        let beside = [self.copied, self.selection_mark].map(lightness);
         self.copied_mark = reserve_overlay(self.copied_mark, used, |entry| Fit {
-            breaks_cue: !(mark + STEP..=flash - STEP).contains(&depth(entry.lab)),
-            missed: 0,
+            broken_cues: broken(entry, mark + STEP, flash - STEP),
+            missed: crowded(entry, &beside),
         });
     }
 
@@ -825,7 +881,6 @@ impl Palette {
             family(shown) && separated(shown.l, &contrasts)
         })
         .or_else(|| xterm_matching(color, &beside, family))
-        .or_else(|| xterm_except(color, &beside))
         .map_or(fill, |index| xterm_rgb(index).into())
     }
 
@@ -992,16 +1047,20 @@ struct Taken {
 /// How well an entry fits an overlay's place, the least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Fit {
-    /// Whether it breaks the overlay's cue: which side of the editor's background, and of the
-    /// overlays before it, it lies on and how far.
-    breaks_cue: bool,
+    /// How many of the overlay's cues it breaks: how far toward the text from the editor's
+    /// background it lies, at least and at most, and whether the theme's text keeps its side.
+    broken_cues: usize,
     /// How many of the overlay's neighbors it does not show against.
     missed: usize,
 }
 
 /// The neutral gray darker than the light `pane` that reads at `contrast` against it.
 fn pale_gray(pane: Hsla, contrast: f32) -> Hsla {
-    let luminance = (pane.to_rgb().luminance() + 0.05) / contrast - 0.05;
+    neutral((pane.to_rgb().luminance() + 0.05) / contrast - 0.05)
+}
+
+/// The neutral gray of the relative luminance `luminance`.
+fn neutral(luminance: f32) -> Hsla {
     // A gray's Oklab lightness is the cube root of its luminance.
     Oklab {
         l: luminance.max(0.0).cbrt(),
@@ -1010,6 +1069,32 @@ fn pale_gray(pane: Hsla, contrast: f32) -> Hsla {
     }
     .to_rgb()
     .into()
+}
+
+/// A light theme's pale `band`, or where a theme's own `selection` laid over it shows at less
+/// than [`OVERLAY_CONTRAST`], the neutral gray nearest it in lightness that shows it at that,
+/// darker than the `pane` and reading against it within the band's `range`; `band` where no
+/// such gray is.
+fn clear_of(band: Hsla, selection: Hsla, pane: Hsla, range: Range<f32>) -> Hsla {
+    if theme::contrast(band, selection) >= OVERLAY_CONTRAST - 0.005 {
+        return band;
+    }
+    let (selection, pane) = (selection.to_rgb().luminance(), pane.to_rgb().luminance());
+    let wanted = band.lightness();
+    let off = |gray: &Hsla| (gray.lightness() - wanted).abs();
+    // The grays at the contrast from the selection, darker and lighter than it.
+    [
+        (selection + 0.05) / OVERLAY_CONTRAST - 0.05,
+        (selection + 0.05) * OVERLAY_CONTRAST - 0.05,
+    ]
+    .into_iter()
+    .filter(|&luminance| {
+        let against = theme::luminance_contrast(luminance, pane);
+        (0.0..pane).contains(&luminance) && range.contains(&against)
+    })
+    .map(neutral)
+    .min_by(|one, other| off(one).total_cmp(&off(other)))
+    .unwrap_or(band)
 }
 
 /// `line` moved `share` of the way back to `background` in lightness, its hue kept.
@@ -1066,11 +1151,11 @@ fn reserve_overlay(fill: Hsla, used: &mut Vec<u8>, fit: impl Fn(&XtermEntry) -> 
                 .cmp(&fit(other))
                 .then(calm_score(one.lab, base).total_cmp(&calm_score(other.lab, base)))
         });
-    let Some(entry) = best else {
-        return reserve_fill(fill, used);
-    };
-    used.push(entry.index);
-    entry.rgb.into()
+    // The grays keep to every color and outnumber the fills `used` holds, so one fits.
+    best.map_or(fill, |entry| {
+        used.push(entry.index);
+        entry.rgb.into()
+    })
 }
 
 /// Whether an overlay's entry `shown` keeps to `base`, its 24-bit color: within [`SAME_HUE`] of
@@ -1461,35 +1546,122 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// A theme's own selection takes neither of the files tree's bands' entries in xterm's 256
-    /// colors, so selecting on the cursor's row shows, there at 1.3:1, as it does with a light
-    /// gray selection on Catppuccin Latte, whose pale cursor would otherwise take its entry.
+    /// A theme's own selection shows laid over the files tree's bands, in 24-bit color and in
+    /// xterm's 256, where they would otherwise hide it.
+    ///
+    /// With a light gray selection on Catppuccin Latte the pale bands move off it: in 24-bit
+    /// color the cursor to a darker gray and the shown file's band to a paler one, both at
+    /// 1.3:1 from it; in 256 colors the cursor at 1.3:1 too, and the shown file's band, which a
+    /// ramp step from the pane leaves no gray that far, on an entry of its own.
+    /// The shown file's band stays softer than the cursor.
+    /// Where a band has no gray that shows the selection within its gentle step from the pane,
+    /// as Latte's shown file's band under its own cursor gray `#d1d1d1`, it stays as it is.
+    /// A dark theme's bands already show its selection.
     #[test]
     fn a_theme_selection_shows_on_the_tree_bands() {
         let (themes, _) = theme::all(None);
-        for (name, selection) in [("catppuccin-latte", 0x00c6_c6c6), ("one-dark", 0x003e_4452)] {
+        // A theme, its own selection, and whether the shown file's band shows it in 24-bit color.
+        let cases = [
+            ("catppuccin-latte", 0x00c6_c6c6, true),
+            ("catppuccin-latte", 0x00d1_d1d1, false),
+            ("one-dark", 0x003e_4452, true),
+        ];
+        let mut failures = Vec::new();
+        for (name, selection, shown_shows) in cases {
             let mut theme = themes
                 .iter()
                 .find(|theme| theme.name == name)
                 .unwrap()
                 .clone();
+            let unset = Palette::new(&theme, None, None, Background::Bold);
             theme.ui.selection = Some(rgb(selection).into());
             for background in BACKGROUNDS {
-                let palette = Palette::indexed(&theme, None, None, background);
-                let entry = fill_index(palette.selection);
-                assert_ne!(fill_index(palette.cursor), entry, "{name} {background:?}");
-                assert_ne!(
-                    fill_index(palette.shown_cursor),
-                    entry,
-                    "{name} {background:?}"
-                );
-                let shows = contrast(palette.cursor, xterm_rgb(entry).into());
-                assert!(
-                    shows >= OVERLAY_CONTRAST - 0.01,
-                    "{name} {background:?}: {shows:.2}"
-                );
+                for palette in [
+                    Palette::new(&theme, None, None, background),
+                    Palette::indexed(&theme, None, None, background),
+                ] {
+                    let show = |color: Hsla| shown(&palette, color);
+                    let shows = |band: Hsla| contrast(show(band), show(palette.selection));
+                    let mut fail = |what: &str| {
+                        failures.push(format!(
+                            "{name} {selection:06x} {background:?} indexed {}: {what}: cursor \
+                             {:.2}, shown {:.2}",
+                            palette.indexed,
+                            shows(palette.cursor),
+                            shows(palette.shown_cursor)
+                        ));
+                    };
+                    let entry = fill_index(palette.selection);
+                    if palette.indexed
+                        && [palette.cursor, palette.shown_cursor]
+                            .iter()
+                            .any(|&band| fill_index(band) == entry)
+                    {
+                        fail("a band takes the selection's entry");
+                    }
+                    if shows(palette.cursor) < OVERLAY_CONTRAST - 0.01 {
+                        fail("the cursor hides the selection");
+                    }
+                    let against = |band: Hsla| contrast(show(band), show(palette.surface));
+                    if against(palette.shown_cursor) >= against(palette.cursor) {
+                        fail("the shown file's band not softer than the cursor");
+                    }
+                    let shown_band = palette.shown_cursor;
+                    if !palette.indexed
+                        && if shown_shows {
+                            shows(shown_band) < OVERLAY_CONTRAST - 0.01
+                        } else {
+                            shown_band != unset.shown_cursor
+                        }
+                    {
+                        fail("the shown file's band hides the selection or moved for nothing");
+                    }
+                }
             }
         }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// In every built-in theme and diff style in xterm's 256 colors, the terminal's pass that
+    /// makes text read keeps the theme's text and syntax colors on their side of the
+    /// selection, the flash and the marks under them, as it did with main's overlays: it may
+    /// lift a color further from an overlay, but never turns light text dark on a dark theme
+    /// nor dark text light on a light one, so copying never flips what is copied.
+    #[test]
+    fn indexed_overlays_keep_the_text_on_its_side() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            for background in BACKGROUNDS {
+                let palette = Palette::indexed(theme, None, None, background);
+                let show = |color: Hsla| shown(&palette, color);
+                let inks: Vec<Hsla> = theme
+                    .syntax
+                    .values()
+                    .copied()
+                    .chain([palette.text])
+                    .collect();
+                for overlay in [
+                    palette.selection,
+                    palette.selection_mark,
+                    palette.copied,
+                    palette.copied_mark,
+                ] {
+                    let behind = show(overlay).lightness();
+                    let side = |color: Hsla| show(color).lightness() >= behind;
+                    for &ink in &inks {
+                        let read = readable(ink, overlay, palette.background, show);
+                        if side(read) != side(ink) {
+                            failures.push(format!(
+                                "{} {background:?}: {ink:?} turns {read:?} on {overlay:?}",
+                                theme.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// In every built-in theme and diff style, in 24-bit color and in xterm's 256, a file's and

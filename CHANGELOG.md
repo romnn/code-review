@@ -17,10 +17,11 @@
   edge, on an accent tint that is stronger while the tree has the keys.
 - **The files tree's bands are neutral grays.** On light themes the selected file's row is a
   pale gray rather than a heavy slate, in 24-bit color and in 256, so names keep their colors
-  on it. In 256-color terminals every theme's bands are grays near its own, a file's review
-  state keeps its color on them while an open name stays as muted as the theme's text, the
-  selection and the copy's flash stay soft blues with the flash always a step brighter, and a
-  changed word's mark keeps its red or green or turns gray, never brown.
+  on it, and a theme's own selection still shows on it. In 256-color terminals every theme's
+  bands are grays near its own, a file's review state keeps its color on them while an open
+  name stays as muted as the theme's text, the selection and the copy's flash stay calm blues
+  or grays with the flash always a step brighter and the text on them keeping its color, and
+  a changed word's mark keeps its red or green or turns gray, never brown.
 
 ## v0.1.0
 

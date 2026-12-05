@@ -62,7 +62,11 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     gentle step darker than the pane, the cursor at 1.25:1 and the shown file's band at 1.15:1,
     since a band at 3:1 there is a heavy slate behind the names' dark inks: the accent bar and
     the bold name mark the row, the names keep their colors on it, an open name reads at
-    4.5:1, and the selection and the flash, light blues, show on it at 1.3:1. A terminal of 256
+    4.5:1, and the selection and the flash, light blues, show on it at 1.3:1. Where a theme
+    sets its own selection that a pale band would hide, the band moves in lightness, still a
+    neutral gray, to the nearest that shows it at 1.3:1, the cursor darker but short of 2:1
+    against the pane and the shown file's band paler but at least 1.05:1, so the shown file's
+    band stays the softer; a band with no such gray stays as it is. A terminal of 256
     colors takes a neutral gray for each, since the names on a band carry the review states'
     colors and a colored band only competes with them. Of xterm's grays, the cube's six and the
     ramp's 24, between the pane and the text, the cursor is the one nearest its 24-bit band in
@@ -131,14 +135,19 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   and the terminal's colors stay as they are (`PaletteCache`). The selection, the flash and
   the marks under them keep the editor's cues: the selection a step of lightness toward the
   text from the editor's background, the flash a step beyond the selection, and each mark a
-  step nearer the background than its overlay, the flash's a step beyond the selection's; the
-  selection and the flash also stand a step from the editor's fills and show on the bands as
-  above. Of the entries that do, each takes one within an eighth of the circle of its own hue
+  step nearer the background than its overlay, the flash's a step beyond the selection's.
+  Each also keeps the theme's text on its side, white reading at 3:1 on a dark theme's
+  overlay and black on a light one's, so the terminal's pass that makes text read lifts it
+  further rather than turning light text dark, and the selection leaves a step beyond it for
+  a flash that does; where xterm has no blue that light, the flash is a gray, as `#949494` in
+  Catppuccin Mocha. The selection and the flash also stand a step from the editor's fills and
+  show on the bands as above, and each overlay a step from those beside it. Of the entries
+  that do, each takes one within an eighth of the circle of its own hue
   or a gray, with no more than 0.02 more chroma than in 24-bit color, so a soft blue
   selection does not turn a vivid teal: the nearest in hue first, five degrees weighed as a
   step of lightness, then in lightness, a slate blue rather than a teal. Where no entry does
-  all of that, the one that misses the fewest of those neighbors takes its place, and a cue
-  goes last. A changed word takes an entry other than its actual row fill's, the other
+  all of that, the one that misses the fewest of those neighbors takes its place, and the cues
+  go last. A changed word takes an entry other than its actual row fill's, the other
   mark's and the overlays', in its own hue or a gray, a step of lightness from its row and
   from the marks under the overlays where its hue has room, so a word partly selected shows
   where the selection ends and a red mark never turns brown. Explicit theme and user fills
