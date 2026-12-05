@@ -396,19 +396,6 @@ impl Model {
         )
     }
 
-    /// How many summaries of moves the selected data view folds, while it shows.
-    pub(super) fn folded_summaries(&self) -> usize {
-        let (Some(path), Some(entries)) = (self.selected.as_deref(), self.data_entries()) else {
-            return 0;
-        };
-        let expanded = self.data.expanded(path);
-        entries
-            .iter()
-            .enumerate()
-            .filter(|&(index, entry)| entry.summarizes() && !expanded.contains(&index))
-            .count()
-    }
-
     /// `K`: hides the selected data view's key reorders, which then keep the units that make
     /// them open, or shows them again; for that file, for the session.
     pub(super) fn toggle_key_order(&mut self) {

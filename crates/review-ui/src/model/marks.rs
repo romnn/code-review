@@ -152,11 +152,6 @@ impl Model {
         }
     }
 
-    /// Whether the review keys mark anything in the data view that shows, for the bar.
-    pub(crate) fn data_view_marks(&self) -> bool {
-        self.data_marks().is_ok()
-    }
-
     /// The units a review key acts on in a data view, those it shows whole, or why there are
     /// none: a folded summary hides where its moves went, so nothing is marked until each is
     /// expanded.
@@ -166,7 +161,7 @@ impl Model {
             .data
             .as_ref()
             .ok_or_else(|| "Nothing here to review.".to_owned())?;
-        match self.folded_summaries() {
+        match data.folded {
             0 => {}
             1 => {
                 return Err(

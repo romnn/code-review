@@ -285,6 +285,17 @@ pub struct DataRows {
     pub whole: Vec<UnitId>,
     /// The units with a change only the text shows, in the file's order.
     pub text_only: Vec<UnitId>,
+    /// How many summaries of moves fold their moves, which keeps the review keys from marking.
+    pub folded: usize,
+}
+
+impl DataRows {
+    /// Whether the review keys mark anything here: units it shows whole, and no folded summary
+    /// hiding where its moves went.
+    #[must_use]
+    pub fn marks(&self) -> bool {
+        self.folded == 0 && !self.whole.is_empty()
+    }
 }
 
 /// An entry that shows in a data view, where `j` and `k` stop.
@@ -1010,9 +1021,33 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
             EntryShows::Nothing | EntryShows::Moves { .. } => {}
         }
     }
+    push_text_only(layout, file, unit, entries.len(), text_only, &mut stops);
+    let folded = entries
+        .iter()
+        .enumerate()
+        .filter(|&(index, entry)| entry.summarizes() && !expanded.contains(&index))
+        .count();
+    layout.data = Some(DataRows {
+        stops,
+        whole: whole.to_vec(),
+        text_only: text_only.iter().map(|shown| shown.unit).collect(),
+        folded,
+    });
+}
+
+/// Pushes the rows of `text_only`, the units with a change only the text shows, after a data
+/// view's entries, of which there are `first`, each a stop of `stops`.
+fn push_text_only(
+    layout: &mut Layout,
+    file: usize,
+    unit: UnitId,
+    first: usize,
+    text_only: &[TextOnly],
+    stops: &mut Vec<DataStop>,
+) {
     for (index, shown) in text_only.iter().enumerate() {
         stops.push(DataStop {
-            entry: entries.len() + index,
+            entry: first + index,
             row: layout.rows.len(),
         });
         // The line that names the list belongs to its first unit, so no entry before it
@@ -1038,11 +1073,6 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
             },
         ));
     }
-    layout.data = Some(DataRows {
-        stops,
-        whole: whole.to_vec(),
-        text_only: text_only.iter().map(|shown| shown.unit).collect(),
-    });
 }
 
 /// Pushes a value's `chunks` in no file, with the lines of the new version's `text` they
@@ -1144,6 +1174,7 @@ mod tests {
                 stops: vec![DataStop { entry: 0, row: 0 }],
                 whole: Vec::new(),
                 text_only: Vec::new(),
+                folded: 0,
             })
         );
         Ok(())
