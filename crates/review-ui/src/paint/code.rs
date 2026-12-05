@@ -378,7 +378,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     });
     let deleted = LazyCell::new(|| {
         let other = (palette.indexed && !cell.highlights.is_empty()).then(|| *word);
-        palette.distinct_mark(deleted_mark(palette, approved, from), behind, other)
+        palette.distinct_mark(deleted_mark(palette, approved, behind), behind, other)
     });
     // Only the runs within what the screen row shows are built, so a long line that wraps
     // onto many screen rows is not styled whole for each of them.
@@ -744,10 +744,11 @@ fn word_mark(cell: &Cell, palette: &Palette, approved: bool, from: Hsla) -> Hsla
 }
 
 /// The mark of the deleted text a line changed in place shows: a removed line's, or once
-/// approved, gray.
-fn deleted_mark(palette: &Palette, approved: bool, from: Hsla) -> Hsla {
+/// approved, a gray step from `behind`, what the line stands on, the band of an approved hunk
+/// among them, so a deleted space still shows where no line strikes it out.
+fn deleted_mark(palette: &Palette, approved: bool, behind: Hsla) -> Hsla {
     if approved {
-        palette.mark(from, palette.faint)
+        palette.mark(behind, palette.faint)
     } else {
         palette.mark(palette.removed_line, palette.kind_deleted)
     }

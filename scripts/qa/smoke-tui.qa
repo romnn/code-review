@@ -428,7 +428,7 @@ key shift-t
 state
 expect "overlay":"Settings"
 expect "cursor":"Theme: Carbonfox"
-expect "entries":37\}
+expect "entries":39\}
 expect "geometry":\{"width":31,"list_top":3,"cursor_top":4\}
 # A double click on the theme in use copies its name, applying what is applied.
 click 4 4 2

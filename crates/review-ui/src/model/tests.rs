@@ -17516,3 +17516,89 @@ fn strikethrough_is_off_until_turned_on() {
     lay_out(&mut host);
     assert_eq!(struck(host.model()), (true, true), "on, everywhere");
 }
+
+/// With no line through it, deleted text in an approved hunk still stands out from the band it
+/// sits on once another hunk is selected: its gray mark is a step from that band, in every
+/// built-in theme.
+#[test]
+fn approved_deleted_text_stands_out_without_strikethrough() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[(
+            "note.txt",
+            "the quick brown fox\n1\n2\n3\n4\n5\n6\n7\n8\nlast\n",
+        )],
+        &[("note.txt", "the brown fox\n1\n2\n3\n4\n5\n6\n7\n8\nend\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("note.txt"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.dispatch(Action::ToggleApprove);
+    host.update(|model| model.apply_approved(crate::config::Approved::Shown));
+    lay_out(&mut host);
+    assert_eq!(host.model().hunk, 1, "the next hunk is selected");
+    let contrast = |one: crate::color::Rgba, other: crate::color::Rgba| {
+        let (light, dark) = {
+            let (a, b) = (one.luminance(), other.luminance());
+            if a > b { (a, b) } else { (b, a) }
+        };
+        (light + 0.05) / (dark + 0.05)
+    };
+    let themes: Vec<String> = host
+        .model()
+        .settings
+        .themes
+        .iter()
+        .map(|theme| theme.name.clone())
+        .collect();
+    for theme in themes {
+        host.update(|model| {
+            let look = crate::look::Look {
+                theme: std::sync::Arc::new(model.find_theme(&theme).unwrap().clone()),
+                ..model.settings.appearance.applied.clone()
+            };
+            model.apply_look(look, &[], "theme");
+        });
+        lay_out(&mut host);
+        let model = host.model();
+        let (row, cell) = model
+            .rows
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| {
+                let cell = row
+                    .cells()
+                    .find(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())?;
+                Some((index, cell.clone()))
+            })
+            .expect("the line shows once with its deleted word");
+        // What the line stands on: the editor under the hunk's band, as the front ends draw it.
+        let palette = crate::paint::Palette::of(model);
+        let editor = palette.background.to_rgb();
+        let band = crate::paint::code::frame(model, row)
+            .band(&palette)
+            .map_or(editor, |band| crate::paint::composite(editor, band));
+        let at = crate::paint::code::At {
+            row,
+            file: model.rows.rows[row].file,
+            column: Column::Whole,
+        };
+        let painted = crate::paint::code::code_cell(model, &palette, at, &cell);
+        let deleted = cell.deleted[0].start;
+        let mark = painted
+            .layers
+            .iter()
+            .flatten()
+            .filter(|run| run.range.contains(&deleted))
+            .find_map(|run| run.style.background)
+            .expect("the deleted text has a mark");
+        let (deleted_behind, kept_behind) = (crate::paint::composite(band, mark), band);
+        assert!(
+            contrast(deleted_behind, kept_behind) >= 1.1,
+            "{theme}: {deleted_behind:?} on {kept_behind:?}"
+        );
+    }
+}

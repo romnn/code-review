@@ -1382,7 +1382,7 @@ it, muted, so it never reads as code.
   its diff colors in every style, in either view: no line background, no red or green text and
   no change bar, only its `+` and `−` signs, its added lines reading as the file's code and its
   removed lines faded, as code that is gone, and a line changed in place its soft background,
-  its deleted text struck out in gray; what still needs the reviewer is all that stays in
+  its deleted text marked in gray; what still needs the reviewer is all that stays in
   color. review-gui marks each hunk that still needs the reviewer, or was flagged, on the
   diff's scrollbar track in its state's color, so what is left of a long diff shows without
   scrolling to it. In the file view an approved hunk sits on the gray band the hunks view gives
@@ -1483,7 +1483,8 @@ it, muted, so it never reads as code.
   [ADR 7](adr/0007-a-hunk-shows-its-review-state-in-its-bar.md): a line changed in place has a
   `~` and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
   re-indented or rewrapped or not, and marks the tokens it inserted in green and the ones it
-  deleted struck out in red where they stood; copying and find skip the deleted text. Elsewhere
+  deleted marked in red where they stood, struck out only with `[view] strikethrough`; copying
+  and find skip the deleted text. Elsewhere
   a hunk shows its old lines above its new ones, and a line that keeps some of its code marks
   the words it changed, unless `[diff] token_emphasis` is off, while a line deleted or added
   whole marks nothing, since its color says so. A mark is the line's red or green one step of

@@ -481,7 +481,6 @@ fn view_state(model: &Model, screen: &dyn Screen) -> Value {
     json!({
         "overlay": model.overlay.map(|overlay| format!("{overlay:?}")),
         "token_emphasis": look.token_emphasis,
-        "strikethrough": look.strikethrough,
         "diff_style": look.style.name,
         "theme": look.theme.name,
         "layout": look.layout.name(),
