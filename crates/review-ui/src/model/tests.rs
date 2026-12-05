@@ -16778,6 +16778,77 @@ fn enter_on_a_key_reorder_finds_the_moved_keys() {
     assert!(!text.contains(r#""a": 9"#), "{text}");
 }
 
+/// Enter on a key reorder shows a hunk that moves keys, never that of a key respelled with
+/// another escape before them, whose own text changed but whose order did not: here the text
+/// diff keeps the long array of `"b"` and moves `"a"` and `"c"` around it.
+#[test]
+fn enter_on_a_key_reorder_passes_a_respelled_key() {
+    let old = indoc! {r#"
+        {
+          "é": 0,
+          "k": 0,
+          "a": 1,
+          "c": 2,
+          "b": [
+            1,
+            2,
+            3
+          ],
+          "z": 0
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "\u00e9": 0,
+          "k": 0,
+          "b": [
+            1,
+            2,
+            3
+          ],
+          "a": 1,
+          "c": 2,
+          "z": 0
+        }
+    "#};
+    let (host, text) = enter_on_first_entry(old, new);
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""a": 1,"#), "{text}");
+    assert!(!text.contains("u00e9"), "{text}");
+}
+
+/// Enter on a key reorder shows the hunk that inserts the key that moved, not that of a key
+/// respelled with another escape, which the moved key crossed.
+#[test]
+fn enter_on_a_key_reorder_passes_a_crossed_respelled_key() {
+    let old = indoc! {r#"
+        {
+          "moved": 0,
+          "spacer": 0,
+          "é": 0,
+          "keep": 0,
+          "last": 0,
+          "end": 0
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "spacer": 0,
+          "\u00e9": 0,
+          "keep": 0,
+          "last": 0,
+          "moved": 0,
+          "end": 0
+        }
+    "#};
+    let (_host, text) = enter_on_first_entry(old, new);
+    assert!(text.contains(r#""moved": 0"#), "{text}");
+    assert!(!text.contains("u00e9"), "{text}");
+}
+
 /// Enter on a key spelled with other escapes, on a line of its own, shows the hunk of the key,
 /// though its value's line is unchanged.
 #[test]

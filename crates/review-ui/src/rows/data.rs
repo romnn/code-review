@@ -99,8 +99,10 @@ pub struct Spot {
     /// and that of a split container's opening bracket; none for a key reorder, whose keys say
     /// where it is.
     pub changed: Vec<Range<usize>>,
-    /// The kept keys of a key reorder, in that version's order, each on its line, where Enter
-    /// looks first for a hunk that deletes or inserts one; none for any other entry.
+    /// The kept keys of a key reorder whose order changed against another key, each on its
+    /// line, where Enter looks first for a hunk that deletes or inserts one: those spelled
+    /// alike in both versions, then those respelled with other escapes, each in that version's
+    /// order; none for any other entry.
     pub keys: Vec<LineBytes>,
     /// A moved member's key on its line, where Enter looks first for a hunk that deletes or
     /// inserts it, as when only the key changed; none for any other entry.
@@ -480,8 +482,8 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             pointer: path.to_string(),
             from: None,
             kind: EntryKind::KeyOrder,
-            old: order_spot(old_lines, before),
-            new: order_spot(new_lines, after),
+            old: order_spot(old_lines, (old, before), (new, after)),
+            new: order_spot(new_lines, (new, after), (old, before)),
             shows: EntryShows::Order {
                 old: before.iter().map(quoted).collect(),
                 new: after.iter().map(quoted).collect(),
@@ -631,18 +633,85 @@ impl Focus {
     }
 }
 
-/// Where the reordered `keys` are in one version: their lines, and each key on its line.
-fn order_spot(starts: &LineStarts, keys: &[Key]) -> Option<Spot> {
+/// Where the reordered `keys`, of `source`, are in one version, against the `other` version's
+/// keys, of its source: their lines, and on its line each key whose order changed against
+/// another key, which Enter looks for.
+/// Those spelled alike in both versions come first: their text changes only where it moved,
+/// while a key respelled with other escapes changes where it stayed too, in a hunk that shows
+/// no reorder.
+fn order_spot(
+    starts: &LineStarts,
+    (source, keys): (&str, &[Key]),
+    (other_source, other): (&str, &[Key]),
+) -> Option<Spot> {
     let start = keys.iter().map(|key| key.bytes.start).min()?;
     let end = keys.iter().map(|key| key.bytes.end).max()?;
+    let spelling: HashMap<&str, &str> = other
+        .iter()
+        .map(|key| {
+            let spelled = other_source.get(key.bytes.clone()).unwrap_or_default();
+            (key.name.as_str(), spelled)
+        })
+        .collect();
+    let respelled =
+        |key: &Key| spelling.get(key.name.as_str()).copied() != source.get(key.bytes.clone());
+    let (alike, respelled): (Vec<&Key>, Vec<&Key>) = keys
+        .iter()
+        .zip(swapped(keys, other))
+        .filter(|(_, swapped)| *swapped)
+        .map(|(key, _)| key)
+        .partition(|key| !respelled(key));
     Some(Spot {
         lines: starts.spanned(&(start..end)),
         changed: Vec::new(),
-        keys: keys.iter().map(|key| starts.on_line(&key.bytes)).collect(),
+        keys: alike
+            .into_iter()
+            .chain(respelled)
+            .map(|key| starts.on_line(&key.bytes))
+            .collect(),
         key: None,
         brackets: None,
         container_key: None,
     })
+}
+
+/// For each of `keys`, whether `other`, the same keys in the other version, has it in another
+/// order against some other key: a key before it there that comes after it here, or one after
+/// it that comes before.
+fn swapped(keys: &[Key], other: &[Key]) -> Vec<bool> {
+    let place: HashMap<&str, usize> = other
+        .iter()
+        .enumerate()
+        .map(|(index, key)| (key.name.as_str(), index))
+        .collect();
+    let places: Vec<usize> = keys
+        .iter()
+        .filter_map(|key| place.get(key.name.as_str()).copied())
+        .collect();
+    // The latest place before each key and the earliest after it.
+    let latest_before = places.iter().scan(None, |latest: &mut Option<usize>, &at| {
+        let before = *latest;
+        *latest = (*latest).max(Some(at));
+        Some(before)
+    });
+    let mut earliest_after: Vec<Option<usize>> = places
+        .iter()
+        .rev()
+        .scan(None, |earliest: &mut Option<usize>, &at| {
+            let after = *earliest;
+            *earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            Some(after)
+        })
+        .collect();
+    earliest_after.reverse();
+    places
+        .iter()
+        .zip(latest_before)
+        .zip(earliest_after)
+        .map(|((&at, before), after)| {
+            before.is_some_and(|before| before > at) || after.is_some_and(|after| after < at)
+        })
+        .collect()
 }
 
 /// `key` as a quoted JSON string with its escapes, so keys that differ never read alike and
