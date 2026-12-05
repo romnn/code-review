@@ -64,35 +64,32 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     the bold name mark the row, the names keep their colors on it, an open name reads at
     4.5:1, and the selection and the flash, light blues, show on it at 1.3:1. A terminal of 256
     colors takes a neutral gray for each, since the names on a band carry the review states'
-    colors and a colored band only competes with them, of xterm's grays, the cube's six and
-    the ramp's 24, between the pane and the text. On a dark theme, after the editor's
-    overlays and not their entries, the shown file's band reads at 1.4:1 against the pane,
-    softer than the cursor and two ramp steps from it, and the cursor leaves it that room;
-    each band is the one nearest in Oklab lightness to the theme's own band among the grays
-    that leave the most review states an ink in their hue, and of those the grays at 1.3:1
-    from the selection and the flash. On a light theme the bands come first: the cursor is the
-    gray nearest the theme's pale band among those where every review state's ink keeps its
-    hue and flagged's and changed's stand 20 degrees apart, else the palest where the most of
-    that holds, and the shown file's band the darkest gray two ramp steps paler and a step
-    from the pane; the selection and the flash then take entries at 1.3:1 from both bands,
-    the flash at 1.3:1 from the selection too. Bands kept in the accent's hue were rejected: they left only
-    saturated entries, louder than the theme's own muted bands, and the reds, oranges and
-    yellows of the names too few entries that read on them.
+    colors and a colored band only competes with them. Of xterm's grays, the cube's six and the
+    ramp's 24, between the pane and the text, the cursor is the one nearest its 24-bit band in
+    Oklab lightness with room under it for the shown file's band, and that band the gray under
+    it nearest its own, two ramp steps from the cursor and one from the pane. Of the bands and
+    the editor's overlays, whichever is pinned comes first and the other shows on it at 1.3:1:
+    a light theme's pale bands are pinned near their 24-bit grays, so the selection and the
+    flash then keep off them, while a dark theme's bands lie at the overlays' own lightness, so
+    the overlays come first, as they would be with no files tree, and the bands take the
+    nearest of the grays that show them. A theme's own selection is pinned too, and the bands
+    keep off its entry. Bands kept in the accent's hue were rejected: they left only saturated
+    entries, louder than the theme's own muted bands, and the reds, oranges and yellows of the
+    names too few entries that read on them.
     The row's inks read at 3:1 on its band, made lighter or darker toward the theme's
     text where they do not, so they read on the selection laid over it too; in 256 colors
-    each takes the nearest entry that reads at 3:1 on that side of the band, in its color's
-    hue where xterm has one, within an eighth of the circle, and else a gray; where entries
-    within a twelfth of the circle read it takes the nearest of those with hue weighed
-    double, so an approved green does not turn khaki beside a partly reviewed yellow. The
-    nearest entry to a lifted ink can fall just below the floor, and the terminal would step
-    it to white. On a band the review states' inks are chosen together, the open state first,
-    then flagged, changed, partly reviewed and approved, each standing 20 degrees in hue from
-    the inks of the states before it whose colors stand that far apart, then passing over the
-    entries those took, while it can, so changed's orange stays apart from flagged's red and
-    states the theme tells apart stay apart. That row also
-    carries the accent as a bar at its left edge, so it is found by its shape as well as its
-    color, and a row under the pointer is the pane a step toward the text, fainter than either
-    band;
+    each takes, of the entries that read at 3:1 on that side of the band and keep its color's
+    hue, within an eighth of the circle, or are grays, the nearest in Oklab, so a muted color
+    such as a light theme's open name takes a gray rather than a saturated violet. The nearest
+    entry to a lifted ink can fall just below the floor, and the terminal would step it to
+    white. On a band the review states' inks are chosen together, the open state first, then
+    flagged, changed, partly reviewed and approved, each passing over the entries the states
+    before it took while it can, then standing 20 degrees in hue from the inks of the states
+    before it whose colors stand that far apart, so changed's orange stays apart from flagged's
+    red, an approved green does not turn khaki beside a partly reviewed yellow, and states the
+    theme tells apart stay apart. That row also carries the accent as a bar at its left edge,
+    so it is found by its shape as well as its color, and a row under the pointer is the pane
+    a step toward the text, fainter than either band;
   - the soft style moves the line backgrounds halfway back to the editor's in lightness, and
     the bold style a hunk not selected 0.35 of the way.
 
@@ -129,22 +126,24 @@ rewrote syntax colors under the selection, and still left text unreadable under 
 - **A terminal of 256 colors** uses the nearest xterm entries in Oklab
   (`color::xterm`) and draws the soft style and unselected hunks with the bold fills.
   `Palette::indexed` reserves the entries of fixed fills using the exact RGB bytes that
-  reach the terminal. Derived line, cursor, selection and copy fills take the nearest entry
-  that keeps them distinguishable where they can meet; the selection, the flash and the marks
-  under them stay within an eighth of the circle of their own hue or turn gray, with no more
-  than 0.02 more chroma than in 24-bit color, where that keeps them apart, so a soft blue
-  selection does not turn a vivid teal or a teal-gray flash a pink. The selection and the
-  flash take the nearest such entry in hue first, five degrees weighed as a step of
-  lightness, then in lightness, a slate blue rather than a teal; the marks the nearest. On a
-  dark theme the editor's fills and overlays are reserved first, as they would be with no
-  files tree, and the tree's bands then avoid only the entries of the overlays laid over
-  them, the selection and the flash, so a band never moves an overlay and either still shows
-  on it as another color; a light theme's pale bands come first instead, and the selection
-  and the flash show on them. A changed word takes a different
-  entry from its actual row fill and the selection over it. The overlays and the marks
-  under them prefer a step of lightness separation where xterm has room for it. Explicit
-  theme and user fills keep their own nearest entries, so a pair of fixed colors can still
-  share one. Text is made to read on the colors the terminal actually shows.
+  reach the terminal, and the derived lines take the nearest free ones. The front ends resolve
+  a palette once and keep it while the theme, the diff style's fills, the configured colors
+  and the terminal's colors stay as they are (`PaletteCache`). The selection, the flash and
+  the marks under them keep the editor's cues: the selection a step of lightness toward the
+  text from the editor's background, the flash a step beyond the selection, and each mark a
+  step nearer the background than its overlay, the flash's a step beyond the selection's; the
+  selection and the flash also stand a step from the editor's fills and show on the bands as
+  above. Of the entries that do, each takes one within an eighth of the circle of its own hue
+  or a gray, with no more than 0.02 more chroma than in 24-bit color, so a soft blue
+  selection does not turn a vivid teal: the nearest in hue first, five degrees weighed as a
+  step of lightness, then in lightness, a slate blue rather than a teal. Where no entry does
+  all of that, the one that misses the fewest of those neighbors takes its place, and a cue
+  goes last. A changed word takes an entry other than its actual row fill's, the other
+  mark's and the overlays', in its own hue or a gray, a step of lightness from its row and
+  from the marks under the overlays where its hue has room, so a word partly selected shows
+  where the selection ends and a red mark never turns brown. Explicit theme and user fills
+  keep their own nearest entries, so a pair of fixed colors can still share one. Text is
+  made to read on the colors the terminal actually shows.
 - **A hunk's bar is one color per state,** selected or not
   ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)).
 - **The plain style is main's:** red and green text from the `*_text` slots and no line
@@ -161,7 +160,8 @@ rewrote syntax colors under the selection, and still left text unreadable under 
 - A theme file can still color a meaning off its family; `theme::tests` holds the built-in
   themes to their families, floors and letter distances, and `paint::palette::tests` sweeps
   every theme in every diff style for derived fills in their base's family and apart from
-  each other, and for readable colors reaching their floor in 24-bit color and in 256. The
+  each other, for readable colors reaching their floor in 24-bit color and in 256, and in 256
+  for the editor's cues, the bands' floors and grays, and the inks' and marks' hues. The
   model's tests check that the painter keeps the theme's colors under marks, the selection
   and the flash and that the files tree reads on every fill; review-tui's tests check every
   glyph of text in rendered frames, in 24-bit color each at its own color's floor and in 256
@@ -190,12 +190,19 @@ rewrote syntax colors under the selection, and still left text unreadable under 
 - **A note band a gray step from the band.** Toward the text it takes the light themes' gold
   from 3.0 to 2.6:1; away from it, it lands on the editor's own background, 0.0–1.5 apart in
   GitHub Light and the dark themes, so it no longer reads as a band.
+- **The bands, or the overlays, first in every theme of 256 colors.** Overlays first turned
+  Catppuccin Latte's pale cursor a slate `#6c6c6c` to show its light blue selection; bands
+  first pushed One Dark's selection to a pale `#87afd7`, on which selected text turns dark.
+- **Marks under the overlays that keep clear of every changed word's mark, so that the marks
+  never move.** In a dark theme the changed words' marks fill the lightness the overlays'
+  marks need, so each changed word keeps a step from them instead, in its own hue or a gray.
 
 ## References
 
 - `crates/review-ui/src/color.rs` (`Hsla::with_lightness`, `xterm`)
 - `crates/review-ui/src/paint/palette.rs` (`STEP` and the step counts, `Palette::new`,
-  `Palette::indexed`, `mark`, `under`, `readable`, `legible`, and its tests)
+  `Palette::indexed`, `PaletteCache`, `mark`, `distinct_mark`, `readable`, `legible`, and its
+  tests)
 - `crates/review-tui/src/draw/painter.rs` (`Painter::finish`) and `color.rs` (`Colors::text`)
 - `crates/review-gui/src/app/ink.rs` (`readable_runs`) and `render.rs`'s files tree rows
 - `crates/review-ui/src/theme.rs` (`meanings_keep_their_colors`, `meanings_reach_their_floors`,

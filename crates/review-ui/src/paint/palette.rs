@@ -1,8 +1,13 @@
 //! The window's colors by role, from the theme and the diff style.
 
+use std::sync::Arc;
+
 use review_core::{ChangeKind, FileTone};
 
-use crate::color::{Hsla, Oklab, Rgba, rgb, xterm, xterm_except, xterm_matching, xterm_rgb};
+use crate::color::{
+    Hsla, Oklab, Rgba, XtermEntry, rgb, xterm, xterm_entries, xterm_entry, xterm_except,
+    xterm_matching, xterm_rgb,
+};
 use crate::config::Background;
 use crate::look;
 use crate::model::Model;
@@ -60,31 +65,23 @@ const READABLE_STEPS: usize = 20;
 /// WCAG's floor for a control's state, so the row is found at a glance.
 const CURSOR_CONTRAST: f32 = 3.0;
 
+/// The contrast the files tree's row of the shown file holds against the files pane while the
+/// tree lacks the keys: softer than the cursor, and stronger than a hovered row a step from the
+/// pane, so the row stays marked but quieter.
+const SHOWN_CURSOR_CONTRAST: f32 = 2.0;
+
 /// The contrast the files tree's cursor holds against the files pane on a light theme, a pale
 /// gray: a clear but gentle step, since a band as dark as [`CURSOR_CONTRAST`] would be a heavy
-/// slate behind the names' dark inks, and the accent bar and the bold name mark the row; pale
-/// enough that the selection and the flash, light blues, show on it at [`OVERLAY_CONTRAST`].
+/// slate behind the names' dark inks, and the accent bar and the bold name mark the row.
 const LIGHT_CURSOR_CONTRAST: f32 = 1.25;
 
 /// The contrast the shown file's band holds against the files pane on a light theme, softer
 /// than [`LIGHT_CURSOR_CONTRAST`].
 const LIGHT_SHOWN_CURSOR_CONTRAST: f32 = 1.15;
 
-/// The least contrast the shown file's band holds against the files pane in xterm's 256 colors,
-/// where its gray, and the cursor's two ramp steps beyond it, may give up
-/// [`SHOWN_CURSOR_CONTRAST`] and [`CURSOR_CONTRAST`] so the review states' inks keep their
-/// hues and the selection and the flash show on them: with the bar and the bold name still
-/// marking the row.
-const INDEXED_SHOWN_CURSOR_CONTRAST: f32 = 1.4;
-
-/// The contrast a files tree band in xterm's 256 colors holds against the selection and the
-/// copy's flash where a gray allows it, so either shows laid over the band.
+/// The contrast the selection and the copy's flash hold against both of the files tree's bands
+/// in xterm's 256 colors, so either shows laid over a band.
 const OVERLAY_CONTRAST: f32 = 1.3;
-
-/// The contrast the files tree's row of the shown file holds against the files pane while the
-/// tree lacks the keys: softer than the cursor, and stronger than a hovered row a step from the
-/// pane, so the row stays marked but quieter.
-const SHOWN_CURSOR_CONTRAST: f32 = 2.0;
 
 /// How far the selected approved hunk's band moves from the band toward the raised gray, a
 /// step brighter than the other approved hunks'.
@@ -196,25 +193,24 @@ pub struct Palette {
 }
 
 /// The review states' inks on one of the files tree's bands in xterm's 256 colors, a file's
-/// and a folder's, chosen in [`INK_ORDER`].
+/// and a folder's, in [`INK_ORDER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BandInks {
-    files: [(Progress, Hsla); 5],
-    folders: [(Progress, Hsla); 5],
+    files: [Hsla; 5],
+    folders: [Hsla; 5],
 }
 
 impl BandInks {
     /// The ink of a file's or `folder`'s name in review state `progress`.
     fn get(&self, progress: Progress, folder: bool) -> Option<Hsla> {
         let inks = if folder { &self.folders } else { &self.files };
-        inks.iter()
-            .find(|(state, _)| *state == progress)
-            .map(|&(_, ink)| ink)
+        let at = INK_ORDER.iter().position(|&state| state == progress)?;
+        inks.get(at).copied()
     }
 }
 
-/// The order the review states' inks on a band are chosen in 256 colors, each skipping the
-/// entries those before it took: the open state, the theme's text, keeps its own, then the
+/// The order the review states' inks on a band are chosen in 256 colors, each keeping away from
+/// the entries those before it took: the open state, the theme's text, keeps its own, then the
 /// states that ask the most of the reviewer.
 const INK_ORDER: [Progress; 5] = [
     Progress::Open,
@@ -227,6 +223,59 @@ const INK_ORDER: [Progress; 5] = [
 /// How much of its review state's color a folder's name takes over what it stands on: a little
 /// quieter than a file's.
 const FOLDER_SHARE: f32 = 0.8;
+
+/// The palette of the look on screen, kept between frames and resolved again only when what it
+/// is made of changes: the theme, the diff style's fills, the configured line colors, or
+/// whether the terminal shows 256 colors.
+#[derive(Debug, Default)]
+pub struct PaletteCache {
+    resolved: Option<Resolved>,
+}
+
+/// A palette and what it was resolved from.
+#[derive(Debug)]
+struct Resolved {
+    theme: Arc<Theme>,
+    removed: Option<u32>,
+    added: Option<u32>,
+    background: Background,
+    indexed: bool,
+    palette: Palette,
+}
+
+impl PaletteCache {
+    /// The palette of the look `model` shows: [`Palette::of`], or in a terminal of xterm's 256
+    /// colors when `indexed`, [`Palette::indexed`] of the same look.
+    pub fn palette(&mut self, model: &Model, indexed: bool) -> Palette {
+        let look = model.look();
+        let (removed, added) = (model.settings.removed, model.settings.added);
+        let background = look.style.background;
+        let current = self.resolved.as_ref().filter(|resolved| {
+            Arc::ptr_eq(&resolved.theme, &look.theme)
+                && resolved.removed == removed
+                && resolved.added == added
+                && resolved.background == background
+                && resolved.indexed == indexed
+        });
+        if let Some(resolved) = current {
+            return resolved.palette;
+        }
+        let palette = if indexed {
+            Palette::indexed(&look.theme, removed, added, background)
+        } else {
+            Palette::new(&look.theme, removed, added, background)
+        };
+        self.resolved = Some(Resolved {
+            theme: Arc::clone(&look.theme),
+            removed,
+            added,
+            background,
+            indexed,
+            palette,
+        });
+        palette
+    }
+}
 
 impl Palette {
     /// The palette of the look on screen.
@@ -268,8 +317,6 @@ impl Palette {
             .selection
             .unwrap_or_else(|| step(theme.ui.accent, editor, SELECTION_STEPS));
         let copied = step(theme.ui.accent, editor, FLASH_STEPS);
-        // The tree's bands: the accent a step from the files pane, lifted until it reads at its
-        // floor against the pane.
         // The tree's bands: on a dark theme the accent a step from the files pane, lifted until
         // it reads at its floor against the pane; on a light one a pale gray a gentle step
         // darker than the pane, so the names on it keep their colors.
@@ -281,6 +328,7 @@ impl Palette {
                 lift(start, theme.ui.panel, floor, |color| color)
             }
         };
+        let shown_cursor = band(SHOWN_CURSOR_CONTRAST, LIGHT_SHOWN_CURSOR_CONTRAST);
         Self {
             background: editor,
             surface: theme.ui.panel,
@@ -298,13 +346,9 @@ impl Palette {
             copied,
             copied_mark: step(copied, copied, -1.0),
             cursor: band(CURSOR_CONTRAST, LIGHT_CURSOR_CONTRAST),
-            shown_cursor: band(SHOWN_CURSOR_CONTRAST, LIGHT_SHOWN_CURSOR_CONTRAST),
+            shown_cursor,
             hover: if light {
-                theme::mix(
-                    theme.ui.panel,
-                    band(SHOWN_CURSOR_CONTRAST, LIGHT_SHOWN_CURSOR_CONTRAST),
-                    0.5,
-                )
+                theme::mix(theme.ui.panel, shown_cursor, 0.5)
             } else {
                 step(theme.ui.panel, theme.ui.panel, 1.0)
             },
@@ -342,7 +386,11 @@ impl Palette {
 
     /// [`Self::new`]'s palette for a terminal of xterm's 256 colors, which hold no tints
     /// softer than the bold style's line backgrounds.
-    /// Derived fills take distinct palette entries where they can be seen together.
+    ///
+    /// Fixed fills keep their nearest entries and the derived lines take the nearest free ones.
+    /// Then come the files tree's bands ([`Self::reserve_bands`]) and the editor's overlays
+    /// ([`Self::reserve_overlays`]), whichever is pinned first and the other showing on it, and
+    /// last the review states' inks on each band ([`Self::band_inks`]).
     #[must_use]
     pub fn indexed(
         theme: &Theme,
@@ -358,265 +406,173 @@ impl Palette {
             indexed: true,
             ..Self::new(theme, removed, added, background)
         };
+        let mut used: Vec<_> = [
+            palette.background,
+            palette.band,
+            palette.selected_band,
+            palette.removed_line,
+            palette.added_line,
+            palette.quiet_line,
+        ]
+        .map(fill_index)
+        .into();
+        let selection = theme.ui.selection.map(|_| palette.selection);
+        used.extend(selection.map(fill_index));
+        palette.moved_line = reserve_fill(palette.moved_line, &mut used);
+        palette.edited_line = reserve_fill(palette.edited_line, &mut used);
+        used.extend([palette.surface, palette.raised].map(fill_index));
         if palette.light {
-            palette.reserve_pale_bands();
-            palette.reserve_editor(theme);
+            // A light theme's pale bands are pinned near their 24-bit grays, so they come first
+            // and the overlays show on them.
+            palette.reserve_bands(selection.as_slice());
+            let bands = [palette.cursor, palette.shown_cursor];
+            palette.reserve_overlays(selection.is_none(), &bands, &mut used);
         } else {
-            palette.reserve_editor(theme);
-            palette.reserve_tree();
+            // A dark theme's bands lie at the overlays' own lightness, so the overlays come
+            // first, as near their 24-bit colors as they would be with no files tree, and the
+            // bands show them.
+            palette.reserve_overlays(selection.is_none(), &[], &mut used);
+            palette.reserve_bands(&[palette.selection, palette.copied]);
         }
         palette.cursor_inks = Some(palette.band_inks(palette.cursor));
         palette.shown_inks = Some(palette.band_inks(palette.shown_cursor));
         palette
     }
 
-    /// Reserves the editor's derived fills in xterm's 256 colors: its lines, then its
-    /// overlays apart from every fill the editor shows beside them, as they are with no files
-    /// tree on a dark theme. On a light theme, whose pale tree bands come first
-    /// ([`Self::reserve_pale_bands`]), the selection and the flash also stand at
-    /// [`OVERLAY_CONTRAST`] from both bands and the flash from the selection, so either shows
-    /// laid over a band.
-    fn reserve_editor(&mut self, theme: &Theme) {
-        let mut used: Vec<_> = [
-            self.background,
-            self.band,
-            self.selected_band,
-            self.removed_line,
-            self.added_line,
-            self.quiet_line,
-        ]
-        .map(fill_index)
-        .into();
-        if theme.ui.selection.is_some() {
-            used.push(fill_index(self.selection));
-        }
-        self.moved_line = reserve_fill(self.moved_line, &mut used);
-        self.edited_line = reserve_fill(self.edited_line, &mut used);
-        used.extend([self.surface, self.raised].map(fill_index));
-        let surfaces: Vec<_> = used.iter().copied().map(indexed_lightness).collect();
-        let bands = if self.light {
-            used.extend([self.cursor, self.shown_cursor].map(fill_index));
-            vec![self.cursor, self.shown_cursor]
-        } else {
-            Vec::new()
+    /// Reserves the files tree's bands in xterm's 256 colors, as neutral grays, since the names
+    /// on a band carry the review states' colors and a colored band competes with them.
+    ///
+    /// Each lies between the files pane and the theme's text, takes none of the `overlays`'
+    /// entries, and, where a gray allows it, shows them laid over it at [`OVERLAY_CONTRAST`].
+    /// The cursor is, of those, the gray nearest its 24-bit band in Oklab lightness that leaves
+    /// room under it for the shown file's band, and that band the gray under it nearest its
+    /// own: nearer the pane, two steps of the gray ramp from the cursor and one from the pane.
+    fn reserve_bands(&mut self, overlays: &[Hsla]) {
+        let Some(pane) = fill_entry(self.surface) else {
+            return;
         };
-        if theme.ui.selection.is_none() {
-            self.selection = reserve_overlay(
-                self.selection,
-                &mut used,
-                [self.background],
-                &surfaces,
-                Some(&bands),
-            );
-        }
-        let beside: Vec<Hsla> = if self.light {
-            bands.iter().copied().chain([self.selection]).collect()
-        } else {
-            Vec::new()
-        };
-        self.copied = reserve_overlay(
-            self.copied,
-            &mut used,
-            [self.selection],
-            &surfaces,
-            Some(&beside),
-        );
-        self.selection_mark =
-            reserve_overlay(self.selection_mark, &mut used, [self.selection], &[], None);
-        self.copied_mark = reserve_overlay(
-            self.copied_mark,
-            &mut used,
-            [self.copied, self.selection_mark],
-            &[],
-            None,
-        );
-    }
-
-    /// Reserves a dark theme's files tree bands in xterm's 256 colors, after the editor's, each a
-    /// gray ([`Self::tree_gray`]): the cursor, then the shown file's band softer than it, nearer
-    /// the pane, and two steps of the gray ramp from it.
-    fn reserve_tree(&mut self) {
-        let cursor = self.tree_gray(self.cursor, None);
-        self.shown_cursor = self.tree_gray(self.shown_cursor, Some(cursor));
-        self.cursor = cursor;
-    }
-
-    /// Reserves a light theme's files tree bands in xterm's 256 colors, before the editor's
-    /// overlays, which then show on them. The cursor is a gray nearer the pane than the
-    /// theme's text with room for the shown file's band paler than it ([`paler_gray`]);
-    /// of those where every review state's ink keeps its hue and flagged's and changed's stand
-    /// [`APART_HUE`] apart, as on a pale gray, it is the one nearest the theme's own band in
-    /// Oklab lightness, else the palest of those where the most of that holds
-    /// ([`Self::inks_kept`]). The shown file's band is the paler gray under it.
-    fn reserve_pale_bands(&mut self) {
-        let surface: Hsla = xterm_rgb(fill_index(self.surface)).into();
+        let overlays: Vec<&XtermEntry> = overlays.iter().copied().filter_map(fill_entry).collect();
         let text = self.text.lightness();
-        let wanted = Oklab::from(fill_bytes(self.cursor)).l;
-        let candidates: Vec<(Hsla, Hsla, usize)> = CUBE_GRAYS
-            .into_iter()
-            .chain(232..=255)
-            .map(|index| -> Hsla { xterm_rgb(index).into() })
-            .filter(|gray| gray.lightness() < surface.lightness() && gray.lightness() > text)
-            .filter_map(|gray| Some((gray, paler_gray(gray, surface)?, self.inks_kept(gray))))
-            .collect();
-        let most = candidates.iter().map(|&(_, _, kept)| kept).max();
-        let all = self.inks_possible();
-        let off = |gray: Hsla| (gray.lightness() - wanted).abs();
-        let chosen = if most == Some(all) {
-            candidates
-                .iter()
-                .filter(|&&(_, _, kept)| kept == all)
-                .min_by(|one, other| off(one.0).total_cmp(&off(other.0)))
-        } else {
-            candidates
-                .iter()
-                .filter(|&&(_, _, kept)| Some(kept) == most)
-                .max_by(|one, other| one.0.lightness().total_cmp(&other.0.lightness()))
-        };
-        if let Some(&(cursor, shown, _)) = chosen {
-            self.cursor = cursor;
-            self.shown_cursor = shown;
-        }
-    }
-
-    /// How much of what a band owes the review states' inks holds on `band` in 256 colors: one
-    /// for each state with a hue whose file ink keeps it, and one where flagged's and changed's
-    /// inks stand [`APART_HUE`] apart, as their colors do.
-    fn inks_kept(&self, band: Hsla) -> usize {
-        let inks = self.band_inks(band).files;
-        let ink = |progress| {
-            inks.iter()
-                .find(|&&(state, _)| state == progress)
-                .map(|&(_, ink)| ink)
-        };
-        let kept = inks
-            .iter()
-            .filter(|&&(progress, ink)| {
-                let base = Oklab::from(self.progress(progress));
-                base.chroma() >= HUED && in_hue(ink.into(), base)
-            })
-            .count();
-        let apart = match (ink(Progress::Flagged), ink(Progress::Changed)) {
-            (Some(flagged), Some(changed)) if self.flagged_and_changed_apart() => {
-                !within_hue(flagged.into(), changed.into(), APART_HUE)
-            }
-            _ => false,
-        };
-        kept + usize::from(apart)
-    }
-
-    /// The most [`Self::inks_kept`] can count.
-    fn inks_possible(&self) -> usize {
-        let hued = INK_ORDER
-            .iter()
-            .filter(|&&progress| Oklab::from(self.progress(progress)).chroma() >= HUED)
-            .count();
-        hued + usize::from(self.flagged_and_changed_apart())
-    }
-
-    /// Whether flagged's and changed's colors stand [`APART_HUE`] apart, so their inks should.
-    fn flagged_and_changed_apart(&self) -> bool {
-        !within_hue(self.flagged.into(), self.changed.into(), APART_HUE)
-    }
-
-    /// The xterm gray for the files tree's band `band`, since the names on a band carry the
-    /// review states' colors and a colored band competes with them. It may take a gray that
-    /// is not the selection's or the copy flash's entry and lies between the files pane and the
-    /// theme's text in lightness: the cursor one that leaves room for the shown file's band, and
-    /// the shown file's band one that reads at [`INDEXED_SHOWN_CURSOR_CONTRAST`] against the pane
-    /// as the terminal shows it, softer than the `cursor` and two steps of the gray ramp from it. Of those it is the
-    /// one nearest `band` in Oklab lightness among the grays where the most review states' inks
-    /// keep their hues ([`Self::inked_states`]), as a light theme's band lightened toward its
-    /// pane is where a mid gray leaves its yellow none, and of those the grays at
-    /// [`OVERLAY_CONTRAST`] from the selection and the flash, so either shows laid over it,
-    /// wherever such grays are; `band` where it may take no gray.
-    fn tree_gray(&self, band: Hsla, cursor: Option<Hsla>) -> Hsla {
-        let surface: Hsla = xterm_rgb(fill_index(self.surface)).into();
-        let pane = theme::luminance(surface);
-        let overlays = [self.selection, self.copied];
-        let taken = overlays.map(fill_index);
-        let against = |gray: Hsla| theme::luminance_contrast(theme::luminance(gray), pane);
-        let text = self.text.lightness();
-        let level = |gray: Hsla| gray.to_rgb().to_bytes()[0];
+        let between = |low: f32, value: f32, high: f32| (value - low) * (high - value) > 0.0;
+        let level = |entry: &XtermEntry| entry.rgb.to_bytes()[0];
         let grays = || {
-            CUBE_GRAYS
-                .into_iter()
-                .chain(232..=255)
-                .filter(|index| !taken.contains(index))
-                .map(|index| -> Hsla { xterm_rgb(index).into() })
-                .filter(move |&gray| {
-                    (gray.lightness() - surface.lightness()) * (text - gray.lightness()) > 0.0
-                })
+            xterm_entries().iter().filter(|entry| {
+                let [red, green, blue] = entry.rgb.to_bytes();
+                red == green
+                    && green == blue
+                    && between(pane.lab.l, entry.lab.l, text)
+                    && overlays.iter().all(|overlay| overlay.index != entry.index)
+            })
         };
-        // The shown file's band under `cursor`: softer than it, two ramp steps toward the pane.
-        let under = |cursor: Hsla, gray: Hsla| {
-            against(gray) >= INDEXED_SHOWN_CURSOR_CONTRAST - 0.005
-                && against(gray) < against(cursor)
-                && level(gray).abs_diff(level(cursor)) >= 2 * RAMP_STEP
+        let under = |cursor: &XtermEntry, shown: &XtermEntry| {
+            between(pane.lab.l, shown.lab.l, cursor.lab.l)
+                && level(cursor).abs_diff(level(shown)) >= 2 * RAMP_STEP
+                && level(pane).abs_diff(level(shown)) >= RAMP_STEP
         };
-        let may = grays().filter(|&gray| {
-            cursor.map_or_else(
-                || grays().any(|shown| under(gray, shown)),
-                |cursor| under(cursor, gray),
-            )
-        });
-        let shows = |gray: Hsla| {
+        let hidden = |gray: &XtermEntry| {
             overlays
                 .iter()
-                .all(|&overlay| theme::contrast(gray, overlay) >= OVERLAY_CONTRAST - 0.005)
+                .filter(|overlay| contrast_of(gray, overlay) < OVERLAY_CONTRAST - 0.005)
+                .count()
         };
-        let prefers = |gray: Hsla| (self.inked_states(gray), shows(gray));
-        let wanted = Oklab::from(fill_bytes(band)).l;
-        let off = |gray: Hsla| (gray.lightness() - wanted).abs();
-        may.into_iter()
-            .max_by(|&one, &other| {
-                prefers(one)
-                    .cmp(&prefers(other))
-                    .then(off(other).total_cmp(&off(one)))
-            })
-            .unwrap_or(band)
+        // Of the grays that show the most overlays, the nearest to `band` in lightness.
+        let best = |band: Hsla| {
+            let wanted = Oklab::from(fill_bytes(band)).l;
+            move |one: &&XtermEntry, other: &&XtermEntry| {
+                let off = |gray: &XtermEntry| (gray.lab.l - wanted).abs();
+                hidden(one)
+                    .cmp(&hidden(other))
+                    .then(off(one).total_cmp(&off(other)))
+            }
+        };
+        let Some(cursor) = grays()
+            .filter(|cursor| grays().any(|shown| under(cursor, shown)))
+            .min_by(best(self.cursor))
+        else {
+            return;
+        };
+        let Some(shown) = grays()
+            .filter(|shown| under(cursor, shown))
+            .min_by(best(self.shown_cursor))
+        else {
+            return;
+        };
+        self.cursor = cursor.rgb.into();
+        self.shown_cursor = shown.rgb.into();
     }
 
-    /// How many review states with a hue have an xterm entry in their hue to ink a name on
-    /// `band` with ([`Self::ink_reads`]).
-    fn inked_states(&self, band: Hsla) -> usize {
-        INK_ORDER
-            .iter()
-            .filter(|&&progress| {
-                let reads = self.ink_reads(band, self.ink_floor(progress));
-                let base = Oklab::from(self.progress(progress));
-                base.chroma() >= HUED
-                    && xterm_matching(base.to_rgb(), &[], |shown| {
-                        reads(shown) && in_hue(shown, base)
-                    })
-                    .is_some()
-            })
-            .count()
+    /// Reserves the editor's overlays in xterm's 256 colors: the selection, unless the theme
+    /// sets its own, the copy's flash, and the marks under them.
+    ///
+    /// Each takes, of the entries that neither `used` nor the `bands` hold and that keep to its
+    /// 24-bit color ([`calm`]), the nearest in hue ([`calm_score`]) among those that keep the
+    /// editor's cues: the selection a step toward the text from the editor's background, the
+    /// flash a step beyond the selection, and each mark a step nearer the background than its
+    /// overlay, the flash's a step beyond the selection's.
+    /// The selection and the flash also stand a step of lightness from each fill `used` holds
+    /// and show on the `bands` at [`OVERLAY_CONTRAST`].
+    /// Where no entry does all of that, the one that misses the fewest of those neighbors takes
+    /// the place, and a cue is given up last.
+    fn reserve_overlays(&mut self, derive_selection: bool, bands: &[Hsla], used: &mut Vec<u8>) {
+        let fills: Vec<f32> = used.iter().copied().map(indexed_lightness).collect();
+        let bands: Vec<&XtermEntry> = bands.iter().copied().filter_map(fill_entry).collect();
+        used.extend(bands.iter().map(|band| band.index));
+        let toward = if self.light { -1.0 } else { 1.0 };
+        let editor = indexed_lightness(fill_index(self.background));
+        // How far an entry lies from the editor's background toward the text.
+        let depth = |lab: Oklab| (lab.l - editor) * toward;
+        let shown_depth = |fill: Hsla| depth(Oklab::from(xterm_rgb(fill_index(fill))));
+        let missed = |entry: &XtermEntry| {
+            let fills = fills
+                .iter()
+                .filter(|&&fill| (entry.lab.l - fill).abs() < STEP)
+                .count();
+            let bands = bands
+                .iter()
+                .filter(|band| contrast_of(entry, band) < OVERLAY_CONTRAST - 0.005)
+                .count();
+            fills + bands
+        };
+        if derive_selection {
+            self.selection = reserve_overlay(self.selection, used, |entry| Fit {
+                breaks_cue: depth(entry.lab) < STEP,
+                missed: missed(entry),
+            });
+        }
+        let selection = shown_depth(self.selection);
+        self.copied = reserve_overlay(self.copied, used, |entry| Fit {
+            breaks_cue: depth(entry.lab) < selection + STEP,
+            missed: missed(entry),
+        });
+        self.selection_mark = reserve_overlay(self.selection_mark, used, |entry| Fit {
+            breaks_cue: !(STEP..=selection - STEP).contains(&depth(entry.lab)),
+            missed: 0,
+        });
+        let (mark, flash) = (shown_depth(self.selection_mark), shown_depth(self.copied));
+        self.copied_mark = reserve_overlay(self.copied_mark, used, |entry| Fit {
+            breaks_cue: !(mark + STEP..=flash - STEP).contains(&depth(entry.lab)),
+            missed: 0,
+        });
     }
 
-    /// The review states' inks on `band` in 256 colors, a file's and a folder's, each the
-    /// nearest entry to its ink in 24-bit color that [`Self::ink_reads`] there, in its state's
-    /// hue where it has one, chosen in [`INK_ORDER`] so a state skips the entries the states
-    /// before it took while another in its hue is free.
+    /// The review states' inks on `band` in 256 colors, a file's and a folder's, chosen in
+    /// [`INK_ORDER`] so each keeps away from the entries the states before it took
+    /// ([`Self::ink_entry`]).
     fn band_inks(&self, band: Hsla) -> BandInks {
         let inks = |share: f32| {
-            let mut taken: Vec<(Hsla, Hsla)> = Vec::new();
+            let mut taken: Vec<Taken> = Vec::new();
             INK_ORDER.map(|progress| {
                 let color = self.progress(progress);
                 let opaque = super::composite(band.to_rgb(), color.alpha(share)).into();
-                let entries: Vec<u8> = taken.iter().map(|&(_, ink)| fill_index(ink)).collect();
-                // The hues of the states before it whose colors stand apart from its own.
-                let away: Vec<Oklab> = taken
-                    .iter()
-                    .filter(|&&(other, _)| !within_hue(other.into(), color.into(), APART_HUE))
-                    .map(|&(_, ink)| Oklab::from(ink))
-                    .filter(|ink| ink.chroma() >= HUED)
-                    .collect();
                 let floor = self.ink_floor(progress);
                 let ink = self.lifted_ink(opaque, band, floor);
-                let ink = self.indexed_ink(color, ink, band, floor, &entries, &away);
-                taken.push((color, ink));
-                (progress, ink)
+                match self.ink_entry(color, ink, band, floor, &taken) {
+                    Some(entry) => {
+                        taken.push(Taken { color, entry });
+                        entry.rgb.into()
+                    }
+                    None => ink,
+                }
             })
         };
         BandInks {
@@ -635,59 +591,56 @@ impl Palette {
         }
     }
 
-    /// Whether an xterm entry can ink a files tree name on the opaque `behind` in 256 colors:
-    /// it reads at `floor` there as the terminal shows it, on the side of it toward the theme's
-    /// text, so it reads on the selection and the flash laid over a band too.
-    fn ink_reads(&self, behind: Hsla, floor: f32) -> impl Fn(Oklab) -> bool {
-        let behind: Hsla = xterm_rgb(fill_index(behind)).into();
-        let lighter = self.text.lightness() >= behind.lightness();
-        let (lightness, luminance) = (behind.lightness(), theme::luminance(behind));
-        move |shown: Oklab| {
-            (shown.l >= lightness) == lighter
-                && theme::luminance_contrast(shown.luminance(), luminance) >= floor - 0.005
-        }
-    }
-
-    /// The xterm entry inking `ink`, made from `base`, on the opaque `behind`: the nearest that
-    /// [`Self::ink_reads`] there, in the hue of `base` where it has one, and else a gray, never
-    /// another hue while a gray reads, preferring one absent from `taken` and [`APART_HUE`] from
-    /// the hues `away`, the inks of states whose colors stand apart; where entries within
-    /// [`CLOSE_HUE`] read, the nearest of them with hue weighed double ([`closest_hue`]), so the
-    /// states' inks stand as far apart in hue as their colors; `ink` where none reads.
-    fn indexed_ink(
+    /// The xterm entry for a files tree ink near `ink`, in 24-bit color, made from `base`, on the
+    /// opaque `behind`, where any entry reads.
+    ///
+    /// It reads at `floor` there as the terminal shows it, on the side toward the theme's
+    /// text, so it reads on the selection and the flash laid over a band too, and keeps the hue
+    /// of `base` or is a gray.
+    /// Of those it is the nearest to `ink` in Oklab, so a muted color takes a muted entry and a
+    /// gray a gray, preferring one no state before it has `taken`, then one [`APART_HUE`] from
+    /// the inks of those whose colors stand that far from `base`.
+    fn ink_entry(
         &self,
         base: Hsla,
         ink: Hsla,
         behind: Hsla,
         floor: f32,
-        taken: &[u8],
-        away: &[Oklab],
-    ) -> Hsla {
-        let reads = self.ink_reads(behind, floor);
-        let gray = |shown: Oklab| shown.chroma() < HUED && reads(shown);
-        let wanted = fill_bytes(ink);
-        let lab = Oklab::from(base);
-        let close = |shown: Oklab| reads(shown) && within_hue(shown, lab, CLOSE_HUE);
-        let apart = |shown: Oklab| {
-            away.iter()
-                .all(|&other| !within_hue(shown, other, APART_HUE))
+        taken: &[Taken],
+    ) -> Option<&'static XtermEntry> {
+        let behind = fill_entry(behind)?;
+        let lighter = self.text.lightness() >= behind.lab.l;
+        let base = Oklab::from(base);
+        let hued = base.chroma() >= HUED;
+        let wanted = Oklab::from(fill_bytes(ink));
+        let apart: Vec<Oklab> = taken
+            .iter()
+            .filter(|other| !within_hue(Oklab::from(other.color), base, APART_HUE))
+            .map(|other| other.entry.lab)
+            .filter(|lab| lab.chroma() >= HUED)
+            .collect();
+        // Whether an entry is one a state before it took, and whether it fails to stand apart
+        // in hue from the inks it should, as a gray, which has no hue, does.
+        let crowds = |entry: &XtermEntry| {
+            let near = |other: &Oklab| within_hue(entry.lab, *other, APART_HUE);
+            (
+                taken.iter().any(|other| other.entry.index == entry.index),
+                !apart.is_empty() && (entry.lab.chroma() < HUED || apart.iter().any(near)),
+            )
         };
-        let hued = lab.chroma() >= HUED;
-        let target = Oklab::from(wanted);
-        // In its hue, first apart from the states before it, then free of their entries, then
-        // shared.
-        let in_hue = |taken: &[u8], keep: &dyn Fn(Oklab) -> bool| {
-            hued.then(|| closest_hue(target, taken, |shown| close(shown) && keep(shown)))
-                .flatten()
-                .or_else(|| in_hue_matching(ink, base, taken, |shown| reads(shown) && keep(shown)))
-        };
-        in_hue(taken, &apart)
-            .or_else(|| in_hue(taken, &|_| true))
-            .or_else(|| in_hue(&[], &|_| true))
-            .or_else(|| xterm_matching(wanted, taken, gray))
-            .or_else(|| xterm_matching(wanted, &[], gray))
-            .or_else(|| xterm_matching(wanted, &[], &reads))
-            .map_or(ink, |index| xterm_rgb(index).into())
+        xterm_entries()
+            .iter()
+            .filter(|entry| {
+                (entry.lab.l >= behind.lab.l) == lighter
+                    && contrast_of(entry, behind) >= floor - 0.005
+                    && (entry.lab.chroma() < HUED
+                        || (hued && within_hue(entry.lab, base, SAME_HUE)))
+            })
+            .min_by(|one, other| {
+                crowds(one)
+                    .cmp(&crowds(other))
+                    .then(distance(one.lab, wanted).total_cmp(&distance(other.lab, wanted)))
+            })
     }
 
     /// `base` made `steps` steps lighter or darker than `from`, toward the text color.
@@ -739,26 +692,24 @@ impl Palette {
     /// does, so on a band it also reads on the selection laid over it, which text reads on;
     /// as [`Self::legible`] makes it where that side never reaches the floor.
     ///
-    /// In a terminal of 256 colors it is the nearest xterm entry to that ink that reads at
-    /// 3:1 on `behind` as the terminal shows it, on its side toward the theme's text, and in
-    /// `color`'s hue where it has one: the nearest entry to the ink can fall just below the
-    /// floor, and the terminal would then step it to a gray or white.
+    /// In a terminal of 256 colors it is the xterm entry [`Self::ink_entry`] gives for that
+    /// ink: the nearest entry to the ink can fall just below the floor, and the terminal would
+    /// then step it to a gray or white.
     #[must_use]
     pub fn tree_ink(&self, color: Hsla, behind: Hsla) -> Hsla {
-        let ink = self.lifted_ink(color, behind, theme::LEGIBLE);
-        if self.indexed {
-            self.indexed_ink(color, ink, behind, theme::LEGIBLE, &[], &[])
-        } else {
-            ink
-        }
+        self.indexed_ink(
+            color,
+            self.lifted_ink(color, behind, theme::LEGIBLE),
+            behind,
+            theme::LEGIBLE,
+        )
     }
 
     /// The ink of the name of a file, or a `folder`'s a little quieter, in review state
     /// `progress`, on a files tree row with the opaque fill `band` or on the files pane:
     /// [`Self::tree_ink`] of its state's color, reading at [`Self::ink_floor`], and on one of the
-    /// tree's bands in 256 colors
-    /// the entry chosen with the other states' inks, so states the theme tells apart stay
-    /// apart where xterm has the entries.
+    /// tree's bands in 256 colors the entry chosen with the other states' inks, so states the
+    /// theme tells apart stay apart where xterm has the entries.
     #[must_use]
     pub fn progress_ink(&self, progress: Progress, folder: bool, band: Option<Hsla>) -> Hsla {
         let inks = match band {
@@ -778,12 +729,17 @@ impl Palette {
             .into();
         let opaque = super::composite(behind.to_rgb(), color.alpha(share)).into();
         let floor = self.ink_floor(progress);
-        let ink = self.lifted_ink(opaque, behind, floor);
-        if self.indexed {
-            self.indexed_ink(color, ink, behind, floor, &[], &[])
-        } else {
-            ink
+        self.indexed_ink(color, self.lifted_ink(opaque, behind, floor), behind, floor)
+    }
+
+    /// `ink`, made from `color`, as a terminal of 256 colors shows it on `behind` at `floor`
+    /// ([`Self::ink_entry`]), or as it is in 24-bit color.
+    fn indexed_ink(&self, color: Hsla, ink: Hsla, behind: Hsla, floor: f32) -> Hsla {
+        if !self.indexed {
+            return ink;
         }
+        self.ink_entry(color, ink, behind, floor, &[])
+            .map_or(ink, |entry| entry.rgb.into())
     }
 
     /// [`Self::tree_ink`] in 24-bit color, reading at `floor`.
@@ -837,7 +793,12 @@ impl Palette {
         }
     }
 
-    /// A mark distinct from its row's fill, the other mark if present, and selection fills.
+    /// A mark distinct from its row's fill, the other mark if present, and selection fills, in
+    /// its own hue or a gray, so a red mark never turns brown.
+    ///
+    /// It stands a step of lightness from its row's fill and from the marks under the selection
+    /// and the flash where its hue has room, so a word partly selected shows where the
+    /// selection ends.
     #[must_use]
     pub(super) fn distinct_mark(&self, fill: Hsla, behind: Hsla, other: Option<Hsla>) -> Hsla {
         if !self.indexed {
@@ -856,9 +817,16 @@ impl Palette {
         ];
         let contrasts = [behind, selected, flashed].map(indexed_lightness);
         let color = fill_bytes(fill);
-        visible_index(color, &beside, &contrasts)
-            .or_else(|| xterm_except(color, &beside))
-            .map_or(fill, |index| xterm_rgb(index).into())
+        let base = Oklab::from(color);
+        let family = |shown: Oklab| {
+            shown.chroma() < HUED || (base.chroma() >= HUED && within_hue(shown, base, SAME_HUE))
+        };
+        xterm_matching(color, &beside, |shown| {
+            family(shown) && separated(shown.l, &contrasts)
+        })
+        .or_else(|| xterm_matching(color, &beside, family))
+        .or_else(|| xterm_except(color, &beside))
+        .map_or(fill, |index| xterm_rgb(index).into())
     }
 
     /// The tint behind the selection: the flash's while it is what a copy just copied.
@@ -1000,81 +968,40 @@ const HUE_PER_STEP: f32 = std::f32::consts::PI / 36.0;
 /// colors do, such as flagged's red and changed's orange.
 const APART_HUE: f32 = std::f32::consts::PI / 9.0;
 
-/// How far in hue, in radians, a files tree ink in 256 colors stands from its color where an
-/// entry that near reads: a twelfth of the circle, so a green does not turn khaki beside a
-/// yellow while a green reads.
-const CLOSE_HUE: f32 = std::f32::consts::FRAC_PI_6;
+/// How far apart the gray ramp's entries lie, in sRGB levels.
+const RAMP_STEP: u8 = 10;
 
-/// Whether `color` shows the hue of `base`: it shows a hue, within [`SAME_HUE`] of `base`'s.
-fn in_hue(color: Oklab, base: Oklab) -> bool {
-    within_hue(color, base, SAME_HUE)
+/// How far apart the hues of `one` and `other` lie, in radians, up to half the circle.
+fn hue_turn(one: Oklab, other: Oklab) -> f32 {
+    let apart = (one.b.atan2(one.a) - other.b.atan2(other.a)).abs();
+    apart.min(std::f32::consts::TAU - apart)
 }
 
 /// Whether `color` shows a hue within `turn` radians of `base`'s.
 fn within_hue(color: Oklab, base: Oklab, turn: f32) -> bool {
-    let hue = |lab: Oklab| lab.b.atan2(lab.a);
-    let apart = (hue(color) - hue(base)).abs();
-    let apart = apart.min(std::f32::consts::TAU - apart);
-    color.a.hypot(color.b) >= HUED && apart <= turn
+    color.chroma() >= HUED && hue_turn(color, base) <= turn
 }
 
-/// The xterm entry absent from `used` that `accepts` nearest to `wanted` in Oklab with its
-/// difference in hue counted twice, so of entries as near it takes the one of `wanted`'s hue.
-fn closest_hue(wanted: Oklab, used: &[u8], accepts: impl Fn(Oklab) -> bool) -> Option<u8> {
-    let distance = |lab: Oklab| {
-        let (chroma, wanted_chroma) = (lab.chroma(), wanted.chroma());
-        let turn = lab.b.atan2(lab.a) - wanted.b.atan2(wanted.a);
-        let hue = 2.0 * (chroma * wanted_chroma).sqrt() * (turn / 2.0).sin();
-        (lab.l - wanted.l).powi(2) + (chroma - wanted_chroma).powi(2) + 4.0 * hue.powi(2)
-    };
-    (16..=255)
-        .filter(|index| !used.contains(index))
-        .map(|index| (index, Oklab::from(xterm_rgb(index))))
-        .filter(|&(_, lab)| accepts(lab))
-        .min_by(|&(_, one), &(_, other)| distance(one).total_cmp(&distance(other)))
-        .map(|(index, _)| index)
+/// An entry a review state's ink took on a band, which the states after it keep away from.
+struct Taken {
+    /// The state's color.
+    color: Hsla,
+    entry: &'static XtermEntry,
 }
 
-/// The nearest xterm entry to `wanted` absent from `used` whose Oklab value `reads`, in the hue
-/// of `base` where it has one.
-fn in_hue_matching(
-    wanted: Hsla,
-    base: Hsla,
-    used: &[u8],
-    reads: impl Fn(Oklab) -> bool,
-) -> Option<u8> {
-    let base = Oklab::from(base);
-    let hued = base.chroma() >= HUED;
-    xterm_matching(fill_bytes(wanted), used, |shown| {
-        reads(shown) && (!hued || in_hue(shown, base))
-    })
-}
-
-/// The grays of xterm's color cube, from black to white; the gray ramp, 232 to 255, holds the
-/// rest.
-const CUBE_GRAYS: [u8; 6] = [16, 59, 102, 145, 188, 231];
-
-/// How far apart the gray ramp's entries lie, in sRGB levels.
-const RAMP_STEP: u8 = 10;
-
-/// The shown file's band under a light theme's cursor `cursor` in 256 colors: the darkest
-/// gray two steps of the gray ramp paler than it and a step darker than the pane `surface`.
-fn paler_gray(cursor: Hsla, surface: Hsla) -> Option<Hsla> {
-    let level = |gray: Hsla| u16::from(gray.to_rgb().to_bytes()[0]);
-    let step = u16::from(RAMP_STEP);
-    CUBE_GRAYS
-        .into_iter()
-        .chain(232..=255)
-        .map(|index| -> Hsla { xterm_rgb(index).into() })
-        .filter(|&gray| {
-            level(gray) >= level(cursor) + 2 * step && level(surface) >= level(gray) + step
-        })
-        .min_by_key(|&gray| level(gray))
+/// How well an entry fits an overlay's place, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Fit {
+    /// Whether it breaks the overlay's cue: which side of the editor's background, and of the
+    /// overlays before it, it lies on and how far.
+    breaks_cue: bool,
+    /// How many of the overlay's neighbors it does not show against.
+    missed: usize,
 }
 
 /// The neutral gray darker than the light `pane` that reads at `contrast` against it.
 fn pale_gray(pane: Hsla, contrast: f32) -> Hsla {
-    let luminance = (theme::luminance(pane) + 0.05) / contrast - 0.05;
+    let luminance = (pane.to_rgb().luminance() + 0.05) / contrast - 0.05;
     // A gray's Oklab lightness is the cube root of its luminance.
     Oklab {
         l: luminance.max(0.0).cbrt(),
@@ -1101,13 +1028,23 @@ fn fill_index(fill: Hsla) -> u8 {
     xterm(fill_bytes(fill))
 }
 
+/// The xterm entry a terminal shows `fill` in.
+fn fill_entry(fill: Hsla) -> Option<&'static XtermEntry> {
+    xterm_entry(fill_index(fill))
+}
+
 fn indexed_lightness(index: u8) -> f32 {
     Oklab::from(xterm_rgb(index)).l
 }
 
-/// The nearest unreserved fill at least a step from each neighboring lightness.
-fn visible_index(color: Rgba, used: &[u8], beside: &[f32]) -> Option<u8> {
-    xterm_matching(color, used, |shown| separated(shown.l, beside))
+/// The WCAG contrast ratio of two xterm entries.
+fn contrast_of(one: &XtermEntry, other: &XtermEntry) -> f32 {
+    theme::luminance_contrast(one.luminance, other.luminance)
+}
+
+/// The squared distance of two colors in Oklab.
+fn distance(one: Oklab, other: Oklab) -> f32 {
+    (one.l - other.l).powi(2) + (one.a - other.a).powi(2) + (one.b - other.b).powi(2)
 }
 
 fn separated(lightness: f32, beside: &[f32]) -> bool {
@@ -1116,79 +1053,44 @@ fn separated(lightness: f32, beside: &[f32]) -> bool {
         .all(|&other| (lightness - other).abs() >= STEP)
 }
 
-/// Reserves an overlay that stands apart from existing fills, and at [`OVERLAY_CONTRAST`] from
-/// the fills it `shows_on`, keeping to its 24-bit color ([`calm`]) where that leaves it apart:
-/// the selection and the flash, which have `shows_on`, nearest in hue ([`calm_overlay`]), the
-/// marks under them the nearest such entry.
-/// If the palette is crowded, give its closest neighbors priority.
-fn reserve_overlay<const N: usize>(
-    fill: Hsla,
-    used: &mut Vec<u8>,
-    neighbors: [Hsla; N],
-    surfaces: &[f32],
-    shows_on: Option<&[Hsla]>,
-) -> Hsla {
-    let color = fill_bytes(fill);
-    let base = Oklab::from(color);
-    let by_hue = shows_on.is_some();
-    let shows_on = shows_on.unwrap_or_default();
-    let neighbors = neighbors.map(|fill| indexed_lightness(fill_index(fill)));
-    let shows = |shown: Oklab| {
-        let shown: Hsla = shown.to_rgb().into();
-        shows_on
-            .iter()
-            .all(|&fill| theme::contrast(shown, fill) >= OVERLAY_CONTRAST - 0.005)
+/// Reserves an overlay of the 24-bit color `fill`: of the entries absent from `used` that keep
+/// to it ([`calm`]), the one `fit` finds fits best, and of those the nearest in hue
+/// ([`calm_score`]).
+fn reserve_overlay(fill: Hsla, used: &mut Vec<u8>, fit: impl Fn(&XtermEntry) -> Fit) -> Hsla {
+    let base = Oklab::from(fill_bytes(fill));
+    let best = xterm_entries()
+        .iter()
+        .filter(|entry| !used.contains(&entry.index) && calm(entry.lab, base))
+        .min_by(|one, other| {
+            fit(one)
+                .cmp(&fit(other))
+                .then(calm_score(one.lab, base).total_cmp(&calm_score(other.lab, base)))
+        });
+    let Some(entry) = best else {
+        return reserve_fill(fill, used);
     };
-    let floors = |shown: Oklab| {
-        separated(shown.l, &neighbors) && separated(shown.l, surfaces) && shows(shown)
-    };
-    let keeping = |accepts: &dyn Fn(Oklab) -> bool| {
-        if by_hue {
-            calm_overlay(base, used, accepts)
-        } else {
-            xterm_matching(color, used, |shown| calm(shown, base) && accepts(shown))
-        }
-    };
-    let index = keeping(&floors)
-        .or_else(|| xterm_matching(color, used, floors))
-        .or_else(|| keeping(&|shown| separated(shown.l, &neighbors)))
-        .or_else(|| visible_index(color, used, &neighbors));
-    if let Some(index) = index {
-        used.push(index);
-        xterm_rgb(index).into()
-    } else {
-        reserve_fill(fill, used)
-    }
+    used.push(entry.index);
+    entry.rgb.into()
 }
 
 /// Whether an overlay's entry `shown` keeps to `base`, its 24-bit color: within [`SAME_HUE`] of
 /// its hue or a gray, with at most [`CALM_CHROMA`] more chroma, so a soft blue selection does
 /// not turn a vivid teal.
 fn calm(shown: Oklab, base: Oklab) -> bool {
-    shown.chroma() <= base.chroma() + CALM_CHROMA && (shown.chroma() < HUED || in_hue(shown, base))
+    shown.chroma() <= base.chroma() + CALM_CHROMA
+        && (shown.chroma() < HUED || within_hue(shown, base, SAME_HUE))
 }
 
-/// The entry for the selection or the flash of 24-bit color `base` absent from `used` that
-/// `accepts` and keeps to `base` ([`calm`]): the nearest in hue first, five degrees of it
-/// weighed as a [`STEP`] of lightness, then in lightness, a gray counted as far in hue as
-/// [`SAME_HUE`].
-fn calm_overlay(base: Oklab, used: &[u8], accepts: impl Fn(Oklab) -> bool) -> Option<u8> {
-    let hue = |lab: Oklab| lab.b.atan2(lab.a);
-    let score = |lab: Oklab| {
-        let turn = if lab.chroma() < HUED {
-            SAME_HUE
-        } else {
-            let apart = (hue(lab) - hue(base)).abs();
-            apart.min(std::f32::consts::TAU - apart)
-        };
-        turn / HUE_PER_STEP + (lab.l - base.l).abs() / STEP
+/// How far an overlay's entry `shown` lies from `base`, its 24-bit color: in hue first, five
+/// degrees of it weighed as a [`STEP`] of lightness, a gray counted as far as [`SAME_HUE`],
+/// then in lightness.
+fn calm_score(shown: Oklab, base: Oklab) -> f32 {
+    let turn = if shown.chroma() < HUED {
+        SAME_HUE
+    } else {
+        hue_turn(shown, base)
     };
-    (16..=255)
-        .filter(|index| !used.contains(index))
-        .map(|index| (index, Oklab::from(xterm_rgb(index))))
-        .filter(|&(_, lab)| calm(lab, base) && accepts(lab))
-        .min_by(|&(_, one), &(_, other)| score(one).total_cmp(&score(other)))
-        .map(|(index, _)| index)
+    turn / HUE_PER_STEP + (shown.l - base.l).abs() / STEP
 }
 
 /// Reserves the nearest available index and returns the exact RGB color of that entry.
@@ -1286,13 +1188,48 @@ mod tests {
         turned.min(360.0 - turned)
     }
 
+    /// The diff styles' backgrounds, each a palette of its own in 256 colors.
+    const BACKGROUNDS: [Background; 3] = [Background::None, Background::Muted, Background::Bold];
+
+    /// `color` as `palette` reaches the screen: the xterm entry a terminal of 256 colors shows
+    /// it in, or itself in 24-bit color.
+    fn shown(palette: &Palette, color: Hsla) -> Hsla {
+        if palette.indexed {
+            xterm_rgb(fill_index(color)).into()
+        } else {
+            color
+        }
+    }
+
+    /// Whether `color` has a hue, as the palette counts one.
+    fn hued(color: Hsla) -> bool {
+        Oklab::from(color).chroma() >= HUED
+    }
+
+    /// Whether `color` shows `base`'s hue: it has a hue within an eighth of the circle of it.
+    fn in_hue(color: Hsla, base: Hsla) -> bool {
+        hued(color) && turn(color, base) <= 45.0
+    }
+
+    /// The xterm entries that read at `floor` on the opaque `band` on its side toward `text`,
+    /// where a files tree ink may stand.
+    fn reading(band: Hsla, text: Hsla, floor: f32) -> Vec<Hsla> {
+        let toward_text = text.lightness() >= band.lightness();
+        (16..=255)
+            .map(|index| -> Hsla { xterm_rgb(index).into() })
+            .filter(|&entry| {
+                (entry.lightness() >= band.lightness()) == toward_text
+                    && contrast(entry, band) >= floor - 0.005
+            })
+            .collect()
+    }
+
     /// In every built-in theme, in 24-bit color and in xterm's 256, text on each of a hunk's
     /// solid colors reads at 4.5:1.
     #[test]
     fn ink_reads_on_every_hunk_color() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
-        let shown = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
         for theme in &themes {
             for palette in [
                 Palette::new(theme, None, None, Background::Bold),
@@ -1300,12 +1237,8 @@ mod tests {
             ] {
                 for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
                     let fill = palette.hunk_solid(tone);
-                    let ink = palette.ink_on(fill);
-                    let ink = if palette.indexed {
-                        contrast(shown(ink), shown(fill))
-                    } else {
-                        contrast(ink, fill)
-                    };
+                    let ink =
+                        contrast(shown(&palette, palette.ink_on(fill)), shown(&palette, fill));
                     if ink < CODE - 0.01 {
                         failures.push(format!(
                             "{} {tone:?} indexed {}: {ink:.2}",
@@ -1318,104 +1251,86 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme and diff style, in 24-bit color and in xterm's 256: on a dark
-    /// theme the files tree's cursor reads at 3:1 against the files pane as the terminal shows
-    /// it and the shown file's band at 2:1, in 256 colors both at 1.4:1; on a light theme both
-    /// are pale neutral grays, at 1.25:1 and 1.15:1 in 24-bit color, the shown file's band a
-    /// ramp step from the pane in 256 colors, an open name reads on both at 4.5:1, and the
-    /// selection and the flash show on both at 1.3:1. The shown file's band is softer than the cursor, nearer the pane, in 256 colors
-    /// two steps of the gray ramp from it, and in 24-bit color a hovered row is fainter than
-    /// either, so no other row looks selected.
+    /// In every built-in theme and diff style, in 24-bit color and in xterm's 256, the files
+    /// tree's bands hold their floors against the files pane as the screen shows it.
+    ///
+    /// On a dark theme in 24-bit color the cursor reads at 3:1 and the shown file's band at 2:1;
+    /// on a light one both are pale neutral grays, at 1.25:1 and 1.15:1.
+    /// In 256 colors both are neutral grays between the pane and the theme's text, within three
+    /// steps of lightness of their 24-bit bands, two ramp steps apart, and the shown file's band
+    /// a ramp step from the pane.
+    /// The shown file's band is always softer than the cursor, and in 24-bit color a hovered
+    /// row fainter than either, so no other row looks selected.
     #[test]
     fn the_tree_bands_hold_their_floors() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
+        let neutral = |band: Hsla| Oklab::from(band).chroma() < 0.005;
+        let level = |band: Hsla| band.to_rgb().to_bytes()[0];
         for theme in &themes {
             for background in BACKGROUNDS {
-                for palette in [
-                    Palette::new(theme, None, None, background),
-                    Palette::indexed(theme, None, None, background),
-                ] {
-                    let mode = if palette.indexed { "256" } else { "24-bit" };
-                    let surface: Hsla = if palette.indexed {
-                        xterm_rgb(fill_index(palette.surface)).into()
-                    } else {
-                        palette.surface
-                    };
+                let full = Palette::new(theme, None, None, background);
+                for palette in [full, Palette::indexed(theme, None, None, background)] {
+                    let surface = shown(&palette, palette.surface);
                     let against = |color: Hsla| contrast(color, surface);
-                    let (cursor, shown) = (against(palette.cursor), against(palette.shown_cursor));
-                    let hover = against(palette.hover);
-                    let level = |band: Hsla| band.to_rgb().to_bytes()[0];
+                    let (cursor, shown_band) = (palette.cursor, palette.shown_cursor);
                     let mut fail = |what: &str| {
                         failures.push(format!(
-                            "{} {background:?} {mode}: {what}: cursor {cursor:.2}, shown \
-                             {shown:.2}, hover {hover:.2}",
-                            theme.name
+                            "{} {background:?} indexed {}: {what}: cursor {:.2}, shown {:.2}",
+                            theme.name,
+                            palette.indexed,
+                            against(cursor),
+                            against(shown_band)
                         ));
                     };
-                    let floors = match (palette.light, palette.indexed) {
-                        (false, false) => Some((CURSOR_CONTRAST, SHOWN_CURSOR_CONTRAST)),
-                        (false, true) => {
-                            Some((INDEXED_SHOWN_CURSOR_CONTRAST, INDEXED_SHOWN_CURSOR_CONTRAST))
-                        }
-                        (true, false) => Some((LIGHT_CURSOR_CONTRAST, LIGHT_SHOWN_CURSOR_CONTRAST)),
-                        (true, true) => None,
-                    };
-                    if floors.is_some_and(|(cursor_floor, shown_floor)| {
-                        cursor < cursor_floor - 0.01 || shown < shown_floor - 0.01
-                    }) {
-                        fail("floor");
-                    }
-                    if palette.light
-                        && !palette.indexed
-                        && ((cursor - LIGHT_CURSOR_CONTRAST).abs() > 0.02
-                            || (shown - LIGHT_SHOWN_CURSOR_CONTRAST).abs() > 0.02)
-                    {
-                        fail("light bands not their gentle steps");
-                    }
-                    if cursor <= shown {
+                    if against(cursor) <= against(shown_band) {
                         fail("shown band not softer");
                     }
-                    if palette.indexed
-                        && level(palette.cursor).abs_diff(level(palette.shown_cursor))
-                            < 2 * RAMP_STEP
+                    if (palette.light || palette.indexed)
+                        && !(neutral(cursor) && neutral(shown_band))
                     {
-                        fail("bands under two ramp steps apart");
+                        fail("bands not neutral grays");
                     }
-                    if palette.light {
-                        if palette.indexed
-                            && level(surface).abs_diff(level(palette.shown_cursor)) < RAMP_STEP
-                        {
-                            fail("shown band under a ramp step from the pane");
-                        }
-                        let neutral = |band: Hsla| Oklab::from(band).chroma() < 0.005;
-                        if !(neutral(palette.cursor) && neutral(palette.shown_cursor)) {
-                            fail("bands not neutral grays");
-                        }
-                        for band in [palette.cursor, palette.shown_cursor] {
-                            let shown_ink = |color: Hsla| -> Hsla {
-                                if palette.indexed {
-                                    xterm_rgb(fill_index(color)).into()
-                                } else {
-                                    color
-                                }
-                            };
-                            for folder in [false, true] {
-                                let open = palette.progress_ink(Progress::Open, folder, Some(band));
-                                if contrast(shown_ink(open), shown_ink(band)) < CODE - 0.01 {
-                                    fail("an open name under 4.5:1");
-                                }
-                            }
-                            let overlays = [palette.selection, palette.copied];
-                            if overlays
-                                .iter()
-                                .any(|&overlay| contrast(overlay, band) < OVERLAY_CONTRAST - 0.01)
+                    match (palette.indexed, palette.light) {
+                        (false, false) => {
+                            if against(cursor) < CURSOR_CONTRAST - 0.01
+                                || against(shown_band) < SHOWN_CURSOR_CONTRAST - 0.01
                             {
-                                fail("an overlay does not show on a band");
+                                fail("under the floor");
+                            }
+                        }
+                        (false, true) => {
+                            if (against(cursor) - LIGHT_CURSOR_CONTRAST).abs() > 0.02
+                                || (against(shown_band) - LIGHT_SHOWN_CURSOR_CONTRAST).abs() > 0.02
+                            {
+                                fail("light bands not their gentle steps");
+                            }
+                        }
+                        (true, _) => {
+                            let text = palette.text.lightness();
+                            let between = |band: Hsla| {
+                                (band.lightness() - surface.lightness()) * (text - band.lightness())
+                                    > 0.0
+                            };
+                            let near = |band: Hsla, wanted: Hsla| {
+                                (band.lightness() - Oklab::from(fill_bytes(wanted)).l).abs()
+                                    <= 3.0 * STEP
+                            };
+                            if !(between(cursor) && between(shown_band)) {
+                                fail("bands not between the pane and the text");
+                            }
+                            if !(near(cursor, full.cursor) && near(shown_band, full.shown_cursor)) {
+                                fail("bands far from their 24-bit bands");
+                            }
+                            if level(cursor).abs_diff(level(shown_band)) < 2 * RAMP_STEP {
+                                fail("bands under two ramp steps apart");
+                            }
+                            if level(surface).abs_diff(level(shown_band)) < RAMP_STEP {
+                                fail("shown band under a ramp step from the pane");
                             }
                         }
                     }
-                    if !palette.indexed && hover >= shown {
+                    if !palette.indexed && against(palette.hover) >= against(shown_band) {
                         fail("hover");
                     }
                 }
@@ -1449,534 +1364,200 @@ mod tests {
         }
     }
 
-    /// In every light built-in theme and diff style in xterm's 256 colors, the cursor is a
-    /// gray between the pane and the text with room for the shown file's band, the darkest
-    /// gray two ramp steps paler and a ramp step from the pane: of those where every review
-    /// state's ink keeps its hue and flagged's and changed's stand 20 degrees apart, the one
-    /// nearest the theme's pale band, else the palest where the most of that holds.
+    /// In every built-in theme and diff style in xterm's 256 colors, the editor's overlays keep
+    /// the cues they give in 24-bit color and stay calm.
+    ///
+    /// The selection lies at least a step of lightness from the editor's background toward the
+    /// text, the flash a step beyond the selection, and the mark under each a step nearer the
+    /// background than its overlay, still a step off it, the flash's a step beyond the
+    /// selection's, so copying never darkens what is copied nor lightens a mark over its flash.
+    /// The selection and the flash stand a step of lightness from each of the editor's fills,
+    /// take neither of the files tree's bands' entries, and show on both bands at 1.3:1.
+    /// Each of the four stays within an eighth of the circle of its 24-bit hue or turns gray,
+    /// with no more than 0.02 more chroma, so a soft blue does not turn a vivid one.
     #[test]
-    fn indexed_light_bands_keep_the_inks_hues() {
+    fn indexed_overlays_keep_the_editors_cues() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
-        let grays: Vec<Hsla> = CUBE_GRAYS
-            .into_iter()
-            .chain(232..=255)
-            .map(|index| xterm_rgb(index).into())
-            .collect();
-        for theme in themes.iter().filter(|theme| theme.light()) {
+        for theme in &themes {
             for background in BACKGROUNDS {
                 let full = Palette::new(theme, None, None, background);
                 let palette = Palette::indexed(theme, None, None, background);
-                let surface: Hsla = xterm_rgb(fill_index(palette.surface)).into();
-                let level = |gray: Hsla| i32::from(gray.to_rgb().to_bytes()[0]);
-                let paler = |cursor: Hsla| {
-                    grays
-                        .iter()
-                        .copied()
-                        .filter(|&gray| {
-                            level(gray) >= level(cursor) + 20 && level(surface) >= level(gray) + 10
-                        })
-                        .min_by_key(|&gray| level(gray))
-                };
-                let kept = |band: Hsla| {
-                    let inks = palette.band_inks(band).files;
-                    let ink = |progress| {
-                        inks.iter()
-                            .find(|&&(state, _)| state == progress)
-                            .unwrap()
-                            .1
-                    };
-                    let hues = inks
-                        .iter()
-                        .filter(|&&(progress, ink)| {
-                            let color = palette.progress(progress);
-                            hued(color) && in_family(ink, color)
-                        })
-                        .count();
-                    let apart = turn(palette.flagged, palette.changed) >= 20.0
-                        && hued(ink(Progress::Flagged))
-                        && turn(ink(Progress::Flagged), ink(Progress::Changed)) >= 20.0;
-                    hues + usize::from(apart)
-                };
-                let all = states(&palette)
-                    .iter()
-                    .filter(|&&(_, color)| hued(color))
-                    .count()
-                    + usize::from(turn(palette.flagged, palette.changed) >= 20.0);
-                let candidates: Vec<(Hsla, usize)> = grays
-                    .iter()
-                    .copied()
-                    .filter(|&gray| {
-                        gray.lightness() < surface.lightness()
-                            && gray.lightness() > palette.text.lightness()
-                            && paler(gray).is_some()
-                    })
-                    .map(|gray| (gray, kept(gray)))
-                    .collect();
-                let most = candidates.iter().map(|&(_, kept)| kept).max().unwrap();
-                let wanted = Oklab::from(fill_bytes(full.cursor)).l;
-                let expected = if most == all {
-                    candidates
-                        .iter()
-                        .filter(|&&(_, kept)| kept == all)
-                        .min_by(|one, other| {
-                            (one.0.lightness() - wanted)
-                                .abs()
-                                .total_cmp(&(other.0.lightness() - wanted).abs())
-                        })
-                } else {
-                    candidates
-                        .iter()
-                        .filter(|&&(_, kept)| kept == most)
-                        .max_by(|one, other| one.0.lightness().total_cmp(&other.0.lightness()))
-                }
-                .unwrap()
-                .0;
-                if fill_index(palette.cursor) != fill_index(expected)
-                    || Some(fill_index(palette.shown_cursor)) != paler(expected).map(fill_index)
-                {
+                let show = |color: Hsla| shown(&palette, color);
+                let toward = if palette.light { -1.0 } else { 1.0 };
+                let editor = show(palette.background).lightness();
+                let depth = |color: Hsla| (show(color).lightness() - editor) * toward / STEP;
+                let (selection, flash) = (depth(palette.selection), depth(palette.copied));
+                let (selection_mark, flash_mark) =
+                    (depth(palette.selection_mark), depth(palette.copied_mark));
+                let within =
+                    |value: f32, low: f32, high: f32| (low - 1e-3..=high + 1e-3).contains(&value);
+                let mut fail = |what: &str| {
                     failures.push(format!(
-                        "{} {background:?}: cursor {:?} shown {:?}, expected {expected:?}",
-                        theme.name, palette.cursor, palette.shown_cursor
+                        "{} {background:?}: {what}: steps selection {selection:.1}, mark \
+                         {selection_mark:.1}, flash {flash:.1}, mark {flash_mark:.1}",
+                        theme.name
                     ));
+                };
+                if selection < 1.0 - 1e-3 {
+                    fail("selection not a step toward the text");
                 }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// In every dark built-in theme and diff style in xterm's 256 colors, each of the files
-    /// tree's bands is a gray between the pane and the text, neither the selection's or the flash's
-    /// entry, leaving room under it for the shown file's band for the cursor, and reading at
-    /// 1.4:1, softer than the cursor and two ramp steps from it, for the shown file's band. Of those it prefers one that leaves the most review states with a hue
-    /// an ink in their hue, then one at 1.3:1 from the selection and the flash, and among the
-    /// preferred it is the nearest in Oklab lightness to the theme's own band.
-    #[test]
-    fn indexed_bands_are_the_preferred_grays() {
-        let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        let grays: Vec<u8> = CUBE_GRAYS.into_iter().chain(232..=255).collect();
-        for theme in themes.iter().filter(|theme| !theme.light()) {
-            for background in BACKGROUNDS {
-                let full = Palette::new(theme, None, None, background);
-                let palette = Palette::indexed(theme, None, None, background);
-                let surface: Hsla = xterm_rgb(fill_index(palette.surface)).into();
-                let against = |gray: Hsla| contrast(gray, surface);
-                let overlays = [palette.selection, palette.copied];
-                let level = |band: Hsla| band.to_rgb().to_bytes()[0];
-                let inked = |band: Hsla| {
-                    states(&palette)
-                        .iter()
-                        .filter(|&&(_, color)| {
-                            hued(color)
-                                && ink_entries(band, palette.text, color)
-                                    .iter()
-                                    .any(|&index| in_family(xterm_rgb(index).into(), color))
-                        })
-                        .count()
-                };
-                let prefers = |gray: Hsla| {
-                    let shows = overlays
-                        .iter()
-                        .all(|&overlay| contrast(gray, overlay) >= OVERLAY_CONTRAST - 0.005);
-                    (inked(gray), shows)
-                };
-                let grays_between: Vec<Hsla> = grays
-                    .iter()
-                    .filter(|&&index| !overlays.map(fill_index).contains(&index))
-                    .map(|&index| -> Hsla { xterm_rgb(index).into() })
-                    .filter(|&gray| {
-                        (gray.lightness() - surface.lightness())
-                            * (palette.text.lightness() - gray.lightness())
-                            > 0.0
-                    })
-                    .collect();
-                let under = |cursor: Hsla, gray: Hsla| {
-                    against(gray) >= INDEXED_SHOWN_CURSOR_CONTRAST - 0.005
-                        && against(gray) < against(cursor)
-                        && level(gray).abs_diff(level(cursor)) >= 2 * RAMP_STEP
-                };
-                for (band, wanted, cursor) in [
-                    (palette.cursor, full.cursor, None),
-                    (
-                        palette.shown_cursor,
-                        full.shown_cursor,
-                        Some(palette.cursor),
-                    ),
-                ] {
-                    let allowed: Vec<Hsla> = grays_between
-                        .iter()
-                        .copied()
-                        .filter(|&gray| match cursor {
-                            None => grays_between.iter().any(|&shown| under(gray, shown)),
-                            Some(cursor) => under(cursor, gray),
-                        })
-                        .collect();
-                    let Some(best) = allowed.iter().map(|&gray| prefers(gray)).max() else {
-                        continue;
-                    };
-                    let wanted = Oklab::from(fill_bytes(wanted)).l;
-                    let off = |gray: Hsla| (gray.lightness() - wanted).abs();
-                    let nearest = allowed
-                        .iter()
-                        .filter(|&&gray| prefers(gray) == best)
-                        .map(|&gray| off(gray))
-                        .fold(f32::INFINITY, f32::min);
-                    if !grays.contains(&fill_index(band))
-                        || prefers(band) != best
-                        || off(band) > nearest + 1e-6
-                    {
-                        failures.push(format!(
-                            "{} {background:?}: {band:?} {:?} {:.4}, best {best:?} {nearest:.4}",
-                            theme.name,
-                            prefers(band),
-                            off(band)
-                        ));
-                    }
+                if flash < selection + 1.0 - 1e-3 {
+                    fail("flash not a step beyond the selection");
                 }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// In every built-in theme and diff style in xterm's 256 colors, the selection, the flash
-    /// and the marks under them stay within an eighth of the circle of their own hue or turn
-    /// gray, and show no more than 0.02 more chroma than in 24-bit color, so a soft blue does
-    /// not turn a vivid one nor a teal gray a pink.
-    #[test]
-    fn indexed_overlays_stay_calm() {
-        let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        for theme in &themes {
-            for background in BACKGROUNDS {
-                let full = Palette::new(theme, None, None, background);
-                let palette = Palette::indexed(theme, None, None, background);
-                for (what, shown, base) in [
-                    ("selection", palette.selection, full.selection),
-                    (
-                        "selection mark",
-                        palette.selection_mark,
-                        full.selection_mark,
-                    ),
-                    ("flash", palette.copied, full.copied),
-                    ("flash mark", palette.copied_mark, full.copied_mark),
-                ] {
-                    let (lab, base) = (Oklab::from(shown), Oklab::from(fill_bytes(base)));
-                    let gray = lab.chroma() < HUED;
-                    if lab.chroma() > base.chroma() + 0.02 + 1e-4
-                        || !(gray || turn(shown, base.to_rgb().into()) <= 45.0)
-                    {
-                        failures.push(format!(
-                            "{} {background:?}: {what} {shown:?} from {:?}",
-                            theme.name,
-                            Hsla::from(base.to_rgb())
-                        ));
-                    }
+                if !within(selection_mark, 1.0, selection - 1.0) {
+                    fail("selection's mark not a step nearer the background");
                 }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// In every built-in theme and diff style in xterm's 256 colors, the selection and the flash
-    /// each take, of the entries that keep to their 24-bit color and stand a step of lightness
-    /// from the editor's fills and from what they lie on, the nearest in hue first, five
-    /// degrees weighed as a step of lightness, then in lightness: a slate blue rather than a
-    /// teal or a violet.
-    #[test]
-    fn indexed_selection_and_flash_take_the_nearest_hue() {
-        let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        let hue = |lab: Oklab| lab.b.atan2(lab.a).to_degrees();
-        for theme in &themes {
-            for background in BACKGROUNDS {
-                let fills = match background {
-                    Background::Muted => Background::Bold,
-                    background => background,
-                };
-                let full = Palette::new(theme, None, None, fills);
-                let palette = Palette::indexed(theme, None, None, background);
-                let mut used: Vec<u8> = [
-                    full.background,
-                    full.band,
-                    full.selected_band,
-                    full.removed_line,
-                    full.added_line,
-                    full.quiet_line,
+                if !within(flash_mark, selection_mark + 1.0, flash - 1.0) {
+                    fail("flash's mark out of place");
+                }
+                let fills = [
+                    palette.background,
+                    palette.band,
+                    palette.selected_band,
+                    palette.removed_line,
+                    palette.added_line,
+                    palette.quiet_line,
                     palette.moved_line,
                     palette.edited_line,
-                    full.surface,
-                    full.raised,
-                ]
-                .map(fill_index)
-                .into();
-                let surfaces: Vec<f32> =
-                    used.iter().map(|&index| indexed_lightness(index)).collect();
-                // A light theme's pale bands come first, and its overlays show on them.
-                let bands = if palette.light {
-                    used.extend([palette.cursor, palette.shown_cursor].map(fill_index));
-                    vec![palette.cursor, palette.shown_cursor]
-                } else {
-                    Vec::new()
-                };
-                let flash_shows_on: Vec<Hsla> = if palette.light {
-                    bands.iter().copied().chain([palette.selection]).collect()
-                } else {
-                    Vec::new()
-                };
-                for (what, shown, base, beside, shows_on) in [
-                    (
-                        "selection",
-                        palette.selection,
-                        full.selection,
-                        palette.background,
-                        bands.clone(),
-                    ),
-                    (
-                        "flash",
-                        palette.copied,
-                        full.copied,
-                        palette.selection,
-                        flash_shows_on.clone(),
-                    ),
+                    palette.raised,
+                    palette.surface,
+                ];
+                let bands = [palette.cursor, palette.shown_cursor];
+                for overlay in [palette.selection, palette.copied] {
+                    if bands.map(fill_index).contains(&fill_index(overlay)) {
+                        fail("an overlay takes a band's entry");
+                    }
+                    let lightness = show(overlay).lightness();
+                    if fills
+                        .iter()
+                        .any(|&fill| (show(fill).lightness() - lightness).abs() < STEP - 1e-4)
+                    {
+                        fail("an overlay within a step of an editor's fill");
+                    }
+                    if bands
+                        .iter()
+                        .any(|&band| contrast(show(overlay), show(band)) < OVERLAY_CONTRAST - 0.01)
+                    {
+                        fail("an overlay does not show on a band");
+                    }
+                }
+                for (overlay, base) in [
+                    (palette.selection, full.selection),
+                    (palette.selection_mark, full.selection_mark),
+                    (palette.copied, full.copied),
+                    (palette.copied_mark, full.copied_mark),
                 ] {
-                    let base = Oklab::from(fill_bytes(base));
-                    let score = |lab: Oklab| {
-                        let turn = if lab.chroma() < HUED {
-                            45.0
-                        } else {
-                            let apart = (hue(lab) - hue(base)).rem_euclid(360.0);
-                            apart.min(360.0 - apart)
-                        };
-                        turn / 5.0 + (lab.l - base.l).abs() / STEP
-                    };
-                    let beside = indexed_lightness(fill_index(beside));
-                    let best = (16..=255)
-                        .filter(|index| !used.contains(index))
-                        .map(|index| Oklab::from(xterm_rgb(index)))
-                        .filter(|&lab| {
-                            let gray = lab.chroma() < HUED;
-                            lab.chroma() <= base.chroma() + 0.02
-                                && (gray || turn(lab.to_rgb().into(), base.to_rgb().into()) <= 45.0)
-                                && (lab.l - beside).abs() >= STEP
-                                && surfaces.iter().all(|&fill| (lab.l - fill).abs() >= STEP)
-                                && shows_on.iter().all(|&fill| {
-                                    contrast(lab.to_rgb().into(), fill) >= OVERLAY_CONTRAST - 0.005
-                                })
-                        })
-                        .map(score)
-                        .fold(f32::INFINITY, f32::min);
-                    let chosen = score(Oklab::from(shown));
-                    if best.is_finite() && chosen > best + 1e-4 {
-                        failures.push(format!(
-                            "{} {background:?}: {what} {shown:?} scores {chosen:.2}, best {best:.2}",
-                            theme.name
-                        ));
+                    let base: Hsla = fill_bytes(base).into();
+                    let calm = Oklab::from(overlay).chroma()
+                        <= Oklab::from(base).chroma() + CALM_CHROMA + 1e-4
+                        && (!hued(overlay) || turn(overlay, base) <= 45.0);
+                    if !calm {
+                        fail(&format!("{overlay:?} not calm beside {base:?}"));
                     }
-                    used.push(fill_index(shown));
                 }
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme and diff style in xterm's 256 colors, on either band, a flagged
-    /// and a changed name's inks stand at least 20 degrees apart in hue, a red against an
-    /// orange, wherever their colors do and an entry in changed's hue reads at 3:1 on the band
-    /// that far from flagged's ink, which is chosen first.
+    /// A theme's own selection takes neither of the files tree's bands' entries in xterm's 256
+    /// colors, so selecting on the cursor's row shows, there at 1.3:1, as it does with a light
+    /// gray selection on Catppuccin Latte, whose pale cursor would otherwise take its entry.
     #[test]
-    fn flagged_and_changed_inks_differ() {
+    fn a_theme_selection_shows_on_the_tree_bands() {
         let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        for theme in &themes {
-            for background in BACKGROUNDS {
-                let palette = Palette::indexed(theme, None, None, background);
-                if turn(palette.flagged, palette.changed) < 20.0 {
-                    continue;
-                }
-                for band in [palette.cursor, palette.shown_cursor] {
-                    for folder in [false, true] {
-                        let ink = |progress| palette.progress_ink(progress, folder, Some(band));
-                        let (flagged, changed) = (ink(Progress::Flagged), ink(Progress::Changed));
-                        let entries = |color: Hsla| -> Vec<Hsla> {
-                            ink_entries(band, palette.text, color)
-                                .into_iter()
-                                .map(|index| xterm_rgb(index).into())
-                                .filter(|&entry| in_family(entry, color))
-                                .collect()
-                        };
-                        // Changed is chosen after flagged and moves away from its ink.
-                        let possible = entries(palette.changed)
-                            .iter()
-                            .any(|&other| turn(flagged, other) >= 20.0);
-                        if possible
-                            && !(hued(flagged) && hued(changed) && turn(flagged, changed) >= 20.0)
-                        {
-                            failures.push(format!(
-                                "{} {background:?} folder {folder}: {flagged:?} and {changed:?}",
-                                theme.name
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// In every built-in theme and diff style in xterm's 256 colors, on either band, a partly
-    /// reviewed and an approved file's inks stand at least a twelfth of the circle apart in hue
-    /// wherever their 24-bit inks stand an eighth apart, so approved stays green beside the
-    /// yellow rather than turning khaki.
-    #[test]
-    fn partial_and_done_inks_keep_their_hues_apart() {
-        let (themes, _) = theme::all(None);
-        let mut failures = Vec::new();
-        for theme in &themes {
-            for background in BACKGROUNDS {
-                let full = Palette::new(theme, None, None, background);
-                let palette = Palette::indexed(theme, None, None, background);
-                for (band, full_band) in [
-                    (palette.cursor, full.cursor),
-                    (palette.shown_cursor, full.shown_cursor),
-                ] {
-                    for folder in [false, true] {
-                        let ink = |palette: &Palette, band: Hsla, progress| {
-                            palette.progress_ink(progress, folder, Some(band))
-                        };
-                        let (partial, done) = (
-                            ink(&palette, band, Progress::Partial),
-                            ink(&palette, band, Progress::Done),
-                        );
-                        let apart_in_full = turn(
-                            ink(&full, full_band, Progress::Partial),
-                            ink(&full, full_band, Progress::Done),
-                        );
-                        if hued(partial)
-                            && hued(done)
-                            && apart_in_full >= 45.0
-                            && turn(partial, done) < 30.0
-                        {
-                            failures.push(format!(
-                                "{} {background:?} folder {folder}: {partial:?} and {done:?} \
-                                 {:.0} degrees apart",
-                                theme.name,
-                                turn(partial, done)
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// The diff styles' backgrounds, each a palette of its own in 256 colors.
-    const BACKGROUNDS: [Background; 3] = [Background::None, Background::Muted, Background::Bold];
-
-    /// Within an eighth of the circle of `base`'s hue, measured here on its own.
-    fn in_family(color: Hsla, base: Hsla) -> bool {
-        Oklab::from(color).chroma() >= 0.03 && turn(color, base) <= 45.0
-    }
-
-    /// Whether `color` has a hue, as the palette counts one.
-    fn hued(color: Hsla) -> bool {
-        Oklab::from(color).chroma() >= HUED
-    }
-
-    /// The xterm entries an ink of `base` may take on the opaque `band` in 256 colors: those
-    /// that read at 3:1 on it on its side toward `text`, in the hue of `base` where any is, and
-    /// otherwise the grays.
-    fn ink_entries(band: Hsla, text: Hsla, base: Hsla) -> Vec<u8> {
-        let toward_text = text.lightness() >= band.lightness();
-        let reading: Vec<u8> = (16..=255)
-            .filter(|&index| {
-                let entry: Hsla = xterm_rgb(index).into();
-                (entry.lightness() >= band.lightness()) == toward_text
-                    && contrast(entry, band) >= LEGIBLE - 0.005
-            })
-            .collect();
-        let of = |keep: &dyn Fn(Hsla) -> bool| -> Vec<u8> {
-            reading
+        for (name, selection) in [("catppuccin-latte", 0x00c6_c6c6), ("one-dark", 0x003e_4452)] {
+            let mut theme = themes
                 .iter()
-                .copied()
-                .filter(|&index| keep(xterm_rgb(index).into()))
-                .collect()
-        };
-        let in_hue = of(&|entry| in_family(entry, base));
-        if hued(base) && !in_hue.is_empty() {
-            in_hue
-        } else {
-            of(&|entry| !hued(entry))
+                .find(|theme| theme.name == name)
+                .unwrap()
+                .clone();
+            theme.ui.selection = Some(rgb(selection).into());
+            for background in BACKGROUNDS {
+                let palette = Palette::indexed(&theme, None, None, background);
+                let entry = fill_index(palette.selection);
+                assert_ne!(fill_index(palette.cursor), entry, "{name} {background:?}");
+                assert_ne!(
+                    fill_index(palette.shown_cursor),
+                    entry,
+                    "{name} {background:?}"
+                );
+                let shows = contrast(palette.cursor, xterm_rgb(entry).into());
+                assert!(
+                    shows >= OVERLAY_CONTRAST - 0.01,
+                    "{name} {background:?}: {shows:.2}"
+                );
+            }
         }
-    }
-
-    /// The review states with their colors, in the order the palette chooses their inks.
-    fn states(palette: &Palette) -> [(Progress, Hsla); 5] {
-        INK_ORDER.map(|progress| (progress, palette.progress(progress)))
     }
 
     /// In every built-in theme and diff style, in 24-bit color and in xterm's 256, a file's and
     /// a folder's ink in each review state, and the change kind's, on either band reads at 3:1
-    /// there in the colors the terminal shows, so its pass leaves it as it is, and still does
-    /// under the selection and the copy's flash laid over it, as that pass makes text read. In
-    /// 256 colors a review state's ink keeps its state's hue wherever an entry of that hue
-    /// reads at 3:1 on the band's side toward the text, rather than turning white or gray.
+    /// there in the colors the screen shows, an open name on a light theme's pale band at
+    /// 4.5:1, so its pass leaves it as it is, and still at 3:1 under the selection and the
+    /// copy's flash laid over it, as that pass makes text read.
+    ///
+    /// In 256 colors each state's ink keeps its state's hue or is a gray: every state but the
+    /// open one, the theme's text, keeps its hue wherever an entry in it reads on the band's
+    /// side toward the text, and the open state stays as muted as its color, so a near-gray
+    /// text never turns a saturated violet.
     #[test]
     fn tree_inks_read_on_their_band_and_the_selection() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
-        let quantized = |color: Hsla| -> Hsla { xterm_rgb(fill_index(color)).into() };
         for theme in &themes {
             for background in BACKGROUNDS {
                 for palette in [
                     Palette::new(theme, None, None, background),
                     Palette::indexed(theme, None, None, background),
                 ] {
-                    let mode = if palette.indexed { "256" } else { "24-bit" };
-                    let shown = |color: Hsla| {
-                        if palette.indexed {
-                            quantized(color)
-                        } else {
-                            color
-                        }
-                    };
+                    let show = |color: Hsla| shown(&palette, color);
                     let editor = palette.background;
                     for band in [palette.cursor, palette.shown_cursor] {
                         let mut inks = Vec::new();
-                        for (progress, color) in states(&palette) {
+                        for progress in INK_ORDER {
                             for folder in [false, true] {
                                 let ink = palette.progress_ink(progress, folder, Some(band));
-                                inks.push((ink, Some(color)));
+                                inks.push((ink, Some(progress)));
                             }
                         }
-                        let kind = palette.kind_modified;
-                        inks.push((palette.tree_ink(kind, band), None));
-                        for (ink, state) in inks {
-                            let on_band = shown(ink);
-                            let mut reads = vec![contrast(on_band, shown(band))];
+                        inks.push((palette.tree_ink(palette.kind_modified, band), None));
+                        for (ink, progress) in inks {
+                            let floor =
+                                progress.map_or(LEGIBLE, |progress| palette.ink_floor(progress));
+                            let on_band = contrast(show(ink), show(band));
+                            let mut reads = vec![on_band];
                             for overlay in [palette.selection, palette.copied] {
-                                let read = readable(ink, overlay, editor, shown);
-                                reads.push(contrast(shown(read), shown(overlay)));
+                                let read = readable(ink, overlay, editor, show);
+                                reads.push(contrast(show(read), show(overlay)));
                             }
-                            if reads.iter().any(|&read| read < LEGIBLE - 0.01) {
-                                failures.push(format!(
-                                    "{} {background:?} {mode}: {on_band:?} on band, selection, \
-                                     flash {reads:.2?}",
-                                    theme.name
-                                ));
-                            }
-                            let Some(color) = state.filter(|_| palette.indexed) else {
-                                continue;
-                            };
-                            if hued(color)
-                                && !in_family(on_band, color)
-                                && ink_entries(band, palette.text, color)
-                                    .iter()
-                                    .any(|&index| in_family(xterm_rgb(index).into(), color))
+                            if on_band < floor - 0.01
+                                || reads.iter().any(|&read| read < LEGIBLE - 0.01)
                             {
                                 failures.push(format!(
-                                    "{} {background:?}: {color:?} shows as {on_band:?} on {band:?}",
+                                    "{} {background:?} indexed {}: {ink:?} on band, \
+                                     selection, flash {reads:.2?}",
+                                    theme.name, palette.indexed
+                                ));
+                            }
+                            let Some(progress) = progress.filter(|_| palette.indexed) else {
+                                continue;
+                            };
+                            let color = palette.progress(progress);
+                            let entries = reading(show(band), palette.text, floor);
+                            let keeps = in_hue(ink, color)
+                                || !hued(ink)
+                                    && (progress == Progress::Open
+                                        || !hued(color)
+                                        || !entries.iter().any(|&entry| in_hue(entry, color)));
+                            let muted = progress != Progress::Open
+                                || Oklab::from(ink).chroma()
+                                    <= Oklab::from(color).chroma() + CALM_CHROMA;
+                            if !(keeps && muted) {
+                                failures.push(format!(
+                                    "{} {background:?}: {progress:?} {color:?} shows as {ink:?} \
+                                     on {band:?}",
                                     theme.name
                                 ));
                             }
@@ -1988,12 +1569,13 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme and diff style in xterm's 256 colors, on either band, two review
-    /// states whose files' or folders' inks the 24-bit palette keeps apart take one entry only
-    /// where the later of them, in the order the palette chooses them, has no other entry it
-    /// may take free of the states before it.
+    /// In every built-in theme and diff style in xterm's 256 colors, on either band, the
+    /// review states' inks stay apart where xterm leaves room: a state chosen after another
+    /// stands 20 degrees in hue from its ink wherever their colors stand that far apart, a red
+    /// against an orange, and takes an entry of its own wherever their 24-bit inks differ,
+    /// unless no entry of its hue or gray that reads on the band allows it.
     #[test]
-    fn tree_inks_stay_apart_where_xterm_has_room() {
+    fn tree_inks_keep_their_states_apart() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
         for theme in &themes {
@@ -2005,25 +1587,53 @@ mod tests {
                     (palette.shown_cursor, full.shown_cursor),
                 ] {
                     for folder in [false, true] {
-                        let inks = states(&palette).map(|(progress, color)| {
+                        let inks = INK_ORDER.map(|progress| {
                             let ink = palette.progress_ink(progress, folder, Some(band));
-                            let full = full.progress_ink(progress, folder, Some(full_band));
-                            (fill_index(ink), full, color)
+                            (
+                                progress,
+                                ink,
+                                full.progress_ink(progress, folder, Some(full_band)),
+                            )
                         });
-                        for (later, &(entry, full_ink, color)) in inks.iter().enumerate() {
-                            let before: Vec<u8> =
-                                inks[..later].iter().map(|&(entry, _, _)| entry).collect();
-                            let shares = inks[..later].iter().any(|&(other, other_full, _)| {
-                                other == entry && distance(other_full, full_ink) >= 2.0
-                            });
-                            let free = ink_entries(band, palette.text, color)
-                                .into_iter()
-                                .any(|index| !before.contains(&index));
-                            if shares && free {
-                                failures.push(format!(
-                                    "{} {background:?} folder {folder}: {color:?} shares {entry}",
-                                    theme.name
-                                ));
+                        for (later, &(progress, ink, full_ink)) in inks.iter().enumerate() {
+                            let color = palette.progress(progress);
+                            let family: Vec<Hsla> =
+                                reading(band, palette.text, palette.ink_floor(progress))
+                                    .into_iter()
+                                    .filter(|&entry| !hued(entry) || in_hue(entry, color))
+                                    .collect();
+                            for &(other, other_ink, other_full) in &inks[..later] {
+                                let apart = turn(palette.progress(other), color) >= 20.0;
+                                let turned = |entry: Hsla| {
+                                    hued(entry) && hued(other_ink) && turn(entry, other_ink) >= 20.0
+                                };
+                                if apart
+                                    && hued(other_ink)
+                                    && !turned(ink)
+                                    && family.iter().any(|&entry| turned(entry))
+                                {
+                                    failures.push(format!(
+                                        "{} {background:?} folder {folder}: {progress:?} {ink:?} \
+                                         near {other:?} {other_ink:?}",
+                                        theme.name
+                                    ));
+                                }
+                                let taken: Vec<u8> = inks[..later]
+                                    .iter()
+                                    .map(|&(_, ink, _)| fill_index(ink))
+                                    .collect();
+                                if fill_index(ink) == fill_index(other_ink)
+                                    && distance(full_ink, other_full) >= 2.0
+                                    && family
+                                        .iter()
+                                        .any(|&entry| !taken.contains(&fill_index(entry)))
+                                {
+                                    failures.push(format!(
+                                        "{} {background:?} folder {folder}: {progress:?} shares \
+                                         {other:?}'s {ink:?}",
+                                        theme.name
+                                    ));
+                                }
                             }
                         }
                     }
@@ -2033,63 +1643,90 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme and diff style in xterm's 256 colors, neither of the files tree's
-    /// bands takes the selection's or the flash's entry. On a dark theme the editor's overlays,
-    /// the selection, the copy's flash and the marks under them, take the entries they take
-    /// with no files tree; on a light theme, whose pale bands come first, the selection and the
-    /// flash stand at 1.3:1 from both bands and the flash from the selection, so either shows
-    /// laid over a band.
+    /// In every built-in theme and diff style in xterm's 256 colors, a changed word's mark, on
+    /// each fill it can stand on, keeps its 24-bit hue or turns gray, never another hue, so a
+    /// removed word's red never turns brown.
+    ///
+    /// It takes none of its row's, the other mark's or the overlays' entries, and stands a step
+    /// of lightness from its row and from the marks under the selection and the flash wherever
+    /// an entry of its hue or a gray does, so a word partly selected shows where the selection
+    /// ends.
     #[test]
-    fn indexed_overlays_ignore_the_tree_bands() {
+    fn indexed_marks_keep_their_hue_and_stand_apart() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
         for theme in &themes {
             for background in BACKGROUNDS {
                 let palette = Palette::indexed(theme, None, None, background);
-                // As `Palette::indexed` draws the soft style: with the bold style's fills.
-                let shown = match background {
-                    Background::Muted => Background::Bold,
-                    background => background,
-                };
-                let mut editor = Palette {
-                    indexed: true,
-                    ..Palette::new(theme, None, None, shown)
-                };
-                editor.reserve_editor(theme);
-                let overlays = |palette: &Palette| {
-                    [
-                        palette.selection,
-                        palette.selection_mark,
-                        palette.copied,
-                        palette.copied_mark,
-                    ]
-                };
-                if !palette.light && overlays(&palette) != overlays(&editor) {
-                    failures.push(format!("{} {background:?}: overlays moved", theme.name));
-                }
-                let bands = [palette.cursor, palette.shown_cursor];
-                for (overlay, beside) in [
-                    (palette.selection, vec![bands[0], bands[1]]),
-                    (palette.copied, vec![bands[0], bands[1], palette.selection]),
-                ] {
-                    if palette.light
-                        && beside
-                            .iter()
-                            .any(|&fill| contrast(overlay, fill) < OVERLAY_CONTRAST - 0.01)
-                    {
-                        failures.push(format!(
-                            "{} {background:?}: {overlay:?} does not show",
-                            theme.name
-                        ));
-                    }
-                }
-                for band in [palette.cursor, palette.shown_cursor] {
-                    for overlay in [palette.selection, palette.copied] {
-                        if fill_index(band) == fill_index(overlay) {
-                            failures.push(format!(
-                                "{} {background:?}: {band:?} is the entry of {overlay:?}",
-                                theme.name
-                            ));
+                let show = |color: Hsla| shown(&palette, color);
+                let overlays = [
+                    palette.selection,
+                    palette.selection_mark,
+                    palette.copied,
+                    palette.copied_mark,
+                ]
+                .map(fill_index);
+                let marks = [
+                    (palette.removed_line, palette.kind_deleted),
+                    (palette.added_line, palette.kind_added),
+                    (palette.moved_line, palette.moved),
+                    (palette.background, palette.kind_deleted),
+                    (palette.background, palette.kind_added),
+                    (palette.background, palette.moved),
+                    (palette.background, palette.faint),
+                ];
+                let behinds = [
+                    palette.edited_line,
+                    palette.quiet_line,
+                    palette.background,
+                    palette.band,
+                    palette.selected_band,
+                ];
+                for (line, hue) in marks {
+                    for behind in behinds.into_iter().chain([line]) {
+                        let fill = palette.mark(line, hue);
+                        let base: Hsla = fill_bytes(fill).into();
+                        let family =
+                            |entry: Hsla| !hued(entry) || (hued(base) && in_hue(entry, base));
+                        let word = palette.distinct_mark(
+                            palette.mark(palette.added_line, palette.kind_added),
+                            behind,
+                            None,
+                        );
+                        for beside in [None, Some(word)] {
+                            let mark = palette.distinct_mark(fill, behind, beside);
+                            let avoided: Vec<u8> = [fill_index(behind)]
+                                .into_iter()
+                                .chain(beside.map(fill_index))
+                                .chain(overlays)
+                                .collect();
+                            let spaced = |entry: Hsla| {
+                                [behind, palette.selection_mark, palette.copied_mark]
+                                    .iter()
+                                    .all(|&fill| {
+                                        (entry.lightness() - show(fill).lightness()).abs() >= STEP
+                                    })
+                            };
+                            let room = (16..=255)
+                                .filter(|index| !avoided.contains(index))
+                                .map(|index| -> Hsla { xterm_rgb(index).into() })
+                                .any(|entry| family(entry) && spaced(entry));
+                            let mut fail = |what: &str| {
+                                failures.push(format!(
+                                    "{} {background:?}: {base:?} on {behind:?} shows as \
+                                     {mark:?}: {what}",
+                                    theme.name
+                                ));
+                            };
+                            if !family(mark) {
+                                fail("another hue");
+                            }
+                            if avoided.contains(&fill_index(mark)) {
+                                fail("a neighbor's entry");
+                            }
+                            if room && !spaced(mark) {
+                                fail("within a step of its row or an overlay's mark");
+                            }
                         }
                     }
                 }

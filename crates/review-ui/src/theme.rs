@@ -314,16 +314,8 @@ pub(crate) fn luminance_contrast(one: f32, other: f32) -> f32 {
 }
 
 /// The relative luminance of a color, as WCAG defines it.
-pub(crate) fn luminance(color: Hsla) -> f32 {
-    let rgb = color.to_rgb();
-    let linear = |channel: f32| {
-        if channel <= 0.040_45 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+fn luminance(color: Hsla) -> f32 {
+    color.to_rgb().luminance()
 }
 
 /// Parses a `#rrggbb` color.

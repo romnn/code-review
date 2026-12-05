@@ -139,6 +139,12 @@ impl Rgba {
         }
     }
 
+    /// The relative luminance, as WCAG defines it.
+    #[must_use]
+    pub fn luminance(self) -> f32 {
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
     /// The red, green and blue channels as bytes, rounded to the nearest, as an 8-bit surface
     /// stores them.
     #[must_use]
@@ -254,22 +260,45 @@ impl From<Rgba> for Hsla {
 /// The channel levels of xterm's 6×6×6 color cube.
 const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
-/// xterm's colors from 16 to 255, the color cube's and the gray ramp's, in order, as sRGB and
-/// as Oklab.
-static XTERM: std::sync::LazyLock<Vec<(Rgba, Oklab)>> = std::sync::LazyLock::new(|| {
+/// One of xterm's colors from 16 to 255, with what the palette compares it by.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct XtermEntry {
+    /// Its index, from 16 to 255.
+    pub(crate) index: u8,
+    /// Its sRGB color.
+    pub(crate) rgb: Rgba,
+    /// Its color in Oklab.
+    pub(crate) lab: Oklab,
+    /// Its relative luminance, as WCAG defines it.
+    pub(crate) luminance: f32,
+}
+
+/// xterm's colors from 16 to 255, the color cube's and the gray ramp's, in order.
+static XTERM: std::sync::LazyLock<Vec<XtermEntry>> = std::sync::LazyLock::new(|| {
     let cube = CUBE.iter().flat_map(|&red| {
         CUBE.iter()
             .flat_map(move |&green| CUBE.iter().map(move |&blue| [red, green, blue]))
     });
     // The gray ramp runs from 8 to 238 in steps of 10.
     let ramp = (0..24_u8).map(|step| [8 + step * 10; 3]);
-    cube.chain(ramp)
-        .map(|[red, green, blue]| {
+    (16..=255)
+        .zip(cube.chain(ramp))
+        .map(|(index, [red, green, blue])| {
             let color = rgb(u32::from_be_bytes([0, red, green, blue]));
-            (color, Oklab::from(color))
+            XtermEntry {
+                index,
+                rgb: color,
+                lab: Oklab::from(color),
+                luminance: color.luminance(),
+            }
         })
         .collect()
 });
+
+/// xterm's colors from 16 to 255, in order.
+pub(crate) fn xterm_entries() -> &'static [XtermEntry] {
+    &XTERM
+}
 
 /// The xterm color, from 16 to 255, that looks nearest to `color`: the color cube's or the
 /// gray ramp's nearest in Oklab, where equal distances look about equally different. The first
@@ -294,21 +323,26 @@ pub(crate) fn xterm_matching(
     let distance = |shown: &Oklab| {
         (shown.l - wanted.l).powi(2) + (shown.a - wanted.a).powi(2) + (shown.b - wanted.b).powi(2)
     };
-    (16..=255)
-        .zip(XTERM.iter())
-        .filter(|(index, (_, shown))| !reserved.contains(index) && accepts(*shown))
-        .min_by(|(_, (_, one)), (_, (_, other))| distance(one).total_cmp(&distance(other)))
-        .map(|(index, _)| index)
+    XTERM
+        .iter()
+        .filter(|entry| !reserved.contains(&entry.index) && accepts(entry.lab))
+        .min_by(|one, other| distance(&one.lab).total_cmp(&distance(&other.lab)))
+        .map(|entry| entry.index)
 }
 
 /// The sRGB color of xterm's color `index`, from 16 to 255; black for the first sixteen,
 /// which [`xterm`] never gives.
 #[must_use]
 pub fn xterm_rgb(index: u8) -> Rgba {
+    xterm_entry(index).map_or(rgb(0), |entry| entry.rgb)
+}
+
+/// xterm's color `index`, from 16 to 255; none for the first sixteen, which [`xterm`] never
+/// gives.
+pub(crate) fn xterm_entry(index: u8) -> Option<&'static XtermEntry> {
     index
         .checked_sub(16)
         .and_then(|at| XTERM.get(usize::from(at)))
-        .map_or(rgb(0), |(color, _)| *color)
 }
 
 /// A color in [Oklab], Björn Ottosson's perceptual space.
@@ -364,13 +398,6 @@ impl Oklab {
         ]
     }
 
-    /// The relative luminance, as WCAG defines it, of the color clamped to sRGB's gamut.
-    #[must_use]
-    pub fn luminance(self) -> f32 {
-        let [red, green, blue] = self.linear().map(|channel| channel.clamp(0.0, 1.0));
-        0.2126 * red + 0.7152 * green + 0.0722 * blue
-    }
-
     /// The chroma: how far the color is from the gray of its lightness.
     #[must_use]
     pub fn chroma(self) -> f32 {
@@ -380,14 +407,7 @@ impl Oklab {
 
 impl From<Rgba> for Oklab {
     fn from(color: Rgba) -> Self {
-        let decode = |channel: f32| {
-            if channel <= 0.040_45 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let (red, green, blue) = (decode(color.r), decode(color.g), decode(color.b));
+        let (red, green, blue) = (linear(color.r), linear(color.g), linear(color.b));
         // The responses of the long, medium and short cones.
         let long = (0.412_221_46 * red + 0.536_332_55 * green + 0.051_445_995 * blue).cbrt();
         let medium = (0.211_903_5 * red + 0.680_699_5 * green + 0.107_396_96 * blue).cbrt();
@@ -397,6 +417,15 @@ impl From<Rgba> for Oklab {
             a: 1.977_998_5 * long - 2.428_592_2 * medium + 0.450_593_7 * short,
             b: 0.025_904_037 * long + 0.782_771_77 * medium - 0.808_675_77 * short,
         }
+    }
+}
+
+/// An sRGB channel, from 0 to 1, as linear light.
+fn linear(channel: f32) -> f32 {
+    if channel <= 0.040_45 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
     }
 }
 

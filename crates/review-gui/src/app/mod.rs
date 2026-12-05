@@ -31,6 +31,7 @@ use review_ui::model::{
     Action, Completion, Driver, Effect, Field, FieldState, Model, Opener, Overlay, Phase, Quitting,
     Settings, SheetStep, Updated, file_paths,
 };
+use review_ui::paint::PaletteCache;
 use review_ui::text::{self, Pane};
 use review_ui::worker;
 
@@ -209,6 +210,8 @@ pub struct ReviewApp {
     relayout: bool,
     /// How wide the settings panel drew last, for QA mode's `state`.
     settings_width: Cell<f32>,
+    /// The palette of the look on screen, kept between frames.
+    palettes: RefCell<PaletteCache>,
     bench: Option<Bench>,
     latency: Latency,
     startup: Startup,
@@ -278,6 +281,7 @@ impl ReviewApp {
             laid_out: None,
             relayout: false,
             settings_width: Cell::new(0.0),
+            palettes: RefCell::default(),
             bench: None,
             latency: Latency::default(),
             startup,

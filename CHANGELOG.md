@@ -15,11 +15,12 @@
   running together. A line shows once only where it holds old text at one place.
 - **The selected file stands out in the files tree.** Its row has an accent bar at the left
   edge, on an accent tint that is stronger while the tree has the keys.
-- **Light themes' files tree bands are pale.** The selected file's row is a light gray rather
-  than a heavy slate, in 24-bit color and in 256, so names keep their colors on it. In
-  256-color terminals a file's review state keeps its color in the tree, on the selected
-  file's band too, rather than turning white or gray, and that band no longer changes the
-  colors of selected and copied code.
+- **The files tree's bands are neutral grays.** On light themes the selected file's row is a
+  pale gray rather than a heavy slate, in 24-bit color and in 256, so names keep their colors
+  on it. In 256-color terminals every theme's bands are grays near its own, a file's review
+  state keeps its color on them while an open name stays as muted as the theme's text, the
+  selection and the copy's flash stay soft blues with the flash always a step brighter, and a
+  changed word's mark keeps its red or green or turns gray, never brown.
 
 ## v0.1.0
 

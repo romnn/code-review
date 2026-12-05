@@ -35,7 +35,7 @@ use review_ui::model::{
 };
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::images::ComparisonPaint;
-use review_ui::paint::{Palette, bars};
+use review_ui::paint::{Palette, PaletteCache, bars};
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, TextPos};
 
@@ -154,6 +154,8 @@ pub struct App {
     log: Log,
     quitting: bool,
     colors: Colors,
+    /// The palette of the look on screen in `colors`, kept between frames.
+    palettes: PaletteCache,
     /// The panes of the last frame, which the mouse lands on.
     panes: Option<Panes>,
     /// What the last frame drew that a click acts on, and where.
@@ -204,6 +206,7 @@ impl App {
             log,
             quitting: false,
             colors,
+            palettes: PaletteCache::default(),
             panes: None,
             clickables: Vec::new(),
             painted: Painted::default(),
@@ -1125,12 +1128,14 @@ impl App {
             editor,
             sheet,
             colors,
+            palettes,
             images,
             clickables,
             painted,
             ..
         } = self;
         let model = driver.model();
+        let palette = palettes.palette(model, *colors == Colors::Indexed);
         // Painting the buffer, then ratatui's diff of it against the last frame and the write of
         // what changed to the terminal.
         // This is ratatui's `draw` without its handling of the cursor, which the app hides as it
@@ -1142,6 +1147,7 @@ impl App {
         terminal.autoresize()?;
         let mut frame = terminal.get_frame();
         let scene = Scene {
+            palette,
             panes: &mut panes,
             editor,
             sheet,

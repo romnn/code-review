@@ -195,9 +195,9 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
 const TREE_ROW: &str = "tree-row";
 
 impl ReviewApp {
-    /// The palette of the look on screen.
+    /// The palette of the look on screen, resolved again only when the look changes.
     pub(super) fn palette(&self) -> Palette {
-        Palette::of(self)
+        self.palettes.borrow_mut().palette(self, false)
     }
 
     /// A code row's gutter, where annotations put their fold arrow and before their text.

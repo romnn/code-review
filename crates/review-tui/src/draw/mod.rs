@@ -109,9 +109,11 @@ pub struct ValueCells {
     pub whole: String,
 }
 
-/// What a frame draws besides the model: the panes it is laid out in, the text field's editor
-/// and where a sheet is scrolled.
+/// What a frame draws besides the model: the palette it draws in, the panes it is laid out in,
+/// the text field's editor and where a sheet is scrolled.
 pub struct Scene<'a> {
+    /// The model's look in the terminal's colors.
+    pub palette: Palette,
     /// The panes, which learn where the overlay's text is drawn.
     pub panes: &'a mut Panes,
     /// The editor of the field taking typing.
@@ -141,6 +143,7 @@ pub fn frame(
     now: Instant,
 ) -> Vec<(Pane, DrawnText)> {
     let Scene {
+        palette,
         panes,
         editor,
         sheet,
@@ -149,15 +152,6 @@ pub fn frame(
         comparison,
         images,
     } = scene;
-    let palette = match colors {
-        Colors::TrueColor => Palette::of(model),
-        Colors::Indexed => Palette::indexed(
-            model.theme(),
-            model.settings.removed,
-            model.settings.added,
-            model.look().style.background,
-        ),
-    };
     let mut painter = Painter::new(buffer, colors);
     painter.read_against(palette.background.to_rgb());
     if let Some(selection) = model.selection() {
