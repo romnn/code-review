@@ -78,8 +78,8 @@ the project whose work it uses: `tree-house` and `bat`.
   JavaScript, which Helix gives a language of its own, `.h` and `.h.in` for C, `.tmpl` for Go
   templates, `.njk` for Jinja and `.eslintrc.json` for JSON with comments.
   A row Helix has no language for, such as hellnah's, keeps the detection its row gives, which
-  sync leaves alone: hellnah's policy files are the `.toml` files of a `hellnah` folder, and of
-  its subfolders too, since a glob's `*` crosses folders.
+  sync leaves alone: hellnah reads the `.toml` files of a `hellnah` folder, and cr's glob takes
+  those of its subfolders too, since a glob's `*` crosses folders.
   Reading the manifest folds `add` into Helix's lists, a name in both counting once, as when
   Helix adopts one, and checks the result before review-languages generates the table, so both
   tiers see one detection per row.
