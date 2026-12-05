@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **hellnah policies highlight their conditions.** In a `.toml` file of a `hellnah` folder,
+  each `when` value is highlighted as the CEL expression it is, rather than as one flat string.
+  CEL files (`.cel`) are highlighted too.
 - **Deleted text is no longer struck through.** The deleted words of a line shown once keep
   their red mark, and a deleted file in the files pane its `D`, without a line through them,
   which was harder to read. `[view] strikethrough = true`, or `Deleted text` in the settings list

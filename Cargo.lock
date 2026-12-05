@@ -8292,7 +8292,7 @@ dependencies = [
 [[package]]
 name = "tree-house"
 version = "0.4.0"
-source = "git+https://github.com/romnn/tree-house?branch=main#459e0be855a6ab30cd7a108fbbacdb50f1f13971"
+source = "git+https://github.com/romnn/tree-house?branch=main#aef73cb52ca4e9e33e7e2d95807f2bea734766d2"
 dependencies = [
  "arc-swap",
  "hashbrown 0.15.5",
@@ -8307,7 +8307,7 @@ dependencies = [
 [[package]]
 name = "tree-house-bindings"
 version = "0.3.2"
-source = "git+https://github.com/romnn/tree-house?branch=main#459e0be855a6ab30cd7a108fbbacdb50f1f13971"
+source = "git+https://github.com/romnn/tree-house?branch=main#aef73cb52ca4e9e33e7e2d95807f2bea734766d2"
 dependencies = [
  "libloading",
  "regex-cursor",

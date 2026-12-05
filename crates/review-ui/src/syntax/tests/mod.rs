@@ -454,6 +454,60 @@ fn toml_tokens() {
     );
 }
 
+/// A hellnah policy file reads as TOML whose `when` values are CEL, under a bare or a quoted
+/// key and in one-line and multi-line strings, their quotes still TOML's; a basic string with an
+/// escape stays a string, and the same text in another TOML file is one too.
+#[test]
+fn hellnah_policies_highlight_their_when_values_as_cel() {
+    let text = indoc! {r#"
+        [[rule]]
+        name = "no force push"
+        when = 'command.name == "git" && "--force" in command.args'
+
+        [[rule]]
+        when = """
+        size(command.args) > 2"""
+
+        [[rule]]
+        "when" = 'read_only'
+
+        [[rule]]
+        when = '''
+        cwd.matches("^/tmp")'''
+
+        [[rule]]
+        when = "flag(\"--squash\")"
+    "#};
+    expect_tones(
+        "config/hellnah/policy.toml",
+        text,
+        &tree("hellnah"),
+        &[
+            ("[[⟨rule⟩", Tone::Type),
+            ("⟨when⟩ = '", Tone::Property),
+            ("⟨'⟩command", Tone::String),
+            ("'⟨command⟩.name", Tone::Type),
+            ("command.⟨name⟩", Tone::Property),
+            ("⟨==⟩", Tone::Operator),
+            ("== ⟨\"git\"⟩", Tone::String),
+            ("\"--force\" ⟨in⟩", Tone::Keyword),
+            ("⟨size⟩(", Tone::Function),
+            ("> ⟨2⟩", Tone::Constant),
+            ("2⟨\"\"\"⟩", Tone::String),
+            ("'⟨read_only⟩'", Tone::Property),
+            ("⟨matches⟩(", Tone::Function),
+            (")⟨'''⟩", Tone::String),
+            ("⟨flag⟩(", Tone::String),
+        ],
+    );
+    expect_tones(
+        "config/policy.toml",
+        text,
+        &tree("toml"),
+        &[("'command.⟨name⟩", Tone::String), ("⟨size⟩(", Tone::String)],
+    );
+}
+
 /// Bash: an expansion inside a string resets to plain, as Helix's `@none` asks.
 #[test]
 fn bash_tokens() {
