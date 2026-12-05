@@ -32,8 +32,9 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   that deletes or inserts the own text of a kept key whose order changed against another key,
   an edit of changed tokens covering a byte of it, looking through those keys in the new order
   and then in the old one, first those spelled alike in both versions and then those respelled
-  with other escapes, whose text also changes where they stay, so a key respelled in place
-  leads to its own hunk only when no key spelled alike leads anywhere; only when no unit does
+  with other escapes, whose text also changes where they stay, so in each version a key
+  respelled in place leads to its own hunk only when no key spelled alike does there; only
+  when no unit does
   is it the first that changes one of those keys' lines (`Changes::first_unit_showing`). So the hunk shows
   keys the text diff moved, whichever those are, and never a value edited beside a key that
   kept its place. A moved member leads first to the unit that deletes or inserts its key's own
