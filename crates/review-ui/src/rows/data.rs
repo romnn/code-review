@@ -52,6 +52,8 @@ pub enum DataShows {
         /// The line that says how many key reorders the reviewer hid, while they are hidden;
         /// their entries show no rows.
         hidden: Option<String>,
+        /// The units every change of which the view shows, which its review keys act on.
+        whole: Vec<UnitId>,
         /// The units with a change only the text shows, which follow the entries.
         text_only: Vec<TextOnly>,
     },
@@ -279,6 +281,8 @@ pub struct DataRows {
     /// An entry past the last of the entries is a unit with a change only the text shows:
     /// the first is that of [`Self::text_only`]'s first.
     pub stops: Vec<DataStop>,
+    /// The units every change of which the view shows, in the file's order.
+    pub whole: Vec<UnitId>,
     /// The units with a change only the text shows, in the file's order.
     pub text_only: Vec<UnitId>,
 }
@@ -821,6 +825,7 @@ pub(super) fn lay_out(
                     entries,
                     expanded,
                     hidden,
+                    whole,
                     text_only,
                 },
             ..
@@ -833,6 +838,7 @@ pub(super) fn lay_out(
                     entries,
                     expanded,
                     hidden: hidden.as_deref(),
+                    whole,
                     text_only,
                     once: folds.layout == DiffLayout::Unified,
                 },
@@ -864,6 +870,8 @@ pub(super) struct Section<'s> {
     pub expanded: &'s HashSet<usize>,
     /// The line saying how many key reorders are hidden, while they are.
     pub hidden: Option<&'s str>,
+    /// The units every change of which the view shows.
+    pub whole: &'s [UnitId],
     /// The units with a change only the text shows.
     pub text_only: &'s [TextOnly],
     /// Whether a changed line may show once, as the unified layout shows it.
@@ -881,6 +889,7 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         entries,
         expanded,
         hidden,
+        whole,
         text_only,
         once,
     } = section;
@@ -975,6 +984,7 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
     }
     layout.data = Some(DataRows {
         stops,
+        whole: whole.to_vec(),
         text_only: text_only.iter().map(|shown| shown.unit).collect(),
     });
 }
@@ -1029,6 +1039,7 @@ mod tests {
                 entries: &entries,
                 expanded,
                 hidden: None,
+                whole: &[],
                 text_only: &[],
                 once: true,
             },
@@ -1075,6 +1086,7 @@ mod tests {
             layout.data,
             Some(DataRows {
                 stops: vec![DataStop { entry: 0, row: 0 }],
+                whole: Vec::new(),
                 text_only: Vec::new(),
             })
         );

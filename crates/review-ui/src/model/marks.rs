@@ -153,19 +153,38 @@ impl Model {
     }
 
     /// The units a review key acts on in a data view, those it shows whole, or why there are
-    /// none.
+    /// none: a folded summary hides where its moves went, so nothing is marked until each is
+    /// expanded.
     fn data_marks(&self) -> Result<(Vec<UnitId>, String), String> {
-        let shown = self
-            .data_units_shown()
+        let data = self
+            .rows
+            .data
+            .as_ref()
             .ok_or_else(|| "Nothing here to review.".to_owned())?;
-        if shown.whole.is_empty() {
+        match self.folded_summaries() {
+            0 => {}
+            1 => {
+                return Err(
+                    "Not marked: a folded summary of moves hides where each value \
+                            went; Enter on it shows them."
+                        .to_owned(),
+                );
+            }
+            folded => {
+                return Err(format!(
+                    "Not marked: {folded} folded summaries of moves hide where each value \
+                     went; Enter on each shows them."
+                ));
+            }
+        }
+        if data.whole.is_empty() {
             return Err(format!(
                 "Nothing here shows whole in the data view: {} only in the text view; Enter on \
                  one shows its text.",
-                shows(shown.text_only.len())
+                shows(data.text_only.len())
             ));
         }
-        Ok((shown.whole, "what the data view shows".to_owned()))
+        Ok((data.whole.clone(), "what the data view shows".to_owned()))
     }
 
     /// Why no mark is taken now, whatever it would act on; every mark asks here first.
@@ -261,14 +280,16 @@ impl Model {
             self.after_approval(&after);
         }
         // What the data view leaves to the text is said too, so the file is not taken for done.
-        if let Some(shown) = self
-            .data_units_shown()
-            .filter(|shown| data && !shown.text_only.is_empty())
-        {
+        let text_only = self
+            .rows
+            .data
+            .as_ref()
+            .map_or(0, |rows| rows.text_only.len());
+        if data && text_only > 0 {
             let status = format!(
                 "{}; {} only in the text view.",
                 self.status.trim_end_matches('.'),
-                shows(shown.text_only.len())
+                shows(text_only)
             );
             self.set_status(status);
         }

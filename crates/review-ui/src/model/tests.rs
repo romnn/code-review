@@ -16446,11 +16446,35 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     assert!(notes.contains(&rows::TEXT_ONLY.to_owned()), "{notes:?}");
     assert!(!notes.contains(&"/order".to_owned()), "the reorder hides");
 
+    let model = host.model();
+    let order = model.rows.data.as_ref().unwrap().text_only.clone();
+    let added = |unit| {
+        model
+            .view()
+            .unwrap()
+            .unit(unit)
+            .unwrap()
+            .chunk()
+            .unwrap()
+            .added
+            .clone()
+    };
+    assert_eq!(order.len(), 1);
+    assert!(
+        added(order[0]).contains(r#""order": {"b": 2, "a": 1}"#),
+        "the reorder's unit"
+    );
+
     host.dispatch(Action::FocusTree);
     assert!(host.model().shows_data());
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert_eq!(marked(model, MarkVerdict::Accepted), units.len() - 1);
+    assert_eq!(
+        model.pending.get(&order[0]),
+        Some(&MarkVerdict::Unseen),
+        "it stays open"
+    );
     assert_eq!(
         status_text(model),
         format!(
@@ -17117,7 +17141,7 @@ fn selected_entry(model: &Model) -> Option<usize> {
 
 /// The entries moved unchanged show as one summary, folded, though a new entry stands among
 /// them, after the containers they split and the values those still add, each once; the state
-/// counts the moves, and the hunks that move them show only in the text view while they fold.
+/// counts the moves.
 #[test]
 fn moved_entries_show_as_one_folded_summary() {
     let dir = tempfile::tempdir().unwrap();
@@ -17135,12 +17159,8 @@ fn moved_entries_show_as_one_folded_summary() {
             "/releases/0/entries/0",
             "/releases/0/entries/2",
             "/footer",
-            "hunk at L2–7",
-            "hunk at L8",
-            "hunk at L10–11",
-            "hunk at L12–13",
         ],
-        "the plain entries, then the hunks the folded moves leave to the text"
+        "the plain entries"
     );
     let notes: Vec<&rows::Note> = model.rows.rows.iter().filter_map(rows::Row::note).collect();
     let summary: Vec<&&rows::Note> = notes
@@ -17178,7 +17198,7 @@ fn moved_entries_show_as_one_folded_summary() {
             moves: 3,
             entry: 0,
             pointer: Some("/unreleased/0".to_owned()),
-            text_only: 4,
+            text_only: 0,
         })
     );
 }
@@ -17266,17 +17286,82 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     );
 }
 
+/// Space in a data view whose moves fold under a summary marks nothing, since the summary
+/// hides where each value went; once it is expanded, Space approves what the view shows.
+#[test]
+fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = moves_shown(dir.path());
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert!(model.pending.is_empty(), "{}", model.status);
+    assert_eq!(
+        status_text(model),
+        "Not marked: a folded summary of moves hides where each value went; Enter on it shows \
+         them."
+    );
+    let summary = model
+        .data_entries()
+        .unwrap()
+        .iter()
+        .position(rows::DataEntry::summarizes)
+        .unwrap();
+    host.update(|model| model.select_entry_at(summary));
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert!(!model.pending.is_empty(), "{}", model.status);
+    assert!(status_text(model).starts_with("Approved what the data view shows"));
+}
+
+/// A review key held down since a press on the text marks nothing once the data view shows,
+/// though the view acts on the same units.
+#[test]
+fn a_key_held_from_the_text_marks_nothing_in_the_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("data.json", "{\"a\": 1}\n")],
+        &[("data.json", "{\"a\": 2}\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.key(Action::ToggleApprove, false);
+    let unit = host.model().hunk_units()[0];
+    assert_eq!(
+        host.model().pending.get(&unit),
+        Some(&MarkVerdict::Accepted)
+    );
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.key(Action::ToggleApprove, true);
+    let model = host.model();
+    assert_ne!(
+        model.pending.get(&unit),
+        Some(&MarkVerdict::Unseen),
+        "{}",
+        model.status
+    );
+    assert_eq!(
+        status_text(model),
+        "Not marked: the key is held down from before this showed; press it again."
+    );
+}
+
 /// Enter on a move shows the text at its destination's hunk, here the unit that only
 /// re-indents the moved lines.
 #[test]
 fn enter_on_a_move_jumps_to_its_hunk() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = moves_shown(dir.path());
-    // The summary, before the footer and the four hunks its folded moves leave to the text.
     host.dispatch(Action::LastHunk);
-    for _ in 0..6 {
-        host.dispatch(Action::PreviousHunk);
-    }
+    host.dispatch(Action::PreviousHunk);
+    host.dispatch(Action::PreviousHunk);
     host.dispatch(Action::Activate);
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::NextHunk);

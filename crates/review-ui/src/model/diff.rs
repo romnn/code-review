@@ -245,10 +245,11 @@ impl Model {
     /// first one, with `[diff] cross_files`, the next or previous file that needs the reviewer,
     /// at its first or last such hunk, around the end of the tree.
     pub(super) fn step_open_hunk(&mut self, forward: bool) {
-        // Nothing in a data view is reviewed.
+        // A data view has no hunks to step through.
         if self.entry_keys() {
             self.set_status(
-                "Nothing in the data view is reviewed: Enter shows an entry's hunk in the text.",
+                "The data view has no hunks to step through: Space approves what it shows \
+                 whole, and Enter shows an entry's hunk in the text.",
             );
             return;
         }

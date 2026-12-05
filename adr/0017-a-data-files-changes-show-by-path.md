@@ -35,8 +35,9 @@ one changed value may span several units.
   accounts for every token that differs: one inside an edit changed there, and any other
   belongs to a value both versions have unchanged at the same path, in the same order among
   the values around it, which the text diff only moved. The edits a view hides are the key
-  reorders the reviewer hid and the moves a folded summary holds, whose spans take in the
-  brackets and keys of the containers they went between. Every other unit, a unit that is not
+  reorders the reviewer hid. While a summary of moves is folded the keys mark nothing and say
+  so, since it hides where each value went, which the text may say only through an ancestor's
+  key. Every other unit, a unit that is not
   a chunk among them, is listed after the entries under `Shown only in the text view`, each
   with its lines and whether it is still open, a stop for `j` and `k` where Enter shows its
   hunk in the text. Each key acts on one press: no repeat of a held key acts, whatever shows
@@ -145,8 +146,10 @@ one changed value may span several units.
   unchanged values when it aligns lines its own way, such as an emptied array's closing bracket
   and the key after it, so the units of a restructured file would never show whole, though
   the comparison proves those values unchanged.
-- **Counting a folded summary's moves as shown.** It names how many values moved, not which
-  went where, such as two values swapped on the way.
+- **Approving while a summary of moves is folded,** or vetoing only the units that change a
+  folded move's own tokens. The summary names how many values moved, not which went where,
+  such as two values swapped on the way, and the text may carry a move's path in an ancestor's
+  key alone, which no span of the move takes in.
 - **Looking only for the keys a reorder moved,** the fewest that explain it: those outside a
   longest run of keys in the same order in both versions. The text diff aligns lines on its
   own, so it may keep such a key's line and move the keys around it instead, such as `a, c, b`

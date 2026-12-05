@@ -201,11 +201,6 @@ fn no_order(edit: &DataEdit) -> bool {
     !matches!(edit, DataEdit::KeyOrder { .. })
 }
 
-/// Every edit shows but the moves.
-fn no_moves(edit: &DataEdit) -> bool {
-    !matches!(edit, DataEdit::Move { .. })
-}
-
 /// A data view that shows every edit shows every unit of a change to values whole: a removed
 /// section and an edited value.
 #[test]
@@ -216,11 +211,11 @@ fn a_data_view_shows_changed_values_whole() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A changelog whose unreleased entries move into a new release, re-indented, shows whole
-/// while its moves show, and leaves the units that move them to the text while they are
-/// hidden.
+/// A changelog whose unreleased entries move into a new release, re-indented, shows whole: the
+/// units that re-indent the moved entries lie inside the moves, and the emptied array's bracket
+/// and the key after it, which the text diff moves, belong to values both versions keep.
 #[test]
-fn moved_entries_show_whole_only_while_their_moves_show() -> eyre::Result<()> {
+fn moved_entries_show_whole() -> eyre::Result<()> {
     let old = indoc! {r#"
         {
           "unreleased": [
@@ -263,14 +258,11 @@ fn moved_entries_show_whole_only_while_their_moves_show() -> eyre::Result<()> {
           ]
         }
     "#};
-    let (_, text_only) = units_shown(old, new, all)?;
+    let (whole, text_only) = units_shown(old, new, all)?;
     assert!(text_only.is_empty(), "{text_only:?}");
-    let (_, text_only) = units_shown(old, new, no_moves)?;
     assert!(
-        text_only
-            .iter()
-            .any(|unit| unit.contains("The first entry")),
-        "{text_only:?}"
+        whole.iter().any(|unit| unit.contains("The first entry")),
+        "{whole:?}"
     );
     Ok(())
 }
@@ -313,10 +305,8 @@ fn layout_away_from_the_changes_needs_the_text() -> eyre::Result<()> {
 
     "#};
     let (whole, text_only) = units_shown(old, new, all)?;
-    assert!(
-        whole.iter().all(|unit| unit.contains("\"value\"")),
-        "{whole:?}"
-    );
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(whole[0].contains("\"value\": \"new\""), "{whole:?}");
     assert!(
         text_only.iter().any(|unit| unit.contains("[1, 2, 3]")),
         "{text_only:?}"
@@ -325,38 +315,5 @@ fn layout_away_from_the_changes_needs_the_text() -> eyre::Result<()> {
         text_only.iter().any(|unit| unit.ends_with("=>\n")),
         "{text_only:?}"
     );
-    Ok(())
-}
-
-/// Values folded away as moves keep open the brackets that wrap them into a new array, which
-/// say in the text which values it holds.
-#[test]
-fn hidden_moves_keep_their_containers_brackets_open() -> eyre::Result<()> {
-    let old = indoc! {"
-        [
-          1,
-          2
-        ]
-    "};
-    let new = indoc! {"
-        [
-          [
-          1,
-          2
-          ]
-        ]
-    "};
-    let diff = diff_json(old, new)?;
-    assert!(
-        diff.edits
-            .iter()
-            .any(|edit| matches!(edit, DataEdit::Move { .. })),
-        "{:?}",
-        diff.edits
-    );
-    let (_, text_only) = units_shown(old, new, all)?;
-    assert!(text_only.is_empty(), "{text_only:?}");
-    let (whole, _) = units_shown(old, new, no_moves)?;
-    assert!(whole.is_empty(), "{whole:?}");
     Ok(())
 }

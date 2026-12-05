@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use review_core::structure::{StructuralDiff, diff_json};
 use review_core::syntax::Language;
-use review_core::{Changes, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
+use review_core::{Changes, LineBytes, MarkVerdict, Review, Side, Standing, UnitId, UnitsShown};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -154,7 +154,7 @@ impl Data {
 }
 
 impl Model {
-    /// Whether the diff shows a data file's changes by path, where nothing is marked.
+    /// Whether the diff shows a data file's changes by path.
     #[must_use]
     pub fn shows_data(&self) -> bool {
         self.rows.data.is_some()
@@ -335,12 +335,17 @@ impl Model {
                                 }
                             },
                         ),
-                        open: view
-                            .review()
-                            .and_then(|review| review.standing(unit).ok())
-                            .is_none_or(|standing| {
-                                matches!(standing, Standing::Open | Standing::Changed)
-                            }),
+                        // A mark still saving decides before the saved standing.
+                        open: match self.pending.get(&unit) {
+                            Some(MarkVerdict::Accepted | MarkVerdict::Seen) => false,
+                            Some(MarkVerdict::Flagged | MarkVerdict::Unseen) => true,
+                            None => view
+                                .review()
+                                .and_then(|review| review.standing(unit).ok())
+                                .is_none_or(|standing| {
+                                    matches!(standing, Standing::Open | Standing::Changed)
+                                }),
+                        },
                     })
                     .collect();
                 let hidden = self.data.orders_hidden.contains(path).then(|| {
@@ -359,6 +364,7 @@ impl Model {
                     entries: Arc::clone(&compared.entries),
                     expanded: self.data.expanded(path),
                     hidden,
+                    whole: shown.whole,
                     text_only,
                 }
             }
@@ -374,39 +380,37 @@ impl Model {
     }
 
     /// The units of the file at `path` in `view` that its data view, `compared`, shows whole,
-    /// and the others: its hidden key reorders and the moves its folded summaries hold show
-    /// nothing, so the units that change them need the text.
+    /// and the others: its key reorders, while hidden, show nothing, so the units that make
+    /// them need the text.
+    /// Folded moves count as shown here; marking waits until they are expanded.
     fn data_units(&self, view: &Changes<'_>, path: &str, compared: &Compared) -> UnitsShown {
         let hide_orders = self.data.orders_hidden.contains(path);
-        let expanded = self.data.expanded(path);
-        let mut visible = vec![true; compared.diff.edits.len()];
-        for entry in compared.entries.iter() {
-            let hidden = (hide_orders && entry.kind == EntryKind::KeyOrder)
-                || entry
-                    .within
-                    .is_some_and(|summary| !expanded.contains(&summary));
-            if hidden && let Some(slot) = entry.edit.and_then(|edit| visible.get_mut(edit)) {
-                *slot = false;
-            }
-        }
         view.units_shown(
             path,
             &compared.old,
             &compared.new,
             &compared.diff,
-            &|edit| visible.get(edit).copied().unwrap_or(false),
+            &|edit| {
+                !(hide_orders
+                    && matches!(
+                        compared.diff.edits.get(edit),
+                        Some(review_core::structure::DataEdit::KeyOrder { .. })
+                    ))
+            },
         )
     }
 
-    /// The units the selected file's data view shows whole, and the others, while it shows.
-    pub(super) fn data_units_shown(&self) -> Option<UnitsShown> {
-        self.rows.data.as_ref()?;
-        let path = self.selected.as_deref()?;
-        let Structured::Entries(compared) = self.data.shown()? else {
-            return None;
+    /// How many summaries of moves the selected data view folds, while it shows.
+    pub(super) fn folded_summaries(&self) -> usize {
+        let (Some(path), Some(entries)) = (self.selected.as_deref(), self.data_entries()) else {
+            return 0;
         };
-        let view = self.view()?;
-        Some(self.data_units(&view, path, compared))
+        let expanded = self.data.expanded(path);
+        entries
+            .iter()
+            .enumerate()
+            .filter(|&(index, entry)| entry.summarizes() && !expanded.contains(&index))
+            .count()
     }
 
     /// `K`: hides the selected data view's key reorders, which then keep the units that make
@@ -422,8 +426,11 @@ impl Model {
             self.data.orders_hidden.insert(path);
             true
         };
-        self.data.entry = 0;
         self.rebuild_in_place();
+        // The selection moves to the first entry that shows, since a hidden one has no row.
+        if let Some(first) = self.rows.data.as_ref().and_then(|data| data.stops.first()) {
+            self.data.entry = first.entry;
+        }
         self.set_status(if hidden {
             "Key reorders hidden: the hunks that make them show only in the text view."
         } else {
@@ -598,7 +605,7 @@ impl Model {
     }
 
     /// The data view's entries, while they show.
-    fn data_entries(&self) -> Option<&[DataEntry]> {
+    pub(super) fn data_entries(&self) -> Option<&[DataEntry]> {
         self.rows.data.as_ref()?;
         match self.data.shown()? {
             Structured::Entries(compared) => Some(&compared.entries),

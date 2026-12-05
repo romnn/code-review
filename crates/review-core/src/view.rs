@@ -1401,14 +1401,15 @@ impl Changes<'_> {
     /// and those it does not, for approving from that view.
     ///
     /// `diff` is the comparison of `old` with `new`, the file's two versions, and `visible`
-    /// says which of its edits, by index, the view shows: one it hides, such as a key reorder
-    /// the reviewer hid or a move folded under a summary, keeps every chunk that changes its
-    /// tokens open.
-    /// A chunk is shown whole when its lines are those of `old` and `new` and every token it
-    /// changes lies inside a visible edit's key or value, or is punctuation, which the
-    /// visible edits account for; whitespace the formatting proof shows means nothing counts
-    /// only inside a visible edit or beside one.
-    /// Whitespace the proof cannot judge, and every unit that is not a chunk, needs the text.
+    /// says which of its edits, by index, the view shows; a chunk that changes a token of one
+    /// it hides, such as a key reorder the reviewer hid, needs the text.
+    /// A chunk is shown whole when its lines are those of `old` and `new`, it changes no
+    /// whitespace the formatting proof cannot judge, and it changes no token of a hidden edit,
+    /// or, changing no token, lays its text out anew only inside a visible edit or beside one.
+    /// The comparison accounts for every other token that differs: one inside an edit, or one
+    /// of a value both versions keep unchanged at the same path, which the text diff only
+    /// moved.
+    /// Every unit that is not a chunk needs the text.
     #[must_use]
     pub fn units_shown(
         &self,
