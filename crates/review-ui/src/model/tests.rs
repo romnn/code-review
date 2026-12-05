@@ -16778,24 +16778,37 @@ fn enter_on_a_key_reorder_finds_the_moved_keys() {
     assert!(!text.contains(r#""a": 9"#), "{text}");
 }
 
-/// Enter on a key reorder shows the hunk that swaps two keys, not that of a key respelled with
-/// another escape before them, whose own text changed but kept its place.
+/// Enter on a key reorder shows a hunk that moves keys, never that of a key respelled with
+/// another escape before them, whose own text changed but whose order did not: here the text
+/// diff keeps the long array of `"b"` and moves `"a"` and `"c"` around it.
 #[test]
 fn enter_on_a_key_reorder_passes_a_respelled_key() {
     let old = indoc! {r#"
         {
           "é": 0,
           "k": 0,
-          "p": 0,
-          "q": 0
+          "a": 1,
+          "c": 2,
+          "b": [
+            1,
+            2,
+            3
+          ],
+          "z": 0
         }
     "#};
     let new = indoc! {r#"
         {
           "\u00e9": 0,
           "k": 0,
-          "q": 0,
-          "p": 0
+          "b": [
+            1,
+            2,
+            3
+          ],
+          "a": 1,
+          "c": 2,
+          "z": 0
         }
     "#};
     let (host, text) = enter_on_first_entry(old, new);
@@ -16803,7 +16816,7 @@ fn enter_on_a_key_reorder_passes_a_respelled_key() {
         status_text(host.model()),
         "Showing the text of (the whole document) · d shows the data again"
     );
-    assert!(text.contains(r#""q": 0,"#), "{text}");
+    assert!(text.contains(r#""a": 1,"#), "{text}");
     assert!(!text.contains("u00e9"), "{text}");
 }
 

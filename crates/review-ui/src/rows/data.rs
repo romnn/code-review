@@ -99,9 +99,9 @@ pub struct Spot {
     /// and that of a split container's opening bracket; none for a key reorder, whose keys say
     /// where it is.
     pub changed: Vec<Range<usize>>,
-    /// The kept keys of a key reorder, each on its line, where Enter looks first for a hunk
-    /// that deletes or inserts one: those the reorder moved, then the rest, each group in that
-    /// version's order; none for any other entry.
+    /// The kept keys of a key reorder whose order changed against another key, each on its
+    /// line, in that version's order, where Enter looks first for a hunk that deletes or
+    /// inserts one; none for any other entry.
     pub keys: Vec<LineBytes>,
     /// A moved member's key on its line, where Enter looks first for a hunk that deletes or
     /// inserts it, as when only the key changed; none for any other entry.
@@ -633,18 +633,18 @@ impl Focus {
 }
 
 /// Where the reordered `keys` are in one version, against the `other` version's order: their
-/// lines, and each key on its line, the keys the reorder moved first.
+/// lines, and on its line each key whose order changed against another key, which Enter looks
+/// for, so a key respelled in place never leads to its own hunk.
 fn order_spot(starts: &LineStarts, keys: &[Key], other: &[Key]) -> Option<Spot> {
     let start = keys.iter().map(|key| key.bytes.start).min()?;
     let end = keys.iter().map(|key| key.bytes.end).max()?;
-    let stayed = kept_in_order(keys, other);
-    let (moved, rest): (Vec<_>, Vec<_>) = keys.iter().zip(stayed).partition(|(_, stayed)| !stayed);
     Some(Spot {
         lines: starts.spanned(&(start..end)),
         changed: Vec::new(),
-        keys: moved
-            .into_iter()
-            .chain(rest)
+        keys: keys
+            .iter()
+            .zip(swapped(keys, other))
+            .filter(|(_, swapped)| *swapped)
             .map(|(key, _)| starts.on_line(&key.bytes))
             .collect(),
         key: None,
@@ -653,13 +653,10 @@ fn order_spot(starts: &LineStarts, keys: &[Key], other: &[Key]) -> Option<Spot> 
     })
 }
 
-/// For each of `keys`, whether it is in one longest run of keys that `other`, the same keys in
-/// the other version, has in the same order: those the reorder left in place, so the others
-/// are the ones it moved.
-/// A key respelled with other escapes keeps its place, so its hunk, which shows no reorder,
-/// is not looked at first.
-/// It takes `n log n` steps, as a reorder of a large object needs.
-fn kept_in_order(keys: &[Key], other: &[Key]) -> Vec<bool> {
+/// For each of `keys`, whether `other`, the same keys in the other version, has it in another
+/// order against some other key: a key before it there that comes after it here, or one after
+/// it that comes before.
+fn swapped(keys: &[Key], other: &[Key]) -> Vec<bool> {
     let place: HashMap<&str, usize> = other
         .iter()
         .enumerate()
@@ -667,33 +664,32 @@ fn kept_in_order(keys: &[Key], other: &[Key]) -> Vec<bool> {
         .collect();
     let places: Vec<usize> = keys
         .iter()
-        .map(|key| place.get(key.name.as_str()).copied().unwrap_or(usize::MAX))
+        .filter_map(|key| place.get(key.name.as_str()).copied())
         .collect();
-    // Patience sorting: `tails[length]` is the key ending the run of `length + 1` keys whose
-    // last place is lowest, and each key remembers the key before it in its run.
-    let mut tails: Vec<usize> = Vec::new();
-    let mut before: Vec<Option<usize>> = Vec::with_capacity(keys.len());
-    for (index, &at) in places.iter().enumerate() {
-        let length = tails.partition_point(|&tail| places.get(tail).is_some_and(|&p| p < at));
-        before.push(
-            length
-                .checked_sub(1)
-                .and_then(|previous| tails.get(previous).copied()),
-        );
-        match tails.get_mut(length) {
-            Some(tail) => *tail = index,
-            None => tails.push(index),
-        }
-    }
-    let mut stayed = vec![false; keys.len()];
-    let mut next = tails.last().copied();
-    while let Some(index) = next {
-        if let Some(slot) = stayed.get_mut(index) {
-            *slot = true;
-        }
-        next = before.get(index).copied().flatten();
-    }
-    stayed
+    // The latest place before each key and the earliest after it.
+    let latest_before = places.iter().scan(None, |latest: &mut Option<usize>, &at| {
+        let before = *latest;
+        *latest = (*latest).max(Some(at));
+        Some(before)
+    });
+    let mut earliest_after: Vec<Option<usize>> = places
+        .iter()
+        .rev()
+        .scan(None, |earliest: &mut Option<usize>, &at| {
+            let after = *earliest;
+            *earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            Some(after)
+        })
+        .collect();
+    earliest_after.reverse();
+    places
+        .iter()
+        .zip(latest_before)
+        .zip(earliest_after)
+        .map(|((&at, before), after)| {
+            before.is_some_and(|before| before > at) || after.is_some_and(|after| after < at)
+        })
+        .collect()
 }
 
 /// `key` as a quoted JSON string with its escapes, so keys that differ never read alike and

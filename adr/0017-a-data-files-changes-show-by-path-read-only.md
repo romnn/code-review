@@ -29,11 +29,10 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   stays where the units are, so nothing can show reviewed that the reviewer did not read as
   text.
 - **Enter shows the text at the selected entry's hunk.** A key reorder leads to the first unit
-  that deletes or inserts a kept key's own text, an edit of changed tokens covering a byte of
-  it, looking through the keys in the new order and then in the old one, in each the keys the
-  reorder moved first, those outside one longest run kept in the same order, and then the
-  rest, so a key respelled in place never leads to its own hunk; only when no unit does
-  is it the first that changes a key's line (`Changes::first_unit_showing`). So the hunk shows
+  that deletes or inserts the own text of a kept key whose order changed against another key,
+  an edit of changed tokens covering a byte of it, looking through those keys in the new order
+  and then in the old one, so a key respelled in place never leads to its own hunk; only when
+  no unit does is it the first that changes one of those keys' lines (`Changes::first_unit_showing`). So the hunk shows
   keys the text diff moved, whichever those are, and never a value edited beside a key that
   kept its place. A moved member leads first to the unit that deletes or inserts its key's own
   text, where it went and then where it was, as when only the key was renamed
