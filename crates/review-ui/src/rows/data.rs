@@ -1153,7 +1153,7 @@ mod tests {
         }
     }
 
-    /// A short reword shows once, its inserted word marked and its deleted word struck out.
+    /// A short reword shows once, its inserted word marked and its deleted word shown deleted.
     #[test]
     fn a_short_reword_shows_once() -> eyre::Result<()> {
         let layout = rows_of(

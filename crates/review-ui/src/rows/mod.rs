@@ -108,7 +108,7 @@ pub enum RowKind {
     /// An unchanged line of a file shown in full.
     Context,
     /// A line of the head that a hunk changed in place, shown once: the tokens it inserted
-    /// marked, and the ones it deleted struck out where they stood.
+    /// marked, and the ones it deleted shown deleted where they stood.
     Edited,
     /// An old line of a move's inner diff.
     NestedOld,

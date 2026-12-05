@@ -341,6 +341,7 @@ fn settings() -> Settings {
                 cross_files: config.cross_files,
                 soft_unselected: config.soft_unselected,
                 token_emphasis: config.token_emphasis,
+                strikethrough: config.strikethrough,
                 wrap: config.wrap,
             },
             preview: None,
@@ -17686,4 +17687,177 @@ fn enter_on_a_move_between_renamed_arrays_finds_their_keys() {
     assert!(!model.shows_data(), "{}", model.status);
     let text = selected_hunk_text(model);
     assert!(text.contains(r#""released": ["#), "{text}");
+}
+
+/// Deleted text is struck through only while strikethrough is on: by default the deleted words
+/// of a line shown once and a deleted file's name keep their red without a line through them.
+#[test]
+fn strikethrough_is_off_until_turned_on() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    use crate::paint::files::tree_row;
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("gone.txt", "old\n"), ("note.txt", "the quick brown fox\n")],
+        &[("note.txt", "the slow brown fox\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("note.txt"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let struck = |model: &Model| {
+        let palette = Palette::of(model);
+        let words = model.rows.rows.iter().enumerate().any(|(index, row)| {
+            row.cells()
+                .filter(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())
+                .any(|cell| {
+                    let at = At {
+                        row: index,
+                        file: row.file,
+                        column: Column::Whole,
+                    };
+                    code_cell(model, &palette, at, cell)
+                        .layers
+                        .iter()
+                        .flatten()
+                        .any(|run| run.style.strikethrough)
+                })
+        });
+        let tree = model.visible_tree();
+        let name = (0..tree.len())
+            .any(|position| tree_row(model, &palette, position).is_some_and(|row| row.struck));
+        (words, name)
+    };
+    assert!(
+        host.model()
+            .rows
+            .rows
+            .iter()
+            .flat_map(rows::Row::cells)
+            .any(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty()),
+        "the reword shows once with its deleted word"
+    );
+    assert_eq!(struck(host.model()), (false, false), "off by default");
+    host.update(|model| {
+        let look = Look {
+            strikethrough: true,
+            ..model.settings.appearance.applied.clone()
+        };
+        model.apply_look(look, &[], "Strikethrough on");
+    });
+    lay_out(&mut host);
+    assert_eq!(struck(host.model()), (true, true), "on, everywhere");
+}
+
+/// A note whose first line loses a word, and whose last line changes far below it, so the two
+/// changes are hunks of their own.
+const DELETION_OLD: &str = indoc! {"
+    the quick brown fox
+    1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    last
+"};
+
+/// [`DELETION_OLD`] with the word deleted and the last line changed.
+const DELETION_NEW: &str = indoc! {"
+    the brown fox
+    1
+    2
+    3
+    4
+    5
+    6
+    7
+    8
+    end
+"};
+
+/// With no line through it, deleted text in an approved hunk still stands out from the band it
+/// sits on once another hunk is selected: its gray mark is a step from that band, in every
+/// built-in theme.
+#[test]
+fn approved_deleted_text_stands_out_without_strikethrough() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("note.txt", DELETION_OLD)],
+        &[("note.txt", DELETION_NEW)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("note.txt"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.dispatch(Action::ToggleApprove);
+    host.update(|model| model.apply_approved(crate::config::Approved::Shown));
+    lay_out(&mut host);
+    assert_eq!(host.model().hunk, 1, "the next hunk is selected");
+    let contrast = |one: crate::color::Rgba, other: crate::color::Rgba| {
+        let (light, dark) = {
+            let (a, b) = (one.luminance(), other.luminance());
+            if a > b { (a, b) } else { (b, a) }
+        };
+        (light + 0.05) / (dark + 0.05)
+    };
+    let themes: Vec<String> = host
+        .model()
+        .settings
+        .themes
+        .iter()
+        .map(|theme| theme.name.clone())
+        .collect();
+    for theme in themes {
+        host.update(|model| {
+            let look = crate::look::Look {
+                theme: std::sync::Arc::new(model.find_theme(&theme).unwrap().clone()),
+                ..model.settings.appearance.applied.clone()
+            };
+            model.apply_look(look, &[], "theme");
+        });
+        lay_out(&mut host);
+        let model = host.model();
+        let (row, cell) = model
+            .rows
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(index, row)| {
+                let cell = row
+                    .cells()
+                    .find(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())?;
+                Some((index, cell.clone()))
+            })
+            .expect("the line shows once with its deleted word");
+        // What the line stands on: the editor under the hunk's band, as the front ends draw it.
+        let palette = crate::paint::Palette::of(model);
+        let editor = palette.background.to_rgb();
+        let band = crate::paint::code::frame(model, row)
+            .band(&palette)
+            .map_or(editor, |band| crate::paint::composite(editor, band));
+        let at = crate::paint::code::At {
+            row,
+            file: model.rows.rows[row].file,
+            column: Column::Whole,
+        };
+        let painted = crate::paint::code::code_cell(model, &palette, at, &cell);
+        let deleted = cell.deleted[0].start;
+        let mark = painted
+            .layers
+            .iter()
+            .flatten()
+            .filter(|run| run.range.contains(&deleted))
+            .find_map(|run| run.style.background)
+            .expect("the deleted text has a mark");
+        let (deleted_behind, kept_behind) = (crate::paint::composite(band, mark), band);
+        assert!(
+            contrast(deleted_behind, kept_behind) >= 1.1,
+            "{theme}: {deleted_behind:?} on {kept_behind:?}"
+        );
+    }
 }

@@ -101,11 +101,13 @@ and the front ends paint it.
   indentation, where what it deleted and what it inserted from there take 32 characters at most
   together; and every mark starts and ends between whole characters, so a deleted accent never
   joins the letter before it. A line reworded in several places, such as a sentence in a JSON
-  string, would interleave its two versions word by word, struck and marked words running
+  string, would interleave its two versions word by word, deleted and marked words running
   together so that neither reads; it shows old above new instead, even where that costs a short
   correction made at two places, such as `40` to `55` twice in one assertion, its compact form.
   Insertions elsewhere on the line are part of the new line as written and do not count. Inserted tokens are marked in green, and a deletion shows
-  where it stood, struck out in red on a stronger red, in gray once its hunk is approved (ADR 7),
+  where it stood, in red on a stronger red, in gray once its hunk is approved (ADR 7), and
+  struck out only for a reviewer who turns `[view] strikethrough` on, since a line through
+  text makes it harder to read and the mark already says it is gone. It is
   never copied, found, or painted over by a find match or a selection. Any other group shows its
   old lines above its new ones. A line no kept code joins shows as a removed or an added line of
   its own, as does a line of a group shown once that keeps no code and deletes nothing. The
@@ -115,7 +117,7 @@ and the front ends paint it.
   closed, two chunks shown once, around the re-indented fields, reformatting of their own.
   A re-indent, a whitespace change between the same line breaks where one side's indentation
   starts with the other's, shows on its line: the indentation it gained marked as inserted, and
-  the indentation it lost struck out before the code, however long, since it is no code. So a
+  the indentation it lost shown deleted before the code, however long, since it is no code. So a
   Python or YAML block re-indented where it stands reads once, with what its indentation
   changed marked. Indentation in tabs against spaces, a line broken or joined, and a changed
   line ending still show both versions.
@@ -171,7 +173,7 @@ and the front ends paint it.
   one by one.
 - A review an earlier version stored keeps its byte-exact chunks until it is dropped; only a
   new review aligns lines by code. A wrap is three units where it was one.
-- Deleted code is read struck out inside a line where it is short, and as removed lines
+- Deleted code is read in its mark inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
 - The analysis format changes (13, and 16 for the alignment), and cached analyses are
   recomputed. The edit script is

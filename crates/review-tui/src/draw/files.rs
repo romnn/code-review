@@ -255,7 +255,7 @@ fn tree_row(
     // The name's end shows too, as a file's extension or a folder chain's deepest folder.
     let name = review_ui::paint::display::ellipsize_middle(&row.name.text, usize::from(room));
     let mut brush = Brush::piece(&row.name, bg);
-    brush.crossed = row.deleted;
+    brush.crossed = row.struck;
     let name_cells = painter.text(at, y, room, &name, brush);
     painter.piece(glyph_at, y, COLUMN, &row.glyph, bg);
     Some(ValueCells {
