@@ -61,7 +61,10 @@ rewrote syntax colors under the selection, and still left text unreadable under 
     has the keys; a terminal of 256 colors takes the nearest entry that reads at the same
     floor and keeps the accent's hue, as the nearest entry to a dark band can be a gray. The
     row's inks read at 3:1 on its band, made lighter or darker toward the theme's text where
-    they do not, so they read on the selection laid over it too. That row also
+    they do not, so they read on the selection laid over it too; in 256 colors each takes the
+    nearest entry that reads at 3:1 on that side of the band and keeps its color's hue where
+    xterm has one, as the bands do, since the nearest entry to a lifted ink can fall just below
+    the floor and the terminal would step it to white. That row also
     carries the accent as a bar at its left edge, so it is found by its shape as well as its
     color, and a row under the pointer is the pane a step toward the text, fainter than either
     band;
@@ -102,7 +105,10 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   (`color::xterm`) and draws the soft style and unselected hunks with the bold fills.
   `Palette::indexed` reserves the entries of fixed fills using the exact RGB bytes that
   reach the terminal. Derived line, cursor, selection and copy fills take the nearest entry
-  that keeps them distinguishable where they can meet. A changed word takes a different
+  that keeps them distinguishable where they can meet. The editor's fills and overlays are
+  reserved first, as they would be with no files tree, and the tree's bands then take the
+  nearest entries around them, so a band never moves an overlay and the selection and the
+  copy's flash laid over a band still show on it. A changed word takes a different
   entry from its actual row fill and the selection over it. The overlays and the marks
   under them prefer a step of lightness separation where xterm has room for it. Explicit
   theme and user fills keep their own nearest entries, so a pair of fixed colors can still
