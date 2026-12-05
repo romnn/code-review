@@ -16778,6 +16778,35 @@ fn enter_on_a_key_reorder_finds_the_moved_keys() {
     assert!(!text.contains(r#""a": 9"#), "{text}");
 }
 
+/// Enter on a key reorder shows the hunk that swaps two keys, not that of a key respelled with
+/// another escape before them, whose own text changed but kept its place.
+#[test]
+fn enter_on_a_key_reorder_passes_a_respelled_key() {
+    let old = indoc! {r#"
+        {
+          "é": 0,
+          "k": 0,
+          "p": 0,
+          "q": 0
+        }
+    "#};
+    let new = indoc! {r#"
+        {
+          "\u00e9": 0,
+          "k": 0,
+          "q": 0,
+          "p": 0
+        }
+    "#};
+    let (host, text) = enter_on_first_entry(old, new);
+    assert_eq!(
+        status_text(host.model()),
+        "Showing the text of (the whole document) · d shows the data again"
+    );
+    assert!(text.contains(r#""q": 0,"#), "{text}");
+    assert!(!text.contains("u00e9"), "{text}");
+}
+
 /// Enter on a key spelled with other escapes, on a line of its own, shows the hunk of the key,
 /// though its value's line is unchanged.
 #[test]

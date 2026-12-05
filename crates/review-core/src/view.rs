@@ -1404,6 +1404,10 @@ impl Changes<'_> {
         side: Side,
         spans: &[Range<usize>],
     ) -> Option<(UnitId, Range<usize>)> {
+        // No spans need no chunks, which are collected and sorted per call.
+        if spans.is_empty() {
+            return None;
+        }
         let chunks = self.chunks_by_line(path, side);
         spans.iter().find_map(|lines| {
             let &(range, _, unit) = chunks.get(chunk_at(&chunks, lines.start))?;
