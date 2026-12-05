@@ -6,9 +6,7 @@
 //! versions have unchanged at the same path, in the same order among the values around it, so
 //! the text diff only moved it.
 //! So a chunk that changes tokens is shown whole unless one of them lies inside an edit the
-//! view hides, such as a key reorder the reviewer hid or a move folded under a summary; a
-//! hidden move's spans take in the brackets and keys of the containers it went between, which
-//! say in the text which values each holds.
+//! view hides, a key reorder the reviewer hid, whose kept members carry the order in the text.
 //! A chunk that changes no token only lays its text out anew: it is shown whole only where
 //! that lies inside a visible edit's span or the whitespace around it, as the indentation of
 //! a value moved deeper, so a change of layout elsewhere still needs the text.
@@ -17,7 +15,7 @@
 
 use std::ops::Range;
 
-use super::{DataEdit, Holder, Key, Location, StructuralDiff};
+use super::{DataEdit, Location, StructuralDiff};
 use crate::analysis::{Chunk, EditKind};
 use crate::view::Side;
 
@@ -55,21 +53,10 @@ impl<'s> Coverage<'s> {
         let mut new_version = Version::new(new);
         for (index, edit) in diff.edits.iter().enumerate() {
             let shows = visible(index);
-            let (mut old_spans, mut new_spans) = spans(edit);
-            // A hidden move hides which values its containers hold too, which their brackets
-            // and keys say in the text.
-            if !shows
-                && let DataEdit::Move {
-                    old_container,
-                    new_container,
-                    ..
-                } = edit
-            {
-                old_spans.extend(edges(old_container));
-                new_spans.extend(edges(new_container));
-            }
-            old_version.add(old_spans, shows);
-            new_version.add(new_spans, shows);
+            each_span(edit, |side, span| match side {
+                Side::Base => old_version.add(span, shows),
+                Side::Head => new_version.add(span, shows),
+            });
         }
         old_version.finish();
         new_version.finish();
@@ -116,9 +103,9 @@ impl<'s> Coverage<'s> {
     }
 }
 
-/// The spans `edit` takes in the old version and in the new one: each value's key through its
-/// value, each kept key's of a reorder, and a split container's whole.
-fn spans(edit: &DataEdit) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+/// Passes `found` each span `edit` takes, with the version it is in: each value's key through
+/// its value, each kept key's of a reorder, and a split container's whole.
+fn each_span(edit: &DataEdit, mut found: impl FnMut(Side, Range<usize>)) {
     let member = |location: &Location| {
         let start = location
             .key
@@ -127,39 +114,26 @@ fn spans(edit: &DataEdit) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         start..location.bytes.end
     };
     match edit {
-        DataEdit::Add { new } => (Vec::new(), vec![member(new)]),
-        DataEdit::Remove { old } => (vec![member(old)], Vec::new()),
+        DataEdit::Add { new } => found(Side::Head, member(new)),
+        DataEdit::Remove { old } => found(Side::Base, member(old)),
         DataEdit::Replace { old, new } | DataEdit::Move { old, new, .. } => {
-            (vec![member(old)], vec![member(new)])
+            found(Side::Base, member(old));
+            found(Side::Head, member(new));
         }
         DataEdit::KeyOrder { old, new, .. } => {
-            let members = |keys: &[Key]| {
-                keys.iter()
-                    .map(|key| key.bytes.start..key.value.end)
-                    .collect()
-            };
-            (members(old), members(new))
+            for (side, keys) in [(Side::Base, old), (Side::Head, new)] {
+                for key in keys {
+                    found(side, key.bytes.start..key.value.end);
+                }
+            }
         }
         DataEdit::Container {
             side, bytes, key, ..
         } => {
             let start = key.as_ref().map_or(bytes.start, |key| key.start);
-            let whole: Vec<Range<usize>> = std::iter::once(start..bytes.end).collect();
-            match side {
-                Side::Base => (whole, Vec::new()),
-                Side::Head => (Vec::new(), whole),
-            }
+            found(*side, start..bytes.end);
         }
     }
-}
-
-/// The brackets and the key of `holder`, the object or array a moved value is in.
-fn edges(holder: &Holder) -> Vec<Range<usize>> {
-    let Range { start, end } = holder.bytes;
-    [start..start + 1, end.saturating_sub(1)..end]
-        .into_iter()
-        .chain(holder.key.clone())
-        .collect()
 }
 
 /// Whether `byte` is whitespace between JSON tokens.
@@ -180,25 +154,22 @@ impl<'s> Version<'s> {
         }
     }
 
-    /// Adds `spans`, shown when `shows`, the shown ones widened over the whitespace around
-    /// them.
-    fn add(&mut self, spans: Vec<Range<usize>>, shows: bool) {
+    /// Adds `span`, shown when `shows`, a shown one widened over the whitespace around it.
+    fn add(&mut self, span: Range<usize>, shows: bool) {
         if !shows {
-            self.hidden.extend(spans);
+            self.hidden.push(span);
             return;
         }
         let bytes = self.source.as_bytes();
-        for span in spans {
-            let mut start = span.start.min(bytes.len());
-            while start > 0 && bytes.get(start - 1).copied().is_some_and(is_space) {
-                start -= 1;
-            }
-            let mut end = span.end.min(bytes.len());
-            while bytes.get(end).copied().is_some_and(is_space) {
-                end += 1;
-            }
-            self.shown.push(start..end);
+        let mut start = span.start.min(bytes.len());
+        while start > 0 && bytes.get(start - 1).copied().is_some_and(is_space) {
+            start -= 1;
         }
+        let mut end = span.end.min(bytes.len());
+        while bytes.get(end).copied().is_some_and(is_space) {
+            end += 1;
+        }
+        self.shown.push(start..end);
     }
 
     /// Sorts and merges the spans, so each lookup is one binary search.
@@ -250,14 +221,14 @@ impl<'s> Version<'s> {
 fn merge(spans: &mut Vec<Range<usize>>) {
     spans.retain(|span| !span.is_empty());
     spans.sort_by_key(|span| span.start);
-    let mut merged: Vec<Range<usize>> = Vec::with_capacity(spans.len());
-    for span in spans.drain(..) {
-        match merged.last_mut() {
-            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
-            _ => merged.push(span),
+    // Each span folds into the kept one before it while they overlap or touch.
+    spans.dedup_by(|next, kept| {
+        let joins = next.start <= kept.end;
+        if joins {
+            kept.end = kept.end.max(next.end);
         }
-    }
-    *spans = merged;
+        joins
+    });
 }
 
 /// The span of `spans`, merged and in order, that holds `byte`.
