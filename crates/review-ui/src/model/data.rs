@@ -1,5 +1,4 @@
-//! The selected data file's data view: its changes by path in place of its text, read only
-//! (ADR 17).
+//! The selected data file's data view: its changes by path in place of its text (ADR 17).
 //!
 //! The reviewer turns it on for a JSON file whose both versions are regular files, and off
 //! again, with `d`; it stays on for that file, by display path, for the session.
@@ -11,9 +10,12 @@
 //! A job whose pair the selected file no longer shows stops before it reads and before it
 //! compares, and lands nothing.
 //!
-//! Nothing in the data view is marked: its rows belong to no hunk, the review keys refuse
-//! there, and Enter shows the text of the selected entry's hunk, where it is marked as any
-//! hunk is.
+//! Its rows belong to no hunk: the review keys act on every unit of the file the view shows
+//! whole, as the engine finds them against the versions read and the edits that show, and the
+//! others follow the entries, where Enter shows a unit's hunk in the text, as it shows the
+//! selected entry's.
+//! `K` hides the key reorders, for that file, for the session, and the units that make them
+//! then need the text.
 //! The moves between the same two containers show as one summary, folded until Enter on it
 //! shows its moves; what is expanded is kept for the session, for each file's pair it was
 //! expanded in.
@@ -23,24 +25,34 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use review_core::structure::diff_json;
+use review_core::structure::{StructuralDiff, diff_json};
 use review_core::syntax::Language;
-use review_core::{LineBytes, Review, Side};
+use review_core::{Changes, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::{Mode, Model};
 use crate::images::Encoded;
-use crate::rows::{self, DataEntry, DataShows, DataStop, DataView, EntryKind, Spot};
+use crate::rows::{self, DataEntry, DataShows, DataStop, DataView, EntryKind, Spot, TextOnly};
 
 /// What a data view shows of a pair, once its versions are read.
 #[derive(Debug, Clone)]
 enum Structured {
     /// The changes by path.
-    Entries(Arc<Vec<DataEntry>>),
+    Entries(Arc<Compared>),
     /// Why the data cannot show, such as `the new version has a comment at line 3`.
     Fallback(String),
+}
+
+/// A pair's versions compared by path: the entries that show, and what approving from them is
+/// checked against.
+#[derive(Debug)]
+struct Compared {
+    entries: Arc<Vec<DataEntry>>,
+    old: String,
+    new: String,
+    diff: StructuralDiff,
 }
 
 /// A pair, with what reading and comparing its versions found.
@@ -65,6 +77,8 @@ pub enum DataState {
         entry: usize,
         /// The selected entry's path, when there is one.
         pointer: Option<String>,
+        /// How many of the file's units have a change only the text shows.
+        text_only: usize,
     },
     /// Its text shows, under why the data cannot.
     Fallback(String),
@@ -88,6 +102,8 @@ pub(super) struct Data {
     /// The summaries of moves the reviewer expanded, by the display path of their file, for the
     /// session: one entry per file, for the pair it was last expanded in.
     expanded: HashMap<String, Expanded>,
+    /// The files whose key reorders the reviewer hid, by display path, for the session.
+    orders_hidden: HashSet<String>,
 }
 
 /// The summaries of moves expanded in one pair's data view, by entry.
@@ -150,16 +166,23 @@ impl Model {
         self.data.wanted.as_ref()?;
         Some(match self.data.shown() {
             Some(Structured::Fallback(why)) => DataState::Fallback(why.clone()),
-            Some(Structured::Entries(entries)) if self.shows_data() => DataState::Shown {
-                entries: entries.len(),
-                moves: entries
+            Some(Structured::Entries(compared)) if self.shows_data() => DataState::Shown {
+                entries: compared.entries.len(),
+                moves: compared
+                    .entries
                     .iter()
                     .filter(|entry| entry.kind == EntryKind::Moved && !entry.summarizes())
                     .count(),
                 entry: self.data.entry,
-                pointer: entries
+                pointer: compared
+                    .entries
                     .get(self.data.entry)
                     .map(|entry| entry.pointer.clone()),
+                text_only: self
+                    .rows
+                    .data
+                    .as_ref()
+                    .map_or(0, |data| data.text_only.len()),
             },
             _ => DataState::Reading,
         })
@@ -187,14 +210,21 @@ impl Model {
 
     /// The first key of `ToggleData` in the diff, as the status line names keys.
     fn data_key(&self) -> String {
+        self.action_key("ToggleData", "d")
+    }
+
+    /// The first key of `action` in the diff, as the status line names keys, or `fallback`
+    /// when it has none.
+    fn action_key(&self, action: &str, fallback: &str) -> String {
         self.settings
             .keymap
             .iter()
-            .find(|binding| {
-                binding.action == "ToggleData" && binding.area == crate::keymap::Area::Diff
-            })
+            .find(|binding| binding.action == action && binding.area == crate::keymap::Area::Diff)
             .and_then(|binding| binding.keys.first())
-            .map_or_else(|| "d".to_owned(), |key| crate::keymap::display(key))
+            .map_or_else(
+                || crate::keymap::display(fallback),
+                |key| crate::keymap::display(key),
+            )
     }
 
     /// Follows the pair the selected file's data view shows in `view`, as its rows are laid
@@ -282,16 +312,56 @@ impl Model {
         }
     }
 
-    /// What the selected file's data view shows, for the rows of `path`.
-    pub(super) fn data_view(&self, path: &str) -> Option<DataView> {
+    /// What the selected file's data view shows, for the rows of `path` in `view`.
+    pub(super) fn data_view(&self, view: &rows::Source<'_>, path: &str) -> Option<DataView> {
         if self.folder.is_some() {
             return None;
         }
         let shows = match self.data.shown()? {
-            Structured::Entries(entries) => DataShows::Entries {
-                entries: Arc::clone(entries),
-                expanded: self.data.expanded(path),
-            },
+            Structured::Entries(compared) => {
+                let shown = self.data_units(view, path, compared);
+                let text_only = shown
+                    .text_only
+                    .iter()
+                    .map(|&unit| TextOnly {
+                        unit,
+                        lines: view.location(unit).map_or_else(
+                            |_| String::new(),
+                            |at| {
+                                if at.end_line > at.line {
+                                    format!("L{}–{}", at.line, at.end_line)
+                                } else {
+                                    format!("L{}", at.line)
+                                }
+                            },
+                        ),
+                        open: view
+                            .review()
+                            .and_then(|review| review.standing(unit).ok())
+                            .is_none_or(|standing| {
+                                matches!(standing, Standing::Open | Standing::Changed)
+                            }),
+                    })
+                    .collect();
+                let hidden = self.data.orders_hidden.contains(path).then(|| {
+                    let count = compared
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.kind == EntryKind::KeyOrder)
+                        .count();
+                    format!(
+                        "{} hidden · {} shows them",
+                        super::plural(count, "key reorder"),
+                        self.action_key("ToggleKeyOrder", "shift-k")
+                    )
+                });
+                DataShows::Entries {
+                    entries: Arc::clone(&compared.entries),
+                    expanded: self.data.expanded(path),
+                    hidden,
+                    text_only,
+                }
+            }
             Structured::Fallback(why) => DataShows::Fallback(format!(
                 "No data view: {why} · {} hides this",
                 self.data_key()
@@ -301,6 +371,64 @@ impl Model {
             path: path.to_owned(),
             shows,
         })
+    }
+
+    /// The units of the file at `path` in `view` that its data view, `compared`, shows whole,
+    /// and the others: its hidden key reorders and the moves its folded summaries hold show
+    /// nothing, so the units that change them need the text.
+    fn data_units(&self, view: &Changes<'_>, path: &str, compared: &Compared) -> UnitsShown {
+        let hide_orders = self.data.orders_hidden.contains(path);
+        let expanded = self.data.expanded(path);
+        let mut visible = vec![true; compared.diff.edits.len()];
+        for entry in compared.entries.iter() {
+            let hidden = (hide_orders && entry.kind == EntryKind::KeyOrder)
+                || entry
+                    .within
+                    .is_some_and(|summary| !expanded.contains(&summary));
+            if hidden && let Some(slot) = entry.edit.and_then(|edit| visible.get_mut(edit)) {
+                *slot = false;
+            }
+        }
+        view.units_shown(
+            path,
+            &compared.old,
+            &compared.new,
+            &compared.diff,
+            &|edit| visible.get(edit).copied().unwrap_or(false),
+        )
+    }
+
+    /// The units the selected file's data view shows whole, and the others, while it shows.
+    pub(super) fn data_units_shown(&self) -> Option<UnitsShown> {
+        self.rows.data.as_ref()?;
+        let path = self.selected.as_deref()?;
+        let Structured::Entries(compared) = self.data.shown()? else {
+            return None;
+        };
+        let view = self.view()?;
+        Some(self.data_units(&view, path, compared))
+    }
+
+    /// `K`: hides the selected data view's key reorders, which then keep the units that make
+    /// them open, or shows them again; for that file, for the session.
+    pub(super) fn toggle_key_order(&mut self) {
+        let Some(path) = self.selected.clone().filter(|_| self.shows_data()) else {
+            self.set_status("Only a data view shows key reorders.");
+            return;
+        };
+        let hidden = if self.data.orders_hidden.remove(&path) {
+            false
+        } else {
+            self.data.orders_hidden.insert(path);
+            true
+        };
+        self.data.entry = 0;
+        self.rebuild_in_place();
+        self.set_status(if hidden {
+            "Key reorders hidden: the hunks that make them show only in the text view."
+        } else {
+            "Key reorders show."
+        });
     }
 
     /// `d`: shows the selected JSON file's changes by path in place of its text, or its text
@@ -473,7 +601,7 @@ impl Model {
     fn data_entries(&self) -> Option<&[DataEntry]> {
         self.rows.data.as_ref()?;
         match self.data.shown()? {
-            Structured::Entries(entries) => Some(entries),
+            Structured::Entries(compared) => Some(&compared.entries),
             Structured::Fallback(_) => None,
         }
     }
@@ -524,14 +652,29 @@ impl Model {
     /// bracket of the container it went into or came from, which the text diff changes when it
     /// keeps the value's lines, and last one that deletes or inserts that container's key, as
     /// when two arrays only swapped names.
+    /// A unit listed as having a change only the text shows is its own hunk.
     fn jump_to_text(&mut self) {
         let Some(path) = self.selected.clone() else {
             return;
         };
-        let Some(Structured::Entries(entries)) = self.data.shown().cloned() else {
+        let Some(Structured::Entries(compared)) = self.data.shown().cloned() else {
             return;
         };
+        let entries = &compared.entries;
         let Some(entry) = entries.get(self.data.entry) else {
+            let text_only = self
+                .data
+                .entry
+                .checked_sub(entries.len())
+                .and_then(|index| {
+                    self.rows
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.text_only.get(index).copied())
+                });
+            if let Some(unit) = text_only {
+                self.show_text_at(&path, unit, None, "this hunk");
+            }
             return;
         };
         let target = self.laid_out().and_then(|laid| {
@@ -574,31 +717,40 @@ impl Model {
             self.set_status("No hunk shows this entry's text.");
             return;
         };
-        self.data.on.remove(&path);
+        self.show_text_at(&path, unit, line, &entry.title());
+    }
+
+    /// Shows the text of the data file at `path` at the hunk of `unit` that starts at `line` of
+    /// the new version, or its first, and says it shows `what`.
+    fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
+        self.data.on.remove(path);
         self.rebuild();
         if let Some(hunk) = self.rows.hunk_of(unit, line) {
             self.select_hunk_at_once(hunk);
         }
         self.revealed();
         self.set_status(format!(
-            "Showing the text of {} · {} shows the data again",
-            entry.title(),
+            "Showing the text of {what} · {} shows the data again",
             self.data_key()
         ));
     }
 
-    /// Why no mark is taken while a data view shows: what shows was not read as text, and
-    /// every mark, whatever it acts on, waits until it is.
+    /// Why no mark is taken in a review buffer while its file's diff shows the data: the
+    /// buffer then shows no hunks, and the data view approves only what it shows.
     pub(super) fn data_refusal(&self) -> Option<String> {
+        (self.shows_data() && self.mode == Mode::Buffer).then(|| {
+            "The diff shows the data view: leave the file to mark from it, or press d there to \
+             show the text."
+                .to_owned()
+        })
+    }
+
+    /// Why `gA` approves nothing while a data view shows: it would approve the units the view
+    /// lists as needing the text.
+    pub(super) fn committed_refusal(&self) -> Option<String> {
         self.shows_data().then(|| {
-            // The buffer's text shows no hunks while its diff shows the data.
-            let back = if self.mode == Mode::Buffer {
-                "leave the file and press"
-            } else {
-                "press"
-            };
             format!(
-                "The data view is read-only: {back} {} to show the text, then mark it.",
+                "Not approved: the data view shows; press {} to show the text, then gA.",
                 self.data_key()
             )
         })
@@ -658,7 +810,12 @@ fn read_data(review: &Review, pair: &Pair, wanted: &dyn Fn() -> bool) -> Option<
         (Err(why), _) | (_, Err(why)) => return Some(Structured::Fallback(why)),
     };
     Some(match diff_json(&old, &new) {
-        Ok(diff) => Structured::Entries(Arc::new(rows::data_entries(&old, &new, &diff))),
+        Ok(diff) => Structured::Entries(Arc::new(Compared {
+            entries: Arc::new(rows::data_entries(&old, &new, &diff)),
+            old,
+            new,
+            diff,
+        })),
         Err(fallback) => Structured::Fallback(fallback.to_string()),
     })
 }

@@ -231,12 +231,14 @@ fn data(model: &Model) -> Value {
             moves,
             entry,
             pointer,
+            text_only,
         }) => json!({
             "state": "shown",
             "entries": entries,
             "moves": moves,
             "entry": entry,
             "pointer": pointer,
+            "text_only": text_only,
         }),
         Some(DataState::Fallback(reason)) => json!({ "state": "fallback", "reason": reason }),
     }

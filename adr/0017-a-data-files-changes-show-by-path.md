@@ -1,4 +1,4 @@
-# 17. A data file's changes show by path, read only
+# 17. A data file's changes show by path, and approve what they show whole
 
 **Status:** accepted · **Date:** 2026-12-04
 
@@ -14,7 +14,8 @@ review-core compares two versions of a JSON document by path (`structure::diff_j
 whose tokens are equal are unchanged however they are laid out, each change is an addition, a
 removal, a replacement, a key reorder or a move at a JSON Pointer path with each side's bytes,
 and a document it cannot read exactly is a fallback with a reason. Review state lives on the units
-of the text diff, and nothing maps a change in the data onto the units that approve it.
+of the text diff, which rarely match the data's changes: one unit may hold several of them, and
+one changed value may span several units.
 
 ## Decision
 
@@ -22,12 +23,29 @@ of the text diff, and nothing maps a change in the data onto the units that appr
   works on one file's diff, in the files or the diff, for a file named as JSON whose versions
   are both regular files; on anything else the status line says why and nothing changes. It
   stays on for that file, by display path, for the session.
-- **The data view is read only.** Its rows belong to no hunk: no bars, badges, ruler marks or
-  hunk headers show, and while it shows every mark refuses, Space, `!` and `u` in the diff or the
-  files and `gA` alike, and says to show the text first; a press refused there acts on nothing
-  while it is held, not even on a folder selected next that holds the same units. Approving
-  stays where the units are, so nothing can show reviewed that the reviewer did not read as
-  text.
+- **The review keys in a data view act on every unit it shows whole.** Its rows belong to no
+  hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
+  the diff or on its file in the files, approve, flag or reset at once all the units of the file
+  whose every change the view shows, as on a file in the files, and the status line says how
+  many hunks it leaves to the text. A unit is shown whole when its chunk's lines are those
+  of the versions read, it changes no whitespace the formatting proof cannot judge, such as a
+  line ending, and either it changes tokens, none of them inside an edit the view hides, or it
+  only lays its text out anew inside a shown edit's key and value or the whitespace around
+  them, as a value moved deeper is re-indented (`Changes::units_shown`). The comparison
+  accounts for every token that differs: one inside an edit changed there, and any other
+  belongs to a value both versions have unchanged at the same path, in the same order among
+  the values around it, which the text diff only moved. The edits a view hides are the key
+  reorders the reviewer hid and the moves a folded summary holds, whose spans take in the
+  brackets and keys of the containers they went between. Every other unit, a unit that is not
+  a chunk among them, is listed after the entries under `Shown only in the text view`, each
+  with its lines and whether it is still open, a stop for `j` and `k` where Enter shows its
+  hunk in the text. Each key acts on one press: no repeat of a held key acts, whatever shows
+  next ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)). `gA` refuses
+  while the view shows, since it would approve the units the view leaves to the text, and a
+  review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
+- **`K` hides a data view's key reorders, or shows them,** for that file, for the session. A
+  line says how many it hides, and the units that make them need the text, so hiding a
+  reorder never approves it.
 - **Enter shows the text at the selected entry's hunk.** A key reorder leads to the first unit
   that deletes or inserts the own text of a kept key whose order changed against another key,
   an edit of changed tokens covering a byte of it, looking through those keys in the new order
@@ -107,7 +125,13 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 
 ## Consequences
 
-- A data file's changes read by meaning, while its approval still reads its lines.
+- A data file's changes read by meaning, and approving from them approves only lines whose
+  every change they show; what they leave to the text stays open and listed.
+- The data view shows no layout, so whitespace that comes with a changed token is approved with
+  it, such as a blank line inserted beside an added member: JSON gives whitespace no meaning,
+  and a unit that only lays its text out away from every change still needs the text.
+- An added member's place among the object's other members shows only as its line, since a
+  key reorder lists the kept keys alone; RFC 8259 gives an object's members no order.
 - A live review that captures a new version of the file shows its text until the new version's
   data is read, never the old data under the new text.
 - An entry edited while it moved shows as a removal and an addition, until an identity key
@@ -117,9 +141,16 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 
 ## Rejected alternatives
 
-- **Approving entries in the data view.** An entry rarely matches a unit: one unit may hold
-  several entries, and one entry's value may span several units, so approving an entry would
-  approve lines the reviewer never read, or need a review state of its own beside the units'.
+- **Approving one entry at a time.** An entry rarely matches a unit: one unit may hold several
+  entries, and one entry's value may span several units, so approving an entry would approve
+  lines of entries the reviewer had not yet read, or need a review state of its own beside the
+  units'.
+- **Requiring every changed token to lie inside a shown edit.** The text diff moves tokens of
+  unchanged values when it aligns lines its own way, such as an emptied array's closing bracket
+  and the key after it, so the units of a restructured file would never show whole, though
+  the comparison proves those values unchanged.
+- **Counting a folded summary's moves as shown.** It names how many values moved, not which
+  went where, such as two values swapped on the way.
 - **Looking only for the keys a reorder moved,** the fewest that explain it: those outside a
   longest run of keys in the same order in both versions. The text diff aligns lines on its
   own, so it may keep such a key's line and move the keys around it instead, such as `a, c, b`
@@ -137,10 +168,13 @@ of the text diff, and nothing maps a change in the data onto the units that appr
 ## References
 
 - `crates/review-core/src/structure/mod.rs` (`diff_json`),
+  `crates/review-core/src/structure/coverage.rs`, `crates/review-core/src/view.rs`
+  (`units_shown`),
   `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
   (`first_unit_showing`, `first_unit_changing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
-  `Model::show_arrived_data`)
+  `Model::show_arrived_data`, `Model::toggle_key_order`), `crates/review-ui/src/model/marks.rs`
+  (`Model::review_target`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `section`)
 - `crates/review-ui/src/paint/annotation.rs`, `crates/review-ui/src/paint/code.rs`
   (`Frame::Entry`)

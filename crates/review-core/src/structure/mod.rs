@@ -23,6 +23,7 @@
 
 mod align;
 mod compare;
+pub(crate) mod coverage;
 mod json;
 mod moves;
 
@@ -103,6 +104,8 @@ pub struct Key {
     pub name: String,
     /// The key with its quotes, as byte offsets into that version's source.
     pub bytes: Range<usize>,
+    /// The member's value, as byte offsets into that version's source.
+    pub value: Range<usize>,
 }
 
 /// The object or array that holds a moved value, in one version of a document.
@@ -170,8 +173,9 @@ pub enum DataEdit {
         side: Side,
         /// Its path in that version.
         path: DataPath,
-        /// Its opening bracket, as byte offsets into that version's source.
-        open: Range<usize>,
+        /// The whole object or array, its brackets included, as byte offsets into that
+        /// version's source.
+        bytes: Range<usize>,
         /// The member's key with its quotes, as byte offsets into that version's source, when
         /// the container is an object member.
         key: Option<Range<usize>>,
@@ -427,14 +431,14 @@ mod tests {
                     ..
                 } => format!("move {} -> {}", before.path, after.path),
                 DataEdit::Container {
-                    side, path, open, ..
+                    side, path, bytes, ..
                 } => {
                     let (version, source) = match side {
                         Side::Base => ("old", old),
                         Side::Head => ("new", new),
                     };
                     assert!(
-                        matches!(&source[open.clone()], "{" | "["),
+                        matches!(&source[bytes.start..=bytes.start], "{" | "["),
                         "a container opens"
                     );
                     format!("container {version} {path}")
