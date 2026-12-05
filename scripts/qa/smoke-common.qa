@@ -52,7 +52,7 @@ expect "tinted":false
 file config/settings.json
 action ToggleData
 state
-expect "data":\{"state":"shown","entries":0,"entry":0,"pointer":null\}
+expect "data":\{"state":"shown","entries":0,"moves":0,"entry":0,"pointer":null\}
 expect "text":"The data is the same: only its layout changed\."
 action ToggleApprove
 state

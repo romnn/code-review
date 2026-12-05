@@ -398,7 +398,7 @@ impl Model {
     /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
     pub(super) fn diff_activate(&mut self) {
         if self.shows_data() {
-            self.jump_to_text();
+            self.activate_entry();
             return;
         }
         let Some(rows) = self

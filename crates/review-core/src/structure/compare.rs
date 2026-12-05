@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::align::{Budget, Element, align};
 use super::json::{Document, Member, Shape, Value};
-use super::{DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart};
+use super::{DataEdit, DataPath, Fallback, Key, Location, PathPart};
 
 /// The state of one comparison.
 pub(super) struct Comparison<'d> {
@@ -17,14 +17,13 @@ pub(super) struct Comparison<'d> {
 }
 
 impl<'d> Comparison<'d> {
-    /// Compares `old` with `new` within `limits`.
+    /// Compares `old` with `new` within `budget`, which keeps what the edits spent.
     pub fn run(
         old: &'d Document<'d>,
         new: &'d Document<'d>,
-        limits: &Limits,
+        budget: &'d Budget,
     ) -> Result<Vec<DataEdit>, Fallback> {
-        let budget = Budget::new(limits);
-        let mut comparison = Comparison::new(old, new, &budget);
+        let mut comparison = Comparison::new(old, new, budget);
         comparison.value(&old.root, &new.root, None, None);
         let edits = comparison.edits;
         if budget.exceeded() {
@@ -328,7 +327,7 @@ fn keys(members: &[&Member]) -> Vec<Key> {
 }
 
 /// The bytes a copy of `path` holds: its steps and their keys' text.
-fn path_bytes(path: &[PathPart]) -> usize {
+pub(super) fn path_bytes(path: &[PathPart]) -> usize {
     path.iter()
         .map(|part| {
             let key = match part {

@@ -15,11 +15,16 @@
 //!   member.
 //! - Array elements align by a sequence diff over equal elements; a lone changed element
 //!   compares in place, and every other change is removals and additions.
-//!   An element that moved, within an array or to another path, shows as removed and added.
+//! - A value removed at one path and added unchanged at another is a [`DataEdit::Move`] only
+//!   when its tokens occur as a value exactly once in each version, one of its ends was
+//!   removed or added whole, and its keys are spelled alike if either has escapes.
+//!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
+//!   and so does one removed and added at the same path.
 
 mod align;
 mod compare;
 mod json;
+mod moves;
 
 use std::fmt;
 use std::ops::Range;
@@ -100,6 +105,16 @@ pub struct Key {
     pub bytes: Range<usize>,
 }
 
+/// The object or array that holds a moved value, in one version of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    /// The whole object or array, as byte offsets into that version's source.
+    pub bytes: Range<usize>,
+    /// Its key with its quotes, as byte offsets into that version's source, when it is an
+    /// object member.
+    pub key: Option<Range<usize>>,
+}
+
 /// One change between two versions of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataEdit {
@@ -132,6 +147,35 @@ pub enum DataEdit {
         /// The keys of the kept members in their new order.
         new: Vec<Key>,
     },
+    /// A value removed at one path and added at another, unchanged: its tokens are equal and
+    /// occur as a value exactly once in each version, one of its ends was removed or added
+    /// whole, and its keys are spelled alike if either has escapes.
+    Move {
+        /// Where it was in the old version.
+        old: Location,
+        /// Where it is in the new version.
+        new: Location,
+        /// The object or array it was in, in the old version.
+        old_container: Holder,
+        /// The object or array it is in, in the new version.
+        new_container: Holder,
+    },
+    /// An object or array removed or added, of which moves took or brought some values.
+    ///
+    /// The edits after it list its other values, each whole or split in turn, while its moved
+    /// values show as their moves, so each value shows once.
+    Container {
+        /// The version that has it: the old one for a removed container, the new one for an
+        /// added one.
+        side: Side,
+        /// Its path in that version.
+        path: DataPath,
+        /// Its opening bracket, as byte offsets into that version's source.
+        open: Range<usize>,
+        /// The member's key with its quotes, as byte offsets into that version's source, when
+        /// the container is an object member.
+        key: Option<Range<usize>>,
+    },
 }
 
 /// Every change between two versions of a document.
@@ -139,6 +183,8 @@ pub enum DataEdit {
 pub struct StructuralDiff {
     /// The changes in the new version's document order, each removal after the old value that
     /// preceded it, and an object's [`DataEdit::KeyOrder`] before the changes inside it.
+    /// A move is where its value is in the new version, and a split container's
+    /// [`DataEdit::Container`] is where the container would be, before the edits of its values.
     pub edits: Vec<DataEdit>,
 }
 
@@ -254,8 +300,11 @@ pub(crate) struct Limits {
     pub alignment: usize,
     /// The most bytes the edits' locations and keys may hold in all, their paths' keys among
     /// them, which bounds the memory of a result with many edits under long keys or deep in a
-    /// document.
+    /// document; the moves pass spends from it too.
     pub output: usize,
+    /// What pairing moves may spend in all: values visited, values indexed, tokens compared
+    /// and path steps made; past it, the edits stand without moves.
+    pub moves: usize,
 }
 
 impl Default for Limits {
@@ -266,6 +315,7 @@ impl Default for Limits {
             work: 1 << 26,
             alignment: 1 << 26,
             output: 1 << 27,
+            moves: 1 << 26,
         }
     }
 }
@@ -279,6 +329,8 @@ impl Default for Limits {
 /// histogram diff aligns, and the bytes the edits hold.
 /// A long stretch past that budget is cut at the elements that occur once on each side, and
 /// what is still past it shows as removals and additions.
+/// Pairing moves has a budget of its own, and the edits it makes count towards the bytes the
+/// edits hold; past either, the changes show without moves.
 ///
 /// # Errors
 ///
@@ -296,7 +348,18 @@ pub(crate) fn diff_json_within(
 ) -> Result<StructuralDiff, Fallback> {
     let old = json::read(old, Side::Base, limits)?;
     let new = json::read(new, Side::Head, limits)?;
-    let edits = compare::Comparison::run(&old, &new, limits)?;
+    compare_read(&old, &new, limits)
+}
+
+/// Compares two read versions by path, then pairs the moves between them.
+fn compare_read(
+    old: &json::Document<'_>,
+    new: &json::Document<'_>,
+    limits: &Limits,
+) -> Result<StructuralDiff, Fallback> {
+    let budget = align::Budget::new(limits);
+    let edits = compare::Comparison::run(old, new, &budget)?;
+    let edits = moves::pair(old, new, edits, limits.moves, &budget);
     Ok(StructuralDiff { edits })
 }
 
@@ -308,20 +371,25 @@ mod tests {
     use indoc::indoc;
 
     use super::{
-        DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart, diff_json, diff_json_within,
+        DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart, StructuralDiff, diff_json,
+        diff_json_within,
     };
     use crate::view::Side;
 
     /// The source text of `location` in `source`.
-    fn slice<'a>(source: &'a str, location: &Location) -> &'a str {
+    pub(super) fn slice<'a>(source: &'a str, location: &Location) -> &'a str {
         &source[location.bytes.clone()]
     }
 
     /// Each edit between `old` and `new` as one line of what it shows.
-    fn described(old: &str, new: &str) -> eyre::Result<Vec<String>> {
-        let diff = diff_json(old, new)?;
-        Ok(diff
-            .edits
+    pub(super) fn described(old: &str, new: &str) -> eyre::Result<Vec<String>> {
+        Ok(describe(old, new, &diff_json(old, new)?))
+    }
+
+    /// Each edit of `diff`, between `old` and `new`, as one line of what it shows; a move by
+    /// its paths alone, and a split container by its version and path.
+    pub(super) fn describe(old: &str, new: &str, diff: &StructuralDiff) -> Vec<String> {
+        diff.edits
             .iter()
             .map(|edit| match edit {
                 DataEdit::Add { new: added } => {
@@ -353,8 +421,26 @@ mod tests {
                     };
                     format!("order {path} {} -> {}", keys(before), keys(after))
                 }
+                DataEdit::Move {
+                    old: before,
+                    new: after,
+                    ..
+                } => format!("move {} -> {}", before.path, after.path),
+                DataEdit::Container {
+                    side, path, open, ..
+                } => {
+                    let (version, source) = match side {
+                        Side::Base => ("old", old),
+                        Side::Head => ("new", new),
+                    };
+                    assert!(
+                        matches!(&source[open.clone()], "{" | "["),
+                        "a container opens"
+                    );
+                    format!("container {version} {path}")
+                }
             })
-            .collect())
+            .collect()
     }
 
     /// Reordering an object's members alone is one key-order edit and nothing else.
@@ -578,48 +664,6 @@ mod tests {
             }
         "#};
         assert_eq!(described(old, new)?, Vec::<String>::new());
-        Ok(())
-    }
-
-    /// Unreleased entries that move into a new release are removed from one array and added
-    /// with the new release, edited or not: nothing pretends to know they moved.
-    #[test]
-    fn entries_moved_into_a_release_are_removed_and_added() -> eyre::Result<()> {
-        let old = indoc! {r#"
-            {
-              "unreleased": [
-                {"title": "first"},
-                {"title": "second"},
-                {"title": "third"}
-              ]
-            }
-        "#};
-        let new = indoc! {r#"
-            {
-              "unreleased": [],
-              "releases": [
-                {
-                  "version": "v0.1.0",
-                  "date": "2026-01-01",
-                  "entries": [
-                    {"title": "first"},
-                    {"title": "second, reworded"},
-                    {"title": "third"}
-                  ]
-                }
-              ]
-            }
-        "#};
-        let described = described(old, new)?;
-        assert_eq!(described.len(), 4, "{described:#?}");
-        assert_eq!(described[0], r#"remove /unreleased/0 {"title": "first"}"#);
-        assert_eq!(described[1], r#"remove /unreleased/1 {"title": "second"}"#);
-        assert_eq!(described[2], r#"remove /unreleased/2 {"title": "third"}"#);
-        assert!(
-            described[3].starts_with("add /releases ["),
-            "{}",
-            described[3]
-        );
         Ok(())
     }
 

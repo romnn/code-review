@@ -91,7 +91,8 @@ fn a_structural_edit_leads_to_its_text_hunk() -> eyre::Result<()> {
 }
 
 /// A stretch on one line leads first to the chunk that deletes or inserts its text, then, when
-/// no chunk does, to the chunk that changes its line for something else.
+/// no chunk does, to the chunk that changes its line for something else, unless only a chunk
+/// that changes its text is looked for.
 #[test]
 fn a_stretch_leads_to_the_hunk_that_changes_its_text() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
@@ -128,6 +129,9 @@ fn a_stretch_leads_to_the_hunk_that_changes_its_text() -> eyre::Result<()> {
     };
     assert_eq!((side, line), (Side::Head, level.line));
     assert!(summary(unit).is_some_and(|summary| summary.added.contains(r#""level": "debug""#)));
+    // Looking only for a chunk that changes the text, a changed line alone leads nowhere.
+    let found = view.first_unit_changing("settings.json", std::slice::from_ref(&level), &[]);
+    assert_eq!(found, None);
 
     // A stretch on an unchanged line leads nowhere.
     let format = stretch(AFTER, r#""format""#)?;

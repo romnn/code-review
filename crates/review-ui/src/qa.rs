@@ -220,18 +220,21 @@ fn put_panes(answer: &mut Map<String, Value>, model: &Model, screen: &dyn Screen
 }
 
 /// What the selected file's data view does, or `null` while it is off: whether its versions
-/// are being read, its entries show, or its text shows and why.
+/// are being read, its entries show, with how many moves among them, or its text shows and
+/// why.
 fn data(model: &Model) -> Value {
     match model.data_state() {
         None => Value::Null,
         Some(DataState::Reading) => json!({ "state": "reading" }),
         Some(DataState::Shown {
             entries,
+            moves,
             entry,
             pointer,
         }) => json!({
             "state": "shown",
             "entries": entries,
+            "moves": moves,
             "entry": entry,
             "pointer": pointer,
         }),
