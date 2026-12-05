@@ -16384,31 +16384,104 @@ fn the_data_view_lists_changes_by_path() {
             moves: 0,
             entry: 0,
             pointer: Some("/entries/parser/note".to_owned()),
+            text_only: 0,
         })
     );
 }
 
-/// Nothing is marked in a data view: the review keys say it is read-only in the diff, and in
-/// the files on the file it shows.
+/// In a data view the review keys act on every unit it shows whole, in the diff and in the
+/// files on the file it shows alike; hiding its key reorders leaves the unit that makes one to
+/// the text, listed after the entries.
 #[test]
-fn the_data_view_marks_nothing() {
+fn the_data_view_marks_the_units_it_shows_whole() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = data_shown(data_review(dir.path()), "data.json");
-    let read_only = "The data view is read-only: press d to show the text, then mark it.";
-    for action in [
-        Action::ToggleApprove,
-        Action::ToggleFlag,
-        Action::ResetReview,
-    ] {
-        host.dispatch(action);
-        assert_eq!(status_text(host.model()), read_only, "{action:?}");
-    }
+    let units = host.model().view().unwrap().units_of_file("data.json");
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    let marked = |model: &Model, verdict: MarkVerdict| {
+        units
+            .iter()
+            .filter(|unit| model.pending.get(unit) == Some(&verdict))
+            .count()
+    };
+    assert_eq!(
+        marked(model, MarkVerdict::Accepted),
+        units.len(),
+        "{}",
+        model.status
+    );
+    assert_eq!(
+        status_text(model),
+        format!(
+            "Approved what the data view shows ({}).",
+            super::plural(units.len(), "unit")
+        )
+    );
+    host.dispatch(Action::ResetReview);
+    assert_eq!(marked(host.model(), MarkVerdict::Unseen), units.len());
+
+    host.dispatch(Action::ToggleKeyOrder);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(
+        matches!(
+            model.data_state(),
+            Some(DataState::Shown { text_only: 1, .. })
+        ),
+        "{:?}",
+        model.data_state()
+    );
+    let notes: Vec<String> = model
+        .rows
+        .rows
+        .iter()
+        .filter_map(rows::Row::note)
+        .map(|note| note.text.clone())
+        .collect();
+    assert!(
+        notes.contains(&"1 key reorder hidden · K shows them".to_owned()),
+        "{notes:?}"
+    );
+    assert!(notes.contains(&rows::TEXT_ONLY.to_owned()), "{notes:?}");
+    assert!(!notes.contains(&"/order".to_owned()), "the reorder hides");
+
+    let model = host.model();
+    let order = model.rows.data.as_ref().unwrap().text_only.clone();
+    let added = |unit| {
+        model
+            .view()
+            .unwrap()
+            .unit(unit)
+            .unwrap()
+            .chunk()
+            .unwrap()
+            .added
+            .clone()
+    };
+    assert_eq!(order.len(), 1);
+    assert!(
+        added(order[0]).contains(r#""order": {"b": 2, "a": 1}"#),
+        "the reorder's unit"
+    );
+
     host.dispatch(Action::FocusTree);
     assert!(host.model().shows_data());
     host.dispatch(Action::ToggleApprove);
-    assert_eq!(status_text(host.model()), read_only);
-    assert!(host.model().pending.is_empty(), "nothing is marked");
-    assert!(host.jobs.is_empty(), "no mark is saved");
+    let model = host.model();
+    assert_eq!(marked(model, MarkVerdict::Accepted), units.len() - 1);
+    assert_eq!(
+        model.pending.get(&order[0]),
+        Some(&MarkVerdict::Unseen),
+        "it stays open"
+    );
+    assert_eq!(
+        status_text(model),
+        format!(
+            "Approved what the data view shows ({}); 1 hunk shows only in the text view.",
+            super::plural(units.len() - 1, "unit")
+        )
+    );
 }
 
 /// Enter shows the text at the hunk of the selected entry, revealed, so a held review key
@@ -16425,6 +16498,7 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
             moves: 0,
             entry: 2,
             pointer: Some("/order".to_owned()),
+            text_only: 0,
         })
     );
     host.dispatch(Action::Activate);
@@ -16639,8 +16713,8 @@ fn checkout_data_host(dir: &Path) -> (Host, std::path::PathBuf) {
     (host, repo)
 }
 
-/// Approving everything committed refuses while a data view shows, as every review key does:
-/// the file it shows was not read as text.
+/// Approving everything committed refuses while a data view shows: it would approve the units
+/// the view leaves to the text.
 #[test]
 fn approving_what_is_committed_refuses_in_a_data_view() {
     let dir = tempfile::tempdir().unwrap();
@@ -16655,7 +16729,7 @@ fn approving_what_is_committed_refuses_in_a_data_view() {
     assert_eq!(model.saves_waiting(), 0, "{}", model.status);
     assert_eq!(
         status_text(model),
-        "The data view is read-only: press d to show the text, then mark it."
+        "Not approved: the data view shows; press d to show the text, then gA."
     );
     host.dispatch(Action::FocusTree);
     host.dispatch(Action::ApproveCommitted);
@@ -16950,10 +17024,11 @@ fn enter_past_many_changed_key_lines_is_prompt() {
     );
 }
 
-/// A review key refused in a data view acts on nothing while it is held, though the folder
-/// selected next resolves to the units of the file the data view showed.
+/// A review key in a data view acts once per press: a repeat while it is held marks nothing,
+/// there or on the folder selected next, though that resolves to the units of the file the
+/// data view showed.
 #[test]
-fn a_held_key_refused_in_a_data_view_approves_no_folder() {
+fn a_held_key_in_a_data_view_marks_once() {
     let dir = tempfile::tempdir().unwrap();
     let review = review_of(
         dir.path(),
@@ -16961,12 +17036,25 @@ fn a_held_key_refused_in_a_data_view_approves_no_folder() {
         &[("config/data.json", DATA_NEW), ("notes.txt", "b\n")],
     );
     let mut host = data_shown(review, "config/data.json");
+    let units = host
+        .model()
+        .view()
+        .unwrap()
+        .units_of_file("config/data.json");
     host.dispatch(Action::FocusTree);
     assert!(host.model().shows_data());
     host.key(Action::ToggleApprove, false);
+    let approved = |model: &Model| {
+        units
+            .iter()
+            .all(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
+    };
+    assert!(approved(host.model()), "{}", host.model().status);
+    host.key(Action::ToggleApprove, true);
+    assert!(approved(host.model()), "a repeat toggles nothing back");
     assert_eq!(
         status_text(host.model()),
-        "The data view is read-only: press d to show the text, then mark it."
+        "Not marked: the key is held down from before this showed; press it again."
     );
 
     let position = folder_at(host.model(), "config");
@@ -16977,8 +17065,14 @@ fn a_held_key_refused_in_a_data_view_approves_no_folder() {
     assert!(!host.model().shows_data());
     host.key(Action::ToggleApprove, true);
     let model = host.model();
-    assert!(model.pending.is_empty(), "nothing is marked");
-    assert!(model.saves.is_empty() && !model.saving, "nothing is saved");
+    assert!(
+        model.pending.is_empty(),
+        "the folder's repeat marks nothing"
+    );
+    assert!(
+        model.saves.is_empty() && !model.saving,
+        "nothing more is saved"
+    );
     assert_eq!(
         status_text(model),
         "Not marked: the key is held down from before this showed; press it again."
@@ -17086,7 +17180,7 @@ fn moved_entries_show_as_one_folded_summary() {
     );
     let containers = notes
         .iter()
-        .filter(|note| note.kind == rows::RowKind::DataContainer)
+        .filter(|note| note.kind == rows::RowKind::DataContainer && note.tag.is_some())
         .count();
     assert_eq!(containers, 3, "each container once");
     assert!(
@@ -17104,6 +17198,7 @@ fn moved_entries_show_as_one_folded_summary() {
             moves: 3,
             entry: 0,
             pointer: Some("/unreleased/0".to_owned()),
+            text_only: 0,
         })
     );
 }
@@ -17191,18 +17286,82 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     );
 }
 
+/// Space in a data view whose moves fold under a summary marks nothing, since the summary
+/// hides where each value went; once it is expanded, Space approves what the view shows.
+#[test]
+fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = moves_shown(dir.path());
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert!(model.pending.is_empty(), "{}", model.status);
+    assert_eq!(
+        status_text(model),
+        "Not marked: a folded summary of moves hides where each value went; Enter on it shows \
+         them."
+    );
+    let summary = model
+        .data_entries()
+        .unwrap()
+        .iter()
+        .position(rows::DataEntry::summarizes)
+        .unwrap();
+    host.update(|model| model.select_entry_at(summary));
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert!(!model.pending.is_empty(), "{}", model.status);
+    assert!(status_text(model).starts_with("Approved what the data view shows"));
+}
+
+/// A review key held down since a press on the text marks nothing once the data view shows,
+/// though the view acts on the same units.
+#[test]
+fn a_key_held_from_the_text_marks_nothing_in_the_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("data.json", "{\"a\": 1}\n")],
+        &[("data.json", "{\"a\": 2}\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.key(Action::ToggleApprove, false);
+    let unit = host.model().hunk_units()[0];
+    assert_eq!(
+        host.model().pending.get(&unit),
+        Some(&MarkVerdict::Accepted)
+    );
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.key(Action::ToggleApprove, true);
+    let model = host.model();
+    assert_ne!(
+        model.pending.get(&unit),
+        Some(&MarkVerdict::Unseen),
+        "{}",
+        model.status
+    );
+    assert_eq!(
+        status_text(model),
+        "Not marked: the key is held down from before this showed; press it again."
+    );
+}
+
 /// Enter on a move shows the text at its destination's hunk, here the unit that only
-/// re-indents the moved lines; nothing in the summary or its moves can be marked.
+/// re-indents the moved lines.
 #[test]
 fn enter_on_a_move_jumps_to_its_hunk() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = moves_shown(dir.path());
-    let read_only = "The data view is read-only: press d to show the text, then mark it.";
     host.dispatch(Action::LastHunk);
     host.dispatch(Action::PreviousHunk);
     host.dispatch(Action::PreviousHunk);
-    host.dispatch(Action::ToggleApprove);
-    assert_eq!(status_text(host.model()), read_only, "on the summary");
     host.dispatch(Action::Activate);
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::NextHunk);
@@ -17210,10 +17369,6 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         selected_pointer(host.model()).as_deref(),
         Some("/releases/0/entries/3")
     );
-    host.dispatch(Action::ToggleApprove);
-    assert_eq!(status_text(host.model()), read_only, "on a move");
-    assert!(host.model().pending.is_empty(), "nothing is marked");
-
     host.dispatch(Action::Activate);
     lay_out(&mut host);
     let model = host.model();

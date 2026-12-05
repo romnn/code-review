@@ -1564,12 +1564,18 @@ fn carried_aim(
 ) -> Option<Aim> {
     match aim {
         Aim::Change(change) => carried_change(&change, old, new, moved).map(Aim::Change),
-        Aim::Units(units) => units
-            .iter()
-            .map(|unit| Some(new.id(moved.unchanged(unit.index())?)))
-            .collect::<Option<_>>()
-            .map(Aim::Units),
+        Aim::Units(units) => carried_units(&units, new, moved).map(Aim::Units),
+        Aim::Data(units) => carried_units(&units, new, moved).map(Aim::Data),
     }
+}
+
+/// `units` of an old snapshot as `new` has them, each along an unchanged link, or none when one
+/// has no such link.
+fn carried_units(units: &[UnitId], new: &RevisionView<'_>, moved: &Moved) -> Option<Vec<UnitId>> {
+    units
+        .iter()
+        .map(|unit| Some(new.id(moved.unchanged(unit.index())?)))
+        .collect()
 }
 
 /// The correspondence from the old snapshot to the new one, by unit index.

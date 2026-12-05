@@ -209,9 +209,11 @@ actions! {
     ToggleApproved,
     /// Shows the whole file around its changes, or each hunk apart.
     ToggleView,
-    /// Shows a JSON file's changes by path, read only, in place of its text, or its text
-    /// again.
+    /// Shows a JSON file's changes by path in place of its text, or its text again.
     ToggleData,
+    /// Hides a data view's key reorders, which then leave the hunks that make them to the
+    /// text, or shows them again.
+    ToggleKeyOrder,
     /// Wraps long lines of code onto more rows, or cuts them and pans sideways.
     ToggleWrap,
     /// Shows or hides the pixels that changed over a changed image's head.
@@ -381,6 +383,7 @@ impl Model {
             Action::ToggleApproved => self.apply_approved(self.folds.approved.toggled()),
             Action::ToggleView => self.toggle_view(),
             Action::ToggleData => self.toggle_data(),
+            Action::ToggleKeyOrder => self.toggle_key_order(),
             Action::ToggleWrap => self.apply_wrap(!self.settings.appearance.applied.wrap),
             Action::ToggleChangedPixels => self.toggle_changed_pixels(),
             Action::TogglePages | Action::NextPage | Action::PreviousPage => self.page_key(action),

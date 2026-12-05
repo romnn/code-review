@@ -9,8 +9,10 @@
 //! A value moved unchanged is one header naming both paths, and the moves between the same
 //! two containers are summed up in one more, which folds them until it is expanded.
 //!
-//! The rows belong to no hunk: nothing in a data view is marked, so it shows no bars, badges
-//! or ruler marks, and the review keys refuse there.
+//! The rows belong to no hunk, so they show no bars, badges or ruler marks: the review keys act
+//! on every unit the view shows whole, and the units with a change only the text shows follow
+//! the entries, one row each.
+//! Key reorders the reviewer hid show no rows, only a line that counts them.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -47,10 +49,32 @@ pub enum DataShows {
         entries: Arc<Vec<DataEntry>>,
         /// The summaries of moves the reviewer expanded, by entry; the others fold their moves.
         expanded: HashSet<usize>,
+        /// The line that says how many key reorders the reviewer hid, while they are hidden;
+        /// their entries show no rows.
+        hidden: Option<String>,
+        /// The units every change of which the view shows, which its review keys act on.
+        whole: Vec<UnitId>,
+        /// The units with a change only the text shows, which follow the entries.
+        text_only: Vec<TextOnly>,
     },
     /// The file's text, under this line, which says why the data cannot show.
     Fallback(String),
 }
+
+/// A unit of a data file with a change only the text shows, listed after its entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextOnly {
+    /// The unit.
+    pub unit: UnitId,
+    /// Its one-based lines, such as `L12–14`, in the new version, or the old one for a unit
+    /// that only removes lines.
+    pub lines: String,
+    /// Whether it still needs the reviewer.
+    pub open: bool,
+}
+
+/// What the row before a data file's units with a change only the text shows says.
+pub const TEXT_ONLY: &str = "Shown only in the text view";
 
 /// What kind of change an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +93,13 @@ pub enum EntryKind {
     Moved,
     /// An object or array removed from the old version, or added in the new one, that moves
     /// took values out of or brought values into: its other values follow as entries.
-    Container(Side),
+    Container {
+        /// The version that has it.
+        side: Side,
+        /// Whether it is an object rather than an array, which its paths alone do not tell,
+        /// since a key may be spelled as an index.
+        object: bool,
+    },
 }
 
 impl EntryKind {
@@ -82,8 +112,22 @@ impl EntryKind {
             Self::Changed => "changed",
             Self::KeyOrder => "key order",
             Self::Moved => "moved",
-            Self::Container(Side::Head) => "added · contains moved entries",
-            Self::Container(Side::Base) => "removed · contains moved entries",
+            Self::Container {
+                side: Side::Head,
+                object: true,
+            } => "added object · contains moved entries",
+            Self::Container {
+                side: Side::Head,
+                object: false,
+            } => "added array · contains moved entries",
+            Self::Container {
+                side: Side::Base,
+                object: true,
+            } => "removed object · contains moved entries",
+            Self::Container {
+                side: Side::Base,
+                object: false,
+            } => "removed array · contains moved entries",
         }
     }
 }
@@ -170,6 +214,8 @@ pub struct DataEntry {
     /// A split container's key as its version spells it, when that has escapes, which the
     /// path, naming the key decoded, does not show.
     pub spelled: Option<String>,
+    /// The comparison's edit it shows, as an index into its edits; none for a summary.
+    pub edit: Option<usize>,
 }
 
 impl DataEntry {
@@ -230,9 +276,15 @@ fn line_label(lines: &Range<usize>) -> String {
 /// Where a data file's entries are among the rows of its data view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DataRows {
-    /// The entries that show, in row order: the moves a folded summary holds show no row;
-    /// empty when the data is the same.
+    /// The entries that show, in row order: the moves a folded summary holds and the hidden
+    /// key reorders show no row; empty when the data is the same.
+    /// An entry past the last of the entries is a unit with a change only the text shows:
+    /// the first is that of [`Self::text_only`]'s first.
     pub stops: Vec<DataStop>,
+    /// The units every change of which the view shows, in the file's order.
+    pub whole: Vec<UnitId>,
+    /// The units with a change only the text shows, in the file's order.
+    pub text_only: Vec<UnitId>,
 }
 
 /// An entry that shows in a data view, where `j` and `k` stop.
@@ -308,33 +360,35 @@ pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntr
         old: LineStarts::of(old),
         new: LineStarts::of(new),
     };
-    let mut groups: HashMap<Containers<'_>, Vec<&DataEdit>> = HashMap::new();
-    for edit in &diff.edits {
+    let mut groups: HashMap<Containers<'_>, Vec<(usize, &DataEdit)>> = HashMap::new();
+    for (index, edit) in diff.edits.iter().enumerate() {
         if let Some(containers) = Containers::of(edit) {
-            groups.entry(containers).or_default().push(edit);
+            groups.entry(containers).or_default().push((index, edit));
         }
     }
     let mut entries = Vec::with_capacity(diff.edits.len() + groups.len());
-    for edit in &diff.edits {
+    for (index, edit) in diff.edits.iter().enumerate() {
         let group = Containers::of(edit)
             .and_then(|containers| groups.get(&containers))
             .filter(|moves| moves.len() >= 2);
         let Some(moves) = group else {
-            entries.push(entry(old, new, edit, &lines));
+            entries.push(DataEntry {
+                edit: Some(index),
+                ..entry(old, new, edit, &lines)
+            });
             continue;
         };
         // The group shows where its first move is, and its other moves already show there.
-        if !moves
-            .first()
-            .is_some_and(|first| std::ptr::eq(*first, edit))
-        {
+        if moves.first().is_none_or(|&(first, _)| first != index) {
             continue;
         }
         let summary = entries.len();
-        entries.push(moves_summary(moves, &lines));
-        for &moved in moves {
+        let edits: Vec<&DataEdit> = moves.iter().map(|&(_, moved)| moved).collect();
+        entries.push(moves_summary(&edits, &lines));
+        for &(at, moved) in moves {
             entries.push(DataEntry {
                 within: Some(summary),
+                edit: Some(at),
                 ..entry(old, new, moved, &lines)
             });
         }
@@ -427,6 +481,7 @@ fn moves_summary(moves: &[&DataEdit], lines: &Lines) -> DataEntry {
         shows: EntryShows::Moves { summary },
         within: None,
         spelled: None,
+        edit: None,
     }
 }
 
@@ -449,6 +504,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                 },
                 within: None,
                 spelled: None,
+                edit: None,
             }
         }
         DataEdit::Remove { old: removed } => {
@@ -466,6 +522,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
                 },
                 within: None,
                 spelled: None,
+                edit: None,
             }
         }
         DataEdit::Replace {
@@ -488,6 +545,7 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             },
             within: None,
             spelled: None,
+            edit: None,
         },
         DataEdit::Move {
             old: before,
@@ -503,29 +561,30 @@ fn entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
             shows: EntryShows::Nothing,
             within: None,
             spelled: None,
+            edit: None,
         },
         DataEdit::Container {
             side,
             path,
-            open,
+            bytes,
             key,
         } => {
             let source = match side {
                 Side::Base => old,
                 Side::Head => new,
             };
-            split(source, *side, path, open, key.as_ref(), lines.of(*side))
+            split(source, *side, path, bytes, key.as_ref(), lines.of(*side))
         }
     }
 }
 
-/// The entry of a container split by moves, with its opening bracket at `open` and its key at
-/// `key` in `source`, the `side` version.
+/// The entry of a container split by moves, the whole of it at `bytes` and its key at `key` in
+/// `source`, the `side` version.
 fn split(
     source: &str,
     side: Side,
     path: &DataPath,
-    open: &Range<usize>,
+    bytes: &Range<usize>,
     key: Option<&Range<usize>>,
     lines: &LineStarts,
 ) -> DataEntry {
@@ -533,7 +592,8 @@ fn split(
         .and_then(|key| source.get(key.clone()))
         .filter(|key| key.contains('\\'))
         .map(str::to_owned);
-    let spot = Some(lines.spot(&Focus::span(open.clone())));
+    // Where Enter looks is its opening bracket.
+    let spot = Some(lines.spot(&Focus::span(bytes.start..bytes.start + 1)));
     let (old, new) = match side {
         Side::Base => (spot, None),
         Side::Head => (None, spot),
@@ -541,12 +601,16 @@ fn split(
     DataEntry {
         pointer: path.to_string(),
         from: None,
-        kind: EntryKind::Container(side),
+        kind: EntryKind::Container {
+            side,
+            object: source.as_bytes().get(bytes.start) == Some(&b'{'),
+        },
         old,
         new,
         shows: EntryShows::Nothing,
         within: None,
         spelled,
+        edit: None,
     }
 }
 
@@ -581,6 +645,7 @@ fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &L
         },
         within: None,
         spelled: None,
+        edit: None,
     }
 }
 
@@ -755,7 +820,14 @@ pub(super) fn lay_out(
 ) -> bool {
     match folds.data.as_ref().filter(|data| data.path == path) {
         Some(DataView {
-            shows: DataShows::Entries { entries, expanded },
+            shows:
+                DataShows::Entries {
+                    entries,
+                    expanded,
+                    hidden,
+                    whole,
+                    text_only,
+                },
             ..
         }) => {
             section(
@@ -765,6 +837,9 @@ pub(super) fn lay_out(
                     unit,
                     entries,
                     expanded,
+                    hidden: hidden.as_deref(),
+                    whole,
+                    text_only,
                     once: folds.layout == DiffLayout::Unified,
                 },
             );
@@ -793,6 +868,12 @@ pub(super) struct Section<'s> {
     pub entries: &'s [DataEntry],
     /// The summaries of moves that show their moves.
     pub expanded: &'s HashSet<usize>,
+    /// The line saying how many key reorders are hidden, while they are.
+    pub hidden: Option<&'s str>,
+    /// The units every change of which the view shows.
+    pub whole: &'s [UnitId],
+    /// The units with a change only the text shows.
+    pub text_only: &'s [TextOnly],
     /// Whether a changed line may show once, as the unified layout shows it.
     pub once: bool,
 }
@@ -807,17 +888,24 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         unit,
         entries,
         expanded,
+        hidden,
+        whole,
+        text_only,
         once,
     } = section;
-    let mut stops = Vec::with_capacity(entries.len());
-    if entries.is_empty() {
-        push_plain(layout, file, unit, RowKind::Info, SAME_DATA.to_owned());
+    let mut stops = Vec::with_capacity(entries.len() + text_only.len());
+    match hidden {
+        Some(hidden) => push_plain(layout, file, unit, RowKind::Info, hidden.to_owned()),
+        None if entries.is_empty() => {
+            push_plain(layout, file, unit, RowKind::Info, SAME_DATA.to_owned());
+        }
+        None => {}
     }
     for (index, entry) in entries.iter().enumerate() {
-        if entry
+        let folded = entry
             .within
-            .is_some_and(|summary| !expanded.contains(&summary))
-        {
+            .is_some_and(|summary| !expanded.contains(&summary));
+        if folded || (hidden.is_some() && entry.kind == EntryKind::KeyOrder) {
             continue;
         }
         stops.push(DataStop {
@@ -830,7 +918,7 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
                 RowKind::DataGroup,
                 format!("{} {}", if folded { "▸" } else { "▾" }, entry.title()),
             ),
-            (_, EntryKind::Container(_)) => (RowKind::DataContainer, entry.title()),
+            (_, EntryKind::Container { .. }) => (RowKind::DataContainer, entry.title()),
             // A summary's moves sit under it, indented as its rows.
             (_, EntryKind::Moved) if entry.within.is_some() => {
                 (RowKind::DataMoved, format!("  {}", entry.title()))
@@ -866,7 +954,39 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
             EntryShows::Nothing | EntryShows::Moves { .. } => {}
         }
     }
-    layout.data = Some(DataRows { stops });
+    for (index, shown) in text_only.iter().enumerate() {
+        stops.push(DataStop {
+            entry: entries.len() + index,
+            row: layout.rows.len(),
+        });
+        // The line that names the list belongs to its first unit, so no entry before it
+        // takes it in.
+        // It reads as a quiet header, set apart from the entry above as a header is.
+        if index == 0 {
+            push_plain(
+                layout,
+                file,
+                unit,
+                RowKind::DataContainer,
+                TEXT_ONLY.to_owned(),
+            );
+        }
+        let tag = if shown.open { "open" } else { "reviewed" };
+        layout.rows.push(note_row(
+            file,
+            unit,
+            None,
+            Note {
+                tag: Some(format!("text only · {tag}")),
+                ..Note::plain(RowKind::DataPath, format!("hunk at {}", shown.lines))
+            },
+        ));
+    }
+    layout.data = Some(DataRows {
+        stops,
+        whole: whole.to_vec(),
+        text_only: text_only.iter().map(|shown| shown.unit).collect(),
+    });
 }
 
 /// Pushes a value's `chunks` in no file, with the lines of the new version's `text` they
@@ -918,6 +1038,9 @@ mod tests {
                 unit: "u1-0".parse()?,
                 entries: &entries,
                 expanded,
+                hidden: None,
+                whole: &[],
+                text_only: &[],
                 once: true,
             },
         );
@@ -962,7 +1085,9 @@ mod tests {
         assert_eq!(
             layout.data,
             Some(DataRows {
-                stops: vec![DataStop { entry: 0, row: 0 }]
+                stops: vec![DataStop { entry: 0, row: 0 }],
+                whole: Vec::new(),
+                text_only: Vec::new(),
             })
         );
         Ok(())
@@ -1157,11 +1282,11 @@ mod tests {
                 (RowKind::DataPath, "/unreleased/1 [removed · L4]".to_owned()),
                 (
                     RowKind::DataContainer,
-                    "/releases [added · contains moved entries · L3]".to_owned()
+                    "/releases [added array · contains moved entries · L3]".to_owned()
                 ),
                 (
                     RowKind::DataContainer,
-                    "/releases/0 [added · contains moved entries · L4]".to_owned()
+                    "/releases/0 [added object · contains moved entries · L4]".to_owned()
                 ),
                 (
                     RowKind::DataPath,
@@ -1169,7 +1294,7 @@ mod tests {
                 ),
                 (
                     RowKind::DataContainer,
-                    "/releases/0/entries [added · contains moved entries · L6]".to_owned()
+                    "/releases/0/entries [added array · contains moved entries · L6]".to_owned()
                 ),
                 (
                     RowKind::DataGroup,
@@ -1322,16 +1447,16 @@ mod tests {
         assert_eq!(
             containers(&rows_of(old, &new)?),
             [
-                "/done/0 [added · contains moved entries · L1]".to_owned(),
-                format!("/done/0/entries · {key} [added · contains moved entries · L1]"),
+                "/done/0 [added object · contains moved entries · L1]".to_owned(),
+                format!("/done/0/entries · {key} [added array · contains moved entries · L1]"),
             ]
         );
         let plain = new.replace(&key, r#""entries""#);
         assert_eq!(
             containers(&rows_of(old, &plain)?),
             [
-                "/done/0 [added · contains moved entries · L1]",
-                "/done/0/entries [added · contains moved entries · L1]",
+                "/done/0 [added object · contains moved entries · L1]",
+                "/done/0/entries [added array · contains moved entries · L1]",
             ]
         );
         Ok(())
@@ -1366,7 +1491,7 @@ mod tests {
         assert_eq!(
             headers(&rows_of(old, new)?),
             [
-                "/done [added · contains moved entries · L4]",
+                "/done [added array · contains moved entries · L4]",
                 "▸ 2 entries moved from /todo to /done [moved · L2 → L4]",
                 "▸ 2 entries moved from /later to /done [moved · L3 → L4]",
                 "/lone → /done/4 [moved · L4 → L4]",
@@ -1381,7 +1506,7 @@ mod tests {
         assert_eq!(
             headers(&rows_expanded(old, new, &summaries)?),
             [
-                "/done [added · contains moved entries · L4]",
+                "/done [added array · contains moved entries · L4]",
                 "▾ 2 entries moved from /todo to /done [moved · L2 → L4]",
                 "  /todo/0 → /done/0 [moved · L2 → L4]",
                 "  /todo/1 → /done/2 [moved · L2 → L4]",

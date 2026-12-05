@@ -37,6 +37,12 @@ pub(super) enum Marking {
     Committed,
 }
 
+/// How many hunks show, as a status line says it: `1 hunk shows` or `3 hunks show`.
+fn shows(count: usize) -> String {
+    let verb = if count == 1 { "shows" } else { "show" };
+    format!("{} {verb}", plural(count, "hunk"))
+}
+
 impl Model {
     /// The units the current mode's review keys act on, and what to call them, resolved from
     /// what the screen shows, or why nothing there can be marked. Every mark goes through
@@ -97,6 +103,9 @@ impl Model {
                                 cursor to show it first."
                         .to_owned());
                 }
+                if self.shows_data() {
+                    return self.data_marks();
+                }
                 Ok((view.units_of_file(&node.path), node.path.clone()))
             }
             Mode::Diff if self.folder.is_some() => {
@@ -118,6 +127,7 @@ impl Model {
             {
                 Err(nothing())
             }
+            Mode::Diff if self.shows_data() => self.data_marks(),
             Mode::Diff => {
                 let units = self.hunk_units();
                 if units.is_empty() {
@@ -142,6 +152,41 @@ impl Model {
         }
     }
 
+    /// The units a review key acts on in a data view, those it shows whole, or why there are
+    /// none: a folded summary hides where its moves went, so nothing is marked until each is
+    /// expanded.
+    fn data_marks(&self) -> Result<(Vec<UnitId>, String), String> {
+        let data = self
+            .rows
+            .data
+            .as_ref()
+            .ok_or_else(|| "Nothing here to review.".to_owned())?;
+        match self.folded_summaries() {
+            0 => {}
+            1 => {
+                return Err(
+                    "Not marked: a folded summary of moves hides where each value \
+                            went; Enter on it shows them."
+                        .to_owned(),
+                );
+            }
+            folded => {
+                return Err(format!(
+                    "Not marked: {folded} folded summaries of moves hide where each value \
+                     went; Enter on each shows them."
+                ));
+            }
+        }
+        if data.whole.is_empty() {
+            return Err(format!(
+                "Nothing here shows whole in the data view: {} only in the text view; Enter on \
+                 one shows its text.",
+                shows(data.text_only.len())
+            ));
+        }
+        Ok((data.whole.clone(), "what the data view shows".to_owned()))
+    }
+
     /// Why no mark is taken now, whatever it would act on; every mark asks here first.
     fn mark_refusal(&self) -> Option<String> {
         self.refusal()
@@ -163,6 +208,11 @@ impl Model {
         if let Some(why) = self.held_refusal() {
             self.set_status(why);
             return;
+        }
+        // A data view's keys act on every unit it shows whole at once, so each takes a fresh
+        // press: none of its repeats acts on anything, whatever shows next.
+        if self.shows_data() && self.mode != Mode::Buffer {
+            self.revealed();
         }
         // The selected hunk must be on screen; one scrolled away is shown first, not marked.
         // A diff without rows yet has no hunk to show.
@@ -220,13 +270,28 @@ impl Model {
         } else {
             state::toggled(&badges, toward)
         };
-        let after = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted)
+        let data = self.shows_data();
+        let after = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
             .then(|| self.hunks_after());
         if !self.queue_mark(units, verdict, &what) {
             return;
         }
         if let Some(after) = after {
             self.after_approval(&after);
+        }
+        // What the data view leaves to the text is said too, so the file is not taken for done.
+        let text_only = self
+            .rows
+            .data
+            .as_ref()
+            .map_or(0, |rows| rows.text_only.len());
+        if data && text_only > 0 {
+            let status = format!(
+                "{}; {} only in the text view.",
+                self.status.trim_end_matches('.'),
+                shows(text_only)
+            );
+            self.set_status(status);
         }
     }
 
@@ -338,7 +403,7 @@ impl Model {
             self.set_status("Not marked: the key is held down; press it again.");
             return;
         }
-        if let Some(why) = self.mark_refusal() {
+        if let Some(why) = self.mark_refusal().or_else(|| self.committed_refusal()) {
             self.set_status(why);
             return;
         }
