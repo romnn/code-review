@@ -280,6 +280,7 @@ impl Chunk {
                 tokens: &added_tokens,
                 keys: &vec![None; added_tokens.len()],
             },
+            edits::FirstGap::Keys,
         );
         Self {
             old,

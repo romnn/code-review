@@ -326,7 +326,7 @@ fn reformatted_rust_move_is_a_plain_move() -> eyre::Result<()> {
     let moves = view.moves();
     assert_that!(moves.len(), eq(1));
     assert_that!(moves[0].kind, eq(MoveKind::Moved));
-    assert!(moves[0].inner.is_none());
+    assert!(moves[0].inner().is_none());
     Ok(())
 }
 
@@ -1146,6 +1146,80 @@ fn a_python_moves_script_keeps_its_indentation_changes() -> eyre::Result<()> {
             .iter()
             .all(|(old, new)| new.strip_prefix(old) == Some("    ")),
         "{indented:?}"
+    );
+    assert!(steps.iter().all(|(kind, ..)| *kind != EditKind::Layout));
+    Ok(())
+}
+
+/// Python lines moved out of a list into statements of their own lose an indentation that
+/// meant nothing inside the brackets and now start statements at column zero, which means
+/// something: the first line's dedent shows like the others', though neither of its gaps
+/// records any indentation bytes.
+#[test]
+fn a_python_moves_first_dedent_out_of_brackets_shows() -> eyre::Result<()> {
+    let calls = indoc! {"
+        report_alpha(project),
+        report_beta(project),
+        report_gamma(project),
+        report_delta(project),
+        report_epsilon(project),
+        report_zeta(project),
+        report_eta(project),
+        report_theta(project),
+    "};
+    let listed = indent(calls, "    ");
+    let statements = calls.replace("report_delta(", "report_renamed(");
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.py",
+                &formatdoc! {"
+                    import os
+
+                    CHECKS = [
+                    {listed}]
+
+                    TAIL = 1
+                "},
+            ),
+            ("b.py", "prepare()\n"),
+        ],
+        &[
+            (
+                "a.py",
+                indoc! {"
+                    import os
+
+                    CHECKS = []
+
+                    TAIL = 1
+                "},
+            ),
+            (
+                "b.py",
+                &formatdoc! {"
+                    prepare()
+                    {statements}"},
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    let steps = script_steps(&moves[0])?;
+    assert_that!(
+        changed(&steps),
+        eq(&vec![("report_delta", "report_renamed")])
+    );
+    assert_that!(
+        steps.first(),
+        some(eq(&(
+            EditKind::Whitespace,
+            "    ".to_owned(),
+            String::new()
+        ))),
+        "{steps:#?}"
     );
     assert!(steps.iter().all(|(kind, ..)| *kind != EditKind::Layout));
     Ok(())
