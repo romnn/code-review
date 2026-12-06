@@ -1443,10 +1443,11 @@ impl Changes<'_> {
     /// fragments, none shares a line with a comment the visible fragments leave out, none holds
     /// or touches a trailing comma, and none is a carriage return or the end of a version
     /// without a final line break.
-    /// For YAML, as for TOML, but over fragments widened over no whitespace the view's rows do
-    /// not show, such as a blank line, clear of every empty document's markers, and on no line
-    /// with a `#` that may start a comment, which YAML's parser does not report; no proof
-    /// judges YAML, so its whitespace counts by that rule too, unless it ends a line.
+    /// For YAML, as for TOML, but over the stretches its rows render or account for, never
+    /// widened over whitespace they do not show, such as a blank line, clear of every empty
+    /// document's markers, and on no line with a `#` that may start a comment, which YAML's
+    /// parser does not report; no proof judges YAML, so its whitespace counts by that rule
+    /// too, unless it ends a line.
     /// Every unit that is not a chunk needs the text.
     #[must_use]
     pub fn units_shown(

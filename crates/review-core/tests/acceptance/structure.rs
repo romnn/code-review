@@ -920,3 +920,149 @@ fn consecutive_yaml_documents_pair_by_position() -> eyre::Result<()> {
     assert_eq!(text_only, [marked]);
     Ok(())
 }
+
+/// A flow mapping spread over lines, one member to a line, each line ending with its comma.
+const FLOW: &str = indoc! {"
+    outer: {
+      first: 0,
+      a: 1,
+      b: 2,
+      last: 3 }
+"};
+
+/// Two interior lines of a flow mapping swapped whole show whole, since each member's line,
+/// its indentation and comma included, reads the same in both versions.
+#[test]
+fn a_yaml_flow_swap_of_intact_lines_shows_whole() -> eyre::Result<()> {
+    let swapped = indoc! {"
+        outer: {
+          first: 0,
+          b: 2,
+          a: 1,
+          last: 3 }
+    "};
+    let (whole, text_only) = yaml_units_shown(FLOW, swapped)?;
+    assert!(!whole.is_empty(), "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// Swapping two lines of a flow mapping and re-indenting both stays open: the comma that ends
+/// the line before them parts no shown value from them, so it claims none of their
+/// indentation.
+#[test]
+fn a_yaml_flow_swap_that_reindents_stays_open() -> eyre::Result<()> {
+    let swapped = indoc! {"
+        outer: {
+          first: 0,
+            b: 2,
+            a: 1,
+          last: 3 }
+    "};
+    let (whole, text_only) = yaml_units_shown(FLOW, swapped)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(!text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// A kept member whose line ends at its line break claims nothing on the line after it: the
+/// re-indented comma that starts that line stays open.
+#[test]
+fn a_yaml_reorder_claims_no_comma_on_the_next_line() -> eyre::Result<()> {
+    let old = indoc! {"
+        outer: {
+          first: 0
+          , a: 1
+          , b: 2
+          , last: 3 }
+    "};
+    let new = indoc! {"
+        outer: {
+          first: 0
+            , b: 2
+            , a: 1
+          , last: 3 }
+    "};
+    let (whole, text_only) = yaml_units_shown(old, new)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(!text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// A comma changed on a line of its own beside a changed element stays open, moved there or
+/// re-indented where it starts the element's line: a replacement claims only the slice its row
+/// renders.
+#[test]
+fn a_yaml_comma_on_a_line_of_its_own_stays_open() -> eyre::Result<()> {
+    let trailing = indoc! {"
+        a: [one,
+          two]
+    "};
+    let leading = indoc! {"
+        a: [one
+          , two]
+    "};
+    let alone = indoc! {"
+        a: [one
+          ,
+          three]
+    "};
+    let reindented = indoc! {"
+        a: [one
+            , three]
+    "};
+    for (old, new) in [(trailing, alone), (leading, reindented)] {
+        let (whole, text_only) = yaml_units_shown(old, new)?;
+        assert!(whole.is_empty(), "{new}: {whole:?}");
+        assert!(!text_only.is_empty(), "{new}: {text_only:?}");
+    }
+    Ok(())
+}
+
+/// A line break added at the end of a version that had none stays open, though the text diff
+/// keeps the words before it and gives the break a stretch empty on the old side.
+#[test]
+fn a_yaml_final_line_break_added_stays_open() -> eyre::Result<()> {
+    let (whole, text_only) = yaml_units_shown("a: one tail", "a: two tail\n")?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{text_only:?}");
+    Ok(())
+}
+
+/// A value added to or removed from a flow collection on one line shows whole with the comma
+/// that parts it from its neighbor and the spaces beside that comma, wherever it stands.
+#[test]
+fn a_yaml_flow_entry_shows_with_its_comma() -> eyre::Result<()> {
+    for (old, new) in [
+        ("a: [x, y]\n", "a: [x, m, y]\n"),
+        ("a: [x, y]\n", "a: [m, x, y]\n"),
+        ("a: [x, y]\n", "a: [y]\n"),
+        ("a: [x, m, y]\n", "a: [x, y]\n"),
+        ("a: {p: 1, q: 2}\n", "a: {p: 1, r: 3, q: 2}\n"),
+    ] {
+        let (whole, text_only) = yaml_units_shown(old, new)?;
+        assert_eq!(whole.len(), 1, "{new}: {whole:?}");
+        assert!(text_only.is_empty(), "{new}: {text_only:?}");
+    }
+    Ok(())
+}
+
+/// A block scalar under `- run: |2-` whose line moved deeper changes what it decodes to; its
+/// row shows that line from its start, so approval counts the moved indentation as shown.
+#[test]
+fn a_yaml_value_changed_by_its_line_shows_whole() -> eyre::Result<()> {
+    let old = indoc! {"
+        steps:
+          - run: |2-
+                body
+    "};
+    let new = indoc! {"
+        steps:
+            - run: |2-
+                body
+    "};
+    let (whole, text_only) = yaml_units_shown(old, new)?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}

@@ -695,25 +695,10 @@ fn fragment_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataE
         // moves.
         _ => return entry(old, new, edit, lines),
     };
-    let read = |whole_line: bool| {
-        let old_runs = before.map_or_else(Vec::new, |location| {
-            runs(old, &lines.old, location, whole_line)
-        });
-        let new_runs = after.map_or_else(Vec::new, |location| {
-            runs(new, &lines.new, location, whole_line)
-        });
-        (old_runs, new_runs)
-    };
-    let (mut old_runs, mut new_runs) = read(false);
-    // A changed value that reads alike changed through what comes before it on its first line,
-    // such as the indentation that sets a `- run: |2-` block scalar's lines apart, so that line
-    // shows whole.
-    let alike = |old: &[Run], new: &[Run]| {
-        old.len() == new.len() && old.iter().zip(new).all(|(old, new)| old.text == new.text)
-    };
-    if kind == EntryKind::Changed && alike(&old_runs, &new_runs) {
-        (old_runs, new_runs) = read(true);
-    }
+    // The stretches approving from the view counts as shown, so the rows show exactly those.
+    let rendered = review_core::structure::rendered(old, before, new, after);
+    let old_runs = runs(old, &lines.old, before, &rendered.old);
+    let new_runs = runs(new, &lines.new, after, &rendered.new);
     let pointer = after.or(before).map(|location| location.path.to_string());
     DataEntry {
         pointer: pointer.unwrap_or_default(),
@@ -734,18 +719,26 @@ struct Run {
     text: String,
 }
 
-/// The runs of declarations that spell the TOML or YAML value at `location` of `text`, whose
-/// lines start at `starts`: its fragments, each with its lines and its text, from the start of
-/// its first line when `whole_line`.
-fn runs(text: &str, starts: &LineStarts, location: &Location, whole_line: bool) -> Vec<Run> {
-    location
-        .fragments
-        .iter()
-        .map(|fragment| Run {
-            lines: starts.spanned(fragment),
-            text: fragment_text(text, starts, fragment, whole_line),
-        })
-        .collect()
+/// The runs of declarations that spell the TOML or YAML value at `location` of `text`, if it
+/// is there, whose lines start at `starts`: each of its fragments with its lines and the text
+/// of its stretch of `rendered`, the stretches its row renders.
+fn runs(
+    text: &str,
+    starts: &LineStarts,
+    location: Option<&Location>,
+    rendered: &[Range<usize>],
+) -> Vec<Run> {
+    location.map_or_else(Vec::new, |location| {
+        location
+            .fragments
+            .iter()
+            .zip(rendered)
+            .map(|(fragment, stretch)| Run {
+                lines: starts.spanned(fragment),
+                text: rendered_text(text, stretch),
+            })
+            .collect()
+    })
 }
 
 /// Where `runs` are: the first one's lines, which the header names, and each run's lines,
@@ -799,27 +792,10 @@ fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
     EntryShows::Snippets(snippets)
 }
 
-/// The text of `fragment` of `text`, whose lines start at `starts`, ending with a line break:
-/// from the start of its line when only indentation comes before it there, or always when
-/// `whole_line`, so its lines keep their indentation alike.
-///
-/// It is never dedented: the lines of a TOML multi-line string or a YAML block scalar are its
-/// content, and YAML's indentation is its structure, so a change of their indentation must
-/// show.
-fn fragment_text(
-    text: &str,
-    starts: &LineStarts,
-    fragment: &Range<usize>,
-    whole_line: bool,
-) -> String {
-    let line = starts.start_of(fragment.start);
-    let indent = text.get(line..fragment.start).unwrap_or_default();
-    let start = if whole_line || indent.trim_start_matches([' ', '\t']).is_empty() {
-        line
-    } else {
-        fragment.start
-    };
-    let mut out = text.get(start..fragment.end).unwrap_or_default().to_owned();
+/// The text of `stretch`, a stretch of `text` a row renders, ending with a line break, which a
+/// stretch that ends its version without one lacks.
+fn rendered_text(text: &str, stretch: &Range<usize>) -> String {
+    let mut out = text.get(stretch.clone()).unwrap_or_default().to_owned();
     if !out.ends_with('\n') {
         out.push('\n');
     }

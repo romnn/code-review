@@ -27,13 +27,15 @@
 //!
 //! YAML takes TOML's rule, over fragments that hold what makes them what they are: a member's
 //! key and `:`, a block sequence element's `-` and a document's markers.
-//! Its layout is its structure, so each row counts only the source it shows or accounts for.
-//! A rendered fragment counts the indentation before it when it starts its line, since its row
-//! shows that line from its start, and the line break that ends its row.
-//! A key reorder, whose row names only keys, counts a kept member's fragment, and its whole
-//! line only where that line reads the same in both versions, indentation included.
-//! Either counts a comma that must part it from its neighbor in a flow collection, on its line
-//! or ending the line before, never across a line no row shows.
+//! Its layout is its structure, so each row counts only the source it renders or accounts for,
+//! found once from the reader's fragments, and nothing widens what another row counted.
+//! A changed value counts the stretch its row renders, as [`super::rendered`] says, and the
+//! line break right after it.
+//! An added or removed one counts the same, and in a flow collection a comma the reader
+//! confirmed parts it from a neighbor, at either edge on that edge's line.
+//! A key reorder, whose row names only keys, counts a kept member's fragment where it is
+//! spelled alike, and the member's stretch of its line only where that reads the same in both
+//! versions, indentation, comma and line break included.
 //! A blank line, a re-indented line outside every fragment, or a `---` of a document that does
 //! not show whole still needs the text, and so does an empty document's marker, which holds no
 //! data its consumers agree on.
@@ -72,26 +74,13 @@ struct Version<'s> {
     format: DataFormat,
     /// Where each line starts.
     lines: Vec<usize>,
-    /// The visible edits' spans, each widened over what may lie around it, merged and in
-    /// order.
+    /// The visible edits' spans, each widened over what may lie around it, or in YAML the
+    /// stretches its rows render or account for, merged and in order.
     shown: Vec<Range<usize>>,
     /// The hidden edits' spans, merged and in order.
     hidden: Vec<Range<usize>>,
     /// The comments and the separating commas, in order: none for JSON.
     trivia: &'s Trivia,
-}
-
-/// What an edit makes of one stretch of a version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shown {
-    /// The view hides the edit.
-    Hidden,
-    /// A row renders the stretch: a value's fragment, which YAML's rows show from the start of
-    /// its line when only indentation comes before it there.
-    Rendered,
-    /// A key reorder accounts for the stretch, a kept member whose row names only its key: in
-    /// YAML, its fragment, or its whole line when the reorder kept that line as it was.
-    Kept,
 }
 
 impl<'s> Coverage<'s> {
@@ -107,23 +96,19 @@ impl<'s> Coverage<'s> {
         let mut old_version = Version::new(old, format, &diff.old_trivia);
         let mut new_version = Version::new(new, format, &diff.new_trivia);
         for (index, edit) in diff.edits.iter().enumerate() {
-            let visible = visible(index);
-            let mut add = |side, span, shown| match side {
-                Side::Base => old_version.add(span, shown),
-                Side::Head => new_version.add(span, shown),
+            let shows = visible(index);
+            if format == DataFormat::Yaml {
+                yaml_edit(edit, shows, &mut old_version, &mut new_version);
+                continue;
+            }
+            let mut add = |side, span| match side {
+                Side::Base => old_version.add(span, shows),
+                Side::Head => new_version.add(span, shows),
             };
-            match format {
-                DataFormat::Json => each_span(edit, |side, span| {
-                    let shown = if visible {
-                        Shown::Rendered
-                    } else {
-                        Shown::Hidden
-                    };
-                    add(side, span, shown);
-                }),
-                DataFormat::Toml | DataFormat::Yaml => {
-                    each_fragment(edit, (old, new), (format, visible), &mut add);
-                }
+            if format == DataFormat::Json {
+                each_span(edit, add);
+            } else {
+                each_fragment(edit, (old, new), shows, &mut add);
             }
         }
         old_version.finish();
@@ -167,6 +152,15 @@ impl<'s> Coverage<'s> {
         if stretches().any(|stretch| unshown(&stretch)) {
             return false;
         }
+        // A change that reaches the end of a version without a final line break needs the
+        // text, even where its stretch there is empty, as when only the other version adds the
+        // break after words the text diff kept.
+        let unterminated = stretches().any(|(_, removed, added)| {
+            self.old.unterminated(&removed) || self.new.unterminated(&added)
+        });
+        if self.format != DataFormat::Json && unterminated {
+            return false;
+        }
         if self.format != DataFormat::Json {
             return stretches()
                 .all(|(_, removed, added)| self.old.shows(&removed) && self.new.shows(&added));
@@ -186,39 +180,94 @@ impl<'s> Coverage<'s> {
     }
 }
 
-/// Passes `found` each fragment of a TOML or YAML `edit`, of `format`, between the versions
-/// `old` and `new`, with the version it is in and what the edit makes of it: each value's,
-/// rendered while it `shows`, and of a key reorder, while it `shows`, each kept member's whose
-/// text is the same in both versions, or, hidden, every kept member's.
-///
-/// A YAML member a reorder kept counts with its whole line where that line reads the same in
-/// both versions, its indentation included, so a reorder that also re-indents leaves the
-/// indentation to the text.
+/// Passes `found` each fragment of a TOML `edit`, between the versions `old` and `new`, with
+/// the version it is in: each value's, and of a key reorder, while it `shows`, each kept
+/// member's whose text is the same in both versions, or, hidden, every kept member's.
 fn each_fragment(
     edit: &DataEdit,
     (old, new): (&str, &str),
-    (format, shows): (DataFormat, bool),
-    found: &mut impl FnMut(Side, Range<usize>, Shown),
+    shows: bool,
+    found: &mut impl FnMut(Side, Range<usize>),
 ) {
-    let rendered = if shows {
-        Shown::Rendered
-    } else {
-        Shown::Hidden
-    };
-    let mut fragments = |side: Side, fragments: &[Range<usize>], shown: Shown| {
+    let mut fragments = |side: Side, fragments: &[Range<usize>]| {
         for fragment in fragments {
-            found(side, fragment.clone(), shown);
+            found(side, fragment.clone());
         }
     };
     match edit {
-        DataEdit::Add { new: added } => fragments(Side::Head, &added.fragments, rendered),
-        DataEdit::Remove { old: removed } => fragments(Side::Base, &removed.fragments, rendered),
+        DataEdit::Add { new: added } => fragments(Side::Head, &added.fragments),
+        DataEdit::Remove { old: removed } => fragments(Side::Base, &removed.fragments),
         DataEdit::Replace {
             old: before,
             new: after,
         } => {
-            fragments(Side::Base, &before.fragments, rendered);
-            fragments(Side::Head, &after.fragments, rendered);
+            fragments(Side::Base, &before.fragments);
+            fragments(Side::Head, &after.fragments);
+        }
+        DataEdit::KeyOrder {
+            old: before,
+            new: after,
+            ..
+        } => {
+            let olds: HashMap<&str, &Key> =
+                before.iter().map(|key| (key.name.as_str(), key)).collect();
+            for new_key in after {
+                let Some(old_key) = olds.get(new_key.name.as_str()) else {
+                    continue;
+                };
+                if shows && texts(old, old_key) != texts(new, new_key) {
+                    continue;
+                }
+                fragments(Side::Base, &old_key.fragments);
+                fragments(Side::Head, &new_key.fragments);
+            }
+        }
+        // TOML pairs no moves, so no move or split container reaches here.
+        DataEdit::Move { .. } | DataEdit::Container { .. } => {}
+    }
+}
+
+/// Adds what a YAML `edit` shows, while it `shows`, to `old` and `new`, its two versions, each
+/// row counting only the source it renders or accounts for; hidden, it hides its fragments.
+///
+/// - A changed value counts the stretch its row renders on each side, and the line break that
+///   ends its last line when it comes right after it.
+/// - An added or removed value counts the same on its side, and the flow commas that part it
+///   from its neighbors, as [`Version::show_entry`] says.
+/// - A key reorder pairs its kept members by key: each counts its fragment where that is
+///   spelled alike in both versions, and its stretch of its line, as [`Version::owned`] says,
+///   only where that too reads alike, so a swap of intact lines shows whole and one that also
+///   re-indents leaves the indentation to the text.
+fn yaml_edit(edit: &DataEdit, shows: bool, old: &mut Version<'_>, new: &mut Version<'_>) {
+    match edit {
+        DataEdit::Replace {
+            old: before,
+            new: after,
+        } => {
+            if !shows {
+                old.hidden.extend(before.fragments.iter().cloned());
+                new.hidden.extend(after.fragments.iter().cloned());
+                return;
+            }
+            let rendered = super::rendered(old.source, Some(before), new.source, Some(after));
+            old.show_rendered(&rendered.old);
+            new.show_rendered(&rendered.new);
+        }
+        DataEdit::Add { new: added } => {
+            if !shows {
+                new.hidden.extend(added.fragments.iter().cloned());
+                return;
+            }
+            let rendered = super::rendered(old.source, None, new.source, Some(added));
+            new.show_entry(&rendered.new, &added.fragments);
+        }
+        DataEdit::Remove { old: removed } => {
+            if !shows {
+                old.hidden.extend(removed.fragments.iter().cloned());
+                return;
+            }
+            let rendered = super::rendered(old.source, Some(removed), new.source, None);
+            old.show_entry(&rendered.old, &removed.fragments);
         }
         DataEdit::KeyOrder {
             old: before,
@@ -232,63 +281,29 @@ fn each_fragment(
                     continue;
                 };
                 if !shows {
-                    fragments(Side::Base, &old_key.fragments, Shown::Hidden);
-                    fragments(Side::Head, &new_key.fragments, Shown::Hidden);
+                    old.hidden.extend(old_key.fragments.iter().cloned());
+                    new.hidden.extend(new_key.fragments.iter().cloned());
                     continue;
                 }
-                if texts(old, old_key) != texts(new, new_key) {
+                if texts(old.source, old_key) != texts(new.source, new_key) {
                     continue;
                 }
-                if format == DataFormat::Yaml
-                    && let ([old_fragment], [new_fragment]) =
-                        (old_key.fragments.as_slice(), new_key.fragments.as_slice())
+                old.shown.extend(old_key.fragments.iter().cloned());
+                new.shown.extend(new_key.fragments.iter().cloned());
+                if let ([old_fragment], [new_fragment]) =
+                    (old_key.fragments.as_slice(), new_key.fragments.as_slice())
                 {
-                    let (old_line, new_line) =
-                        (line_of(old, old_fragment), line_of(new, new_fragment));
-                    let kept = old.get(old_line.clone()) == new.get(new_line.clone());
-                    let (old_span, new_span) = if kept {
-                        (old_line, new_line)
-                    } else {
-                        (old_fragment.clone(), new_fragment.clone())
-                    };
-                    fragments(Side::Base, std::slice::from_ref(&old_span), Shown::Kept);
-                    fragments(Side::Head, std::slice::from_ref(&new_span), Shown::Kept);
-                    continue;
+                    let (old_line, new_line) = (old.owned(old_fragment), new.owned(new_fragment));
+                    if old.source.get(old_line.clone()) == new.source.get(new_line.clone()) {
+                        old.shown.push(old_line);
+                        new.shown.push(new_line);
+                    }
                 }
-                fragments(Side::Base, &old_key.fragments, Shown::Kept);
-                fragments(Side::Head, &new_key.fragments, Shown::Kept);
             }
         }
-        // TOML and YAML pair no moves, so no move or split container reaches here.
+        // YAML pairs no moves, so no move or split container reaches here.
         DataEdit::Move { .. } | DataEdit::Container { .. } => {}
     }
-}
-
-/// The stretch of `source` around `fragment` that a row would show as its line: from the start
-/// of its line when only indentation comes before it there, through the line break after it
-/// when its line ends there.
-fn line_of(source: &str, fragment: &Range<usize>) -> Range<usize> {
-    let bytes = source.as_bytes();
-    let (start, end) = (
-        fragment.start.min(bytes.len()),
-        fragment.end.min(bytes.len()),
-    );
-    let mut indented = start;
-    while indented > 0
-        && bytes
-            .get(indented - 1)
-            .is_some_and(|&byte| matches!(byte, b' ' | b'\t'))
-    {
-        indented -= 1;
-    }
-    let starts_line = indented == 0 || bytes.get(indented - 1) == Some(&b'\n');
-    let start = if starts_line { indented } else { start };
-    let end = if bytes.get(end) == Some(&b'\n') {
-        end + 1
-    } else {
-        end
-    };
-    start..end
 }
 
 /// The text of each fragment of `key` in `source`, the version it is in.
@@ -352,18 +367,12 @@ impl<'s> Version<'s> {
         }
     }
 
-    /// Adds `span`, as `shown` says: a shown one widened over the whitespace around it, and in
-    /// TOML over a comma that parts it from the value beside it in an array or an inline table,
-    /// with the whitespace past that comma, on each side; a YAML one as [`Self::displayed`]
-    /// widens it.
-    fn add(&mut self, span: Range<usize>, shown: Shown) {
-        if shown == Shown::Hidden {
+    /// Adds `span`, a JSON or TOML edit's, shown when `shows`, a shown one widened over the
+    /// whitespace around it, and in TOML over a comma that parts it from the value beside it in
+    /// an array or an inline table, with the whitespace past that comma, on each side.
+    fn add(&mut self, span: Range<usize>, shows: bool) {
+        if !shows {
             self.hidden.push(span);
-            return;
-        }
-        if self.format == DataFormat::Yaml {
-            let displayed = self.displayed(span, shown == Shown::Rendered);
-            self.shown.push(displayed);
             return;
         }
         let bytes = self.source.as_bytes();
@@ -400,68 +409,97 @@ impl<'s> Version<'s> {
         self.shown.push(start..end);
     }
 
-    /// The stretch of a YAML version around `span`, a visible stretch, that the view's rows
-    /// show or that must part it from its neighbors: a comma that parts it from a value before
-    /// it, on its line or ending the line before when it starts its own, with the spaces
-    /// before that comma, and one after it on its line that parts it from a value after it,
-    /// with the rest of that line; and else, when a row renders it, the indentation before it
-    /// when only that comes before it on its line, and the line break after it when its line
-    /// ends there.
+    /// Counts `stretches`, the stretches of a YAML version a row renders, each with the line
+    /// break right after it, which ends the row's last line; the line break a row adds to a
+    /// stretch that ends without one is no evidence.
+    fn show_rendered(&mut self, stretches: &[Range<usize>]) {
+        for stretch in stretches {
+            let end = self.line_break_after(stretch.end);
+            self.shown.push(stretch.start..end);
+        }
+    }
+
+    /// Counts what an added or removed YAML value shows: `stretches`, the stretches its row
+    /// renders, as [`Self::show_rendered`] does, and in a flow collection a comma the reader
+    /// confirmed parts it from a neighbor, at either edge of its `fragments` on that edge's line,
+    /// with the spaces between.
     ///
-    /// No comma counts across a line between it and the span, which no row shows.
-    fn displayed(&self, span: Range<usize>, rendered: bool) -> Range<usize> {
+    /// A comma after it takes the spaces that part it from the next value on its line, or else
+    /// the line break right after the comma.
+    /// A comma that ends the line before, right before its line break, counts with that line
+    /// break only when nothing but the value's own indentation, which its row renders, follows
+    /// it, so `[one,two]` becoming `[one,\n  three,two]` shows whole, and the same with a blank
+    /// line before `three` does not.
+    fn show_entry(&mut self, stretches: &[Range<usize>], fragments: &[Range<usize>]) {
+        self.show_rendered(stretches);
+        let (Some(first), Some(last)) = (fragments.first(), fragments.last()) else {
+            return;
+        };
         let bytes = self.source.as_bytes();
-        let blank = |byte: u8| matches!(byte, b' ' | b'\t');
-        let before = |at: usize| {
-            at.checked_sub(1)
-                .and_then(|before| bytes.get(before))
-                .copied()
-        };
-        let back = |mut at: usize| {
-            while before(at).is_some_and(blank) {
-                at -= 1;
+        let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+        let mut after = last.end;
+        while bytes.get(after).is_some_and(blank) {
+            after += 1;
+        }
+        if self.comma(after).is_some_and(|comma| !comma.trailing) {
+            let mut past = after + 1;
+            while bytes.get(past).is_some_and(blank) {
+                past += 1;
             }
-            at
-        };
-        let forward = |mut at: usize| {
-            while bytes.get(at).copied().is_some_and(blank) {
-                at += 1;
-            }
-            at
-        };
-        let (start, end) = (span.start.min(bytes.len()), span.end.min(bytes.len()));
-        let indented = back(start);
-        let starts_line = before(indented).is_none_or(|byte| byte == b'\n');
-        let previous = if starts_line {
-            indented
-                .checked_sub(1)
-                .filter(|&newline| newline > 0)
-                .map(back)
+            // The spaces that part the comma from the next value on its line, or else the line
+            // break right after the comma; spaces that end the line show in no row.
+            let end = match bytes.get(past) {
+                Some(b'\n' | b'\r') | None => self.line_break_after(after + 1),
+                Some(_) => past,
+            };
+            self.shown.push(last.end..end);
+        }
+        let mut before = first.start;
+        while before > 0 && bytes.get(before - 1).is_some_and(blank) {
+            before -= 1;
+        }
+        let separating = |at: usize| self.comma(at).filter(|comma| !comma.trailing).copied();
+        if let Some(comma) = before.checked_sub(1).and_then(separating) {
+            self.shown.push(comma.at..first.start);
+        } else if before.checked_sub(1).and_then(|at| bytes.get(at)) == Some(&b'\n')
+            && let Some(comma) = before.checked_sub(2).and_then(separating)
+        {
+            self.shown.push(comma.at..before);
+        }
+    }
+
+    /// The stretch of its line that a YAML member at `fragment` owns: from the start of its line
+    /// when only indentation comes before it there, through the end of `fragment`, a comma that
+    /// parts it from the next member on its line with the spaces before that comma, and the
+    /// line break right after.
+    fn owned(&self, fragment: &Range<usize>) -> Range<usize> {
+        let bytes = self.source.as_bytes();
+        let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+        let mut start = fragment.start.min(bytes.len());
+        while start > 0 && bytes.get(start - 1).is_some_and(blank) {
+            start -= 1;
+        }
+        if start > 0 && bytes.get(start - 1) != Some(&b'\n') {
+            start = fragment.start;
+        }
+        let mut end = fragment.end.min(bytes.len());
+        let mut after = end;
+        while bytes.get(after).is_some_and(blank) {
+            after += 1;
+        }
+        if self.comma(after).is_some_and(|comma| !comma.trailing) {
+            end = after + 1;
+        }
+        start..self.line_break_after(end)
+    }
+
+    /// Past the line break at `at`, when one is there.
+    fn line_break_after(&self, at: usize) -> usize {
+        if self.source.as_bytes().get(at) == Some(&b'\n') {
+            at + 1
         } else {
-            Some(indented)
-        };
-        let comma_before = previous
-            .and_then(|at| at.checked_sub(1))
-            .and_then(|at| self.comma(at));
-        let start = match comma_before {
-            Some(comma) => back(comma.at),
-            None if rendered && starts_line => indented,
-            None => start,
-        };
-        let after = forward(end);
-        let end = if self.comma(after).is_some_and(|comma| !comma.trailing) {
-            let past = forward(after + 1);
-            if bytes.get(past) == Some(&b'\n') {
-                past + 1
-            } else {
-                past
-            }
-        } else if rendered && bytes.get(end) == Some(&b'\n') {
-            end + 1
-        } else {
-            end
-        };
-        start..end
+            at
+        }
     }
 
     /// Sorts and merges the spans, so each lookup is one binary search.
@@ -538,6 +576,11 @@ impl<'s> Version<'s> {
             })
         };
         !unshown && self.around(bytes)
+    }
+
+    /// Whether `bytes` reaches the end of this version, which lacks a final line break.
+    fn unterminated(&self, bytes: &Range<usize>) -> bool {
+        bytes.end >= self.source.len() && !self.source.is_empty() && !self.source.ends_with('\n')
     }
 
     /// Whether `bytes` holds a space or a tab that ends its line: one before a line break, or

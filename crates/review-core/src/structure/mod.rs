@@ -36,12 +36,15 @@ mod compare;
 pub(crate) mod coverage;
 mod json;
 mod moves;
+mod render;
 mod toml;
 mod tree;
 mod yaml;
 
 use std::fmt;
 use std::ops::Range;
+
+pub use render::{Rendered, rendered};
 
 use crate::view::Side;
 
