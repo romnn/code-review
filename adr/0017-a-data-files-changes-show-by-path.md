@@ -10,12 +10,13 @@ reads as one line among many; a reordered object reads as lines removed and adde
 of a changelog, a configuration, a manifest or a fixture wants to know which values changed,
 and where in the data they are.
 
-review-core compares two versions of a JSON or a TOML document by path (`structure::diff_json`,
-`structure::diff_toml`): values whose tokens are equal are unchanged however they are laid out,
-each change is an addition, a removal, a replacement, a key reorder or, in JSON, a move at a
-JSON Pointer path with each side's bytes, and a document it cannot read exactly is a fallback
-with a reason. Review state lives on the units of the text diff, which rarely match the data's
-changes: one unit may hold several of them, and one changed value may span several units.
+review-core compares two versions of a JSON, a TOML or a YAML document by path
+(`structure::diff_json`, `structure::diff_toml`, `structure::diff_yaml`): values whose tokens are
+equal are unchanged however they are laid out, each change is an addition, a removal, a
+replacement, a key reorder or, in JSON, a move at a JSON Pointer path with each side's bytes, and a
+document it cannot read exactly is a fallback with a reason. Review state lives on the units of the
+text diff, which rarely match the data's changes: one unit may hold several of them, and one
+changed value may span several units.
 
 JSON gives each value one stretch of its source. TOML does not: it resolves a value's path from
 its key and the table its declaration is under, so one table may be declared in several
@@ -24,12 +25,23 @@ stretches of a file, as a manifest's `[workspace]` and, after `[patch.crates-io]
 And TOML can spell the same data otherwise: a dotted key for a header, an inline table for a
 table, a trailing comma, a comment.
 
+YAML gives each value one stretch, as JSON does, but differs otherwise. A file is a stream of
+documents, a Kubernetes manifest often several, which nothing in a document names, and a document
+may itself be a sequence. Its layout is its structure: indentation, `-` and `:` say what holds
+what. Its parser reports no comments. And a document can make its data depend on more than the
+text at a path: an anchor shares a value with its aliases, a merge key `<<` copies another
+mapping's members, a tag or a directive changes how a value is read, a plain key such as `012`
+or `true` is no string to a loader, and a template, such as a Helm chart's, is YAML only once
+rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
+
 ## Decision
 
-- **`d` shows a JSON or TOML file's changes by path in place of its text, and `d` again its
-  text.** It works on one file's diff, in the files or the diff, for a file named as JSON or
-  TOML whose versions are both regular files; on anything else the status line says why and
-  nothing changes. It stays on for that file, by display path, for the session.
+- **`d` shows a JSON, TOML or YAML file's changes by path in place of its text, and `d` again
+  its text.** It works on one file's diff, in the files or the diff, for a file named as JSON,
+  TOML or YAML (`.yaml`, `.yml`) whose versions are both regular files and that the
+  highlighter's detection does not name a template, such as a Helm chart's
+  `templates/deployment.yaml` or a chezmoi shared template; on anything else the status line
+  says why and nothing changes. It stays on for that file, by display path, for the session.
 - **A TOML document is read by a conforming parser into a tree whose values know their
   fragments.** toml_edit settles whether a version is valid TOML 1.1, a key or table defined
   twice, a dotted key extending a table a header defined or a bad escape among what it refuses,
@@ -47,6 +59,30 @@ table, a trailing comma, a comment.
   same data under a header, under dotted keys or in an inline table is the same, and only the
   text shows how it is spelled. Equal text under different tables is different data: paths
   decide.
+- **A YAML file is read as an ordered list of its documents, and only the YAML whose data is
+  its text.** saphyr-parser's pull parser settles whether a version is valid YAML 1.2 and
+  reports each node with its span, one event at a time, so the depth and value bounds stop a
+  version before the parser reads on; its spans count characters, turned into byte offsets once
+  per version. A one-document file is a list of one, so paths start at a document's index, such
+  as `/0/spec/replicas`, and a sequence in the first document starts at `/0/0`. Two versions of
+  one document each compare it by path. Any others align their documents in order where their
+  data is equal, as array elements align, and every other document is removed or added whole,
+  the ends of a reorder the alignment does not keep among them: which document became which is
+  a guess, so documents pair by no position, identity or move. An explicitly empty document
+  still takes a slot. A document reads block and flow mappings and sequences, keys that are
+  strings under the YAML 1.2 Core schema, so `on` and `yes` are keys while `012`, `0o12`,
+  `.inf`, `~`, `true` and numbers are not, matched by their decoded text, and scalars, which
+  compare by their whole spelling and by what they decode to: a block scalar's `|2-` moved
+  deeper with its key decodes otherwise, though its text from `|` is the same. A value's
+  fragment holds what makes it what it is: a member's key through its value, a block sequence
+  element from its `-`, a flow collection from its opening bracket through its closing one,
+  empty or not, a block collection from its first entry through the end of its last, a quoted
+  scalar through its closing quote, a block scalar its header, indentation and lines through its
+  last line with content, and a document from its `---` through its `...` where it has them.
+  The parser's spans are not all exact, so each comes from the source around the events, and
+  between two things read the source may hold only whitespace, comments and the indicators
+  expected there, `:`, `-`, a flow collection's `,` and document markers; anything else falls
+  back, so every byte of a version is inside a value or one of those.
 - **The review keys in a data view act on every unit it shows whole.** Its rows belong to no
   hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
   the diff or on its file in the files, approve, flag or reset at once all the units of the file
@@ -69,7 +105,19 @@ table, a trailing comma, a comment.
   a trailing comma across whitespace and comments, kept or not, as the parser reads commas,
   never one inside a string or a comment, a carriage return, or a change
   that reaches the end of a version without a final line break needs the text too, since the
-  view's rows show none of them. A key reorder shows a kept member's fragments only where its
+  view's rows show none of them. YAML takes TOML's rule over its own fragments, but its layout
+  is its structure, so a fragment is widened over no whitespace the rows do not show: over the
+  indentation before it only when it starts its line, whose row shows that line from its start,
+  and over the line break that ends its row, or across whitespace to a comma that must part it
+  from its neighbor in a flow collection. No formatting proof judges YAML, so a change of
+  whitespace alone counts as any other change does, inside the fragments the rows show, unless
+  it ends a line, which no row shows. A blank line, a line re-indented outside every shown
+  fragment, or a `---` of a document that does not show whole needs the text, and so does an
+  empty document's marker, which holds no data its consumers agree on: some read a null
+  document, others none. Its parser reports no comments, so a change on any line with a `#` that
+  may start one, at a line's start or after whitespace, needs the text, even inside a shown
+  fragment, where it may be text of a string, as in `script: |- # old` becoming
+  `script: >- # new`. A key reorder shows a kept member's fragments only where its
   text is the same in both versions, since it shows only the order, and hidden it hides every
   kept member's fragments, even where a visible replacement covers the same bytes. The edits a view hides are the key
   reorders the reviewer hid. While a summary of moves is folded the keys mark nothing and say
@@ -119,10 +167,11 @@ table, a trailing comma, a comment.
   value moved deeper reads as it did, and the two are compared as any changed lines are, through
   the engine's edit script: a short reword shows once with its words marked, a longer one old
   above new, an added or removed value whole
-  ([ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A TOML value shows
-  its fragments as the file spells them, each from the start of its line when only indentation
-  comes before it there, and never dedented, since a multi-line string's lines are its content
-  and a change of their indentation must show; a value declared in several places shows each
+  ([ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A TOML or YAML
+  value shows its fragments as the file spells them, each from the start of its line when only
+  indentation comes before it there, and never dedented, since a multi-line string's or a block
+  scalar's lines are its content, YAML's indentation is its structure, and a change of their
+  indentation must show; a value declared in several places shows each
   run as a snippet of its own, its header naming each version's first run, such as
   `added · L1–5`, and each later run under a line naming its own, such as `⋯ L12–20`. A key spelled
   with other escapes shows its whole member, key and value, and so does an added or removed
@@ -154,9 +203,13 @@ table, a trailing comma, a comment.
   own, and the edits it makes count towards the comparison's bound on what its edits hold;
   past either, the changes show without moves.
 - **A document the comparison cannot read shows its text, under why.** A JSON comment or
-  syntax error, a version that is not valid TOML, named by its first error's line, a version too
-  large or not UTF-8, or a comparison past its bounds keeps the text and every key that marks
-  it, with a line above it naming the reason and the file header saying so.
+  syntax error, a version that is not valid TOML, named by its first error's line, a YAML
+  version that does not parse or holds an anchor or an alias, a merge key `<<` unquoted (a
+  quoted `"<<"` is an ordinary key), any explicit tag, `!!binary` and the Core schema's own
+  among them, a directive, a complex key, a key that is no string or a repeated key, named with
+  its line, a version too large or not UTF-8, or a comparison past its bounds keeps the text and
+  every key that marks it, with a line above it naming the reason and the file header saying
+  so.
 - **The data is read in the background and shows with the next frame.** A job on the
   `Selected` lane reads both blobs within the text blob ceiling and compares them in the format
   the file's name says, keyed by the blobs and that format, so two files with the same blobs in
@@ -181,7 +234,15 @@ table, a trailing comma, a comment.
   the text, and so does a member a key reorder moved whose text changed too. So does an edit
   beside an array's or an inline table's trailing comma, such as an element appended to a
   multi-line array that keeps one, since the rows cannot show which comma is left trailing.
-- A TOML value that moved shows as removed where it was and added where it is.
+- A TOML or YAML value that moved shows as removed where it was and added where it is.
+- A value changed in one document of a YAML file of several shows that document whole, removed
+  and added, rather than the value at its path; only a file of one document on each side
+  compares its document by path.
+- A YAML unit approves only what its fragments show, so a blank line added beside a member, a
+  re-indented line, a comment beside a change, or a `#` inside a string on a changed line leaves
+  the unit to the text. A change only in the trailing blank lines of a `|+` block scalar shows
+  as changed with the same lines, since its fragment ends at its last line with content, and
+  leaves its unit to the text.
 - Known limitations: Enter on a key reorder of a TOML table only headers or dotted keys
   declare, such as the parent `a` of `[a.b]` and `[a.c]`, looks for a hunk that changes a kept
   key where it is first named, which may be another table's header, so it can land on an
@@ -212,6 +273,20 @@ table, a trailing comma, a comment.
 - **Pairing TOML moves now.** A moved TOML table's fragments may lie in several places on each
   side, and the split containers moves need are JSON's brackets; moves for TOML wait until a
   move can show its fragments.
+- **Reading a one-document YAML file as its document and a file of several as a list.** It
+  conflates a sequence with a stream: `[a, b]` and the two documents `--- a` and `--- b` would
+  read alike, and a second document added would move every path of the first.
+- **Reading the YAML Core schema's tags and falling back only on the others.** A tag says how a
+  value is read, `!!str 1` a string where `1` is a number and `!!binary` bytes, so the text at a
+  path would no longer say what the data is; and an allowlist would have to keep up with what
+  each loader makes of each tag.
+- **Scanning a YAML file for `{{` to find a template.** A GitHub workflow's `if: ${{ github.ref
+  == 'refs/heads/main' }}` is valid YAML text, and a template need not hold `{{` on every
+  version; the highlighter's detection already names templates by their paths.
+- **Widening a YAML fragment over a whitelist of separators around it,** whitespace, `-`, `:`
+  and document markers, as TOML's widens over whitespace and separating commas. YAML's
+  indentation, `-`, `:` and markers are its structure, so a change there changes what holds
+  what; they count only where a row shows them.
 
 - **Approving one entry at a time.** An entry rarely matches a unit: one unit may hold several
   entries, and one entry's value may span several units, so approving an entry would approve
@@ -241,9 +316,10 @@ table, a trailing comma, a comment.
 
 ## References
 
-- `crates/review-core/src/structure/mod.rs` (`diff_json`, `diff_toml`),
+- `crates/review-core/src/structure/mod.rs` (`diff_json`, `diff_toml`, `diff_yaml`),
   `crates/review-core/src/structure/tree.rs` (`Document::fragments`),
-  `crates/review-core/src/structure/toml.rs`,
+  `crates/review-core/src/structure/toml.rs`, `crates/review-core/src/structure/yaml.rs`,
+  `crates/review-core/src/structure/compare.rs` (`Comparison::documents`),
   `crates/review-core/src/structure/coverage.rs`, `crates/review-core/src/view.rs`
   (`units_shown`),
   `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
@@ -251,6 +327,7 @@ table, a trailing comma, a comment.
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`, `Model::toggle_key_order`), `crates/review-ui/src/model/marks.rs`
   (`Model::review_target`)
-- `crates/review-ui/src/rows/data.rs` (`data_entries`, `toml_entry`, `section`)
+- `crates/review-ui/src/rows/data.rs` (`data_entries`, `fragment_entry`, `section`)
+- `crates/review-ui/src/syntax/mod.rs` (`is_template`)
 - `crates/review-ui/src/paint/annotation.rs`, `crates/review-ui/src/paint/code.rs`
   (`Frame::Entry`)

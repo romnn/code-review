@@ -15,16 +15,20 @@
   their red mark, and a deleted file in the files pane its `D`, without a line through them,
   which was harder to read. `[view] strikethrough = true`, or `Deleted text` in the settings list
   (`T`), turns it back on.
-- **See a JSON or TOML file's changes by path.** Press `d` on a changed JSON or TOML file to
-  list each changed value under its path, such as `/entries/2/title`, with only its changed
-  words marked, so re-indenting shows nothing. A TOML value shows the lines that declare it,
-  such as `version = "0.1.1"`, even for a table declared in several places, as a workspace's
-  dependencies often are. Enter shows the entry's hunk in the text, and `d` shows the text
-  again. Space there approves every hunk whose changes the view shows whole, once every summary
-  of moves is expanded; hunks with a change it cannot show, such as reformatting elsewhere, or
-  in TOML a comment or a trailing comma, stay open and are listed under `Shown only in the text
-  view`. `K` hides key reorders, which then leaves their hunks to the text instead of approving
-  them.
+- **See a JSON, TOML or YAML file's changes by path.** Press `d` on a changed JSON, TOML or
+  YAML file to list each changed value under its path, such as `/entries/2/title`, with only its
+  changed words marked, so re-indenting shows nothing. A TOML or YAML value shows the lines that
+  declare it, such as `version = "0.1.1"`, even for a TOML table declared in several places, as
+  a workspace's dependencies often are. A YAML path starts at its document, such as
+  `/0/spec/replicas`; in a file of several documents, such as a Kubernetes manifest, a document
+  that changed shows whole, removed and added. A YAML file with an anchor, a merge key, a tag or
+  a key that is no string keeps its text, saying why, and a template, such as a Helm chart's,
+  has no data view. Enter shows the entry's hunk in the text, and `d` shows the text again.
+  Space there approves every hunk whose changes the view shows whole, once every summary of
+  moves is expanded; hunks with a change it cannot show, such as reformatting elsewhere, in TOML
+  a comment or a trailing comma, or in YAML a line with a comment, stay open and are listed under
+  `Shown only in the text view`. `K` hides key reorders, which then leaves their hunks to the
+  text instead of approving them.
 - **See moved JSON entries as moves.** In the data view, an entry moved unchanged to another
   path, such as from `/unreleased` into a new release, shows once with both paths instead of
   removed and added, and all of them between the same two places fold into one line such as

@@ -25,7 +25,7 @@ licenses.
 | `O` | Show only the files that still need review |
 | `f`, `v` | The whole file around its changes, or each hunk apart |
 | `w` | Wrap long lines, or cut them and pan sideways |
-| `d` | On a changed JSON or TOML file, its changes by path; Space approves the hunks it shows whole, Enter shows an entry's hunk in the text, or the moves a summary folds |
+| `d` | On a changed JSON, TOML or YAML file, its changes by path; Space approves the hunks it shows whole, Enter shows an entry's hunk in the text, or the moves a summary folds |
 | `o` | On a changed image, tint the pixels that changed |
 | `}`, `{`, `P` | On a changed PDF, the next or previous page, and its pages side by side (in `cr`, hide or show the rendered page) |
 | `\|`, `S` | Side by side or unified, next diff style |

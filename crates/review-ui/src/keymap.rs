@@ -669,7 +669,7 @@ const DEFAULTS: &[Default] = &[
         &["d"],
         &[Area::Tree, Area::Diff],
         "View",
-        "a JSON or TOML file's changes by path, or its text",
+        "a JSON, TOML or YAML file's changes by path, or its text",
         None,
         None,
     ),

@@ -178,6 +178,23 @@ pub fn analyze(path: &str, text: &str) -> SideSyntax {
     highlight(&resolve(path, text), text, None)
 }
 
+/// Whether the file at `path` is a template by its name, as [`resolve`] finds one: one of
+/// chezmoi's shared templates, a file with a template language's extension, or one a template
+/// row's detection names, such as a Helm chart's `templates/deployment.yaml`.
+///
+/// Its text is that of the file it produces only once it is rendered, so it is never read as
+/// that file's language, however it is named.
+#[must_use]
+pub fn is_template(path: &str) -> bool {
+    let languages = Languages::standard();
+    chezmoi::is_shared_template(path)
+        || languages.by_template_suffix(path).is_some()
+        || languages
+            .by_path(path)
+            .and_then(|index| languages.row(index))
+            .is_some_and(Row::is_template)
+}
+
 /// [`resolve`] over `languages`.
 fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
     let of_row = |index: usize| {
