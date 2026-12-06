@@ -1397,18 +1397,21 @@ impl Changes<'_> {
             .collect()
     }
 
-    /// Splits the units of the JSON file shown at `path` into those its data view shows whole
-    /// and those it does not, for approving from that view.
+    /// Splits the units of the JSON or TOML file shown at `path` into those its data view shows
+    /// whole and those it does not, for approving from that view.
     ///
     /// `diff` is the comparison of `old` with `new`, the file's two versions, and `visible`
     /// says which of its edits, by index, the view shows; a chunk that changes a token of one
     /// it hides, such as a key reorder the reviewer hid, needs the text.
     /// A chunk is shown whole when its lines are those of `old` and `new`, it changes no
-    /// whitespace the formatting proof cannot judge, and it changes no token of a hidden edit,
-    /// or, changing no token, lays its text out anew only inside a visible edit or beside one.
-    /// The comparison accounts for every other token that differs: one inside an edit, or one
-    /// of a value both versions keep unchanged at the same path, which the text diff only
-    /// moved.
+    /// whitespace the formatting proof cannot judge, and then by the rule of `diff`'s format.
+    /// For JSON, it changes no token of a hidden edit, or, changing no token, lays its text out
+    /// anew only inside a visible edit or beside one; the comparison accounts for every other
+    /// token that differs: one inside an edit, or one of a value both versions keep unchanged
+    /// at the same path, which the text diff only moved.
+    /// For TOML, which can spell the same data otherwise and has comments, every byte it
+    /// changes lies inside a visible edit's fragments, or in the whitespace and the comma
+    /// around one, and none inside a comment.
     /// Every unit that is not a chunk needs the text.
     #[must_use]
     pub fn units_shown(

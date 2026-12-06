@@ -96,9 +96,13 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 # The icons gpui-component draws, such as the find bar's clear button.
 gpui-kit-assets = "0.9.0"
 toml = "1"
-# Writes choices made in the app back into the configuration, keeping its comments; the same
-# TOML 1.1 grammar as `toml`, which reads it.
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Reads the versions of a TOML file review-core's data view compares, with the spans of what it
+# reads, and writes choices made in the app back into the configuration, keeping its comments;
+# the same TOML 1.1 grammar as `toml`, which reads it. review-ui adds `display` for the writing.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# toml_edit's lexer and parser, whose events say where each dotted key and comment of a TOML file
+# is, which toml_edit's resolved tables do not keep.
+toml_parser = "1.1"
 # Decodes a changed image's versions for its comparison in review-ui, which each front end draws;
 # only the formats review-ui names, the version gpui links.
 image = { version = "0.25.10", default-features = false }

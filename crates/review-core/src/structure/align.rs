@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use super::Limits;
-use super::json::{Document, Value};
+use super::tree::{Document, Value};
 use crate::text::{Hunk, diff_tokens};
 
 /// What one comparison may spend, and what it spent.
@@ -288,7 +288,8 @@ fn longest_increasing(anchors: &[Anchor]) -> Vec<Anchor> {
 #[cfg(test)]
 mod tests {
     use super::super::Limits;
-    use super::super::json::{self, Document, Shape, Value};
+    use super::super::json;
+    use super::super::tree::{Document, Shape, Value};
     use super::{Anchor, Budget, Element, longest_increasing, unique_anchors};
     use crate::view::Side;
 
