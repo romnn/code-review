@@ -64,12 +64,17 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   reports each node with its span, one event at a time, so the depth and value bounds stop a
   version before the parser reads on; its spans count characters, turned into byte offsets once
   per version. A one-document file is a list of one, so paths start at a document's index, such
-  as `/0/spec/replicas`, and a sequence in the first document starts at `/0/0`. Two versions of
-  one document each compare it by path. Any others align their documents in order where their
-  data is equal, as array elements align, and every other document is removed or added whole,
-  the ends of a reorder the alignment does not keep among them: which document became which is
-  a guess, so documents pair by no position, identity or move. An explicitly empty document
-  still takes a slot. A document reads block and flow mappings and sequences, keys that are
+  as `/0/spec/replicas`, and a sequence in the first document starts at `/0/0`. Documents pair
+  as a PDF's pages do: those with equal data anchor each other in order, through the bounded
+  alignment arrays use, and between two anchors, or before the first or after the last, the
+  documents left pair by position where both versions have as many, each pair compared by path,
+  so a value changed in one document of a manifest shows at its path, such as
+  `/1/spec/replicas`. Where the versions leave different numbers of documents there, as around a
+  document added or removed, or the ends of a reorder the alignment does not keep, those
+  documents are removed or added whole. A pair by position shows every byte its documents
+  differ in as changes at their paths, so nothing is hidden even when the two are unrelated;
+  documents pair by no identity, such as a Kubernetes `kind` and `metadata.name`, and by no
+  move. An explicitly empty document still takes a slot. A document reads block and flow mappings and sequences, keys that are
   strings under the YAML 1.2 Core schema, so `on` and `yes` are keys while `012`, `0o12`,
   `.inf`, `~`, `true` and numbers are not, matched by their decoded text, and scalars, which
   compare by their whole spelling and by what they decode to: a block scalar's `|2-` moved
@@ -235,9 +240,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   beside an array's or an inline table's trailing comma, such as an element appended to a
   multi-line array that keeps one, since the rows cannot show which comma is left trailing.
 - A TOML or YAML value that moved shows as removed where it was and added where it is.
-- A value changed in one document of a YAML file of several shows that document whole, removed
-  and added, rather than the value at its path; only a file of one document on each side
-  compares its document by path.
+- Two YAML documents that pair by position show their differences at their paths even when
+  they describe unrelated things, such as a service replaced by a config map between the same
+  neighbors; the entries name every change, and a reviewer reads the replacement from them.
 - A YAML unit approves only what its fragments show, so a blank line added beside a member, a
   re-indented line, a comment beside a change, or a `#` inside a string on a changed line leaves
   the unit to the text. A change only in the trailing blank lines of a `|+` block scalar shows

@@ -20,8 +20,8 @@
   changed words marked, so re-indenting shows nothing. A TOML or YAML value shows the lines that
   declare it, such as `version = "0.1.1"`, even for a TOML table declared in several places, as
   a workspace's dependencies often are. A YAML path starts at its document, such as
-  `/0/spec/replicas`; in a file of several documents, such as a Kubernetes manifest, a document
-  that changed shows whole, removed and added. A YAML file with an anchor, a merge key, a tag or
+  `/1/spec/replicas` in the second document of a Kubernetes manifest; a document added,
+  removed or moved among others shows whole. A YAML file with an anchor, a merge key, a tag or
   a key that is no string keeps its text, saying why, and a template, such as a Helm chart's,
   has no data view. Enter shows the entry's hunk in the text, and `d` shows the text again.
   Space there approves every hunk whose changes the view shows whole, once every summary of

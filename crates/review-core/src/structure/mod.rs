@@ -26,9 +26,10 @@
 //!   escapes.
 //!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
 //!   and so does one removed and added at the same path, and any TOML or YAML value that moved.
-//! - A YAML file is an ordered list of documents, its paths starting at a document's index: two
-//!   files of one document each compare it by path, and the documents of any others align only
-//!   where they are equal, each other document removed or added whole.
+//! - A YAML file is an ordered list of documents, its paths starting at a document's index:
+//!   documents with equal data anchor each other in order, and between two anchors those left
+//!   pair by position where both versions have as many, compared by path, and are removed or
+//!   added whole where they have not.
 
 mod align;
 mod compare;
@@ -554,8 +555,10 @@ pub(crate) fn diff_toml_within(
 ///
 /// Each version is read as a stream of YAML 1.2 documents, an ordered list whose paths start
 /// at a document's index, such as `/0/spec/replicas`, even in a file of one document.
-/// Two versions of one document each compare it by path; otherwise the documents align only
-/// where their data is equal, in order, and every other document is removed or added whole.
+/// Documents with equal data anchor each other in order; between two anchors, or before the
+/// first or after the last, the documents left pair by position where both versions have as
+/// many, each pair compared by path, and are removed or added whole where they have not.
+/// So a value changed in one document of several shows at its path, such as `/1/spec/replicas`.
 /// Each document reads the subset of YAML whose data is its text: block and flow mappings and
 /// sequences, string keys under the YAML 1.2 Core schema, and scalars, which compare by their
 /// whole spelling and by what they decode to.

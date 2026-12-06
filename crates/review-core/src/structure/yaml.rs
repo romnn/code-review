@@ -1001,32 +1001,63 @@ mod tests {
           LOG_LEVEL: info
     "};
 
-    /// A multi-document manifest whose deployment's replicas change, whose service and config
-    /// map swap places and which gains an ingress: the documents align only where they are
-    /// equal, so the changed deployment and the swapped document that does not align show
-    /// whole, each with its `---`, and the new ingress is added whole; a change in one document
-    /// alone shows it whole too.
-    #[test]
-    fn a_manifest_aligns_its_equal_documents() -> eyre::Result<()> {
+    /// An ingress, a document to add to [`MANIFEST`].
+    const INGRESS: &str = indoc! {"
+        apiVersion: networking.k8s.io/v1
+        kind: Ingress
+        metadata:
+          name: web
+    "};
+
+    /// The deployment, the service and the config map of [`MANIFEST`], each without its `---`.
+    fn documents() -> eyre::Result<[&'static str; 3]> {
         let documents: Vec<&str> = MANIFEST.split("---\n").collect();
-        let [deployment, service, config] = documents.as_slice() else {
-            eyre::bail!("three documents");
-        };
-        let ingress = indoc! {"
-            apiVersion: networking.k8s.io/v1
-            kind: Ingress
-            metadata:
-              name: web
-        "};
+        <[&str; 3]>::try_from(documents).map_err(|_| eyre::eyre!("three documents"))
+    }
+
+    /// A document as it shows after another, with its `---`.
+    fn marked(document: &str) -> String {
+        formatdoc! {"
+            ---
+            {}", document.trim_end()}
+    }
+
+    /// A value changed in the second of three documents shows only at its path, the documents
+    /// left between the equal ones on each side pairing by position.
+    #[test]
+    fn a_value_changed_in_one_document_shows_at_its_path() -> eyre::Result<()> {
+        let [deployment, service, config] = documents()?;
+        let renamed = service.replace("name: web", "name: frontend");
+        let new = [deployment, renamed.as_str(), config].join("---\n");
+        assert_eq!(
+            described(MANIFEST, &new)?,
+            ["replace /1/metadata/name name: web -> name: frontend"]
+        );
+        Ok(())
+    }
+
+    /// A document added between two others shows whole, with its `---`: the versions leave
+    /// different numbers of documents between the equal ones, which pair by no position.
+    #[test]
+    fn a_document_added_between_two_others_shows_whole() -> eyre::Result<()> {
+        let [deployment, service, config] = documents()?;
+        let new = [deployment, INGRESS, service, config].join("---\n");
+        assert_eq!(
+            described(MANIFEST, &new)?,
+            [format!("add /1 {}", marked(INGRESS))]
+        );
+        Ok(())
+    }
+
+    /// A manifest whose deployment's replicas change, whose service and config map swap places
+    /// and which gains an ingress: the config map aligns, so the versions leave two documents
+    /// against one before it and none against two after it, which show whole, each with its
+    /// `---`, the swapped service removed where it was and added where it is.
+    #[test]
+    fn a_reorder_shows_its_unaligned_documents_whole() -> eyre::Result<()> {
+        let [deployment, service, config] = documents()?;
         let changed = deployment.replace("replicas: 2", "replicas: 3");
-        let new = [changed.as_str(), config, service, ingress].join("---\n");
-        let marked = |document: &str| {
-            formatdoc! {"
-                ---
-                {}", document.trim_end()}
-        };
-        // The config map aligns, so the service is the swapped document that moves: removed
-        // where it was and added where it is, each with its `---`.
+        let new = [changed.as_str(), config, service, INGRESS].join("---\n");
         assert_eq!(
             described(MANIFEST, &new)?,
             [
@@ -1034,18 +1065,7 @@ mod tests {
                 format!("remove /1 {}", marked(service)),
                 format!("add /0 {}", changed.trim_end()),
                 format!("add /2 {}", marked(service)),
-                format!("add /3 {}", marked(ingress)),
-            ]
-        );
-
-        // A value changed in one document of several shows its document whole too: which old
-        // document a new one is never rests on where it is.
-        let new = MANIFEST.replace("replicas: 2", "replicas: 3");
-        assert_eq!(
-            described(MANIFEST, &new)?,
-            [
-                format!("remove /0 {}", deployment.trim_end()),
-                format!("add /0 {}", changed.trim_end()),
+                format!("add /3 {}", marked(INGRESS)),
             ]
         );
         Ok(())

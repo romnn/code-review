@@ -306,12 +306,17 @@ impl<'d> Comparison<'d> {
     }
 
     /// Compares two YAML streams, `old_stream` holding the documents `old` and `new_stream`
-    /// the documents `new`.
+    /// the documents `new`, as a PDF's pages pair.
     ///
-    /// Two streams of one document each compare it in place, by path.
-    /// Any others align their documents by a sequence diff over equal documents, and every
-    /// document left in a gap is removed or added whole: which document became which is no
-    /// more than a guess, even for one old and one new document between two equal ones.
+    /// Documents with equal data anchor each other in order, through the sequence diff over
+    /// equal documents.
+    /// Between two anchors, or before the first or after the last, the documents left pair by
+    /// position where both versions have as many, each pair compared in place by path, so a
+    /// value changed in one document of several shows at its path; where the counts differ,
+    /// they are removed and added whole.
+    /// A pair by position shows every change between its documents at its path, so nothing is
+    /// hidden even where the documents are unrelated; matching them by identity, such as a
+    /// Kubernetes `kind` and `metadata.name`, would be a guess.
     fn documents(
         &mut self,
         old_stream: &'d Value,
@@ -322,15 +327,7 @@ impl<'d> Comparison<'d> {
         if self.spent() || self.same(old_stream, new_stream) {
             return;
         }
-        if let ([old_document], [new_document]) = (old, new) {
-            self.old_path.push(PathPart::Index(0));
-            self.new_path.push(PathPart::Index(0));
-            self.value(old_document, new_document, None, None);
-            self.old_path.pop();
-            self.new_path.pop();
-            return;
-        }
-        self.elements(old, new, false);
+        self.elements(old, new, |old_gap, new_gap| old_gap == new_gap);
     }
 
     /// Aligns the elements of two arrays by a sequence diff over equal elements.
@@ -340,13 +337,13 @@ impl<'d> Comparison<'d> {
     /// Any other gap is removals and additions, since pairing its elements by similarity would
     /// be a guess.
     fn array(&mut self, old: &'d [Value], new: &'d [Value]) {
-        self.elements(old, new, true);
+        self.elements(old, new, |old_gap, new_gap| old_gap == 1 && new_gap == 1);
     }
 
-    /// Aligns `old` with `new` by a sequence diff over equal elements, comparing the two
-    /// elements of a gap of one old and one new element in place when `in_place`, and listing
-    /// every other element of a gap as removed or added.
-    fn elements(&mut self, old: &'d [Value], new: &'d [Value], in_place: bool) {
+    /// Aligns `old` with `new` by a sequence diff over equal elements, comparing the elements
+    /// of a gap in place by position when `in_place` accepts its numbers of old and new
+    /// elements, and listing every element of any other gap as removed or added.
+    fn elements(&mut self, old: &'d [Value], new: &'d [Value], in_place: fn(usize, usize) -> bool) {
         let old_elements: Vec<Element<'d>> = old
             .iter()
             .map(|value| self.element(self.old, value))
@@ -364,14 +361,20 @@ impl<'d> Comparison<'d> {
                 old.get(hunk.before.clone()).unwrap_or_default(),
                 new.get(hunk.after.clone()).unwrap_or_default(),
             );
-            if let ([old_value], [new_value]) = (old_gap, new_gap)
-                && in_place
-            {
-                self.old_path.push(PathPart::Index(hunk.before.start));
-                self.new_path.push(PathPart::Index(hunk.after.start));
-                self.value(old_value, new_value, None, None);
-                self.old_path.pop();
-                self.new_path.pop();
+            if in_place(old_gap.len(), new_gap.len()) {
+                let pairs = hunk.before.clone().zip(hunk.after.clone());
+                for ((old_at, new_at), (old_value, new_value)) in
+                    pairs.zip(old_gap.iter().zip(new_gap))
+                {
+                    if self.spent() {
+                        return;
+                    }
+                    self.old_path.push(PathPart::Index(old_at));
+                    self.new_path.push(PathPart::Index(new_at));
+                    self.value(old_value, new_value, None, None);
+                    self.old_path.pop();
+                    self.new_path.pop();
+                }
                 continue;
             }
             for (index, value) in hunk.before.clone().zip(old_gap) {
