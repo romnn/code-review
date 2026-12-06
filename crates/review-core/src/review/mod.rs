@@ -33,7 +33,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
-use crate::analysis::build::{FileChunkCache, analyze_with_cache};
+use crate::analysis::build::analyze_with_cache;
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
@@ -954,8 +954,7 @@ impl Review {
     /// Returns an error when the analysis cannot be computed.
     #[tracing::instrument(skip_all)]
     pub fn analyze_recorded(&self, record: &RevisionRecord) -> Result<Arc<Analysis>, Error> {
-        let analysis =
-            self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {}, None)?;
+        let analysis = self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {})?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Ok(analysis)
     }
@@ -1059,8 +1058,7 @@ impl Review {
         // the caller has them in the reviewed repository.
         self.archive
             .import(&self.repo, &[input.base.clone(), input.head.clone()])?;
-        let analysis =
-            self.analysis(&input.base, &input.head, Publish::Recorded, progress, None)?;
+        let analysis = self.analysis(&input.base, &input.head, Publish::Recorded, progress)?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let mut log = self.open_log(&lock, None)?;
         let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
@@ -1181,7 +1179,6 @@ impl Review {
         head: &ObjectId,
         publish: Publish,
         progress: &mut dyn FnMut(RefreshStep),
-        chunk_cache: Option<&mut FileChunkCache>,
     ) -> Result<Arc<Analysis>, Error> {
         if let Some(remembered) = self.memo.analysis(base, head) {
             return Ok(remembered);
@@ -1190,8 +1187,13 @@ impl Review {
             return Ok(Arc::new(cached));
         }
         progress(RefreshStep::Analyzing);
-        let analysis =
-            analyze_with_cache(self.archive.repo(), base, head, self.alignment, chunk_cache)?;
+        let analysis = analyze_with_cache(
+            self.archive.repo(),
+            base,
+            head,
+            self.alignment,
+            Some(self.memo.evidence_cache()),
+        )?;
         if publish == Publish::Now {
             cache::install(&self.dir, &self.dir.analysis(base, head), &analysis);
         }
@@ -1336,7 +1338,6 @@ impl Review {
         // A revision's analysis is asked for once the revision before it is linked, so each
         // ask counts every revision before it as replayed.
         let mut replayed = 0;
-        let mut chunk_cache = (total > 1).then(FileChunkCache::default);
         let extended = history.extended(HistoryInput {
             events,
             prefix,
@@ -1350,7 +1351,6 @@ impl Review {
                         &revision.head,
                         publish(revision),
                         &mut |_| {},
-                        chunk_cache.as_mut(),
                     )
                 })
             },

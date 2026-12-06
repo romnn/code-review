@@ -167,6 +167,9 @@ fn take_what_may_have_stayed(chunks: &mut [ChunkLines<'_>]) {
         }
         for lines in region.iter_mut() {
             let proven = lines.formatting_only;
+            if !two_sided && !proven {
+                continue;
+            }
             let stays = |line: &&str| {
                 let text = line.trim();
                 anchorable(text) && (proven || (removed.contains(text) && added.contains(text)))
@@ -180,13 +183,30 @@ fn take_what_may_have_stayed(chunks: &mut [ChunkLines<'_>]) {
 /// Finds every maximal run of trimmed-equal lines between a removed and an added side, among the
 /// lines not taken.
 fn candidates(chunks: &[ChunkLines<'_>]) -> Vec<Match> {
-    // Every added line of code counts toward an anchor's occurrences, taken or not.
+    // Only untaken removed lines of code can start a match, so only their keys need indexing.
     let mut index: HashMap<&str, Vec<Position>> = HashMap::new();
+    for lines in chunks {
+        for (line, text) in lines.removed.iter().enumerate() {
+            if !lines.removed_taken.get(line).copied().unwrap_or(true) {
+                let key = text.trim();
+                if anchorable(key) {
+                    index.entry(key).or_default();
+                }
+            }
+        }
+    }
+    if index.is_empty() {
+        return Vec::new();
+    }
+    // Every added line of code counts toward an anchor's occurrences, taken or not; past the
+    // limit the anchor is skipped either way, so one extra position suffices to mark it over.
     for (chunk, lines) in chunks.iter().enumerate() {
         for (line, text) in lines.added.iter().enumerate() {
             let key = text.trim();
-            if anchorable(key) {
-                index.entry(key).or_default().push(Position { chunk, line });
+            if let Some(positions) = index.get_mut(key)
+                && positions.len() <= MAX_ANCHOR_OCCURRENCES
+            {
+                positions.push(Position { chunk, line });
             }
         }
     }

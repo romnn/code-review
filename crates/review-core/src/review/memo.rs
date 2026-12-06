@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analysis::Analysis;
+use crate::analysis::build::SharedEvidenceCache;
 use crate::error::Error;
 use crate::history::{History, HistoryOrder, Links};
 use crate::ids::ObjectId;
@@ -71,9 +72,14 @@ struct Kept {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Memo {
     kept: Arc<Mutex<Kept>>,
+    evidence: SharedEvidenceCache,
 }
 
 impl Memo {
+    /// Returns the bounded file-local evidence cache shared across captures of this review.
+    pub(super) fn evidence_cache(&self) -> &SharedEvidenceCache {
+        &self.evidence
+    }
     /// Returns where the next read of the log goes on from, or `None` before anything was read.
     ///
     /// Both are taken under one lock: a clone that keeps its history meanwhile drops what was
