@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0
+
 - **A moved block shows its edits as a hunk does.** A block that moved, was re-indented and had
   a few words changed shows each line once where it arrived, only those words marked, instead of
   every line twice; Python keeps a re-indent visible, since it reads indentation. Edited lines
