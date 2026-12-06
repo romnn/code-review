@@ -32,10 +32,11 @@
 //! A changed value counts the stretch its row renders, as [`super::rendered`] says, and the
 //! line break right after it.
 //! An added or removed one counts the same, and in a flow collection a comma the reader
-//! confirmed parts it from a neighbor, at either edge on that edge's line.
+//! confirmed parts it from a neighbor, at either edge on that edge's line, as
+//! [`Version::show_entry`] says.
 //! A key reorder, whose row names only keys, counts a kept member's fragment where it is
 //! spelled alike, and the member's stretch of its line only where that reads the same in both
-//! versions, indentation, comma and line break included.
+//! versions, indentation, commas and line break included, as [`Version::owned`] says.
 //! A blank line, a re-indented line outside every fragment, or a `---` of a document that does
 //! not show whole still needs the text, and so does an empty document's marker, which holds no
 //! data its consumers agree on.
@@ -51,7 +52,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::{Comma, DataEdit, DataFormat, Key, Location, StructuralDiff, Trivia};
+use super::{Comma, DataEdit, DataFormat, Key, LineStarts, Location, StructuralDiff, Trivia};
 use crate::analysis::{Chunk, EditKind};
 use crate::view::Side;
 
@@ -73,7 +74,7 @@ struct Version<'s> {
     /// around it.
     format: DataFormat,
     /// Where each line starts.
-    lines: Vec<usize>,
+    lines: LineStarts,
     /// The visible edits' spans, each widened over what may lie around it, or in YAML the
     /// stretches its rows render or account for, merged and in order.
     shown: Vec<Range<usize>>,
@@ -249,7 +250,12 @@ fn yaml_edit(edit: &DataEdit, shows: bool, old: &mut Version<'_>, new: &mut Vers
                 new.hidden.extend(after.fragments.iter().cloned());
                 return;
             }
-            let rendered = super::rendered(old.source, Some(before), new.source, Some(after));
+            let rendered = super::rendered(
+                (old.source, &old.lines),
+                Some(before),
+                (new.source, &new.lines),
+                Some(after),
+            );
             old.show_rendered(&rendered.old);
             new.show_rendered(&rendered.new);
         }
@@ -258,7 +264,12 @@ fn yaml_edit(edit: &DataEdit, shows: bool, old: &mut Version<'_>, new: &mut Vers
                 new.hidden.extend(added.fragments.iter().cloned());
                 return;
             }
-            let rendered = super::rendered(old.source, None, new.source, Some(added));
+            let rendered = super::rendered(
+                (old.source, &old.lines),
+                None,
+                (new.source, &new.lines),
+                Some(added),
+            );
             new.show_entry(&rendered.new, &added.fragments);
         }
         DataEdit::Remove { old: removed } => {
@@ -266,7 +277,12 @@ fn yaml_edit(edit: &DataEdit, shows: bool, old: &mut Version<'_>, new: &mut Vers
                 old.hidden.extend(removed.fragments.iter().cloned());
                 return;
             }
-            let rendered = super::rendered(old.source, Some(removed), new.source, None);
+            let rendered = super::rendered(
+                (old.source, &old.lines),
+                Some(removed),
+                (new.source, &new.lines),
+                None,
+            );
             old.show_entry(&rendered.old, &removed.fragments);
         }
         DataEdit::KeyOrder {
@@ -354,13 +370,10 @@ fn is_space(byte: u8) -> bool {
 
 impl<'s> Version<'s> {
     fn new(source: &'s str, format: DataFormat, trivia: &'s Trivia) -> Self {
-        let lines = std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(at, _)| at + 1))
-            .collect();
         Self {
             source,
             format,
-            lines,
+            lines: LineStarts::of(source),
             shown: Vec::new(),
             hidden: Vec::new(),
             trivia,
@@ -427,9 +440,10 @@ impl<'s> Version<'s> {
     /// A comma after it takes the spaces that part it from the next value on its line, or else
     /// the line break right after the comma.
     /// A comma that ends the line before, right before its line break, counts with that line
-    /// break only when nothing but the value's own indentation, which its row renders, follows
-    /// it, so `[one,two]` becoming `[one,\n  three,two]` shows whole, and the same with a blank
-    /// line before `three` does not.
+    /// break only when the value before it ends on that line and nothing but this value's own
+    /// indentation, which its row renders, follows the line break, so `[one,two]` becoming
+    /// `[one,\n  three,two]` shows whole, and the same with a blank line before `three`, or with
+    /// the comma on a line of its own, does not.
     fn show_entry(&mut self, stretches: &[Range<usize>], fragments: &[Range<usize>]) {
         self.show_rendered(stretches);
         let (Some(first), Some(last)) = (fragments.first(), fragments.last()) else {
@@ -463,25 +477,35 @@ impl<'s> Version<'s> {
             self.shown.push(comma.at..first.start);
         } else if before.checked_sub(1).and_then(|at| bytes.get(at)) == Some(&b'\n')
             && let Some(comma) = before.checked_sub(2).and_then(separating)
+            && self.line_start_before(comma.at).is_none()
         {
             self.shown.push(comma.at..before);
         }
     }
 
     /// The stretch of its line that a YAML member at `fragment` owns: from the start of its line
-    /// when only indentation comes before it there, through the end of `fragment`, a comma that
-    /// parts it from the next member on its line with the spaces before that comma, and the
-    /// line break right after.
+    /// when only indentation comes before it there, or only indentation and a comma that parts
+    /// it from the member before, through the end of `fragment`, a comma that parts it from the
+    /// next member on its line with the spaces before that comma, and the line break right
+    /// after.
     fn owned(&self, fragment: &Range<usize>) -> Range<usize> {
         let bytes = self.source.as_bytes();
         let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
-        let mut start = fragment.start.min(bytes.len());
-        while start > 0 && bytes.get(start - 1).is_some_and(blank) {
-            start -= 1;
-        }
-        if start > 0 && bytes.get(start - 1) != Some(&b'\n') {
-            start = fragment.start;
-        }
+        let leading = |at: usize| {
+            let mut before = at;
+            while before > 0 && bytes.get(before - 1).is_some_and(blank) {
+                before -= 1;
+            }
+            before
+                .checked_sub(1)
+                .and_then(|comma| self.comma(comma))
+                .filter(|comma| !comma.trailing)
+        };
+        let fragment_start = fragment.start.min(bytes.len());
+        let start = self
+            .line_start_before(fragment_start)
+            .or_else(|| leading(fragment_start).and_then(|comma| self.line_start_before(comma.at)))
+            .unwrap_or(fragment_start);
         let mut end = fragment.end.min(bytes.len());
         let mut after = end;
         while bytes.get(after).is_some_and(blank) {
@@ -491,6 +515,20 @@ impl<'s> Version<'s> {
             end = after + 1;
         }
         start..self.line_break_after(end)
+    }
+
+    /// Where the line that holds byte `at` starts, when only indentation comes before `at` there.
+    fn line_start_before(&self, at: usize) -> Option<usize> {
+        let bytes = self.source.as_bytes();
+        let mut start = at.min(bytes.len());
+        while start > 0
+            && bytes
+                .get(start - 1)
+                .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+        {
+            start -= 1;
+        }
+        (start == 0 || bytes.get(start - 1) == Some(&b'\n')).then_some(start)
     }
 
     /// Past the line break at `at`, when one is there.
@@ -512,9 +550,9 @@ impl<'s> Version<'s> {
     fn at(&self, line: usize, text: &str) -> Option<usize> {
         if text.is_empty() {
             // Nothing of this version changes: no stretch of it is looked at.
-            return Some(self.lines.get(line).copied().unwrap_or(self.source.len()));
+            return Some(self.lines.start(line).unwrap_or(self.source.len()));
         }
-        let start = *self.lines.get(line)?;
+        let start = self.lines.start(line)?;
         (self.source.get(start..start + text.len())? == text).then_some(start)
     }
 
@@ -658,11 +696,13 @@ impl<'s> Version<'s> {
 
     /// The bytes of the whole lines that hold a byte of `bytes`, which is not empty.
     fn lines_of(&self, bytes: &Range<usize>) -> Range<usize> {
-        let line = |byte: usize| self.lines.partition_point(|&start| start <= byte);
-        let first = line(bytes.start).saturating_sub(1);
-        let after = line(bytes.end.saturating_sub(1).max(bytes.start));
-        let start = self.lines.get(first).copied().unwrap_or(0);
-        let end = self.lines.get(after).copied().unwrap_or(self.source.len());
+        let first = self.lines.line(bytes.start);
+        let after = self
+            .lines
+            .line(bytes.end.saturating_sub(1).max(bytes.start))
+            + 1;
+        let start = self.lines.start(first).unwrap_or(0);
+        let end = self.lines.start(after).unwrap_or(self.source.len());
         start..end
     }
 

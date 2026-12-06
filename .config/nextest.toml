@@ -7,3 +7,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [[profile.default.overrides]]
 filter = "test(=review::live::tests::a_history_read_again_is_the_one_read_from_the_start) | test(=migration::a_long_review_moves_into_its_archive_losing_nothing)"
 slow-timeout = { period = "60s", terminate-after = 15 }
+
+# Rendering a long line's changed values takes time linear in the line: this test takes
+# seconds, and quadratic time would take about a minute.
+[[profile.default.overrides]]
+filter = "test(=structure::thousands_of_values_changed_on_one_yaml_line_render)"
+slow-timeout = { period = "10s", terminate-after = 2 }

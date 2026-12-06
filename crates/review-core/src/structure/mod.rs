@@ -44,7 +44,7 @@ mod yaml;
 use std::fmt;
 use std::ops::Range;
 
-pub use render::{Rendered, rendered};
+pub use render::{LineStarts, Rendered, rendered};
 
 use crate::view::Side;
 

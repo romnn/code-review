@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use color_eyre::eyre;
 use indoc::{formatdoc, indoc};
-use review_core::structure::{DataEdit, StructuralDiff, diff_json, diff_toml, diff_yaml};
+use review_core::structure::{
+    DataEdit, LineStarts, StructuralDiff, diff_json, diff_toml, diff_yaml, rendered,
+};
 use review_core::{LineBytes, Side};
 
 use crate::common::{TestRepo, refresh, summaries};
@@ -1064,5 +1066,88 @@ fn a_yaml_value_changed_by_its_line_shows_whole() -> eyre::Result<()> {
     let (whole, text_only) = yaml_units_shown(old, new)?;
     assert_eq!(whole.len(), 1, "{whole:?}");
     assert!(text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// A comma on a line of its own stays open where it parts a plain scalar in two: the line
+/// before the added element ends with no element, so the comma there parts it from none a row
+/// shows.
+#[test]
+fn a_yaml_comma_that_splits_a_scalar_stays_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        [one
+          two,
+          end]
+    "};
+    let new = indoc! {"
+        [one
+        ,
+          two,
+          end]
+    "};
+    let (whole, text_only) = yaml_units_shown(old, new)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(!text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// Two lines of a flow mapping that each start with their comma, swapped whole, show whole:
+/// each member's line, its indentation and the comma before it included, reads the same in
+/// both versions.
+#[test]
+fn a_yaml_swap_of_intact_comma_led_lines_shows_whole() -> eyre::Result<()> {
+    let old = indoc! {"
+        outer: {
+          first: 0
+          , a: 1
+          , b: 2
+          , last: 3 }
+    "};
+    let new = indoc! {"
+        outer: {
+          first: 0
+          , b: 2
+          , a: 1
+          , last: 3 }
+    "};
+    let (whole, text_only) = yaml_units_shown(old, new)?;
+    assert!(!whole.is_empty(), "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// Thousands of values changed on one line, after a long value, render each as its own
+/// fragment; finding where a fragment's line starts takes one search however long the line,
+/// so this finishes within the bound `.config/nextest.toml` sets for it.
+#[test]
+fn thousands_of_values_changed_on_one_yaml_line_render() -> eyre::Result<()> {
+    const COUNT: usize = 80_000;
+    let line = |value: &str| {
+        let items: Vec<String> = (0..COUNT).map(|at| format!("k{at}, {value}{at}")).collect();
+        format!("a: [{}, {}]\n", "x".repeat(8_000_000), items.join(", "))
+    };
+    let (old, new) = (line("v"), line("w"));
+    let diff = diff_yaml(&old, &new)?;
+    let (old_lines, new_lines) = (LineStarts::of(&old), LineStarts::of(&new));
+    let mut replaced = 0;
+    for edit in &diff.edits {
+        let DataEdit::Replace {
+            old: before,
+            new: after,
+        } = edit
+        else {
+            eyre::bail!("{edit:?} replaces no value");
+        };
+        let shown = rendered(
+            (&old, &old_lines),
+            Some(before),
+            (&new, &new_lines),
+            Some(after),
+        );
+        assert_eq!(shown.old, before.fragments);
+        assert_eq!(shown.new, after.fragments);
+        replaced += 1;
+    }
+    assert_eq!(replaced, COUNT);
     Ok(())
 }

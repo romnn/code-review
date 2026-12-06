@@ -122,13 +122,15 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   counts the same on its side, and in a flow collection a comma the reader confirmed parts it
   from a neighbor, at either edge on that edge's line, with the spaces between: after it, the
   spaces before the next value on its line, or else the line break right after it; before it, a
-  comma ending the line before only with that line break, and only when nothing but the value's
-  own indentation follows it, so `[one,two]` becoming `[one,\n  three,two]` shows whole and the
-  same with a blank line before `three` does not. A key reorder, whose row names only keys,
-  pairs its kept members by key and counts each one's fragment where it is spelled alike in both
-  versions, and its stretch of its line, its indentation, a comma after it there and its line
-  break, only where all of that reads the same, so a swap of intact lines, in a block or a flow
-  mapping, shows whole, and one that also re-indents leaves the indentation to the text. No
+  comma ending the line before only with that line break, and only when the value before it ends
+  on that line and nothing but this value's own indentation follows it, so `[one,two]` becoming
+  `[one,\n  three,two]` shows whole and the same with a blank line before `three`, or with the
+  comma on a line of its own, does not. A key reorder, whose row names only keys, pairs its kept
+  members by key and counts each one's fragment where it is spelled alike in both versions, and
+  its stretch of its line, its indentation, a comma that starts the line before it, a comma after
+  it there and its line break, only where all of that reads the same, so a swap of intact lines,
+  in a block or a flow mapping, shows whole, and one that also re-indents leaves the indentation
+  to the text. No
   formatting proof judges YAML, so a change of whitespace alone counts as any other change does,
   inside what the rows show, but whitespace that ends a line, in any changed stretch, needs the
   text. A blank line, a line re-indented outside every shown

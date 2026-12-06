@@ -696,7 +696,8 @@ fn fragment_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataE
         _ => return entry(old, new, edit, lines),
     };
     // The stretches approving from the view counts as shown, so the rows show exactly those.
-    let rendered = review_core::structure::rendered(old, before, new, after);
+    let rendered =
+        review_core::structure::rendered((old, &lines.old.0), before, (new, &lines.new.0), after);
     let old_runs = runs(old, &lines.old, before, &rendered.old);
     let new_runs = runs(new, &lines.new, after, &rendered.new);
     let pointer = after.or(before).map(|location| location.path.to_string());
@@ -937,20 +938,16 @@ fn quoted(key: &Key) -> String {
 }
 
 /// Where each line of a text starts, to find the lines of a byte range in one search.
-struct LineStarts(Vec<usize>);
+struct LineStarts(review_core::structure::LineStarts);
 
 impl LineStarts {
     fn of(text: &str) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-        Self(starts)
+        Self(review_core::structure::LineStarts::of(text))
     }
 
     /// The zero-based line that holds byte `byte`.
     fn line(&self, byte: usize) -> usize {
-        self.0
-            .partition_point(|&start| start <= byte)
-            .saturating_sub(1)
+        self.0.line(byte)
     }
 
     /// The zero-based lines that hold a byte of `bytes`, the line of its start when it is
@@ -999,7 +996,7 @@ impl LineStarts {
 
     /// Where the line that holds byte `byte` starts.
     fn start_of(&self, byte: usize) -> usize {
-        self.0.get(self.line(byte)).copied().unwrap_or(0)
+        self.0.start_of(byte)
     }
 }
 
