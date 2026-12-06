@@ -71,7 +71,10 @@ pub(super) fn read<'a>(
             Event::StreamEnd => break,
             Event::DocumentStart(explicit) => reader.document_start(explicit, span)?,
             Event::DocumentEnd => reader.document_end(span)?,
-            Event::Alias(_) => return Err(reader.fallback(YamlReason::Alias, span.start.line())),
+            // The parser refuses an alias without an anchor before it, which falls back first.
+            Event::Alias(_) => {
+                return Err(reader.fallback(YamlReason::Unsupported, span.start.line()));
+            }
             Event::Scalar(text, style, anchor, tag) => {
                 reader.plain_node(anchor, tag.is_some(), span)?;
                 reader.scalar(&text, style, span)?;
@@ -291,12 +294,22 @@ impl<'s, 'l> Reader<'s, 'l> {
     }
 
     /// Where the next thing after `at` starts, past whitespace, comments and byte order marks.
-    fn skip(&self, mut at: usize) -> usize {
+    ///
+    /// A `#` starts a comment only at the start of a line or after whitespace or a byte order
+    /// mark; one right after a token, which the parser may still take for a comment, falls back,
+    /// so every comment read here is one that [`possible_comments`] keeps for approval to see.
+    fn skip(&self, mut at: usize) -> Result<usize, Fallback> {
         let bytes = self.source.as_bytes();
         while let Some(&byte) = bytes.get(at) {
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => at += 1,
                 b'#' => {
+                    let parted = self.source.get(..at).is_some_and(|before| {
+                        before.is_empty() || before.ends_with([' ', '\t', '\r', '\n', BOM])
+                    });
+                    if !parted {
+                        return Err(self.unsupported(at));
+                    }
                     at = bytes
                         .get(at..)
                         .and_then(|rest| rest.iter().position(|&letter| letter == b'\n'))
@@ -312,7 +325,7 @@ impl<'s, 'l> Reader<'s, 'l> {
                 _ => break,
             }
         }
-        at
+        Ok(at)
     }
 
     /// Where the next node goes.
@@ -336,20 +349,25 @@ impl<'s, 'l> Reader<'s, 'l> {
             Slot::Content => {}
             Slot::Key => {
                 self.separate()?;
-                let at = self.skip(self.cursor);
-                if self.byte(at) == Some(b'?') {
+                let at = self.skip(self.cursor)?;
+                // `?` starts an explicit key only before whitespace; `?probe` is a plain key.
+                let explicit = self.byte(at) == Some(b'?')
+                    && self
+                        .byte(at + 1)
+                        .is_none_or(|next| matches!(next, b' ' | b'\t' | b'\r' | b'\n'));
+                if explicit {
                     return Err(self.fallback(YamlReason::ComplexKey, line_at(self.source, at)));
                 }
             }
             Slot::Value => {
-                let at = self.skip(self.cursor);
+                let at = self.skip(self.cursor)?;
                 if self.byte(at) == Some(b':') {
                     self.cursor = at + 1;
                 }
             }
             Slot::Entry if flow => self.separate()?,
             Slot::Entry => {
-                let at = self.skip(self.cursor);
+                let at = self.skip(self.cursor)?;
                 if self.byte(at) != Some(b'-') {
                     return Err(self.unsupported(at));
                 }
@@ -357,10 +375,11 @@ impl<'s, 'l> Reader<'s, 'l> {
                 self.cursor = at + 1;
             }
         }
-        if let Some(start) = start
-            && self.skip(self.cursor) != start
-        {
-            return Err(self.unsupported(self.skip(self.cursor)));
+        if let Some(start) = start {
+            let at = self.skip(self.cursor)?;
+            if at != start {
+                return Err(self.unsupported(at));
+            }
         }
         Ok(entry)
     }
@@ -373,7 +392,7 @@ impl<'s, 'l> Reader<'s, 'l> {
         if !frame.flow || frame.is_empty() {
             return Ok(());
         }
-        let at = self.skip(self.cursor);
+        let at = self.skip(self.cursor)?;
         if self.byte(at) != Some(b',') {
             return Err(self.unsupported(at));
         }
@@ -386,7 +405,7 @@ impl<'s, 'l> Reader<'s, 'l> {
     }
 
     fn document_start(&mut self, explicit: bool, span: Span) -> Result<(), Fallback> {
-        let at = self.skip(self.cursor);
+        let at = self.skip(self.cursor)?;
         // A directive is the only other thing that may come before a document.
         if self.byte(at) == Some(b'%') {
             return Err(self.fallback(YamlReason::Directive, line_at(self.source, at)));
@@ -426,7 +445,7 @@ impl<'s, 'l> Reader<'s, 'l> {
         // A document without `...` ends where the next token starts, whose span it takes.
         let end = self.bytes(span)?;
         let explicit = (self.source.get(end.clone()) == Some("...")
-            && self.skip(self.cursor) == end.start)
+            && self.skip(self.cursor)? == end.start)
             .then_some(end);
         if let Some(end) = &explicit {
             self.cursor = end.end;
@@ -609,10 +628,10 @@ impl<'s, 'l> Reader<'s, 'l> {
             Entries::Sequence(_) => (b']', CLOSE_SEQUENCE),
         };
         let end = if frame.flow {
-            let mut at = self.skip(self.cursor);
+            let mut at = self.skip(self.cursor)?;
             if self.byte(at) == Some(b',') {
                 self.commas.push(Comma { at, trailing: true });
-                at = self.skip(at + 1);
+                at = self.skip(at + 1)?;
             }
             if self.byte(at) != Some(closer) {
                 return Err(self.unsupported(at));
@@ -793,10 +812,12 @@ fn double_quoted_length(text: &str) -> Option<usize> {
 }
 
 /// The length of the block scalar `text` holds, the stretch the parser reports for it, through
-/// the end of its last line with content, its header's when it has none.
+/// the end of its last line holding anything but whitespace, its header's when it has none.
 ///
-/// The blank lines and the line break after that line are left out, which hold content only
-/// under a `+` header; what they hold then still counts, in what the scalar decodes to.
+/// Its fragment ends there, so the line break after that line, and any lines of whitespace
+/// alone after it, show in no row, whatever the scalar's chomping and indentation make of them.
+/// What the scalar decodes to counts them, and decides with its spelling whether two scalars
+/// are equal.
 fn block_length(text: &str) -> usize {
     let Some(last) = text.rfind(|letter: char| !matches!(letter, ' ' | '\t' | '\r' | '\n')) else {
         return text.len();
@@ -1325,7 +1346,7 @@ mod tests {
     /// reason and its line; a quoted `<<` and a key the Core schema reads as a string read.
     #[test]
     fn what_the_comparison_does_not_read_falls_back() -> eyre::Result<()> {
-        // An anchor, and an alias, which always follows the anchor it names
+        // An anchor, and an alias, which the parser refuses without an anchor before it
         assert_eq!(
             fallback(indoc! {"
                 a: 1
@@ -1333,13 +1354,7 @@ mod tests {
             "}),
             Some(at(YamlReason::Anchor, 2))
         );
-        assert_eq!(
-            fallback(indoc! {"
-                a: &base {x: 1}
-                b: *base
-            "}),
-            Some(at(YamlReason::Anchor, 1))
-        );
+        assert_eq!(fallback("a: *base\n"), Some(at(YamlReason::Syntax, 1)));
         // A merge key, and a quoted `<<`, an ordinary key
         assert_eq!(
             fallback(indoc! {"
@@ -1385,7 +1400,13 @@ mod tests {
             : 1
         "};
         assert_eq!(fallback(explicit), Some(at(YamlReason::ComplexKey, 1)));
+        assert_eq!(fallback("{? a : 1}\n"), Some(at(YamlReason::ComplexKey, 1)));
         assert_eq!(fallback("[a]: 1\n"), Some(at(YamlReason::ComplexKey, 1)));
+        // A `?` that no space follows starts a plain key.
+        assert_eq!(
+            described("?probe: yes\n", "?probe: no\n")?,
+            ["replace /0/?probe ?probe: yes -> ?probe: no"]
+        );
         for key in [
             "012", "0o12", "0x1F", "1e3", ".inf", "-.Inf", ".nan", "~", "null", "true",
         ] {
@@ -1401,8 +1422,14 @@ mod tests {
                 1
             );
         }
-        // Syntax errors
+        // Syntax errors, and a `#` the parser takes for a comment though no space parts it from
+        // the token before it, which starts none
         assert_eq!(fallback("a: [1\n"), Some(at(YamlReason::Syntax, 2)));
+        let unparted = indoc! {r#"
+            config: {"key":# note
+              value}
+        "#};
+        assert_eq!(fallback(unparted), Some(at(YamlReason::Unsupported, 1)));
         assert_eq!(
             Fallback::Yaml {
                 side: Side::Base,

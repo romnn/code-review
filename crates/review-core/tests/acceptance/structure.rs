@@ -600,44 +600,27 @@ fn a_long_changed_comment_stays_open() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A deployment whose container has a pinned image and a script.
-const DEPLOYMENT: &str = indoc! {"
-    apiVersion: apps/v1
-    kind: Deployment
-    spec:
-      replicas: 2
-      template:
-        spec:
-          containers:
-            - name: web
-              image: nginx:1.27
-              args: [serve, --port]
+/// A short YAML document: a count, a pinned image and a block sequence of steps with a flow
+/// sequence of arguments.
+const STEPS: &str = indoc! {"
+    replicas: 2
+    image: nginx:1.27
+    steps:
+      - run: serve
+        args: [--port]
 "};
 
 /// A YAML data view shows a changed value whole, and an element added to a block sequence
 /// with its `-` and its indentation, or to a flow sequence with the comma before it.
 #[test]
 fn a_changed_yaml_value_shows_whole() -> eyre::Result<()> {
-    let block = indoc! {"
-        apiVersion: apps/v1
-        kind: Deployment
-        spec:
-          replicas: 2
-          template:
-            spec:
-              containers:
-                - name: sidecar
-                  image: envoy:1.32
-                - name: web
-                  image: nginx:1.27
-                  args: [serve, --port]
-    "};
+    let added = format!("{STEPS}  - run: test\n");
     for new in [
-        DEPLOYMENT.replace("replicas: 2", "replicas: 3"),
-        block.to_owned(),
-        DEPLOYMENT.replace("[serve, --port]", "[serve, --port, \"80\"]"),
+        STEPS.replace("replicas: 2", "replicas: 3"),
+        added,
+        STEPS.replace("[--port]", r#"[--port, "80"]"#),
     ] {
-        let (whole, text_only) = yaml_units_shown(DEPLOYMENT, &new)?;
+        let (whole, text_only) = yaml_units_shown(STEPS, &new)?;
         assert_eq!(whole.len(), 1, "{new}: {whole:?}");
         assert!(text_only.is_empty(), "{new}: {text_only:?}");
     }
@@ -649,7 +632,7 @@ fn a_changed_yaml_value_shows_whole() -> eyre::Result<()> {
 /// inside the scalar's own fragment, even when the comment itself stays.
 #[test]
 fn a_yaml_comment_on_a_touched_line_stays_open() -> eyre::Result<()> {
-    let pinned = DEPLOYMENT.replace("nginx:1.27", "nginx:1.27 # pinned");
+    let pinned = STEPS.replace("nginx:1.27", "nginx:1.27 # pinned");
     let script = indoc! {"
         script: |- # old
           echo
@@ -816,5 +799,124 @@ fn a_yaml_document_marker_shows_with_its_document() -> eyre::Result<()> {
         assert!(whole.is_empty(), "{new:?}: {whole:?}");
         assert_eq!(text_only.len(), 1, "{new:?}: {text_only:?}");
     }
+    Ok(())
+}
+
+/// A YAML key reorder accounts for its members' lines only where it kept their layout: a
+/// reorder alone shows whole, but one that also re-indents the members, which its row never
+/// shows, stays open.
+#[test]
+fn a_yaml_key_reorder_shows_no_reindentation() -> eyre::Result<()> {
+    let old = indoc! {"
+        outer:
+          a: 1
+          b: 2
+    "};
+    let reordered = indoc! {"
+        outer:
+          b: 2
+          a: 1
+    "};
+    let (whole, text_only) = yaml_units_shown(old, reordered)?;
+    assert!(!whole.is_empty(), "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+
+    let reindented = indoc! {"
+        outer:
+            b: 2
+            a: 1
+    "};
+    let (whole, text_only) = yaml_units_shown(old, reindented)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(!text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// A comma that parts an added flow element from the one before it counts only across the
+/// line break that ends its line, never across a blank line no row shows.
+#[test]
+fn a_yaml_flow_comma_covers_no_blank_line() -> eyre::Result<()> {
+    let old = "a: [one,two]\n";
+    let wrapped = indoc! {"
+        a: [one,
+          three,two]
+    "};
+    let (whole, text_only) = yaml_units_shown(old, wrapped)?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+
+    let spaced = indoc! {"
+        a: [one,
+
+          three,two]
+    "};
+    let (whole, text_only) = yaml_units_shown(old, spaced)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{text_only:?}");
+    Ok(())
+}
+
+/// Spaces that end an added line of a block scalar stay open, though the text diff counts them
+/// in one changed stretch with the line's words.
+#[test]
+fn a_yaml_trailing_space_in_a_changed_stretch_stays_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        script: |-
+          old
+    "};
+    let new = format!("{old}  new  \n");
+    let (whole, text_only) = yaml_units_shown(old, &new)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{text_only:?}");
+    Ok(())
+}
+
+/// Two documents changed side by side between equal ones pair by position, each compared by
+/// path; a document marker added between them, which no entry shows, leaves its hunk to the
+/// text.
+#[test]
+fn consecutive_yaml_documents_pair_by_position() -> eyre::Result<()> {
+    let old = indoc! {"
+        a: 1
+        ---
+        b: 1
+        ---
+        c: 1
+        ---
+        d: 1
+    "};
+    let new = indoc! {"
+        a: 1
+        ---
+        b: 2
+        ...
+        ---
+        c: 2
+        ---
+        d: 1
+    "};
+    let diff = diff_yaml(old, new)?;
+    let paths: Vec<String> = diff
+        .edits
+        .iter()
+        .map(|edit| match edit {
+            DataEdit::Replace { old, new } => format!("{} -> {}", old.path, new.path),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(paths, ["/1/b -> /1/b", "/2/c -> /2/c"]);
+    // Each unit reads as its removed and added lines, `removed=>added`.
+    let (whole, text_only) = yaml_units_shown(old, new)?;
+    let changed = indoc! {"
+        c: 1
+        =>c: 2
+    "};
+    assert_eq!(whole, [changed]);
+    let marked = indoc! {"
+        b: 1
+        =>b: 2
+        ...
+    "};
+    assert_eq!(text_only, [marked]);
     Ok(())
 }

@@ -389,10 +389,8 @@ pub enum Fallback {
 pub enum YamlReason {
     /// The version does not parse as YAML.
     Syntax,
-    /// An anchor, such as `&base`.
+    /// An anchor, such as `&base`; an alias, such as `*base`, needs one before it.
     Anchor,
-    /// An alias, such as `*base`.
-    Alias,
     /// A merge key, `<<` unquoted.
     MergeKey,
     /// An explicit tag, such as `!!binary` or `!Ref`.
@@ -415,7 +413,6 @@ impl fmt::Display for YamlReason {
         formatter.write_str(match self {
             Self::Syntax => "is not valid YAML",
             Self::Anchor => "has a YAML anchor",
-            Self::Alias => "has a YAML alias",
             Self::MergeKey => "has a YAML merge key",
             Self::Tag => "has a YAML tag",
             Self::Directive => "has a YAML directive",

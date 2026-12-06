@@ -178,21 +178,51 @@ pub fn analyze(path: &str, text: &str) -> SideSyntax {
     highlight(&resolve(path, text), text, None)
 }
 
-/// Whether the file at `path` is a template by its name, as [`resolve`] finds one: one of
-/// chezmoi's shared templates, a file with a template language's extension, or one a template
-/// row's detection names, such as a Helm chart's `templates/deployment.yaml`.
-///
-/// Its text is that of the file it produces only once it is rendered, so it is never read as
-/// that file's language, however it is named.
-#[must_use]
-pub fn is_template(path: &str) -> bool {
-    let languages = Languages::standard();
-    chezmoi::is_shared_template(path)
-        || languages.by_template_suffix(path).is_some()
-        || languages
-            .by_path(path)
-            .and_then(|index| languages.row(index))
-            .is_some_and(Row::is_template)
+/// Whether the file at `path` is a template by its name, as [`resolve`] decides, such as a Helm
+/// chart's `templates/deployment.yaml`: its text is that of the file it produces only once it
+/// is rendered.
+pub(crate) fn is_template(path: &str) -> bool {
+    template_of(Languages::standard(), path).is_some()
+}
+
+/// A template row that a path names by itself, with what resolving its text needs.
+enum Template<'p> {
+    /// One of chezmoi's shared templates, Go templates whose text is the language of `inner`,
+    /// their path without a template's extension, and else plain.
+    Shared { index: usize, inner: &'p str },
+    /// A template language's extension, whose text is the language of `inner`, the path
+    /// without it, read as chezmoi names its targets when the extension is chezmoi's.
+    Suffix {
+        index: usize,
+        inner: &'p str,
+        chezmoi: bool,
+    },
+    /// A path a template row's detection names, such as Helm's `templates/*.yaml`.
+    Path { index: usize },
+}
+
+/// The template row of `languages` that `path` names by itself, if any.
+fn template_of<'p>(languages: &Languages, path: &'p str) -> Option<Template<'p>> {
+    if chezmoi::is_shared_template(path)
+        && let Some(index) = languages.by_name("gotmpl")
+    {
+        let inner = languages
+            .by_template_suffix(path)
+            .map_or(path, |(_, inner)| inner);
+        return Some(Template::Shared { index, inner });
+    }
+    if let Some((index, inner)) = languages.by_template_suffix(path) {
+        let chezmoi = path.ends_with(chezmoi::TEMPLATE_SUFFIX);
+        return Some(Template::Suffix {
+            index,
+            inner,
+            chezmoi,
+        });
+    }
+    languages
+        .by_path(path)
+        .filter(|&index| languages.row(index).is_some_and(Row::is_template))
+        .map(|index| Template::Path { index })
 }
 
 /// [`resolve`] over `languages`.
@@ -214,32 +244,29 @@ fn resolve_in(languages: &Languages, path: &str, text: &str) -> Resolved {
         syntax: Syntax::Bat(found.name.clone()),
         scopes: None,
     };
-    // chezmoi's shared templates, their text the language of their names without a template's
-    // extension, and else plain
-    if chezmoi::is_shared_template(path)
-        && let Some(index) = languages.by_name("gotmpl")
-    {
-        let inner = languages
-            .by_template_suffix(path)
-            .map_or(path, |(_, inner)| inner);
-        let data = template_data(languages, index, inner, text, false).or(Some(Data::Plain));
-        return template(languages, index, data);
-    }
-    // A template suffix
-    if let Some((index, inner)) = languages.by_template_suffix(path) {
-        let chezmoi = path.ends_with(chezmoi::TEMPLATE_SUFFIX);
-        let data = template_data(languages, index, inner, text, chezmoi);
-        return template(languages, index, data);
-    }
-    // By path
-    if let Some(index) = languages.by_path(path) {
-        if languages.row(index).is_some_and(Row::is_template) {
+    // A template by its path: chezmoi's shared templates, a template suffix, or a template row
+    match template_of(languages, path) {
+        Some(Template::Shared { index, inner }) => {
+            let data = template_data(languages, index, inner, text, false).or(Some(Data::Plain));
+            return template(languages, index, data);
+        }
+        Some(Template::Suffix {
+            index,
+            inner,
+            chezmoi,
+        }) => {
+            let data = template_data(languages, index, inner, text, chezmoi);
+            return template(languages, index, data);
+        }
+        Some(Template::Path { index }) => {
             let data = template_data(languages, index, path, text, false);
             return template(languages, index, data);
         }
-        if let Some(resolved) = of_row(index) {
-            return resolved;
-        }
+        None => {}
+    }
+    // By path
+    if let Some(resolved) = languages.by_path(path).and_then(of_row) {
+        return resolved;
     }
     if let Some(found) = bat::by_path(path) {
         return of_bat(found);

@@ -59,35 +59,37 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   same data under a header, under dotted keys or in an inline table is the same, and only the
   text shows how it is spelled. Equal text under different tables is different data: paths
   decide.
-- **A YAML file is read as an ordered list of its documents, and only the YAML whose data is
-  its text.** saphyr-parser's pull parser settles whether a version is valid YAML 1.2 and
-  reports each node with its span, one event at a time, so the depth and value bounds stop a
-  version before the parser reads on; its spans count characters, turned into byte offsets once
-  per version. A one-document file is a list of one, so paths start at a document's index, such
-  as `/0/spec/replicas`, and a sequence in the first document starts at `/0/0`. Documents pair
-  as a PDF's pages do: those with equal data anchor each other in order, through the bounded
-  alignment arrays use, and between two anchors, or before the first or after the last, the
-  documents left pair by position where both versions have as many, each pair compared by path,
-  so a value changed in one document of a manifest shows at its path, such as
-  `/1/spec/replicas`. Where the versions leave different numbers of documents there, as around a
-  document added or removed, or the ends of a reorder the alignment does not keep, those
-  documents are removed or added whole. A pair by position shows every byte its documents
-  differ in as changes at their paths, so nothing is hidden even when the two are unrelated;
-  documents pair by no identity, such as a Kubernetes `kind` and `metadata.name`, and by no
-  move. An explicitly empty document still takes a slot. A document reads block and flow mappings and sequences, keys that are
-  strings under the YAML 1.2 Core schema, so `on` and `yes` are keys while `012`, `0o12`,
-  `.inf`, `~`, `true` and numbers are not, matched by their decoded text, and scalars, which
-  compare by their whole spelling and by what they decode to: a block scalar's `|2-` moved
-  deeper with its key decodes otherwise, though its text from `|` is the same. A value's
+- **A YAML file is read as an ordered list of its documents, and only the YAML whose data is its
+  text.** saphyr-parser's pull parser settles whether a version is valid YAML 1.2 and reports each
+  node with its span, one event at a time, so the depth and value bounds stop a version before the
+  parser reads on; its spans count characters, turned into byte offsets once per version. A
+  one-document file is a list of one, so paths start at a document's index, such as
+  `/0/spec/replicas`, and a sequence in the first document starts at `/0/0`. Documents pair as a
+  PDF's pages do: those with equal data anchor each other in order, through the bounded alignment
+  arrays use, and between two anchors, or before the first or after the last, the documents left
+  pair by position where both versions have as many, each pair compared by path, so a value changed
+  in one document of a manifest shows at its path, such as `/1/spec/replicas`. Where the versions
+  leave different numbers of documents there, as around a document added or removed, or the ends of
+  a reorder the alignment does not keep, those documents are removed or added whole. A pair by
+  position compares its documents by path, as any two values at one path are compared, even when
+  they describe unrelated things; which of its hunks approve still depends on coverage. Documents
+  pair by no identity, such as a Kubernetes `kind` and `metadata.name`, and by no move. An
+  explicitly empty document still takes a slot. A document reads block and flow mappings and
+  sequences, keys that are strings under the YAML 1.2 Core schema, so `on` and `yes` are keys while
+  `012`, `0o12`, `.inf`, `~`, `true` and numbers are not, matched by their decoded text, and
+  scalars, which compare by their whole spelling and by what they decode to: a block scalar's `|2-`
+  moved deeper with its key decodes otherwise, though its text from `|` is the same. A value's
   fragment holds what makes it what it is: a member's key through its value, a block sequence
-  element from its `-`, a flow collection from its opening bracket through its closing one,
-  empty or not, a block collection from its first entry through the end of its last, a quoted
-  scalar through its closing quote, a block scalar its header, indentation and lines through its
-  last line with content, and a document from its `---` through its `...` where it has them.
-  The parser's spans are not all exact, so each comes from the source around the events, and
-  between two things read the source may hold only whitespace, comments and the indicators
-  expected there, `:`, `-`, a flow collection's `,` and document markers; anything else falls
-  back, so every byte of a version is inside a value or one of those.
+  element from its `-`, a flow collection from its opening bracket through its closing one, empty
+  or not, a block collection from its first entry through the end of its last, a quoted scalar
+  through its closing quote, a block scalar its header, indentation and lines through its last line
+  with content, and a document from its `---` through its `...` where it has them. The parser's
+  spans are not all exact, so each comes from the source around the events, and between two things
+  read the source may hold only whitespace, comments and the indicators expected there, `:`, `-`, a
+  flow collection's `,` and document markers; a `#` there starts a comment only at a line's start
+  or after whitespace, as approval reads comments too, and `?` an explicit key only before
+  whitespace, so `?probe` is a plain key; anything else falls back, so every byte of a version
+  is inside a value or one of those.
 - **The review keys in a data view act on every unit it shows whole.** Its rows belong to no
   hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
   the diff or on its file in the files, approve, flag or reset at once all the units of the file
@@ -111,12 +113,15 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   never one inside a string or a comment, a carriage return, or a change
   that reaches the end of a version without a final line break needs the text too, since the
   view's rows show none of them. YAML takes TOML's rule over its own fragments, but its layout
-  is its structure, so a fragment is widened over no whitespace the rows do not show: over the
-  indentation before it only when it starts its line, whose row shows that line from its start,
-  and over the line break that ends its row, or across whitespace to a comma that must part it
-  from its neighbor in a flow collection. No formatting proof judges YAML, so a change of
-  whitespace alone counts as any other change does, inside the fragments the rows show, unless
-  it ends a line, which no row shows. A blank line, a line re-indented outside every shown
+  is its structure, so each row counts only the source it shows or accounts for: a rendered
+  fragment the indentation before it when it starts its line, whose row shows that line from its
+  start, and the line break that ends its row; a key reorder, whose row names only keys, a kept
+  member's fragment, and its whole line only where that line reads the same in both versions,
+  indentation included; and either a comma that must part it from its neighbor in a flow
+  collection, on its line or ending the line before, never across a line no row shows. No
+  formatting proof judges YAML, so a change of whitespace alone counts as any other change does,
+  inside what the rows show, but whitespace that ends a line, in any changed stretch, needs the
+  text. A blank line, a line re-indented outside every shown
   fragment, or a `---` of a document that does not show whole needs the text, and so does an
   empty document's marker, which holds no data its consumers agree on: some read a null
   document, others none. Its parser reports no comments, so a change on any line with a `#` that
@@ -176,9 +181,12 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   value shows its fragments as the file spells them, each from the start of its line when only
   indentation comes before it there, and never dedented, since a multi-line string's or a block
   scalar's lines are its content, YAML's indentation is its structure, and a change of their
-  indentation must show; a value declared in several places shows each
-  run as a snippet of its own, its header naming each version's first run, such as
-  `added · L1–5`, and each later run under a line naming its own, such as `⋯ L12–20`. A key spelled
+  indentation must show; a changed YAML value whose fragments read alike in both versions shows
+  from the start of its first line, so the indentation or `-` before it that changed what it
+  decodes to, as for a block scalar under `- run: |2-`, shows too; a value declared in several
+  places shows each run as a snippet of its own, its header naming each version's first run,
+  such as `added · L1–5`, and each later run under a line naming its own, such as `⋯ L12–20`.
+  A key spelled
   with other escapes shows its whole member, key and value, and so does an added or removed
   member whose key is spelled with escapes, such as one left beside a move that split the
   object holding it. A key reorder names the kept keys in
@@ -240,14 +248,14 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   beside an array's or an inline table's trailing comma, such as an element appended to a
   multi-line array that keeps one, since the rows cannot show which comma is left trailing.
 - A TOML or YAML value that moved shows as removed where it was and added where it is.
-- Two YAML documents that pair by position show their differences at their paths even when
-  they describe unrelated things, such as a service replaced by a config map between the same
-  neighbors; the entries name every change, and a reviewer reads the replacement from them.
+- Two YAML documents that pair by position compare by path even when they describe unrelated
+  things, such as a service replaced by a config map between the same neighbors: the entries
+  list their differences, from which a reviewer reads the replacement.
 - A YAML unit approves only what its fragments show, so a blank line added beside a member, a
   re-indented line, a comment beside a change, or a `#` inside a string on a changed line leaves
-  the unit to the text. A change only in the trailing blank lines of a `|+` block scalar shows
-  as changed with the same lines, since its fragment ends at its last line with content, and
-  leaves its unit to the text.
+  the unit to the text. A block scalar's fragment ends with its last line holding anything but
+  whitespace, so a change only in what the lines of whitespace after it decode to, such as
+  under a `+` header, shows as changed with the same lines, and leaves its unit to the text.
 - Known limitations: Enter on a key reorder of a TOML table only headers or dotted keys
   declare, such as the parent `a` of `[a.b]` and `[a.c]`, looks for a hunk that changes a kept
   key where it is first named, which may be another table's header, so it can land on an

@@ -695,8 +695,25 @@ fn fragment_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataE
         // moves.
         _ => return entry(old, new, edit, lines),
     };
-    let old_runs = before.map_or_else(Vec::new, |location| runs(old, &lines.old, location));
-    let new_runs = after.map_or_else(Vec::new, |location| runs(new, &lines.new, location));
+    let read = |whole_line: bool| {
+        let old_runs = before.map_or_else(Vec::new, |location| {
+            runs(old, &lines.old, location, whole_line)
+        });
+        let new_runs = after.map_or_else(Vec::new, |location| {
+            runs(new, &lines.new, location, whole_line)
+        });
+        (old_runs, new_runs)
+    };
+    let (mut old_runs, mut new_runs) = read(false);
+    // A changed value that reads alike changed through what comes before it on its first line,
+    // such as the indentation that sets a `- run: |2-` block scalar's lines apart, so that line
+    // shows whole.
+    let alike = |old: &[Run], new: &[Run]| {
+        old.len() == new.len() && old.iter().zip(new).all(|(old, new)| old.text == new.text)
+    };
+    if kind == EntryKind::Changed && alike(&old_runs, &new_runs) {
+        (old_runs, new_runs) = read(true);
+    }
     let pointer = after.or(before).map(|location| location.path.to_string());
     DataEntry {
         pointer: pointer.unwrap_or_default(),
@@ -718,14 +735,15 @@ struct Run {
 }
 
 /// The runs of declarations that spell the TOML or YAML value at `location` of `text`, whose
-/// lines start at `starts`: its fragments, each with its lines and its text.
-fn runs(text: &str, starts: &LineStarts, location: &Location) -> Vec<Run> {
+/// lines start at `starts`: its fragments, each with its lines and its text, from the start of
+/// its first line when `whole_line`.
+fn runs(text: &str, starts: &LineStarts, location: &Location, whole_line: bool) -> Vec<Run> {
     location
         .fragments
         .iter()
         .map(|fragment| Run {
             lines: starts.spanned(fragment),
-            text: fragment_text(text, starts, fragment),
+            text: fragment_text(text, starts, fragment, whole_line),
         })
         .collect()
 }
@@ -782,16 +800,21 @@ fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
 }
 
 /// The text of `fragment` of `text`, whose lines start at `starts`, ending with a line break:
-/// from the start of its line when only indentation comes before it there, so its lines keep
-/// their indentation alike.
+/// from the start of its line when only indentation comes before it there, or always when
+/// `whole_line`, so its lines keep their indentation alike.
 ///
 /// It is never dedented: the lines of a TOML multi-line string or a YAML block scalar are its
 /// content, and YAML's indentation is its structure, so a change of their indentation must
 /// show.
-fn fragment_text(text: &str, starts: &LineStarts, fragment: &Range<usize>) -> String {
+fn fragment_text(
+    text: &str,
+    starts: &LineStarts,
+    fragment: &Range<usize>,
+    whole_line: bool,
+) -> String {
     let line = starts.start_of(fragment.start);
     let indent = text.get(line..fragment.start).unwrap_or_default();
-    let start = if indent.trim_start_matches([' ', '\t']).is_empty() {
+    let start = if whole_line || indent.trim_start_matches([' ', '\t']).is_empty() {
         line
     } else {
         fragment.start
@@ -1925,6 +1948,35 @@ mod tests {
             [
                 (RowKind::DataPath, "/0/steps/1 [added · L5]".to_owned()),
                 (RowKind::Added, "  - run: cargo doc".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A block scalar whose `- run: |2-` line moved deeper, its lines unchanged, decodes
+    /// otherwise; its member reads alike from `run:` in both versions, so it shows from the
+    /// start of its line, where the indentation that changed its value shows.
+    #[test]
+    fn a_yaml_value_changed_by_its_line_shows_that_line() -> eyre::Result<()> {
+        let old = indoc! {"
+            steps:
+              - run: |2-
+                    body
+        "};
+        let new = indoc! {"
+            steps:
+                - run: |2-
+                    body
+        "};
+        assert_eq!(
+            shown(&yaml_rows(old, new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/0/steps/0/run [changed · L2–3 → L2–3]".to_owned()
+                ),
+                (RowKind::Edited, "    - run: |2-".to_owned()),
+                (RowKind::Context, "        body".to_owned()),
             ]
         );
         Ok(())

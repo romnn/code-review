@@ -314,9 +314,11 @@ impl<'d> Comparison<'d> {
     /// position where both versions have as many, each pair compared in place by path, so a
     /// value changed in one document of several shows at its path; where the counts differ,
     /// they are removed and added whole.
-    /// A pair by position shows every change between its documents at its path, so nothing is
-    /// hidden even where the documents are unrelated; matching them by identity, such as a
-    /// Kubernetes `kind` and `metadata.name`, would be a guess.
+    /// A pair by position compares its documents by path as any two values at one path are
+    /// compared, even where they describe unrelated things; which hunks approve still depends
+    /// on coverage.
+    /// Matching documents by identity, such as a Kubernetes `kind` and `metadata.name`, would
+    /// be a guess.
     fn documents(
         &mut self,
         old_stream: &'d Value,
