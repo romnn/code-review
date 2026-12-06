@@ -29,8 +29,11 @@ tempfile.workspace = true
 
 [features]
 default = ["pdf"]
-# A changed PDF's page diff; see review-ui's `pdf`. The static Linux release builds without it.
+# A changed PDF's page diff through pdfium; see review-ui's `pdf`.
 pdf = ["review-tui/pdf"]
+# The same through hayro, in pure Rust; see review-ui's `pdf-rust`. The static Linux release
+# builds with it in place of `pdf`.
+pdf-rust = ["review-tui/pdf-rust"]
 
 [lints]
 workspace = true
@@ -38,3 +41,6 @@ workspace = true
 [package.metadata.cargo-fc]
 # `default` enables exactly `pdf`, so the `default` row already covers it.
 exclude_features = ["pdf"]
+# With both engines on, pdfium wins, which review-ui's own rows check; this crate only forwards
+# the features.
+exclude_feature_sets = [["default", "pdf-rust"]]

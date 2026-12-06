@@ -6722,7 +6722,7 @@ fn a_reverted_hunks_line_is_not_found_in_another_file() {
 ///
 /// The window captures only when asked, so no watch, which a thread of its own drops, holds the
 /// review once the window closes.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_queued_job_holds_its_capture_until_it_ends() {
     use crate::pdf::testing::pdf;
@@ -13917,7 +13917,7 @@ fn row_texts(host: &Host) -> Vec<String> {
 }
 
 /// The page pair the shown comparison renders, one-based.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 fn compared_page(host: &Host) -> Option<(Option<u32>, Option<u32>)> {
     let page = host.model().comparison()?.pair.page?;
     Some((
@@ -13927,7 +13927,7 @@ fn compared_page(host: &Host) -> Option<(Option<u32>, Option<u32>)> {
 }
 
 /// A changed PDF, one with a page whose text changed and an inserted page.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 fn pdf_review(dir: &Path) -> Review {
     use crate::pdf::testing::pdf;
     review_of(
@@ -13943,7 +13943,7 @@ fn pdf_review(dir: &Path) -> Review {
 /// A changed PDF is one unit that approves the whole PDF and shows the text diff of its first
 /// changed page pair under a navigator, which steps through every page; in a window, whose page
 /// viewer reads the pages, nothing renders above the text.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_changed_pdf_shows_its_pages() {
     let dir = tempfile::tempdir().unwrap();
@@ -14005,7 +14005,7 @@ fn a_changed_pdf_shows_its_pages() {
 
 /// In a terminal, pages switched fast while a page renders never show a page late: the render
 /// for a page left lands under no other page, and the page shown now renders next.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn fast_page_switches_show_no_stale_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -14035,7 +14035,7 @@ fn fast_page_switches_show_no_stale_page() {
 
 /// An encrypted PDF and one too large to read show as binary files whose header says why,
 /// with no pages and no comparison.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn unreadable_pdfs_say_why_on_their_binary_line() {
     use crate::pdf::testing::{encrypted, pdf};
@@ -14081,23 +14081,42 @@ fn unreadable_pdfs_say_why_on_their_binary_line() {
     }
 }
 
-/// Built without the `pdf` feature, a changed PDF is a binary file as any other.
-#[cfg(not(feature = "pdf"))]
+/// Built without a PDF engine, a changed PDF has no pages, and its row says the build has no
+/// preview rather than calling it binary content; a file that is no PDF is binary content.
+#[cfg(not(any(feature = "pdf", feature = "pdf-rust")))]
 #[test]
-fn without_pdf_support_a_pdf_is_a_binary_file() {
+fn without_an_engine_a_pdf_says_it_has_no_preview() {
     let dir = tempfile::tempdir().unwrap();
     let review = review_of(
         dir.path(),
-        &[("doc.pdf", b"%PDF-1.4\n% one\n".as_slice())],
-        &[("doc.pdf", b"%PDF-1.4\n% two\n".as_slice())],
+        &[
+            ("doc.pdf", b"%PDF-1.4\n% one\n".as_slice()),
+            ("data.bin", b"\0one\n".as_slice()),
+        ],
+        &[
+            ("doc.pdf", b"%PDF-1.4\n% two\n".as_slice()),
+            ("data.bin", b"\0two\n".as_slice()),
+        ],
     );
     let mut host = Host::open(review);
-    host.update(|model| model.show_file("doc.pdf"));
+    host.update(|model| model.show_file("data.bin"));
     host.settle();
-    assert_eq!(host.model().page_navigator(), None);
     let texts = row_texts(&host);
     assert!(
         texts.contains(&"binary content changed".to_owned()),
+        "{texts:#?}"
+    );
+    host.update(|model| model.show_file("doc.pdf"));
+    host.settle();
+    assert_eq!(host.model().page_navigator(), None);
+    assert!(!host.model().shows_pdf());
+    let texts = row_texts(&host);
+    assert!(
+        texts.contains(&"PDF preview unavailable in this build".to_owned()),
+        "{texts:#?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("binary content")),
         "{texts:#?}"
     );
     host.dispatch(Action::NextPage);
@@ -14112,9 +14131,44 @@ fn without_pdf_support_a_pdf_is_a_binary_file() {
     assert_eq!(host.model().status, "Only a changed PDF has pages to show.");
 }
 
+/// A PDF added with nothing before it shows its pages, each an added page with its whole text.
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+#[test]
+fn an_added_pdf_shows_its_pages() {
+    use crate::pdf::testing::pdf;
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("a.txt", b"a\n".to_vec())],
+        &[
+            ("a.txt", b"a\n".to_vec()),
+            ("doc.pdf", pdf(&["One", "Two"])),
+        ],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("doc.pdf"));
+    host.settle();
+    assert!(host.model().shows_pdf());
+    let texts = row_texts(&host);
+    assert!(
+        texts.contains(
+            &"Head 1/2 · added page · } next page · { previous · P views the pages".to_owned()
+        ),
+        "{texts:#?}"
+    );
+    assert!(texts.contains(&"One".to_owned()), "{texts:#?}");
+    host.dispatch(Action::NextPage);
+    host.settle();
+    assert_eq!(
+        host.model().page_navigator().as_deref(),
+        Some("Head 2/2 · added page")
+    );
+    assert!(row_texts(&host).contains(&"Two".to_owned()));
+}
+
 /// A folder's diff shows a PDF's unit without the page rows of its file's own diff, which
 /// belong to the pair that diff read.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_folder_shows_no_page_rows() {
     use crate::pdf::testing::pdf;
@@ -14153,7 +14207,7 @@ fn a_folder_shows_no_page_rows() {
 
 /// The window over `review` in a terminal that shows images, where `P` shows or hides a PDF's
 /// rendered page pair above its text rather than opening the page viewer.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 fn in_terminal(review: Review) -> Host {
     let terminal = Settings {
         front_end: crate::front_end::FrontEnd::Terminal,
@@ -14168,7 +14222,7 @@ fn in_terminal(review: Review) -> Host {
 /// In a terminal, a PDF's rendered pages show until the reviewer hides them, and nothing renders
 /// while they are hidden; the choice holds for every PDF, and an image shows its comparison
 /// whatever it is, from the read that found it is no PDF.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_pdf_renders_its_pages_until_they_are_hidden() {
     use crate::pdf::testing::pdf;
@@ -14232,7 +14286,7 @@ fn a_pdf_renders_its_pages_until_they_are_hidden() {
 /// Coming back to an image after a PDF reads the image again to learn it is no PDF, but keeps
 /// the comparison it has rather than decoding it again; in a terminal, where `P` hides a PDF's
 /// pages.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn an_image_compared_before_is_not_decoded_again() {
     use crate::pdf::testing::pdf;
@@ -14270,7 +14324,7 @@ fn an_image_compared_before_is_not_decoded_again() {
 /// The page viewer's viewport in the tests: 1030 wide, so each column is 500 wide and a page of
 /// the test PDFs, 200 × 280 points, draws 700 high in a row 730 high; 600 high, so a row and a
 /// part of the next show.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 const PAGES_VIEWPORT: Viewport = Viewport {
     width: 1030.0,
     height: 600.0,
@@ -14280,7 +14334,7 @@ const PAGES_VIEWPORT: Viewport = Viewport {
 
 /// The page viewer's rows as its paint draws them: each pair's index and both sides' labels,
 /// each with whether its page rendered, or what shows in its place.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 fn viewer_rows(host: &Host) -> Vec<(usize, String, String)> {
     let palette = crate::paint::Palette::of(host.model());
     let side = |side: &crate::paint::pages::SidePaint| {
@@ -14300,7 +14354,7 @@ fn viewer_rows(host: &Host) -> Vec<(usize, String, String)> {
 }
 
 /// The page pair at the viewer's top, by index.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 fn viewer_top(host: &Host) -> usize {
     host.model()
         .page_view()
@@ -14314,7 +14368,7 @@ fn viewer_top(host: &Host) -> usize {
 /// coming until it lands, and a notch past the end goes nowhere. On a zoomed page, Shift with
 /// the wheel glides across and ends a glide down. A touchpad mid-glide moves at once and ends
 /// the glide, and so does a key, even one that moves nothing.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn notches_glide_in_the_page_viewer() {
     let dir = tempfile::tempdir().unwrap();
@@ -14400,12 +14454,41 @@ fn notches_glide_in_the_page_viewer() {
     assert_eq!(across(&host), panned);
 }
 
+/// A page pair whose text changed and that hayro reads incomplete says both, in the navigator
+/// and in the page viewer's label.
+#[cfg(all(feature = "pdf-rust", not(feature = "pdf")))]
+#[test]
+fn a_changed_incomplete_page_pair_says_both() {
+    use crate::pdf::testing::drawn;
+    let dir = tempfile::tempdir().unwrap();
+    // `/F2`'s `A` maps to no text.
+    let review = review_of(
+        dir.path(),
+        &[("doc.pdf", drawn(&["BT /F2 12 Tf 20 260 Td (A one) Tj ET"]))],
+        &[("doc.pdf", drawn(&["BT /F2 12 Tf 20 260 Td (A two) Tj ET"]))],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("doc.pdf"));
+    host.settle();
+    assert_eq!(
+        host.model().page_navigator().as_deref(),
+        Some("Base 1/1 → Head 1/1 · text changed · extracted text incomplete")
+    );
+    host.dispatch(Action::ViewPages);
+    host.settle();
+    host.update(|model| model.measure_pages(PAGES_VIEWPORT));
+    assert_eq!(
+        viewer_rows(&host)[0].2,
+        "Head 1/1 · text changed · text incomplete [empty]"
+    );
+}
+
 /// `P` opens the page viewer at the page pair the text diff shows, by the navigator's index,
 /// after an inserted page too: each side labelled with its own page number, the page the pair
 /// lacks saying so, and what changed marked at once.
 /// `}` and `{` step by pair, `+` keeps the pair at the top, and Esc goes back to the text where
 /// it was; the files taking the keys close it too.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn the_page_viewer_opens_at_the_text_s_page_pair() {
     let dir = tempfile::tempdir().unwrap();
@@ -14506,7 +14589,7 @@ fn the_page_viewer_opens_at_the_text_s_page_pair() {
 /// What a render's pixels showed marks its pair, and `o` tints them; another file shown while a
 /// render waits closes the viewer, whose render stops and never shows under it, and the other
 /// file's comparison lands.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn the_page_viewer_renders_only_what_shows() {
     use crate::pdf::testing::pdf;
@@ -14596,7 +14679,7 @@ fn the_page_viewer_renders_only_what_shows() {
 
 /// In a terminal, the selected page pair renders above the text, a page only the head has
 /// saying so, `P` shows and hides it, and no viewer opens.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_terminal_renders_the_page_pair_above_the_text() {
     let dir = tempfile::tempdir().unwrap();
@@ -15461,7 +15544,7 @@ fn the_verification_runs_behind_what_the_reviewer_looks_at() {
 /// A PDF read that waits for a worker while the reviewer moves on reads nothing and lands
 /// nothing, even once its file shows again, and the file shown then is read next; a read that
 /// ran to its end before the reviewer moved on lands under no other file.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_superseded_preview_reads_nothing_and_lands_nothing() {
     use crate::pdf::testing::pdf;
@@ -15517,7 +15600,7 @@ fn a_superseded_preview_reads_nothing_and_lands_nothing() {
 
 /// In a terminal, stepping through a PDF's pages faster than they render renders only the page
 /// pair that shows: a render of a page pair stepped past while it waited renders nothing.
-#[cfg(feature = "pdf")]
+#[cfg(any(feature = "pdf", feature = "pdf-rust"))]
 #[test]
 fn a_page_stepped_past_renders_nothing() {
     use crate::pdf::testing::pdf;

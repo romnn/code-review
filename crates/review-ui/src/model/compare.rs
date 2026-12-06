@@ -232,7 +232,7 @@ impl Model {
                 page: self.selected_page(),
                 ..pair
             }),
-            Some(Read::Binary(_) | Read::TooLarge(_)) => None,
+            Some(Read::Binary(_) | Read::Unavailable(_) | Read::TooLarge(_)) => None,
             // Where PDFs open in the viewer, a file named as one takes no image's place while
             // it is read, as it will not take one once it is.
             None if viewer && self.names_pdf() => None,

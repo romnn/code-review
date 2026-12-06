@@ -1,11 +1,11 @@
 Third-party notices of pdfium in cr
 
-The macOS and Windows releases of cr embed pdfium, which reads and renders changed PDFs: the
-prebuilt library of pdfium-binaries (https://github.com/bblanchon/pdfium-binaries), release
-chromium/7881, which pdfium-embed (https://github.com/romnn/pdfium-embed) downloads at build
-time. The Linux releases are built without it. These are the notices that release ships, its
-LICENSE and every file of its licenses/ directory, with only their line endings and encoding
-made those of this file.
+The macOS, Windows and glibc Linux releases of cr embed pdfium, which reads and renders changed
+PDFs: the prebuilt library of pdfium-binaries (https://github.com/bblanchon/pdfium-binaries),
+release chromium/7881, which pdfium-embed (https://github.com/romnn/pdfium-embed) downloads at
+build time. The static Linux releases read PDFs with hayro instead (THIRD-PARTY-HAYRO). These are
+the notices that release ships, its LICENSE and every file of its licenses/ directory, with only
+their line endings and encoding made those of this file.
 
 
 LICENSE

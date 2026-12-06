@@ -8,6 +8,12 @@
   shown old above new pair with the line most like them, so a line inserted among them no longer
   sets every later line against the wrong one, side by side too, where a line with no such
   partner faces an empty side. Cached analyses are computed again.
+- **PDFs preview in the Linux release.** On Linux, the Homebrew cask now installs a `cr` that
+  embeds pdfium, so a changed PDF shows its page text diff and rendered pages as it does on
+  macOS and Windows. It needs glibc 2.28 or newer, and its archives on the releases page end in
+  `_gnu`. The static Linux binaries, which run anywhere, read and render PDFs too, with the
+  pure-Rust hayro, and a `cr` built without PDF support says so on a PDF's row instead of calling
+  it binary content.
 - **hellnah policies highlight their conditions.** In a `.toml` file of a `hellnah` folder,
   each `when` value is highlighted as the CEL expression it is, rather than as one flat string.
   CEL files (`.cel`) are highlighted too.

@@ -791,6 +791,7 @@ mod tests {
                 .iter()
                 .map(|&size| PageRead {
                     text: String::new(),
+                    complete: true,
                     size,
                 })
                 .collect()
@@ -799,6 +800,7 @@ mod tests {
             pairs: pairs
                 .iter()
                 .map(|&(base, head)| PagePair {
+                    complete: true,
                     base,
                     head,
                     kind: PageKind::Same,
@@ -812,7 +814,8 @@ mod tests {
     /// Each row's height follows its pages' sizes before anything renders: the wider page of a
     /// pair fills its column, both at its scale, so a landscape page beside a portrait one sets
     /// the scale and the portrait one the height.
-    /// A page its rotation turns comes in turned, as `pdfium_reads_renders_and_refuses` shows.
+    /// A page its rotation turns comes in turned, as `the_engine_reads_renders_and_refuses`
+    /// shows.
     #[test]
     fn rows_follow_the_page_sizes() {
         let (portrait, landscape) = (page(200.0, 300.0), page(400.0, 200.0));
@@ -1049,10 +1052,11 @@ mod tests {
         assert!(small.render(&at(12)).is_some());
     }
 
-    /// A render the reviewer scrolls past stops at each of its boundaries, before each page and
-    /// inside pdfium as it renders it, and before it compares them, letting go of pdfium and the
-    /// slot.
-    #[cfg(feature = "pdf")]
+    /// A render the reviewer scrolls past stops at each of its boundaries: before each page,
+    /// once the engine has opened the document and before it renders the page, and before the
+    /// pages are compared, letting go of the engine and the slot.
+    /// Within a page's render it cannot stop, which #194 is about.
+    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
     #[test]
     fn a_render_superseded_between_its_pages_stops() {
         let pdf = crate::pdf::testing::pdf(&["One"]);

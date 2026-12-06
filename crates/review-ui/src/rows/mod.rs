@@ -614,7 +614,7 @@ pub struct Folds {
     pub expanded: HashSet<UnitId>,
     /// Both versions' highlights and scopes, by display path, once they are computed.
     pub syntax: HashMap<String, Arc<FileSyntax>>,
-    /// What the selected changed PDF's unit shows, once its pages are read.
+    /// What the selected changed PDF's unit shows, once its versions are read.
     pub pdf: Option<PdfRows>,
     /// What the selected data file's data view shows, once its data is read: its file shows
     /// its changes by path in place of its text, or its text under why it cannot.
@@ -622,7 +622,7 @@ pub struct Folds {
 }
 
 /// What a changed PDF's opaque unit shows: its page navigator and the text diff of the page
-/// pair it selects, or why it shows as a binary file.
+/// pair it selects, why it shows as a binary file, or that no engine reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdfRows {
     /// The PDF's display path.
@@ -662,6 +662,9 @@ pub enum PdfShows {
     },
     /// Why the PDF shows as a binary file, such as `head is encrypted`.
     Binary(String),
+    /// What its unit's header says in place of `binary content changed` where no engine reads
+    /// PDFs, such as `PDF preview unavailable in this build`.
+    Unavailable(String),
 }
 
 impl Folds {
@@ -1626,6 +1629,7 @@ fn hunk_note(layout: &Layout, view: &Source<'_>, file: usize, hunk: &Hunk, folds
     let mut tag = header_tag(view, unit);
     match pdf_of(view, unit, folds) {
         Some(PdfShows::Page { .. }) => "PDF".clone_into(&mut text),
+        Some(PdfShows::Unavailable(why)) => why.clone_into(&mut text),
         Some(PdfShows::Binary(why)) => {
             tag = Some(tag.map_or_else(|| why.clone(), |tag| format!("{why} · {tag}")));
         }
@@ -1640,7 +1644,7 @@ fn hunk_note(layout: &Layout, view: &Source<'_>, file: usize, hunk: &Hunk, folds
     }
 }
 
-/// What `unit` shows as a changed PDF's opaque unit, when it is one whose pages were read.
+/// What `unit` shows as a changed PDF's opaque unit, when it is one whose versions were read.
 fn pdf_of<'f>(view: &Source<'_>, unit: UnitId, folds: &'f Folds) -> Option<&'f PdfShows> {
     let pdf = folds.pdf.as_ref()?;
     let opaque = matches!(
