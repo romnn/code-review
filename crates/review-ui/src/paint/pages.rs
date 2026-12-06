@@ -228,6 +228,7 @@ fn marks(
         PageKind::LineBreaks => ("line breaks differ", false),
         PageKind::Moved => ("text moved", true),
         PageKind::Changed => ("text changed", true),
+        PageKind::Incomplete => ("text incomplete", true),
         PageKind::Added => ("added page", true),
         PageKind::Removed => ("removed page", true),
         PageKind::Reordered => ("reordered", true),

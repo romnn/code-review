@@ -31,8 +31,10 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [features]
 default = ["pdf"]
-# A changed PDF's page diff; see review-ui's `pdf`.
+# A changed PDF's page diff through pdfium; see review-ui's `pdf`.
 pdf = ["review-ui/pdf"]
+# The same through hayro, in pure Rust; see review-ui's `pdf-rust`.
+pdf-rust = ["review-ui/pdf-rust"]
 
 [lints]
 workspace = true
@@ -46,3 +48,6 @@ workspace = true
 targets = ["x86_64-unknown-linux-gnu"]
 # `default` enables exactly `pdf`, so the `default` row already covers it.
 exclude_features = ["pdf"]
+# With both engines on, pdfium wins, which review-ui's own rows check; this crate only forwards
+# the features.
+exclude_feature_sets = [["default", "pdf-rust"]]

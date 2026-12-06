@@ -28,7 +28,7 @@ impl FrontEnd {
                 code_size: true,
                 window: true,
                 smooth_scroll: true,
-                page_viewer: cfg!(feature = "pdf"),
+                page_viewer: crate::pdf::READS_PDFS,
             },
             Self::Terminal => Capabilities {
                 code_size: false,
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn terminals_leave_out_what_they_cannot_do() {
         let window = FrontEnd::Window.capabilities();
-        let left_out = if cfg!(feature = "pdf") {
+        let left_out = if crate::pdf::READS_PDFS {
             Action::TogglePages
         } else {
             Action::ViewPages

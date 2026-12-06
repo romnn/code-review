@@ -14,7 +14,8 @@ review-core = { path = "crates/review-core" }
 review-grammar-sources = { path = "crates/review-grammar-sources" }
 review-languages = { path = "crates/review-languages" }
 # Each front end turns on the default features it forwards, `pdf` among them, so
-# `--no-default-features` on any of them drops pdfium all the way down.
+# `--no-default-features` on any of them drops pdfium all the way down, and `pdf-rust` with it
+# reads PDFs with hayro instead.
 review-ui = { path = "crates/review-ui", default-features = false }
 review-tui = { path = "crates/review-tui", default-features = false }
 
@@ -110,6 +111,12 @@ image = { version = "0.25.10", default-features = false }
 # time, for review-ui's `pdf` feature. Not on crates.io yet, so pinned to the owner's merge commit
 # that reports encrypted documents and bounds page text.
 pdfium-embed = { git = "https://github.com/romnn/pdfium-embed", rev = "586f89909273008d08241f40c955ed6acfadedd6" }
+# Reads a changed PDF's page text and renders its pages in pure Rust, for review-ui's `pdf-rust`
+# feature, which the static Linux release builds in pdfium's place: hayro-interpret runs a page's
+# content through a device, and hayro rasterizes it. Their default features embed the standard
+# fonts, Foxit's, and Adobe's predefined CMaps, whose notices THIRD-PARTY-HAYRO holds.
+hayro = "0.9"
+hayro-interpret = "0.9"
 # Display widths of code lines, which set how far the views scroll sideways, in the grapheme
 # clusters ratatui's buffer draws.
 unicode-segmentation = "1.13"
