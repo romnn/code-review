@@ -631,23 +631,28 @@ Moves are a presentation over review units, not units of their own:
   `old.rs:120-160`" at the destination and "moved to `new.rs:40-80`" at the source. Acknowledging
   it marks only the units the move covers completely, on both sides; a unit with changes outside
   the move stays unreviewed until those are reviewed too.
-- **Moved with edits**: at least 80 % of the lines equal. Shown expanded by default with the inner
-  diff between the two blocks; never part of a noise category.
+- **Moved with edits**: at least 80 % of the lines equal. Shown expanded by default with its
+  edits between the two blocks; never part of a noise category.
 - In the file view, which shows every line, moved code shows at both ends under its note rather
   than folded into it, on a background of the theme's move color, so it reads as moved rather
   than removed or added: where the lines left, and where they arrived the lines the move kept,
-  with a move's edits still removed and added inside the block. A move within one file names
-  only its lines, as "moved to lines 40–48 of this file".
-- A move's edits show as delta shows edits: each edited line's old version above its new one,
-  paired in order, with the words the edit changed behind a stronger shade of red or green, and
-  whitespace marked only on a line whose only change it is. A move that only re-indented its
-  code, every line by the same amount, shows each line once where it arrived, numbered there,
-  with the indentation it gained tinted in the move's color, and both notes say how far, as
-  "moved to lines 17–22 of this file, re-indented 4 deeper": the reviewer sees the code in its
-  new place and is told what changed on every line, which matters where indentation carries
-  meaning, as in Python. An uneven re-indent shows each changed line old above new with only
-  its indentation marked. Where the engine proves the re-indent is formatting, the move is plain
-  and shows no edits at all.
+  with a move's edits marked inside the block. A move within one file names only its lines, as
+  "moved to lines 40–48 of this file".
+- A move's edits show as a hunk's do (ADR 6). The engine keeps for each move with edits its edit
+  script between the source and the target lines, with tokens and gap keys from the base file
+  the lines leave and the head file they enter, each in the language of its own path, so a gap
+  is layout only where both files' rules show it means nothing. Unified, each line shows once
+  where nothing that changed would hide, numbered where it arrived, the words it inserted marked
+  and short deletions shown deleted where they stood; other lines show old above new, each
+  marking only the words that differ from the line it pairs with by similarity. A Rust block
+  moved, re-indented and with a few words changed shows each line once with only those words
+  marked; a Python function moved into a class keeps the indentation it gained marked on every
+  line, as Python reads it. Side by side shows the source's lines on the left, numbered in the
+  base, and the target's on the right, each beside the line it pairs with, the kept ones in the
+  move's color. A move that only re-indented its code, every line by the same amount, says how
+  far in both notes, as "moved to lines 17–22 of this file, re-indented 4 deeper". Where the
+  engine proves the re-indent is formatting, the move is plain and shows no edits at all. The
+  script never makes a move plain; detection, coverage and move IDs do not depend on it.
 - Any part of a unit not covered by a move stays visible as an ordinary change.
 
 ### Noise classification

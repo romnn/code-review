@@ -86,7 +86,7 @@ follows a move to where the code came from.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move-light.png">
-    <img width="90%" alt="cr on a new file whose function was moved from another file: one line names where it came from, and the one line edited on the way shows as removed and added with the changed characters marked" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move.png">
+    <img width="90%" alt="cr on a new file whose function was moved from another file: one line names where it came from, and each line shows once where it arrived, the separator edited on the way shown deleted beside the one that replaced it" src="https://raw.githubusercontent.com/romnn/code-review/main/docs/screenshots/tui/move.png">
   </picture>
 </p>
 

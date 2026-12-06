@@ -5,10 +5,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::edits::{self, ScriptSide};
+use super::edits::{self, FirstGap, ScriptSide};
 use super::{
-    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, EntrySide, FileChange, FileUnit, LineRange, Move,
-    Unit, UnitKind, hex_digest, moves, noise,
+    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EntrySide, FileChange, FileUnit, LineRange,
+    Move, MoveKind, MoveSide, Unit, UnitKind, hex_digest, moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -89,9 +89,22 @@ pub(crate) fn analyze_with_cache(
         texts: HashMap::new(),
         budget: MOVE_PROOF_BUDGET,
     };
-    let moves = moves::detect(&mut units, &regions, |found, units| {
+    let mut moves = moves::detect(&mut units, &regions, |found, units| {
         move_is_formatting_only(found, units, &files, &mut proof)
     });
+    let MoveProof { blobs, texts, .. } = proof;
+    let mut sources = MoveSources {
+        blobs,
+        texts,
+        parsed: HashMap::new(),
+        chunk_lines: HashMap::new(),
+        budget: MOVE_SCRIPT_BUDGET,
+    };
+    for found in &mut moves {
+        if found.kind == MoveKind::MovedWithEdits {
+            found.edits = move_edits(found, &units, &files, &mut sources);
+        }
+    }
     Analysis {
         format: ANALYSIS_FORMAT,
         base: base.clone(),
@@ -579,22 +592,288 @@ impl MoveProof<'_> {
     }
 }
 
+/// How many bytes of files the edit scripts of a revision's moves may parse.
+/// The first file that does not fit what is left ends the parsing, and no file is read after
+/// it: a later move whose two files were both parsed before still has its gaps proven, and any
+/// other takes its tokens from its lines alone, where no whitespace change is layout.
+const MOVE_SCRIPT_BUDGET: usize = 64 << 20;
+
+/// What the edit scripts of a revision's moves share: the blob reader, the texts the proofs
+/// read, each file parsed once in a language while the parse budget lasts, and where the lines
+/// of each chunk side a move's end reads start.
+struct MoveSources<'a> {
+    blobs: &'a mut BlobReader,
+    texts: HashMap<ObjectId, Option<Rc<str>>>,
+    parsed: HashMap<ParsedKey, Option<Rc<ParsedText>>>,
+    /// By the chunk's unit, and whether the side is its removed lines.
+    chunk_lines: HashMap<(UnitIndex, bool), LineStarts>,
+    budget: usize,
+}
+
+/// A file parsed in a language.
+#[derive(PartialEq, Eq, Hash)]
+struct ParsedKey {
+    oid: ObjectId,
+    language: Language,
+}
+
+/// A file's text, where its lines start, and its parse.
+struct ParsedText {
+    text: Rc<str>,
+    lines: LineStarts,
+    parsed: syntax::ParsedFile,
+}
+
+impl MoveSources<'_> {
+    /// Blob `oid` parsed as `language`, once; `None` for one that is not UTF-8 text, cannot be
+    /// read or parsed, or does not fit what is left of the budget.
+    fn parsed(&mut self, oid: &ObjectId, language: Language) -> Option<Rc<ParsedText>> {
+        let key = ParsedKey {
+            oid: oid.clone(),
+            language,
+        };
+        if let Some(parsed) = self.parsed.get(&key) {
+            return parsed.clone();
+        }
+        if self.budget == 0 {
+            return None;
+        }
+        let text = match self.texts.get(oid) {
+            Some(text) => text.clone(),
+            None => match self.blobs.read(oid) {
+                Ok(Blob::Content(bytes)) if bytes.len() <= self.budget => {
+                    String::from_utf8(bytes).ok().map(Rc::from)
+                }
+                // A blob that does not fit is not converted, and spends the budget.
+                Ok(Blob::Content(_)) => {
+                    self.budget = 0;
+                    None
+                }
+                Ok(Blob::Oversized { .. }) | Err(_) => None,
+            },
+        };
+        let parsed = text.and_then(|text| {
+            let Some(left) = self.budget.checked_sub(text.len()) else {
+                self.budget = 0;
+                return None;
+            };
+            self.budget = left;
+            let parsed = syntax::parse(language, &text)?;
+            Some(Rc::new(ParsedText {
+                lines: LineStarts::of(&text),
+                text,
+                parsed,
+            }))
+        });
+        self.parsed.insert(key, parsed.clone());
+        parsed
+    }
+}
+
+/// Where each line of a text starts, and where the text ends.
+struct LineStarts {
+    starts: Vec<usize>,
+    end: usize,
+}
+
+impl LineStarts {
+    fn of(text: &str) -> Self {
+        let starts = std::iter::once(0)
+            .chain(
+                text.match_indices('\n')
+                    .map(|(at, _)| at + 1)
+                    .filter(|&at| at < text.len()),
+            )
+            .collect();
+        Self {
+            starts,
+            end: text.len(),
+        }
+    }
+
+    /// The bytes that the zero-based `lines` span, each with its line ending.
+    fn bytes(&self, lines: Range<usize>) -> Option<Range<usize>> {
+        let start = *self.starts.get(lines.start)?;
+        let end = if lines.is_empty() {
+            start
+        } else {
+            self.starts.get(lines.end).copied().unwrap_or(self.end)
+        };
+        Some(start..end)
+    }
+}
+
+/// The tokens of one end of a move, relative to its lines, and the gap key of each.
+struct EndTokens<'a> {
+    tokens: Vec<Range<usize>>,
+    keys: Vec<Option<&'a [u8]>>,
+}
+
+impl EndTokens<'_> {
+    /// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
+    fn generic(text: &str) -> Self {
+        let tokens = generic_tokens(text);
+        let keys = vec![None; tokens.len()];
+        Self { tokens, keys }
+    }
+}
+
+impl ParsedText {
+    /// The tokens of `end`'s lines and the keys of their gaps, as [`clip_tokens`] gives them;
+    /// `None` when the lines are not this file's.
+    fn clip(&self, end: &ScriptEnd<'_>) -> Option<EndTokens<'_>> {
+        let bytes = self.lines.bytes(end.lines.clone())?;
+        (self.text.get(bytes.clone())? == end.text).then(|| {
+            let (tokens, keys) = clip_tokens(&self.parsed, &bytes);
+            EndTokens { tokens, keys }
+        })
+    }
+}
+
+/// One end of a move, as its edit script reads it: its lines, each with its line ending, where
+/// they are in their file, and that file's entry.
+struct ScriptEnd<'a> {
+    text: &'a str,
+    lines: Range<usize>,
+    entry: &'a EntrySide,
+}
+
+impl<'a> ScriptEnd<'a> {
+    /// The lines `side` names: of its chunk's removed lines, in the base file, at the `source`
+    /// end, and of its added lines, in the head file, at the target; `chunk_lines` keeps where
+    /// the chunk's lines start for the next move that reads them.
+    fn of(
+        side: MoveSide,
+        source: bool,
+        units: &'a [Unit],
+        files: &'a [FileChange],
+        chunk_lines: &mut HashMap<(UnitIndex, bool), LineStarts>,
+    ) -> Option<Self> {
+        let unit = units.get(side.unit.get())?;
+        let chunk = unit.chunk()?;
+        let file = files.get(unit.file)?;
+        let (text, first, entry) = if source {
+            (&chunk.removed, chunk.old.start, file.old.as_ref()?)
+        } else {
+            (&chunk.added, chunk.new.start, file.new.as_ref()?)
+        };
+        let lines = side.offset..side.offset + side.len;
+        let bytes = chunk_lines
+            .entry((side.unit, source))
+            .or_insert_with(|| LineStarts::of(text))
+            .bytes(lines.clone())?;
+        Some(Self {
+            text: text.get(bytes)?,
+            lines: first + lines.start..first + lines.end,
+            entry,
+        })
+    }
+}
+
+/// The edit script from the source lines of `found` to its target lines, as a chunk's is built:
+/// tokens and gap keys from the base file the lines leave and the head file they enter, each
+/// parsed in the language its own path names, so a file renamed from `.txt` to `.json` is not
+/// read as JSON before the rename.
+///
+/// Gaps are judged one by one, so a move that renames something can still have its other gaps
+/// proven layout; the gaps before the two first tokens follow [`first_gaps_equivalent`].
+/// Where either file has a parse error, the tokens are still the parser's, clipped to the
+/// lines, but neither side's gaps have keys, so every whitespace change stays one.
+/// Where the two ends are not in one language the proof supports, or the parse budget has run
+/// out, the tokens are the lines' plain words and punctuation, and no gap is layout either.
+fn move_edits(
+    found: &Move,
+    units: &[Unit],
+    files: &[FileChange],
+    sources: &mut MoveSources<'_>,
+) -> Vec<Edit> {
+    let (Some(source), Some(target)) = (
+        ScriptEnd::of(found.source, true, units, files, &mut sources.chunk_lines),
+        ScriptEnd::of(found.target, false, units, files, &mut sources.chunk_lines),
+    ) else {
+        return Vec::new();
+    };
+    let language = match (
+        Language::from_path(&source.entry.path),
+        Language::from_path(&target.entry.path),
+    ) {
+        (Some(language), Some(other)) if language == other => Some(language),
+        _ => None,
+    };
+    let parsed = language.and_then(|language| {
+        let old = sources.parsed(&source.entry.oid, language)?;
+        let new = sources.parsed(&target.entry.oid, language)?;
+        Some((old, new))
+    });
+    // The tokens of each end within its file, and their keys; `None` where the lines are not
+    // the file's.
+    let clipped = parsed
+        .as_ref()
+        .and_then(|(old, new)| Some((old.clip(&source)?, new.clip(&target)?)));
+    let proven = parsed
+        .as_ref()
+        .is_some_and(|(old, new)| old.parsed.canonical.is_some() && new.parsed.canonical.is_some());
+    let (mut old, mut new) = clipped.unwrap_or_else(|| {
+        (
+            EndTokens::generic(source.text),
+            EndTokens::generic(target.text),
+        )
+    });
+    if !proven {
+        old.keys.fill(None);
+        new.keys.fill(None);
+    }
+    let first = first_gaps_equivalent((source.text, &old), (target.text, &new));
+    edits::edit_script(
+        &ScriptSide {
+            text: source.text,
+            tokens: &old.tokens,
+            keys: &old.keys,
+        },
+        &ScriptSide {
+            text: target.text,
+            tokens: &new.tokens,
+            keys: &new.keys,
+        },
+        FirstGap::Equivalent(first),
+    )
+}
+
+/// Whether the gaps before the first tokens of a move's two ends, each its lines and their
+/// tokens, are equivalent, so a change between them that only moves whitespace is layout.
+///
+/// Each gap starts at the token before it in its own file, outside the move's lines, and the
+/// two files put different code there, so the two keys are not compared whole.
+/// Within the lines, each gap is the blank lines the move starts with and its first line's
+/// indentation.
+/// The two are equivalent when the lines start with as many line breaks on both sides and both
+/// keys say the same of the indentation after their last line break: that it means nothing, as
+/// in Rust or inside Python's brackets, or that it is the same bytes, as at the start of a
+/// Python statement.
+/// Indentation that means nothing on one side and starts a statement on the other, even at
+/// column zero, is not equivalent; neither is the gap before a file's first token, which the
+/// proof keeps byte for byte, so a move that starts there shows its first line's indentation
+/// changed.
+fn first_gaps_equivalent(
+    (source, old): (&str, &EndTokens<'_>),
+    (target, new): (&str, &EndTokens<'_>),
+) -> bool {
+    let leading = |text: &str, tokens: &[Range<usize>]| {
+        let first = tokens.first().map_or(text.len(), |token| token.start);
+        text.get(..first).unwrap_or_default().matches('\n').count()
+    };
+    let (Some(Some(old_key)), Some(Some(new_key))) = (old.keys.first(), new.keys.first()) else {
+        return false;
+    };
+    let indentation = syntax::gap_indentation(old_key);
+    indentation.is_some()
+        && indentation == syntax::gap_indentation(new_key)
+        && leading(source, &old.tokens) == leading(target, &new.tokens)
+}
+
 /// The bytes of `text` that its zero-based `lines` span, each with its line ending.
 fn line_bytes(text: &str, lines: Range<usize>) -> Option<Range<usize>> {
-    let mut starts = std::iter::once(0).chain(
-        text.match_indices('\n')
-            .map(|(at, _)| at + 1)
-            .filter(|&at| at < text.len()),
-    );
-    let start = starts.nth(lines.start)?;
-    let end = if lines.is_empty() {
-        start
-    } else {
-        starts
-            .nth(lines.end - lines.start - 1)
-            .unwrap_or(text.len())
-    };
-    Some(start..end)
+    LineStarts::of(text).bytes(lines)
 }
 
 /// How many bytes the per-chunk proofs of one file may parse, beyond the two whole files.
@@ -755,6 +1034,7 @@ fn chunks(
                     tokens: &added_tokens,
                     keys: &added_keys,
                 },
+                FirstGap::Keys,
             );
             let mut context = old.context(&hunk.before);
             context.push('\0');
@@ -909,13 +1189,14 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Chunk, FileChunkCache, FileText, FileTexts, Side, chunk_is_formatting_only, chunks,
-        escape_bytes,
+        Chunk, FileChunkCache, FileText, FileTexts, MoveSources, Side, chunk_is_formatting_only,
+        chunks, escape_bytes,
     };
     use crate::analysis::{Alignment, EditKind};
+    use crate::git::Repo;
     use crate::ids::ObjectId;
     use crate::syntax::{self, Language};
-    use crate::text;
+    use crate::{testing, text};
 
     #[test]
     fn file_chunk_cache_keeps_language_in_the_evidence() -> eyre::Result<()> {
@@ -1713,6 +1994,30 @@ mod tests {
             &hunk,
             &mut budget,
         ));
+    }
+
+    /// Once a file does not fit what is left of the move scripts' parse budget, no other file
+    /// is read or parsed, though it would fit.
+    #[test]
+    fn a_file_past_the_move_script_budget_ends_the_parsing() -> eyre::Result<()> {
+        let large = "fn large() {}\n".repeat(8);
+        let dir = testing::committed(&[("large.rs", &large), ("small.rs", "fn small() {}\n")])?;
+        let oid = |path: &str| {
+            let oid = testing::git(dir.path(), &["rev-parse", &format!("HEAD:{path}")])?;
+            Ok::<_, eyre::Report>(ObjectId::parse(&oid)?)
+        };
+        let mut blobs = Repo::discover(dir.path())?.blob_reader()?;
+        let mut sources = MoveSources {
+            blobs: &mut blobs,
+            texts: std::collections::HashMap::new(),
+            parsed: std::collections::HashMap::new(),
+            chunk_lines: std::collections::HashMap::new(),
+            budget: large.len() - 1,
+        };
+        assert!(sources.parsed(&oid("large.rs")?, Language::Rust).is_none());
+        assert_eq!(sources.budget, 0);
+        assert!(sources.parsed(&oid("small.rs")?, Language::Rust).is_none());
+        Ok(())
     }
 
     #[test]

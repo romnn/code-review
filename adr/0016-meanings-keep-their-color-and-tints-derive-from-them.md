@@ -47,8 +47,8 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   it, never another hue. There is no other rule:
   - a moved line is the move's purple and a line changed in place the modified blue, 2 steps
     from the editor's background;
-  - a changed word's mark is `[kind]`'s deleted red, added green or the move's purple 1 step
-    beyond the line it stands on, and an inserted token on a line changed in place 1 step
+  - a changed word's mark is `[kind]`'s deleted red or added green 1 step beyond the line it
+    stands on, and an inserted token on a line changed in place, a hunk's or a move's, 1 step
     beyond an added line;
   - the selection is the accent 4 steps from the editor's background, beyond the line
     backgrounds, so selected code stands out from them as from unchanged code, and the copy's

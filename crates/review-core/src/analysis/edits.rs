@@ -3,7 +3,8 @@
 //! Tokens are aligned by a diff that ignores whitespace. Whitespace is judged where it stands:
 //! - A gap both sides have, before a token both keep or before a run of replaced tokens, is the
 //!   same text, or layout when the language's formatting proof gives the two gaps the same key
-//!   and no line ending changes, or else a whitespace change of its own.
+//!   and no line ending changes, or else a whitespace change of its own. A move's two ends
+//!   follow different code, so the gaps before their first tokens are judged by the caller.
 //! - Where one side inserts or deletes tokens, it has one gap more than the other. A run of
 //!   whole lines is one change from its first line's indentation through its last line's break,
 //!   when the line break before it and the indentation after it make up the other side's gap.
@@ -73,6 +74,19 @@ impl ScriptSide<'_> {
     }
 }
 
+/// How the gap before both sides' first tokens is judged where the two tokens pair.
+#[derive(Clone, Copy)]
+pub(super) enum FirstGap {
+    /// By the two gaps' keys, as any other gap: both gaps start after the same text, as a
+    /// chunk's do, which its unchanged lines precede on both sides.
+    Keys,
+    /// As decided by whoever knows what precedes each side: layout where `true` and the gaps
+    /// differ only in whitespace, with no line ending changed.
+    /// A move's two ends follow different code, so their first keys say more than the lines
+    /// hold and are not compared.
+    Equivalent(bool),
+}
+
 /// A side of the chunk.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -81,7 +95,11 @@ enum Side {
 }
 
 /// The edit script from `old` to `new`.
-pub(super) fn edit_script(old: &ScriptSide<'_>, new: &ScriptSide<'_>) -> Vec<Edit> {
+pub(super) fn edit_script(
+    old: &ScriptSide<'_>,
+    new: &ScriptSide<'_>,
+    first: FirstGap,
+) -> Vec<Edit> {
     // Lines only added or only removed are one change, whitespace and all.
     if old.text.is_empty() || new.text.is_empty() {
         return vec![Edit {
@@ -99,6 +117,7 @@ pub(super) fn edit_script(old: &ScriptSide<'_>, new: &ScriptSide<'_>) -> Vec<Edi
     let mut script = Script {
         old,
         new,
+        first,
         edits: Vec::new(),
         old_at: 0,
         new_at: 0,
@@ -133,6 +152,7 @@ pub(super) fn edit_script(old: &ScriptSide<'_>, new: &ScriptSide<'_>) -> Vec<Edi
 struct Script<'a> {
     old: &'a ScriptSide<'a>,
     new: &'a ScriptSide<'a>,
+    first: FirstGap,
     edits: Vec<Edit>,
     old_at: usize,
     new_at: usize,
@@ -184,7 +204,7 @@ impl<'a> Script<'a> {
     /// before each.
     fn keep(&mut self, i: usize, j: usize) {
         let (old, new) = (self.old, self.new);
-        self.both_gap(old.start(i), new.start(j), (old.key(i), new.key(j)));
+        self.both_gap(old.start(i), new.start(j), self.equivalent(i, j));
         self.push(
             EditKind::Same,
             old.start(i)..old.end(i),
@@ -192,9 +212,21 @@ impl<'a> Script<'a> {
         );
     }
 
+    /// Whether the gap before old token `i` and the one before new token `j` are equivalent:
+    /// the proof gives them equal keys, or, for the gaps before both first tokens, `first`
+    /// says so.
+    fn equivalent(&self, i: usize, j: usize) -> bool {
+        match self.first {
+            FirstGap::Equivalent(equivalent) if i == 0 && j == 0 => equivalent,
+            FirstGap::Keys | FirstGap::Equivalent(_) => {
+                matches!((self.old.key(i), self.new.key(j)), (Some(old), Some(new)) if old == new)
+            }
+        }
+    }
+
     /// The gap both sides have, up to `old_end` and `new_end`: the same text, layout when the
-    /// proof's `keys` of the two are equal and no line ending changes, or a whitespace change.
-    fn both_gap(&mut self, old_end: usize, new_end: usize, keys: (Option<&[u8]>, Option<&[u8]>)) {
+    /// two are `equivalent` and no line ending changes, or a whitespace change.
+    fn both_gap(&mut self, old_end: usize, new_end: usize, equivalent: bool) {
         let (removed, added) = (self.old_at..old_end, self.new_at..new_end);
         let (old_gap, new_gap) = (self.old.get(&removed), self.new.get(&added));
         let kind = if old_gap == new_gap {
@@ -202,9 +234,7 @@ impl<'a> Script<'a> {
         } else if !old_gap.trim().is_empty() || !new_gap.trim().is_empty() {
             // Bytes no token holds are never whitespace to judge.
             EditKind::Changed
-        } else if matches!(keys, (Some(old_key), Some(new_key)) if old_key == new_key)
-            && same_endings(old_gap, new_gap)
-        {
+        } else if equivalent && same_endings(old_gap, new_gap) {
             EditKind::Layout
         } else {
             EditKind::Whitespace
@@ -257,8 +287,8 @@ impl<'a> Script<'a> {
         let (side, pieces, other_next) = match (old_pieces.split_first(), new_pieces.split_first())
         {
             (Some(((old_first, _), old_rest)), Some(((new_first, _), new_rest))) => {
-                let keys = (old.key(old_run.start), new.key(new_run.start));
-                self.both_gap(old_first.start, new_first.start, keys);
+                let equivalent = self.equivalent(old_run.start, new_run.start);
+                self.both_gap(old_first.start, new_first.start, equivalent);
                 self.push(EditKind::Changed, old_first.clone(), new_first.clone());
                 self.pieces(Side::Old, old_rest);
                 self.pieces(Side::New, new_rest);

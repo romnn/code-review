@@ -397,6 +397,61 @@ pub(crate) fn may_vanish(key: &[u8]) -> bool {
     breaks_free(key) && key.get(10) == Some(&2)
 }
 
+/// What a gap's key says of the indentation after the gap's last line break.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Indentation<'a> {
+    /// Nothing: the indentation means nothing there, as anywhere in Rust or inside Python's
+    /// brackets.
+    Free,
+    /// These bytes, which mean something there, as at the start of a Python statement, where
+    /// none, at column zero, means something too.
+    Recorded(&'a [u8]),
+}
+
+/// What a gap with key `key` says of the indentation after its last line break, or `None` when
+/// the key keeps more of the gap's bytes than that.
+///
+/// A gap between classified tokens keeps no byte of its whitespace but Python's indentation,
+/// recorded as an `i` field after the gap's `w` or `k` field (see `Serializer::gap` and
+/// `Serializer::python_indentation`); a gap kept byte for byte is an `x` field, and the text
+/// before the first token a `p` field.
+/// So two gaps whose keys differ only in what they say of the text before their last line
+/// break, such as whether a blank line or a bracket comes first, are equivalent from there on
+/// when they say the same of the indentation.
+pub(crate) fn gap_indentation(key: &[u8]) -> Option<Indentation<'_>> {
+    /// One field of a key, as `push_field` writes it, and what follows it.
+    struct Field<'a> {
+        tag: u8,
+        bytes: &'a [u8],
+        rest: &'a [u8],
+    }
+    fn field(key: &[u8]) -> Option<Field<'_>> {
+        let (&tag, rest) = key.split_first()?;
+        let (length, rest) = rest.split_first_chunk::<8>()?;
+        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+        Some(Field {
+            tag,
+            bytes: rest.get(..length)?,
+            rest: rest.get(length..)?,
+        })
+    }
+    let gap = field(key)?;
+    if !matches!(gap.tag, b'w' | b'k') {
+        return None;
+    }
+    if gap.rest.is_empty() {
+        return Some(Indentation::Free);
+    }
+    match field(gap.rest)? {
+        Field {
+            tag: b'i',
+            bytes,
+            rest: [],
+        } => Some(Indentation::Recorded(bytes)),
+        Field { .. } => None,
+    }
+}
+
 impl ParsedFile {
     /// What the proof keeps of the gap before token `token`: two gaps with equal keys are
     /// equivalent, so changing one into the other changes nothing. `None` when the file is

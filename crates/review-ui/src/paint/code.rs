@@ -704,14 +704,18 @@ fn syntax_layer(model: &Model, file: usize, cell: &Cell, bounds: &Range<usize>) 
         return Vec::new();
     };
     // A nested line's old side comes from another file or version than this file's base,
-    // whose colors it never takes; a line as it was reviewed takes those of the head it was
-    // reviewed in.
+    // whose colors it never takes but through the base it names, as a line of a move's source
+    // does; a line as it was reviewed takes those of the head it was reviewed in.
     let spans = match (&cell.head, &cell.reviewed, cell.base) {
         (Some(head), ..) => syntax.head.as_ref().map(|side| side.line(head.line)),
         (None, Some(reviewed), _) => syntax
             .reviewed
             .get(&reviewed.side)
             .map(|side| side.line(reviewed.line)),
+        (None, None, _) if let Some(source) = &cell.source => syntax
+            .sources
+            .get(&source.side)
+            .map(|side| side.line(source.line)),
         (None, None, Some(base)) if !is_nested(cell) => {
             syntax.base.as_ref().map(|side| side.line(base))
         }
@@ -732,12 +736,14 @@ fn syntax_layer(model: &Model, file: usize, cell: &Cell, bounds: &Range<usize>) 
 
 /// The mark of a word `cell` changed, or of a token it inserted in place, whether or not it is
 /// painted: a step from `from` in the color of the change, or gray once approved.
-/// A line changed in place takes the added line's green mark.
+/// A line changed in place, of a hunk or of a move's edits, takes the added line's green mark,
+/// as its deleted text takes the removed line's red one.
 fn word_mark(cell: &Cell, palette: &Palette, approved: bool, from: Hsla) -> Hsla {
     match cell.kind {
         _ if approved => palette.mark(from, palette.faint),
-        RowKind::Edited => palette.mark(palette.added_line, palette.kind_added),
-        RowKind::NestedSame => palette.mark(from, palette.moved),
+        RowKind::Edited | RowKind::NestedSame => {
+            palette.mark(palette.added_line, palette.kind_added)
+        }
         RowKind::Removed | RowKind::NestedOld => palette.mark(from, palette.kind_deleted),
         _ => palette.mark(from, palette.kind_added),
     }
@@ -781,7 +787,8 @@ fn marks_layer(
     bounds: &Range<usize>,
 ) -> Layer {
     let mut layer: Layer = Vec::new();
-    if cell.kind == RowKind::Edited {
+    // A line changed in place, of a hunk or of a move's edits, shows its deleted text.
+    if !cell.deleted.is_empty() {
         // Deleted text keeps a mark when approved too: it is no code, and a deleted space, or
         // any deleted text in a terminal that draws no line through it, has no other cue.
         let color = if approved {

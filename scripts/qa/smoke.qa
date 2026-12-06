@@ -116,7 +116,7 @@ state
 expect "effective_layout":"side-by-side"
 expect "first_right_clips":\{"width":1248\.0,"quiet":[0-9]+,"marked":[1-9][0-9]*\}
 resize 1600x1000
-drag 1110 280 1300 360
+drag 1110 280 1300 390
 state
 expect "column":"Right"
 key y
@@ -544,7 +544,7 @@ file src/format.rs
 key |
 state
 expect "text":"↙ moved with edits from src/report.rs:9–19
-expect "left":\{"kind":"NestedSame","head":2,"base":9,"text":"/// Renders balances
+expect "left":\{"kind":"NestedSame","head":null,"base":9,"text":"/// Renders balances
 expect "left":\{"kind":"NestedOld","head":null,"base":15,"text":"        out.push_str.*"right":\{"kind":"NestedNew","head":8,
 file src/engine.rs
 pan 100

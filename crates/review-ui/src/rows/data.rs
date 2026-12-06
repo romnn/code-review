@@ -1161,6 +1161,7 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
             quiet: false,
             moved: false,
             once,
+            slots: 0,
         };
         match &entry.shows {
             EntryShows::Value { text, chunks } => value_rows(&mut pusher, text, chunks),

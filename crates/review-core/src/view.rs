@@ -421,9 +421,23 @@ pub struct MoveView {
     pub source: MoveEnd,
     /// The added lines.
     pub target: MoveEnd,
-    /// For a move with edits, the diff from the source lines to the target lines, which shows
-    /// the edits; `None` for a plain move, whose sides are equal.
-    pub inner: Option<SideDiff>,
+    /// For a move with edits, its source and target lines and the edit script between them,
+    /// from which the apps show its edits as they show a hunk's, and [`MoveView::inner`] its
+    /// line diff; `None` for a plain move.
+    /// Never printed: the lines are the units' own, and the script only says how to show them.
+    #[serde(skip)]
+    pub script: Option<MoveScript>,
+}
+
+/// A move's source lines, its target lines and its edit script ([`Move::edits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveScript {
+    /// The source lines, each with its line ending.
+    pub source: String,
+    /// The target lines, each with its line ending.
+    pub target: String,
+    /// The edit script from `source` to `target`.
+    pub edits: Vec<Edit>,
 }
 
 impl MoveView {
@@ -447,6 +461,14 @@ impl MoveView {
             "moved{edits} {direction} {}:{}-{} ({})",
             other.path, other.line, other.end_line, self.id
         ))
+    }
+
+    /// For a move with edits, the diff from the source lines to the target lines, line by line,
+    /// which `cr show` prints; `None` for a plain move, whose sides are equal.
+    #[must_use]
+    pub fn inner(&self) -> Option<SideDiff> {
+        let script = self.script.as_ref()?;
+        Some(side_diff(&script.source, &script.target))
     }
 }
 
@@ -965,9 +987,14 @@ impl Changes<'_> {
     /// Returns the moves whose source or target is unit `id`.
     #[must_use]
     pub fn moves_touching(&self, id: UnitId) -> Vec<MoveView> {
-        self.moves()
-            .into_iter()
-            .filter(|found| found.source.unit == id || found.target.unit == id)
+        self.analysis
+            .moves
+            .iter()
+            .enumerate()
+            .filter(|(_, found)| {
+                self.id(found.source.unit) == id || self.id(found.target.unit) == id
+            })
+            .filter_map(|(index, found)| self.move_view(MoveId::new(self.number, index), found))
             .collect()
     }
 
@@ -1337,19 +1364,20 @@ impl Changes<'_> {
             let lines = split_lines(text);
             Some(lines.get(side.offset..side.offset + side.len)?.concat())
         };
-        let inner = match found.kind {
+        let script = match found.kind {
             MoveKind::Moved => None,
-            MoveKind::MovedWithEdits => Some(side_diff(
-                &lines(found.source, true)?,
-                &lines(found.target, false)?,
-            )),
+            MoveKind::MovedWithEdits => Some(MoveScript {
+                source: lines(found.source, true)?,
+                target: lines(found.target, false)?,
+                edits: found.edits.clone(),
+            }),
         };
         Some(MoveView {
             id,
             kind: found.kind,
             source: end(found.source, true)?,
             target: end(found.target, false)?,
-            inner,
+            script,
         })
     }
 

@@ -305,6 +305,8 @@ mod tests {
             quiet: false,
             moved: false,
             reviewed: None,
+            slot: None,
+            source: None,
         };
         let ranges = |query: &str| -> Vec<Range<usize>> {
             cell_matches(0, Column::Whole, &cell, query)

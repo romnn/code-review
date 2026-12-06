@@ -436,8 +436,8 @@ fn render_unit(
                 painter.dim(&format!("{description}; edits:"))
             )
             .ok();
-            if let Some(inner) = &found.inner {
-                render_diff_lines(out, inner, painter);
+            if let Some(inner) = found.inner() {
+                render_diff_lines(out, &inner, painter);
             }
         } else {
             writeln!(out, "    {}", painter.dim(&description)).ok();

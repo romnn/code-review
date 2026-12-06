@@ -67,8 +67,9 @@ impl SideSyntax {
     }
 }
 
-/// The highlights and scopes of both versions of a changed file, and of the heads its chunks
-/// that changed since they were reviewed show their reviewed lines from.
+/// The highlights and scopes of both versions of a changed file, of the heads its chunks that
+/// changed since they were reviewed show their reviewed lines from, and of the base versions the
+/// moves into it leave.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileSyntax {
     /// The head version.
@@ -77,6 +78,9 @@ pub struct FileSyntax {
     pub base: Option<Arc<SideSyntax>>,
     /// Reviewed heads of earlier revisions, by version.
     pub reviewed: std::collections::HashMap<crate::state::SideKey, Arc<SideSyntax>>,
+    /// The base versions of the files moves into this one leave, this one's among them, by
+    /// version.
+    pub sources: std::collections::HashMap<crate::state::SideKey, Arc<SideSyntax>>,
 }
 
 /// What highlights a text.
