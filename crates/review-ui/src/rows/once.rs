@@ -112,6 +112,7 @@ pub(super) fn lines(script: Script<'_>, once: bool) -> Vec<Shown> {
     let mut pairing = Pairing {
         shape: &shape,
         budget: Budget::default(),
+        word_cells: words::SCRIPT_WORD_CELLS,
         slots: 0,
     };
     let mut shown = Vec::new();
@@ -188,11 +189,12 @@ impl Block {
     }
 }
 
-/// The pairing of a script's lines: its shape, what is left of the budget for aligning lines,
-/// and the next row side by side.
+/// The pairing of a script's lines: its shape, what is left of the budgets for aligning lines
+/// and for aligning the words of paired lines, and the next row side by side.
 struct Pairing<'a> {
     shape: &'a Shape<'a>,
     budget: Budget,
+    word_cells: usize,
     slots: usize,
 }
 
@@ -217,7 +219,18 @@ impl Pairing<'_> {
                 new: pair.new - new.start,
             })
         };
-        let anchors: Vec<Pair> = shape.anchors.iter().filter_map(local).collect();
+        // The anchors are in order on both sides, so those among these lines are one stretch.
+        let first = shape
+            .anchors
+            .partition_point(|anchor| anchor.old < old.start);
+        let end = shape.anchors.partition_point(|anchor| anchor.old < old.end);
+        let anchors: Vec<Pair> = shape
+            .anchors
+            .get(first..end)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(local)
+            .collect();
         let linked = |pair: Pair| {
             shape.links.contains(&Pair {
                 old: old.start + pair.old,
@@ -273,7 +286,7 @@ impl Pairing<'_> {
             }
             if let Some(pair) = pair {
                 let paired = self.next(unchanged);
-                let differing = shape.differing(pair);
+                let differing = self.differing(pair);
                 block.old.push(shape.removed(
                     pair.old,
                     differing.as_ref().map(|words| words.old.as_slice()),
@@ -288,6 +301,17 @@ impl Pairing<'_> {
             }
         }
         block
+    }
+
+    /// The words that differ between the two lines of `pair`, or `None` when they are too long
+    /// to tell or the script's word alignments have taken their budget.
+    fn differing(&mut self, pair: Pair) -> Option<words::Differing> {
+        let shape = self.shape;
+        words::differing(
+            line_text(&shape.old.lines, pair.old),
+            line_text(&shape.new.lines, pair.new),
+            &mut self.word_cells,
+        )
     }
 
     /// The next row side by side.
@@ -557,15 +581,6 @@ impl<'a> Shape<'a> {
         }
     }
 
-    /// The words that differ between the two lines of `pair`, or `None` when they are too long
-    /// to tell.
-    fn differing(&self, pair: Pair) -> Option<words::Differing> {
-        words::differing(
-            line_text(&self.old.lines, pair.old),
-            line_text(&self.new.lines, pair.new),
-        )
-    }
-
     /// The new lines of `group` shown once, or `None` when the group must show both versions;
     /// each pairs with its old line of `pairs`.
     fn once_lines(&self, group: &Group, pairs: &[Pair]) -> Option<Vec<Shown>> {
@@ -615,19 +630,25 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
+        // The deletions of each new line are one stretch of them.
+        deletions.sort_by_key(|&(new_line, _)| new_line);
+        let on = |line: usize| {
+            let first = deletions.partition_point(|&(new_line, _)| new_line < line);
+            let end = deletions.partition_point(|&(new_line, _)| new_line <= line);
+            deletions.get(first..end).unwrap_or_default()
+        };
         if group
             .new
             .clone()
             .zip(&deleted_on)
-            .any(|(line, &deleted)| !self.one_interruption(line, deleted, &deletions))
+            .any(|(line, &deleted)| !self.one_interruption(line, deleted, on(line)))
         {
             return None;
         }
         let mut shown = Vec::with_capacity(group.new.len());
         for line in group.new.clone() {
-            let ghosts: Vec<(usize, &str)> = deletions
+            let ghosts: Vec<(usize, &str)> = on(line)
                 .iter()
-                .filter(|(new_line, _)| *new_line == line)
                 .map(|(_, deletion)| {
                     (
                         deletion.at - new.lines.content(line).start,
@@ -638,9 +659,11 @@ impl<'a> Shape<'a> {
                     )
                 })
                 .collect();
+            // The pairs are in order on both sides.
             let old_line = pairs
-                .iter()
-                .find(|pair| pair.new == line)
+                .binary_search_by_key(&line, |pair| pair.new)
+                .ok()
+                .and_then(|at| pairs.get(at))
                 .map(|pair| pair.old);
             // A line that keeps no code and deletes nothing is a new line, as an added line
             // shows it, unless it is a blank line kept whole.
@@ -671,8 +694,8 @@ impl<'a> Shape<'a> {
             && self.new.marks(new).is_empty()
     }
 
-    /// Whether new line `line` reads as itself with old text at one place at most: its
-    /// `deletions` other than lost indentation stand at one offset, and the `deleted`
+    /// Whether new line `line` reads as itself with old text at one place at most: the
+    /// `deletions` on it other than lost indentation stand at one offset, and the `deleted`
     /// characters there and the word the line inserts from there take at most
     /// [`MAX_DELETION`] characters together. A line reworded in several places would make the
     /// reader switch between its two versions word by word, so it shows old above new instead;
@@ -685,7 +708,7 @@ impl<'a> Shape<'a> {
     ) -> bool {
         let mut offsets = deletions
             .iter()
-            .filter(|(new_line, deletion)| *new_line == line && !deletion.indent)
+            .filter(|(_, deletion)| !deletion.indent)
             .map(|(_, deletion)| deletion.at);
         let Some(at) = offsets.next() else {
             return true;

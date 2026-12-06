@@ -8,10 +8,13 @@
 //! `·`.
 //! A move's note reads as its text.
 
-use indoc::{formatdoc, indoc};
+use std::ops::Range;
 
-use super::once::{self, Script};
-use super::{Body, Cell, Folds, Layout, Presentation, RowKind, build, present};
+use indoc::{formatdoc, indoc};
+use review_core::analysis::{Chunk, Edit, EditKind, LineRange};
+use review_core::{MoveScript, RevisionView};
+
+use super::{Body, Cell, Folds, Layout, OldLines, Presentation, Pusher, RowKind, build, present};
 use crate::config::{DiffLayout, DiffView};
 
 /// A review changing `base` to `head`, in a temporary directory that lives as long as the
@@ -25,30 +28,68 @@ fn review(
     (dir, review)
 }
 
-/// The rows of `path` in a review changing `base` to `head`, in `layout`, spelled out.
-fn rows(
-    base: &[(&str, &str)],
-    head: &[(&str, &str)],
-    path: &str,
-    layout: DiffLayout,
-) -> Vec<String> {
-    let (_dir, review) = review(base, head);
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
+/// The presentation of `layout` that the fixtures read.
+fn presentation(layout: DiffLayout) -> Presentation {
+    Presentation {
+        layout,
+        view: DiffView::Hunks,
+        ..Presentation::default()
+    }
+}
+
+/// The rows of `path` in `view`, in `layout`.
+fn shown(view: RevisionView<'_>, path: &str, layout: DiffLayout) -> Layout {
     let units = view.units_of_file(path);
     let folds = Folds {
         layout,
         ..Folds::default()
     };
-    let presentation = Presentation {
-        layout,
-        view: DiffView::Hunks,
-        ..Presentation::default()
-    };
-    spelled(&present(
+    present(
         build(&crate::rows::Source::Verified(view), &units, &folds),
-        presentation,
-    ))
+        presentation(layout),
+    )
+}
+
+/// The rows of `path` in `view`, in `layout`, spelled out.
+fn rows(view: RevisionView<'_>, path: &str, layout: DiffLayout) -> Vec<String> {
+    spelled(&shown(view, path, layout))
+}
+
+/// The rows that `push` adds to one hunk, in `layout`, spelled out.
+fn pushed(layout: DiffLayout, push: impl FnOnce(&mut Pusher<'_>)) -> Vec<String> {
+    let mut rows = Layout::default();
+    let mut pusher = Pusher {
+        layout: &mut rows,
+        file: 0,
+        unit: "u1-0".parse().unwrap(),
+        hunk: Some(0),
+        quiet: false,
+        moved: false,
+        once: layout == DiffLayout::Unified,
+        slots: 0,
+    };
+    push(&mut pusher);
+    spelled(&present(rows, presentation(layout)))
+}
+
+/// Two texts made of `steps`, each its kind with its old and its new text, and the edit script
+/// between them.
+fn script_of(steps: &[(EditKind, &str, &str)]) -> MoveScript {
+    let (mut source, mut target, mut edits) = (String::new(), String::new(), Vec::new());
+    for &(kind, old, new) in steps {
+        edits.push(Edit {
+            kind,
+            removed: source.len()..source.len() + old.len(),
+            added: target.len()..target.len() + new.len(),
+        });
+        source.push_str(old);
+        target.push_str(new);
+    }
+    MoveScript {
+        source,
+        target,
+        edits,
+    }
 }
 
 /// The code rows and move notes of `layout`, spelled out.
@@ -115,22 +156,114 @@ fn indent(text: &str, by: &str) -> String {
         .collect()
 }
 
-/// The script of the one move with edits of a review changing `base` to `head`, checked to
-/// read back as both its sides, byte for byte, as its unified rows show it.
-fn read_back_move(base: &[(&str, &str)], head: &[(&str, &str)]) {
-    let (_dir, review) = review(base, head);
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
+/// Checks that the unified rows of `path` in `view`, which shows one move with edits, read back
+/// as the move's two runs of lines, byte for byte but for the layout the proof showed means
+/// nothing: a line shown once gives the old run all but what it inserted and the new run all
+/// but what it deleted, an old line the old run and a new line the new one.
+/// Checks too that some line shown once inserts something and some deletes something.
+fn read_back_move(view: RevisionView<'_>, path: &str) {
     let moves = view.moves();
     let [found] = moves.as_slice() else {
         panic!("one move: {moves:?}");
     };
     let script = found.script.as_ref().expect("a move with edits");
-    let (inserting, deleting) = once::tests::read_back(Script {
-        removed: &script.source,
-        added: &script.target,
-        edits: &script.edits,
-    });
+    let layout = |side: fn(&Edit) -> &Range<usize>| -> Vec<Range<usize>> {
+        script
+            .edits
+            .iter()
+            .filter(|edit| edit.kind == EditKind::Layout)
+            .map(|edit| side(edit).clone())
+            .collect()
+    };
+    let (old_layout, new_layout) = (layout(|edit| &edit.removed), layout(|edit| &edit.added));
+    let in_any =
+        |ranges: &[Range<usize>], at: usize| ranges.iter().any(|range| range.contains(&at));
+    // The bytes of `text` in `bytes`, but its layout.
+    let read = |out: &mut String, text: &str, bytes: Range<usize>, layout: &[Range<usize>]| {
+        for (at, letter) in text[bytes.clone()].char_indices() {
+            if !in_any(layout, bytes.start + at) {
+                out.push(letter);
+            }
+        }
+    };
+    // Each line's bytes with its ending, and without.
+    let lines = |text: &str| -> Vec<(Range<usize>, Range<usize>)> {
+        let mut at = 0;
+        text.split_inclusive('\n')
+            .map(|line| {
+                let content = line
+                    .strip_suffix('\n')
+                    .map_or(line, |rest| rest.strip_suffix('\r').unwrap_or(rest));
+                let whole = at..at + line.len();
+                at += line.len();
+                (whole.clone(), whole.start..whole.start + content.len())
+            })
+            .collect()
+    };
+    let (source_lines, target_lines) = (lines(&script.source), lines(&script.target));
+    let (source_first, target_first) = (
+        found.source.location.line - 1,
+        found.target.location.line - 1,
+    );
+    let (mut old, mut new) = (String::new(), String::new());
+    let (mut inserting, mut deleting) = (0, 0);
+    for row in &shown(view, path, DiffLayout::Unified).rows {
+        let Body::Code(cell) = &row.body else {
+            continue;
+        };
+        match cell.kind {
+            RowKind::NestedOld => {
+                let (whole, _) = source_lines[cell.base.unwrap() - source_first].clone();
+                read(&mut old, &script.source, whole, &old_layout);
+            }
+            RowKind::NestedNew => {
+                let (whole, _) =
+                    target_lines[cell.head.as_ref().unwrap().line - target_first].clone();
+                read(&mut new, &script.target, whole, &new_layout);
+            }
+            RowKind::NestedSame => {
+                let (whole, content) =
+                    target_lines[cell.head.as_ref().unwrap().line - target_first].clone();
+                assert_eq!(cell.own_code(), script.target[content.clone()]);
+                inserting += usize::from(!cell.highlights.is_empty());
+                deleting += usize::from(!cell.deleted.is_empty());
+                // Each byte of the line's code but deleted text is the next byte of the line.
+                let mut at = content.start;
+                for (shown_at, letter) in cell.code().char_indices() {
+                    if in_any(&cell.deleted, shown_at) {
+                        old.push(letter);
+                        continue;
+                    }
+                    if !in_any(&new_layout, at) {
+                        new.push(letter);
+                        if !in_any(&cell.highlights, shown_at) {
+                            old.push(letter);
+                        }
+                    }
+                    at += letter.len_utf8();
+                }
+                // The line's ending, the same on both sides unless it is layout.
+                let ending = content.end..whole.end;
+                read(&mut new, &script.target, ending.clone(), &new_layout);
+                read(&mut old, &script.target, ending, &new_layout);
+            }
+            _ => {}
+        }
+    }
+    let mut expected = (String::new(), String::new());
+    read(
+        &mut expected.0,
+        &script.source,
+        0..script.source.len(),
+        &old_layout,
+    );
+    read(
+        &mut expected.1,
+        &script.target,
+        0..script.target.len(),
+        &new_layout,
+    );
+    assert_eq!((old, new), expected);
     assert!(inserting > 0 && deleting > 0, "{inserting} {deleting}");
 }
 
@@ -210,8 +343,11 @@ fn borrowed<'a>(files: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a s
 fn a_moved_reindented_edited_rust_block_shows_each_line_once() {
     let [base, head] = rust_move();
     let (base, head) = (borrowed(&base), borrowed(&head));
+    let (_dir, review) = review(&base, &head);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
     assert_eq!(
-        rows(&base, &head, "b.rs", DiffLayout::Unified),
+        rows(view, "b.rs", DiffLayout::Unified),
         [
             "+ ",
             "+ impl Holder {",
@@ -233,7 +369,7 @@ fn a_moved_reindented_edited_rust_block_shows_each_line_once() {
         ]
     );
     assert_eq!(
-        rows(&base, &head, "b.rs", DiffLayout::SideBySide),
+        rows(view, "b.rs", DiffLayout::SideBySide),
         [
             "· │ + ",
             "· │ + impl Holder {",
@@ -256,7 +392,7 @@ fn a_moved_reindented_edited_rust_block_shows_each_line_once() {
             "· │ + }",
         ]
     );
-    read_back_move(&base, &head);
+    read_back_move(view, "b.rs");
 }
 
 /// A Python function moved into a class in another file, with one call renamed, shows each
@@ -320,8 +456,11 @@ fn a_python_function_moved_into_a_class_keeps_its_indentation_visible() {
         ),
     ];
     let (base, head) = (borrowed(&base), borrowed(&head));
+    let (_dir, review) = review(&base, &head);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
     assert_eq!(
-        rows(&base, &head, "b.py", DiffLayout::Unified),
+        rows(view, "b.py", DiffLayout::Unified),
         [
             "↙ moved with edits from a.py:4–12 · +1 blank line",
             "= [    ]def summarize(values):",
@@ -336,7 +475,7 @@ fn a_python_function_moved_into_a_class_keeps_its_indentation_visible() {
         ]
     );
     assert_eq!(
-        rows(&base, &head, "b.py", DiffLayout::SideBySide),
+        rows(view, "b.py", DiffLayout::SideBySide),
         [
             "↙ moved with edits from a.py:4–12 · +1 blank line",
             "> def summarize(values): │ < [    ]def summarize(values):",
@@ -351,7 +490,72 @@ fn a_python_function_moved_into_a_class_keeps_its_indentation_visible() {
              │ <     [    ]return first + second + third + fourth + fifth + sixth",
         ]
     );
-    read_back_move(&base, &head);
+    read_back_move(view, "b.py");
+}
+
+/// A move's lines keep their line endings on its rows in both layouts: each CRLF line marks
+/// its carriage return, and the last line, which ends both files without a newline, says so,
+/// in each column side by side.
+#[test]
+fn a_moves_line_endings_show_on_its_rows() {
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    let function = RUST_FUNCTION.trim_end();
+    let edited = function.replace("& 0xff", "& 0x0f");
+    let base = [
+        (
+            "a.rs",
+            crlf(&formatdoc! {"
+                use std::fmt;
+                {function}"}),
+        ),
+        ("b.rs", crlf("struct Holder;\n")),
+    ];
+    let head = [
+        ("a.rs", crlf("use std::fmt;\n")),
+        (
+            "b.rs",
+            crlf(&formatdoc! {"
+                struct Holder;
+                {edited}"}),
+        ),
+    ];
+    let (base, head) = (borrowed(&base), borrowed(&head));
+    let (_dir, review) = review(&base, &head);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let lines = function.lines().count();
+    let moved = |cell: &&Cell| cell.moved;
+    for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
+        let shown = shown(view, "b.rs", layout);
+        // The move's lines in each column, in order.
+        let mut columns: [Vec<&Cell>; 2] = [Vec::new(), Vec::new()];
+        for row in &shown.rows {
+            match &row.body {
+                Body::Code(cell) => columns[0].extend(Some(cell).filter(moved)),
+                Body::Pair(pair) => {
+                    columns[0].extend(pair.left.as_ref().filter(moved));
+                    columns[1].extend(pair.right.as_ref().filter(moved));
+                }
+                Body::Note(_) => {}
+            }
+        }
+        let columns = match layout {
+            DiffLayout::Unified => &columns[..1],
+            DiffLayout::SideBySide => &columns[..],
+        };
+        for column in columns {
+            assert_eq!(column.len(), lines, "{layout:?}");
+            let (last, rest) = column.split_last().unwrap();
+            for cell in rest {
+                assert!(cell.text.ends_with('␍'), "{layout:?}: {:?}", cell.text);
+            }
+            assert!(
+                last.text.ends_with("⊘ no newline at end of file"),
+                "{layout:?}: {:?}",
+                last.text
+            );
+        }
+    }
 }
 
 /// A group whose lines kept code ties together, where a line inserted at its top used to set
@@ -381,8 +585,11 @@ fn a_line_inserted_into_a_group_shifts_no_pair() {
         }
     "};
     let (base, head) = ([("t.rs", old)], [("t.rs", new)]);
+    let (_dir, review) = review(&base, &head);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
     assert_eq!(
-        rows(&base, &head, "t.rs", DiffLayout::Unified),
+        rows(view, "t.rs", DiffLayout::Unified),
         [
             "-         + second.[compute](alpha)",
             "-         + third.[compute](beta)",
@@ -394,7 +601,7 @@ fn a_line_inserted_into_a_group_shifts_no_pair() {
         ]
     );
     assert_eq!(
-        rows(&base, &head, "t.rs", DiffLayout::SideBySide),
+        rows(view, "t.rs", DiffLayout::SideBySide),
         [
             "· │ +         + [inserted.weight()]",
             "-         + second.[compute](alpha) \
@@ -434,8 +641,11 @@ fn a_line_that_keeps_only_a_brace_stays_paired() {
         }
     "};
     let (base, head) = ([("e.rs", old)], [("e.rs", new)]);
+    let (_dir, review) = review(&base, &head);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
     assert_eq!(
-        rows(&base, &head, "e.rs", DiffLayout::Unified),
+        rows(view, "e.rs", DiffLayout::Unified),
         [
             "-     fn [parse]([text]: [&str]) -> [Result<Expectation, Error>] {",
             "-         let fields = split(text)?;",
@@ -446,7 +656,7 @@ fn a_line_that_keeps_only_a_brace_stays_paired() {
         ]
     );
     assert_eq!(
-        rows(&base, &head, "e.rs", DiffLayout::SideBySide),
+        rows(view, "e.rs", DiffLayout::SideBySide),
         [
             "-     fn [parse]([text]: [&str]) -> [Result<Expectation, Error>] { \
              │ +     fn [new]([fields]: [Fields]) -> [Self] {",
@@ -457,11 +667,47 @@ fn a_line_that_keeps_only_a_brace_stays_paired() {
     );
 }
 
-/// A row side by side: the old line on its left and the new line on its right, either missing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Facing {
-    old: Option<usize>,
-    new: Option<usize>,
+/// A move of many lines, one word edited among them and every other line kept byte for byte,
+/// shows in both layouts in bounded work: unified, each line once where it arrived, the edit
+/// marked; side by side, each line beside its own.
+#[test]
+fn a_large_edited_move_shows_in_both_layouts() {
+    use EditKind::{Changed, Same};
+
+    const LINES: usize = 20_000;
+    let middle = LINES / 2;
+    let kept = |lines: Range<usize>| {
+        lines
+            .map(|line| format!("    let value_{line} = {line};\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let before = format!("{}    let value_{middle} = ", kept(0..middle));
+    let after = [";\n", &kept(middle + 1..LINES)].concat();
+    let script = script_of(&[
+        (Same, &before, &before),
+        (Changed, &middle.to_string(), &(middle + 1).to_string()),
+        (Same, &after, &after),
+    ]);
+    let unified = pushed(DiffLayout::Unified, |pusher| {
+        pusher.move_edits(&script, None, None);
+    });
+    assert_eq!(unified.len(), LINES);
+    assert!(unified.iter().all(|row| row.starts_with('=')));
+    assert_eq!(
+        unified[middle],
+        format!("=     let value_{middle} = {{{middle}}}[{}];", middle + 1)
+    );
+    let side_by_side = pushed(DiffLayout::SideBySide, |pusher| {
+        pusher.move_edits(&script, None, None);
+    });
+    assert_eq!(side_by_side.len(), LINES);
+    assert!(
+        side_by_side
+            .iter()
+            .all(|row| !row.starts_with("· │") && !row.ends_with("│ ·")),
+        "every line faces its own"
+    );
 }
 
 /// An oversized generated block, every line of it changed in one change and one line inserted
@@ -470,7 +716,7 @@ struct Facing {
 /// facing the one before its own.
 #[test]
 fn an_oversized_block_keeps_its_anchors_and_shifts_nothing() {
-    use review_core::analysis::EditKind::{Changed, Same};
+    use EditKind::{Changed, Same};
 
     let entries = |offset: usize| -> String {
         (0..1200)
@@ -487,69 +733,47 @@ fn an_oversized_block_keeps_its_anchors_and_shifts_nothing() {
     let new_block = formatdoc! {r#"
             "inserted": "0",
         {new_block}"#};
-    let old = formatdoc! {r#"
-        {{
-        {old_block}    "middle": true,
-        {old_block}}}
-    "#};
-    let new = formatdoc! {r#"
-        {{
-        {new_block}    "middle": true,
-        {new_block}}}
-    "#};
+    let middle = "    \"middle\": true,\n";
     // One change replaces each block whole, between the lines kept around it.
-    let mut edits = Vec::new();
-    let (mut old_at, mut new_at) = (0, 0);
-    let mut step = |kind, old_len: usize, new_len: usize| {
-        edits.push(review_core::analysis::Edit {
-            kind,
-            removed: old_at..old_at + old_len,
-            added: new_at..new_at + new_len,
-        });
-        (old_at, new_at) = (old_at + old_len, new_at + new_len);
-    };
-    let middle = "    \"middle\": true,\n".len();
-    step(Same, 2, 2);
-    step(Changed, old_block.len(), new_block.len());
-    step(Same, middle, middle);
-    step(Changed, old_block.len(), new_block.len());
-    step(Same, 2, 2);
-    let shown = once::lines(
-        Script {
-            removed: &old,
-            added: &new,
-            edits: &edits,
+    let script = script_of(&[
+        (Same, "{\n", "{\n"),
+        (Changed, &old_block, &new_block),
+        (Same, middle, middle),
+        (Changed, &old_block, &new_block),
+        (Same, "}\n", "}\n"),
+    ]);
+    let chunk = Chunk {
+        old: LineRange {
+            start: 0,
+            len: script.source.lines().count(),
         },
-        false,
-    );
-    // The rows side by side, each its old line and its new line.
-    let mut rows: Vec<Facing> = Vec::new();
-    for shown in &shown {
-        let (line, paired, old) = match shown {
-            once::Shown::Removed { line, paired, .. } => (*line, paired, true),
-            once::Shown::Added { line, paired, .. } => (*line, paired, false),
-            once::Shown::Once { .. } => panic!("side by side shows nothing once"),
-        };
-        if rows.len() <= paired.slot {
-            rows.resize(paired.slot + 1, Facing::default());
-        }
-        let row = &mut rows[paired.slot];
-        if old {
-            row.old = Some(line);
-        } else {
-            row.new = Some(line);
-        }
-    }
-    let both: Vec<Facing> = rows
-        .iter()
-        .copied()
-        .filter(|row| row.old.is_some() && row.new.is_some())
-        .collect();
-    let at = |old, new| Facing {
-        old: Some(old),
-        new: Some(new),
+        new: LineRange {
+            start: 0,
+            len: script.target.lines().count(),
+        },
+        removed: script.source,
+        added: script.target,
+        edits: script.edits,
+        whitespace_only: false,
+        context: String::new(),
     };
-    // The opening brace, the middle line and the closing brace pair, and nothing else.
-    assert_eq!(both, [at(0, 0), at(1201, 1202), at(2402, 2404)]);
+    let rows = pushed(DiffLayout::SideBySide, |pusher| {
+        pusher.edited_chunk(&chunk, None, &OldLines::Base);
+    });
+    // The opening brace, the middle line and the closing brace face each other, and nothing
+    // else does.
+    let facing: Vec<&str> = rows
+        .iter()
+        .map(String::as_str)
+        .filter(|row| !row.starts_with("· │") && !row.ends_with("│ ·"))
+        .collect();
+    assert_eq!(
+        facing,
+        [
+            "- { │ + {",
+            "-     \"middle\": true, │ +     \"middle\": true,",
+            "- } │ + }"
+        ]
+    );
     assert_eq!(rows.len(), 3 + 1200 * 2 + 1201 * 2);
 }

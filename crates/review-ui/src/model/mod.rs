@@ -422,8 +422,9 @@ fn side_key(side: &review_core::analysis::EntrySide) -> state::SideKey {
     }
 }
 
-/// The base versions the moves into `file` leave, whose lines a move's edits show: every
-/// file's base version is highlighted, so these are too.
+/// The base versions the moves with edits into `file` leave, whose lines the moves' edits
+/// show: every file's base version is highlighted, so these are too.
+/// A plain move shows no edits, so it needs no colors of its source.
 fn move_sources(
     view: &rows::Source<'_>,
     file: &review_core::analysis::FileChange,
@@ -431,7 +432,9 @@ fn move_sources(
     let analysis = view.analysis();
     let mut sources: Vec<state::SideKey> = Vec::new();
     for found in &analysis.moves {
-        if !file.units.contains(&found.target.unit) {
+        if found.kind != review_core::analysis::MoveKind::MovedWithEdits
+            || !file.units.contains(&found.target.unit)
+        {
             continue;
         }
         let source = analysis

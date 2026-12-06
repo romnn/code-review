@@ -2560,20 +2560,25 @@ fn moved_code_shows_in_the_move_color() {
     let painted = code_cell(model, &palette, at, cell);
     assert_eq!(painted.background, Some(palette.moved_line));
     assert_eq!(painted.sign, Piece::new("+", palette.moved_sign));
-    let marked = |range: &std::ops::Range<usize>| {
+    // Whether every byte of `range` shows on a mark of `color`.
+    let marked = |range: &std::ops::Range<usize>, color| {
         painted.layers.iter().flatten().any(|run| {
             run.range.start <= range.start
                 && range.end <= run.range.end
-                && run.style.background.is_some()
+                && run.style.background == Some(color)
         })
     };
-    assert!(
-        cell.deleted.iter().all(marked),
-        "its deleted text shows on a mark"
+    let (deleted, inserted) = (
+        palette.mark(palette.removed_line, palette.kind_deleted),
+        palette.mark(palette.added_line, palette.kind_added),
     );
     assert!(
-        cell.highlights.iter().all(marked),
-        "what it inserted is marked"
+        cell.deleted.iter().all(|range| marked(range, deleted)),
+        "its deleted text shows on a removed line's red mark"
+    );
+    assert!(
+        cell.highlights.iter().all(|range| marked(range, inserted)),
+        "what it inserted shows on an added line's green mark, as a hunk's does"
     );
 }
 
@@ -6134,6 +6139,70 @@ fn the_same_blob_under_two_names_highlights_as_each() {
     assert_eq!(first_tone(&markdown, 0), crate::syntax::Tone::Heading);
 }
 
+/// Only a move with edits shows the lines it left beside the ones it brought, so only its
+/// source's colors come with the file it enters; a plain move's lines show where they arrived
+/// alone.
+#[test]
+fn only_a_move_with_edits_brings_its_sources_colors() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = |name: &str| {
+        (0..8)
+            .map(|line| format!("fn {name}_{line}() -> u32 {{ {line} }}\n"))
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let (plain, edited) = (block("plain"), block("edited"));
+    let changed = edited.replace("{ 4 }", "{ 40 }");
+    let review = review_of(
+        dir.path(),
+        &[
+            (
+                "a.rs",
+                formatdoc! {"
+                    fn a() {{}}
+                    {plain}"},
+            ),
+            ("b.rs", "fn b() {}\n".to_owned()),
+            (
+                "c.rs",
+                formatdoc! {"
+                    fn c() {{}}
+                    {edited}"},
+            ),
+            ("d.rs", "fn d() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            (
+                "b.rs",
+                formatdoc! {"
+                    fn b() {{}}
+                    {plain}"},
+            ),
+            ("c.rs", "fn c() {}\n".to_owned()),
+            (
+                "d.rs",
+                formatdoc! {"
+                    fn d() {{}}
+                    {changed}"},
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    let sources = |host: &mut Host, path: &str| -> Vec<String> {
+        host.update(|model| model.show_file(path));
+        host.settle();
+        let syntax = host.model().folds.syntax.get(path).cloned().unwrap();
+        syntax
+            .sources
+            .keys()
+            .map(|side| side.path.clone())
+            .collect()
+    };
+    assert_eq!(sources(&mut host, "d.rs"), ["c.rs"]);
+    assert_eq!(sources(&mut host, "b.rs"), Vec::<String>::new());
+}
+
 /// A rename across a language boundary keeps its blob, and each side takes its own path's
 /// language: the base as a script, the head as Markdown.
 #[test]
@@ -8529,6 +8598,96 @@ fn switching_the_layout_keeps_the_place() {
     host.dispatch(Action::ToggleLayout);
     settle(&mut host);
     assert_eq!(top_head(host.model()), line, "unified keeps it too");
+}
+
+/// A hunk whose first row side by side is a line inserted above the first old line and the new
+/// line it pairs with keeps each line at its own row: switching to side by side with that old
+/// line at the top shows its pair there, not the inserted line, and the pair at the top comes
+/// back there when the file shows again in the same layout.
+#[test]
+fn a_pair_below_an_inserted_line_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let filler = (0..40)
+        .map(|line| format!("fn filler_{line}() {{}}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let old = formatdoc! {"
+        fn total(first: u32, second: &Value, third: &Value) -> u32 {{
+            let total = first
+                + second.compute(alpha)
+                + third.compute(beta);
+            total
+        }}
+        {filler}"};
+    let new = formatdoc! {"
+        fn total(first: u32, second: &Value, third: &Value) -> u32 {{
+            let total = first
+                + inserted.weight()
+                + second.weighted_running_mean_of_all(alpha, 2)
+                + third.weighted_running_mean_of_all(beta, 3);
+            total
+        }}
+        {filler}"};
+    let review = review_of(
+        dir.path(),
+        &[("t.rs", old.as_str()), ("u.rs", "fn other() {}\n")],
+        &[("t.rs", new.as_str()), ("u.rs", "fn other() { 1 }\n")],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    let settle = |host: &mut Host| {
+        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+    };
+    // The code of each side of the top row.
+    let top = |model: &Model| -> Vec<Option<String>> {
+        let row = &model.rows.rows[scroll::whole_rows(model.diff_scroll.offset())];
+        row.sides()
+            .iter()
+            .map(|cell| cell.map(|cell| cell.code().trim().to_owned()))
+            .collect()
+    };
+    let row_of = |model: &Model, text: &str| {
+        (0..model.rows.rows.len())
+            .find(|&row| {
+                model.rows.rows[row]
+                    .cells()
+                    .any(|cell| cell.base.is_some() && cell.code().contains(text))
+            })
+            .unwrap()
+    };
+    host.update(|model| model.show_file("t.rs"));
+    host.dispatch(Action::FocusDiff);
+    settle(&mut host);
+    let old_line = row_of(host.model(), "second.compute(alpha)");
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(old_line)));
+    settle(&mut host);
+    assert_eq!(
+        top(host.model()),
+        [Some("+ second.compute(alpha)".to_owned()), None]
+    );
+    host.dispatch(Action::ToggleLayout);
+    settle(&mut host);
+    assert!(host.model().side_by_side());
+    let pair = [
+        Some("+ second.compute(alpha)".to_owned()),
+        Some("+ second.weighted_running_mean_of_all(alpha, 2)".to_owned()),
+    ];
+    assert_eq!(top(host.model()), pair, "the old line's pair at the top");
+
+    let pair_row = row_of(host.model(), "second.compute(alpha)");
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(pair_row)));
+    settle(&mut host);
+    host.update(|model| model.show_file("u.rs"));
+    settle(&mut host);
+    host.update(|model| model.show_file("t.rs"));
+    settle(&mut host);
+    assert_eq!(top(host.model()), pair, "the pair back at the top");
 }
 
 /// Switching between the whole file and hunks apart keeps the line at the top, and a file left

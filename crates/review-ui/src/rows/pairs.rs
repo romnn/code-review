@@ -428,6 +428,41 @@ mod tests {
         )
     }
 
+    /// The pairs of `old` and `new` around `anchors` under what is left of `budget`, no pair
+    /// linked.
+    fn within(old: &[&str], new: &[&str], anchors: &[Pair], budget: &mut Budget) -> Vec<Pair> {
+        pair(
+            &Stretch {
+                old,
+                new,
+                linked: &|_| false,
+                anchors,
+            },
+            budget,
+        )
+    }
+
+    /// Three edited lines and a line inserted above them, which pair without it, as
+    /// [`an_inserted_line_shifts_no_pair`] shows: aligning them takes a table of 4 by 5 cells,
+    /// and compares each old line's words, seven in all, with each of the 4 new lines, and each
+    /// new line's, fifteen, with each of the 3 old ones, 73 comparisons.
+    const OLD: [&str; 3] = [
+        "    + second_value",
+        "    + third_value",
+        "    + fourth_value;",
+    ];
+    const NEW: [&str; 4] = [
+        "    + inserted_value",
+        "    + second_value * 2",
+        "    + third_value * 3",
+        "    + fourth_value * 4;",
+    ];
+    const PAIRED: [Pair; 3] = [
+        Pair { old: 0, new: 1 },
+        Pair { old: 1, new: 2 },
+        Pair { old: 2, new: 3 },
+    ];
+
     fn at(old: usize, new: usize) -> Pair {
         Pair { old, new }
     }
@@ -436,18 +471,7 @@ mod tests {
     /// version, rather than every line after the insertion facing the one before its own.
     #[test]
     fn an_inserted_line_shifts_no_pair() {
-        let old = [
-            "    + second_value",
-            "    + third_value",
-            "    + fourth_value;",
-        ];
-        let new = [
-            "    + inserted_value",
-            "    + second_value * 2",
-            "    + third_value * 3",
-            "    + fourth_value * 4;",
-        ];
-        assert_eq!(pairs(&old, &new, &[], &[]), [at(0, 1), at(1, 2), at(2, 3)]);
+        assert_eq!(pairs(&OLD, &NEW, &[], &[]), PAIRED);
     }
 
     /// A line the edit script links pairs however little it shares, as ADR 6's
@@ -471,22 +495,65 @@ mod tests {
         assert_eq!(pairs(&old, &new, &[], &[at(1, 2)]), [at(0, 1), at(1, 2)]);
     }
 
-    /// A stretch too large to align keeps its anchors and pairs nothing else, never pairing
-    /// lines in order.
+    /// A stretch whose table takes more cells than are left pairs nothing, rather than its
+    /// lines in order, and takes nothing of the budget.
     #[test]
-    fn past_the_budget_only_anchors_pair() {
-        let old: Vec<String> = (0..1100)
-            .map(|line| format!("entry_{line} = {line}"))
+    fn past_the_cell_budget_nothing_pairs() {
+        let mut short = Budget {
+            cells: 19,
+            work: MAX_WORK,
+        };
+        assert_eq!(within(&OLD, &NEW, &[], &mut short), []);
+        assert_eq!(short.cells, 19);
+        let mut enough = Budget {
+            cells: 20,
+            work: MAX_WORK,
+        };
+        assert_eq!(within(&OLD, &NEW, &[], &mut enough), PAIRED);
+        assert_eq!(enough.cells, 0);
+    }
+
+    /// A stretch whose words take more comparisons than are left pairs nothing either.
+    #[test]
+    fn past_the_word_budget_nothing_pairs() {
+        let mut short = Budget {
+            cells: MAX_CELLS,
+            work: 72,
+        };
+        assert_eq!(within(&OLD, &NEW, &[], &mut short), []);
+        let mut enough = Budget {
+            cells: MAX_CELLS,
+            work: 73,
+        };
+        assert_eq!(within(&OLD, &NEW, &[], &mut enough), PAIRED);
+    }
+
+    /// The stretches of one script share its budget: once the first has taken its part, a
+    /// second that needs more than is left keeps only its anchor, while the first keeps its
+    /// pairs.
+    #[test]
+    fn stretches_share_one_budget() {
+        let twice = |first: &[&'static str], last: &'static str| -> Vec<&'static str> {
+            [first, &[last], first].concat()
+        };
+        let (old, new) = (twice(&OLD, "}"), twice(&NEW, "}"));
+        let anchor = at(3, 4);
+        let mut budget = Budget {
+            cells: 20 + 19,
+            work: MAX_WORK,
+        };
+        let mut first = PAIRED.to_vec();
+        first.push(anchor);
+        assert_eq!(within(&old, &new, &[anchor], &mut budget), first);
+        let mut budget = Budget {
+            cells: 20 + 20,
+            work: MAX_WORK,
+        };
+        let both: Vec<Pair> = first
+            .iter()
+            .copied()
+            .chain(PAIRED.iter().map(|pair| at(pair.old + 4, pair.new + 5)))
             .collect();
-        let new: Vec<String> = std::iter::once("inserted = 0".to_owned())
-            .chain((0..1100).map(|line| format!("entry_{line} = {}", line + 1)))
-            .collect();
-        let old: Vec<&str> = std::iter::once("[")
-            .chain(old.iter().map(String::as_str))
-            .collect();
-        let new: Vec<&str> = std::iter::once("[")
-            .chain(new.iter().map(String::as_str))
-            .collect();
-        assert_eq!(pairs(&old, &new, &[], &[at(0, 0)]), [at(0, 0)]);
+        assert_eq!(within(&old, &new, &[anchor], &mut budget), both);
     }
 }

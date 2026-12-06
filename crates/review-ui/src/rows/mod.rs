@@ -1296,7 +1296,7 @@ impl Pusher<'_> {
                             }),
                             OldLines::Base | OldLines::Nowhere => None,
                         },
-                        slot: Some(self.slot(first, paired.slot, true)),
+                        slot: self.slot(first, paired.slot, true),
                         ..self.cell(RowKind::Removed, with_ending(split.content, split.ending))
                     }
                 }
@@ -1310,7 +1310,7 @@ impl Pusher<'_> {
                         content_len: split.content.len(),
                         highlights: words,
                         head: head(line),
-                        slot: Some(self.slot(first, paired.slot, false)),
+                        slot: self.slot(first, paired.slot, false),
                         ..self.cell(RowKind::Added, with_ending(split.content, split.ending))
                     }
                 }
@@ -1336,11 +1336,15 @@ impl Pusher<'_> {
     }
 
     /// The place side by side of row `row` of a script whose rows start at `first`, of its old
-    /// side or its new one, which takes the rows up to it.
-    fn slot(&mut self, first: usize, row: usize, old: bool) -> Slot {
+    /// side or its new one, which takes the rows up to it; none unified, where lines have no
+    /// place side by side.
+    fn slot(&mut self, first: usize, row: usize, old: bool) -> Option<Slot> {
+        if self.once {
+            return None;
+        }
         let row = first + row;
         self.slots = self.slots.max(row + 1);
-        Slot { row, old }
+        Some(Slot { row, old })
     }
 
     /// The row side by side of each line of `chunk`, of its old side and of its new side, as
@@ -1410,15 +1414,6 @@ impl Pusher<'_> {
             },
             self.once,
         );
-        // The target line each row side by side holds, so a kept source line beside its target
-        // line equal byte for byte takes that line's syntax colors.
-        let targets: HashMap<usize, usize> = shown
-            .iter()
-            .filter_map(|shown| match shown {
-                once::Shown::Added { line, paired, .. } => Some((paired.slot, *line)),
-                _ => None,
-            })
-            .collect();
         let first = self.slots;
         for shown in shown {
             let cell = match shown {
@@ -1434,17 +1429,13 @@ impl Pusher<'_> {
                     } else {
                         RowKind::NestedOld
                     };
-                    let head = targets
-                        .get(&paired.slot)
-                        .filter(|&&new| ends.target.get(new) == Some(&text))
-                        .and_then(|&new| ends.head(new));
+                    // Its colors are those of the line it is in the file it leaves.
                     Cell {
                         content_len: split.content.len(),
                         highlights: words,
                         base: ends.base(Some(line)),
-                        source: head.is_none().then(|| ends.source(line)).flatten(),
-                        head,
-                        slot: Some(self.slot(first, paired.slot, true)),
+                        source: ends.source(line),
+                        slot: self.slot(first, paired.slot, true),
                         ..self.cell(kind, with_ending(split.content, split.ending))
                     }
                 }
@@ -1463,7 +1454,7 @@ impl Pusher<'_> {
                         content_len: split.content.len(),
                         highlights: words,
                         head: ends.head(line),
-                        slot: Some(self.slot(first, paired.slot, false)),
+                        slot: self.slot(first, paired.slot, false),
                         ..self.cell(kind, with_ending(split.content, split.ending))
                     }
                 }
@@ -1516,8 +1507,12 @@ impl Pusher<'_> {
             }
         }
         // Moved code shows its own way, line for line, each line side by side beside the one
-        // its script pairs it with.
-        let slots = self.chunk_slots(chunk);
+        // its script pairs it with; unified, no line has a row side by side.
+        let slots = if self.once {
+            ChunkSlots::default()
+        } else {
+            self.chunk_slots(chunk)
+        };
         let old = ChunkSide {
             text: &chunk.removed,
             highlights: &chunk.removed_highlights(),
@@ -1600,6 +1595,7 @@ impl MoveEnds<'_> {
 }
 
 /// The row side by side of each line of a chunk, of its old side and of its new side.
+#[derive(Default)]
 struct ChunkSlots {
     old: Vec<usize>,
     new: Vec<usize>,
@@ -2901,6 +2897,15 @@ mod tests {
         assert!(
             added <= 2,
             "only the lines outside the move are plain additions"
+        );
+        // Unified, no line takes a row side by side, a moved chunk's lines among them.
+        assert!(
+            layout
+                .rows
+                .iter()
+                .flat_map(Row::cells)
+                .all(|cell| cell.slot.is_none()),
+            "unified rows have no place side by side"
         );
 
         let folds = Folds {

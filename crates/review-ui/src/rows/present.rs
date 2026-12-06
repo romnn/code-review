@@ -48,20 +48,24 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
     }
     let count = layout.rows.len();
     let mut projected: Vec<usize> = (0..count).collect();
+    // Where the block that shows each unified row starts, so a unit that starts with the row
+    // starts there: the row itself, or the first of the rows a run of removed and added lines
+    // became side by side, which a line of a later row of the run may open.
+    let mut landing = projected.clone();
     let rows = std::mem::take(&mut layout.rows);
     let rows = match presentation.layout {
         DiffLayout::Unified => rows,
-        DiffLayout::SideBySide => pair(rows, &mut projected),
+        DiffLayout::SideBySide => pair(rows, &mut projected, &mut landing),
     };
     layout.rows = space(
         rows,
-        &mut projected,
+        &mut [&mut projected, &mut landing],
         air(presentation.density),
         presentation.view,
     );
     let at = |row: usize| projected.get(row).copied().unwrap_or(row);
     for row in layout.unit_rows.values_mut() {
-        *row = at(*row);
+        *row = landing.get(*row).copied().unwrap_or(*row);
     }
     for section in &mut layout.files {
         section.header_row = at(section.header_row);
@@ -141,18 +145,22 @@ fn into_cell(row: Row) -> Option<Cell> {
 /// edit script's pairing put them, and every other line faces padding, in the order of the
 /// rows, never in the order of the lines alone.
 /// Anything between the runs, such as a move's row, ends the run.
-fn pair(rows: Vec<Row>, projected: &mut [usize]) -> Vec<Row> {
+/// Each unified row's line is found where it shows, in `projected`, and lands, in `landing`,
+/// where the block that shows it starts.
+fn pair(rows: Vec<Row>, projected: &mut [usize], landing: &mut [usize]) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter().peekable();
     while let Some(row) = rows.next() {
         let Some(Lane { side, nested }) = lane_of(&row) else {
             set(projected, row.source, out.len());
+            set(landing, row.source, out.len());
             out.push(row);
             continue;
         };
         match side {
             Side::Context => {
                 set(projected, row.source, out.len());
+                set(landing, row.source, out.len());
                 let Row {
                     file,
                     unit,
@@ -212,7 +220,7 @@ fn pair(rows: Vec<Row>, projected: &mut [usize]) -> Vec<Row> {
                 while let Some(row) = rows.next_if(|row| next(row, Side::Added)) {
                     run.added.push(row);
                 }
-                run.push(&mut out, projected);
+                run.push(&mut out, projected, landing);
             }
         }
     }
@@ -232,9 +240,10 @@ impl Run {
     /// Pushes the run's lines side by side onto `out`: two lines in one row face each other;
     /// otherwise the line of the earlier row comes first, and a line without a row faces
     /// padding, the removed one first.
-    /// The run is found again at its first row, wherever its first line lands, so a unit that
-    /// starts with it starts there.
-    fn push(self, out: &mut Vec<Row>, projected: &mut [usize]) {
+    /// Each line is found in `projected` at the row that shows it, and lands in `landing` at
+    /// the run's first row, wherever its own row is, so a unit that starts with the run starts
+    /// there.
+    fn push(self, out: &mut Vec<Row>, projected: &mut [usize], landing: &mut [usize]) {
         let Self {
             file,
             unit,
@@ -242,15 +251,7 @@ impl Run {
             removed,
             added,
         } = self;
-        let (first, first_source) = (
-            out.len(),
-            removed
-                .iter()
-                .chain(&added)
-                .map(|row| row.source)
-                .min()
-                .unwrap_or(usize::MAX),
-        );
+        let first = out.len();
         let mut removed = removed.into_iter().peekable();
         let mut added = added.into_iter().peekable();
         loop {
@@ -270,6 +271,7 @@ impl Run {
             let mut source = usize::MAX;
             for row in [&left, &right].into_iter().flatten() {
                 set(projected, row.source, index);
+                set(landing, row.source, first);
                 source = source.min(row.source);
             }
             out.push(Row {
@@ -282,10 +284,6 @@ impl Run {
                     right: right.and_then(into_cell),
                 })),
             });
-        }
-        set(projected, first_source, first);
-        if let Some(row) = out.get_mut(first) {
-            row.source = first_source;
         }
     }
 }
@@ -385,7 +383,8 @@ fn starts_block(before: Block, owner: Option<Owner>, row: &Row, view: DiffView) 
 ///
 /// Never at the top, never between a file's header and its first block unless that is a gap,
 /// and never more than `air` rows where blocks meet, the blank row between files counted.
-fn space(rows: Vec<Row>, projected: &mut [usize], air: usize, view: DiffView) -> Vec<Row> {
+/// Each of `follow`, which maps unified rows to rows of `rows`, follows the rows it names.
+fn space(rows: Vec<Row>, follow: &mut [&mut [usize]], air: usize, view: DiffView) -> Vec<Row> {
     if air == 0 {
         return rows;
     }
@@ -433,9 +432,11 @@ fn space(rows: Vec<Row>, projected: &mut [usize], air: usize, view: DiffView) ->
         moved.push(out.len());
         out.push(row);
     }
-    for slot in projected.iter_mut() {
-        if let Some(&at) = moved.get(*slot) {
-            *slot = at;
+    for targets in follow.iter_mut() {
+        for slot in targets.iter_mut() {
+            if let Some(&at) = moved.get(*slot) {
+                *slot = at;
+            }
         }
     }
     out
@@ -1295,6 +1296,8 @@ mod tests {
     /// the `source` line its number names, each right line the `target_path` line its number
     /// names in `target`, their numbers run on without a gap, and a pair holds two kept lines or
     /// two edited ones, never one of each.
+    /// Each left line takes its colors from the line it is in the source, a kept line equal to
+    /// its target byte for byte too, never from the target.
     /// Returns the left and the right line numbers.
     fn check_move_columns(
         shown: &Layout,
@@ -1334,6 +1337,13 @@ mod tests {
             if let Some(left) = &pair.left {
                 let line = left.base.expect("the source side is numbered");
                 assert_eq!(left.code(), source[line], "left line {}", line + 1);
+                assert_eq!(left.head, None, "left line {} is no target line", line + 1);
+                assert_eq!(
+                    left.source.as_ref().map(|source| source.line),
+                    Some(line),
+                    "left line {} is colored as its source",
+                    line + 1
+                );
                 lefts.push(line);
             }
             if let Some(right) = &pair.right {
@@ -1477,14 +1487,12 @@ mod tests {
                 .any(|(_, pair)| pair.left.is_none() && pair.right.is_some()),
             "a line of the wrapped call faces padding"
         );
-        // Each source line takes its colors from the line it is in the base of a.rs, which this
-        // file's highlights do not cover, its text being the source's own.
+        // Each source line takes its colors from the base of a.rs, which this file's highlights
+        // do not cover.
         for (_, pair) in &block {
             if let Some(left) = &pair.left {
                 let source = left.source.as_ref().expect("a source line names its base");
                 assert_eq!(source.side.path, "a.rs");
-                assert_eq!(Some(source.line), left.base);
-                assert_eq!(left.head, None);
             }
         }
     }

@@ -7,6 +7,10 @@ use std::ops::Range;
 /// past it, words are not aligned.
 const MAX_ALIGNMENT_CELLS: usize = 1 << 20;
 
+/// The most cells the word alignments of one script's paired lines may take together, so a
+/// script of many long lines costs bounded time: past it, a pair's marks are not narrowed.
+pub(super) const SCRIPT_WORD_CELLS: usize = 1 << 23;
+
 /// The words of `line` as byte ranges: runs of letters, digits and `_`, runs of whitespace,
 /// and single other characters.
 pub(super) fn words(line: &str) -> Vec<Range<usize>> {
@@ -102,9 +106,19 @@ pub(super) struct Differing {
 }
 
 /// The words `old` and `new` do not share, whitespace too, aligned word by word; `None` when
-/// they are too long to align.
-pub(super) fn differing(old: &str, new: &str) -> Option<Differing> {
+/// they are too long to align, or their alignment would take more than the `cells` left, which
+/// it takes from them.
+/// Two equal lines share every word and take nothing.
+pub(super) fn differing(old: &str, new: &str, cells: &mut usize) -> Option<Differing> {
+    if old == new {
+        return Some(Differing::default());
+    }
     let (old_words, new_words) = (words(old), words(new));
+    let needed = (old_words.len() + 1).saturating_mul(new_words.len() + 1);
+    if needed > MAX_ALIGNMENT_CELLS {
+        return None;
+    }
+    *cells = cells.checked_sub(needed)?;
     let texts = |line: &str, words: &[Range<usize>]| -> Vec<String> {
         words
             .iter()
@@ -129,18 +143,23 @@ pub(super) fn differing(old: &str, new: &str) -> Option<Differing> {
 
 /// The parts of `marks` that lie within `differing`, joined where they touch: what a line marks
 /// once its marks are narrowed to the words that differ from the line it pairs with.
+/// Both are in order and do not overlap, so one walk over the two finds every part.
 pub(super) fn narrow(marks: &[Range<usize>], differing: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut narrowed: Vec<Range<usize>> = Vec::new();
-    for mark in marks {
-        for word in differing {
-            let part = mark.start.max(word.start)..mark.end.min(word.end);
-            if part.is_empty() {
-                continue;
-            }
+    let (mut marks, mut differing) = (marks.iter().peekable(), differing.iter().peekable());
+    while let (Some(mark), Some(word)) = (marks.peek(), differing.peek()) {
+        let part = mark.start.max(word.start)..mark.end.min(word.end);
+        if !part.is_empty() {
             match narrowed.last_mut() {
                 Some(last) if last.end == part.start => last.end = part.end,
                 _ => narrowed.push(part),
             }
+        }
+        // The one that ends first has no part beyond it.
+        if mark.end <= word.end {
+            marks.next();
+        } else {
+            differing.next();
         }
     }
     narrowed
@@ -166,7 +185,8 @@ mod tests {
     /// marks narrow to those words.
     #[test]
     fn marks_narrow_to_the_words_that_differ() {
-        let differ = differing("let width = 3;", "let height = 4;").unwrap();
+        let mut cells = usize::MAX;
+        let differ = differing("let width = 3;", "let height = 4;", &mut cells).unwrap();
         assert_eq!(differ.old, [4..9, 12..13]);
         assert_eq!(differ.new, [4..10, 13..14]);
         // A mark over the whole statement keeps only the two words that changed.
@@ -174,6 +194,30 @@ mod tests {
             narrow(std::slice::from_ref(&(0..15)), &differ.new),
             [4..10, 13..14]
         );
+        // Marks that each span several words, or share one, keep each part once.
+        assert_eq!(
+            narrow(&[0..6, 8..12, 13..14], &[2..3, 5..9, 11..14]),
+            [2..3, 5..6, 8..9, 11..12, 13..14]
+        );
         assert!(lcs(&[0; 2000], &[0; 2000]).is_none());
+    }
+
+    /// The word alignments of one script share their cells: one that would take more than is
+    /// left is not made and takes nothing, and equal lines take nothing at all.
+    #[test]
+    fn word_alignments_share_one_budget() {
+        let (old, new) = ("let width = 3;", "let height = 4;");
+        let needed = (words(old).len() + 1) * (words(new).len() + 1);
+        let mut cells = needed + needed / 2;
+        assert!(differing(old, new, &mut cells).is_some());
+        assert_eq!(cells, needed / 2);
+        assert!(differing(old, new, &mut cells).is_none());
+        assert_eq!(cells, needed / 2);
+        let long = "word ".repeat(10_000);
+        assert_eq!(
+            differing(&long, &long, &mut cells),
+            Some(Differing::default())
+        );
+        assert_eq!(cells, needed / 2);
     }
 }

@@ -154,9 +154,12 @@ and the front ends paint it.
   The table cells and the word comparisons of one script are capped; a stretch past what is left
   keeps its anchors and leaves its other lines unpaired, rather than pairing them in order,
   which would set every line after an insertion against the wrong one. So a line inserted into
-  a group of edited lines faces nothing, and each edited line its old version. A similarity
-  threshold for every pair was rejected: it would drop the brace-only matches that tie an
-  edited line to its old version.
+  a group of edited lines faces nothing, and each edited line its old version. Marks narrow to
+  the words that differ from a line's partner from one word alignment per pair, which a pair
+  equal byte for byte skips and whose cells one script caps too, past which a pair keeps its
+  script's marks; every other step walks each group's lines once, so a long move with a few
+  edits costs about its length. A similarity threshold for every pair was rejected: it would
+  drop the brace-only matches that tie an edited line to its old version.
 - **A mark is a step beyond its line.** It is the deleted or added file color at one step of
   lightness beyond the line's background, as the diff style and a soft unselected hunk leave
   it ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)), so it reads as
@@ -222,7 +225,9 @@ and the front ends paint it.
   cached analyses and the correspondences between them are recomputed. The edit script is
   larger than the highlighted ranges it replaces.
 - A switch between unified and side by side, or back to a file left in the other layout, finds
-  the reader's line by its key, since the two build different rows.
+  the reader's line by its key, since the two build different rows. Side by side, each line is
+  found at the row that shows it, and a unit lands at the first row of its run, where a line
+  inserted above the first pair may stand.
 - A move's edits need no line or word alignment of their own in review-ui; the one-copy rows
   and the pairing share one word split (`rows/words.rs`).
 - Side by side, a rewrite whose lines share little takes a row for each old line and each new
