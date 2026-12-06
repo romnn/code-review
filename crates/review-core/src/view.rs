@@ -1425,8 +1425,8 @@ impl Changes<'_> {
             .collect()
     }
 
-    /// Splits the units of the JSON or TOML file shown at `path` into those its data view shows
-    /// whole and those it does not, for approving from that view.
+    /// Splits the units of the JSON, TOML or YAML file shown at `path` into those its data view
+    /// shows whole and those it does not, for approving from that view.
     ///
     /// `diff` is the comparison of `old` with `new`, the file's two versions, and `visible`
     /// says which of its edits, by index, the view shows; a chunk that changes a token of one
@@ -1443,6 +1443,10 @@ impl Changes<'_> {
     /// fragments, none shares a line with a comment the visible fragments leave out, none holds
     /// or touches a trailing comma, and none is a carriage return or the end of a version
     /// without a final line break.
+    /// For YAML, as for TOML, but over fragments widened over no whitespace the view's rows do
+    /// not show, such as a blank line, clear of every empty document's markers, and on no line
+    /// with a `#` that may start a comment, which YAML's parser does not report; no proof
+    /// judges YAML, so its whitespace counts by that rule too, unless it ends a line.
     /// Every unit that is not a chunk needs the text.
     #[must_use]
     pub fn units_shown(

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::align::{Budget, Element, align};
 use super::tree::{Document, Member, Shape, Spelled, Value};
-use super::{DataEdit, DataPath, Fallback, Key, Location, PathPart};
+use super::{DataEdit, DataFormat, DataPath, Fallback, Key, Location, PathPart};
 
 /// The state of one comparison.
 pub(super) struct Comparison<'d> {
@@ -24,7 +24,14 @@ impl<'d> Comparison<'d> {
         budget: &'d Budget,
     ) -> Result<Vec<DataEdit>, Fallback> {
         let mut comparison = Comparison::new(old, new, budget);
-        comparison.value(&old.root, &new.root, None, None);
+        match (&old.root.shape, &new.root.shape) {
+            (Shape::Array(old_documents), Shape::Array(new_documents))
+                if old.format == DataFormat::Yaml =>
+            {
+                comparison.documents(&old.root, &new.root, old_documents, new_documents);
+            }
+            _ => comparison.value(&old.root, &new.root, None, None),
+        }
         let edits = comparison.edits;
         if budget.exceeded() {
             return Err(Fallback::TooComplex);
@@ -298,6 +305,34 @@ impl<'d> Comparison<'d> {
         }
     }
 
+    /// Compares two YAML streams, `old_stream` holding the documents `old` and `new_stream`
+    /// the documents `new`.
+    ///
+    /// Two streams of one document each compare it in place, by path.
+    /// Any others align their documents by a sequence diff over equal documents, and every
+    /// document left in a gap is removed or added whole: which document became which is no
+    /// more than a guess, even for one old and one new document between two equal ones.
+    fn documents(
+        &mut self,
+        old_stream: &'d Value,
+        new_stream: &'d Value,
+        old: &'d [Value],
+        new: &'d [Value],
+    ) {
+        if self.spent() || self.same(old_stream, new_stream) {
+            return;
+        }
+        if let ([old_document], [new_document]) = (old, new) {
+            self.old_path.push(PathPart::Index(0));
+            self.new_path.push(PathPart::Index(0));
+            self.value(old_document, new_document, None, None);
+            self.old_path.pop();
+            self.new_path.pop();
+            return;
+        }
+        self.elements(old, new, false);
+    }
+
     /// Aligns the elements of two arrays by a sequence diff over equal elements.
     ///
     /// A gap of one old and one new element compares the two in place: two objects or two
@@ -305,6 +340,13 @@ impl<'d> Comparison<'d> {
     /// Any other gap is removals and additions, since pairing its elements by similarity would
     /// be a guess.
     fn array(&mut self, old: &'d [Value], new: &'d [Value]) {
+        self.elements(old, new, true);
+    }
+
+    /// Aligns `old` with `new` by a sequence diff over equal elements, comparing the two
+    /// elements of a gap of one old and one new element in place when `in_place`, and listing
+    /// every other element of a gap as removed or added.
+    fn elements(&mut self, old: &'d [Value], new: &'d [Value], in_place: bool) {
         let old_elements: Vec<Element<'d>> = old
             .iter()
             .map(|value| self.element(self.old, value))
@@ -322,7 +364,9 @@ impl<'d> Comparison<'d> {
                 old.get(hunk.before.clone()).unwrap_or_default(),
                 new.get(hunk.after.clone()).unwrap_or_default(),
             );
-            if let ([old_value], [new_value]) = (old_gap, new_gap) {
+            if let ([old_value], [new_value]) = (old_gap, new_gap)
+                && in_place
+            {
                 self.old_path.push(PathPart::Index(hunk.before.start));
                 self.new_path.push(PathPart::Index(hunk.after.start));
                 self.value(old_value, new_value, None, None);

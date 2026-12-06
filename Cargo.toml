@@ -23,6 +23,9 @@ imara-diff = { version = "0.2", default-features = false }
 # Multi-line strings written out as lines.
 indoc = "2.0.6"
 rayon = "1.12"
+# Reads the versions of a YAML file review-core's data view compares, event by event with their
+# spans, so its own bounds stop a deep document before the parser goes on.
+saphyr-parser = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.144"
 sha2 = "0.11.1"
