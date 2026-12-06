@@ -49,8 +49,10 @@ expect "tinted":false
 # d shows a JSON file's changes by path. The demo's settings only took another layout in
 # revision 1, so the data is the same, and its one hunk shows only in the text view: Space
 # approves nothing there, and d shows the text again. A TOML file has a data view too: the
-# demo's manifest gains a dependency, shown as the line that declares it. A file that is
-# neither has none.
+# demo's manifest gains a dependency, shown as the line that declares it. So has a YAML file:
+# the chart's values change four values of its one document, each under its path from the
+# document and shown as the line that declares it, none left to the text. A Helm template is
+# YAML only once rendered, and a file that is none of these has no data view.
 file config/settings.json
 action ToggleData
 state
@@ -71,10 +73,24 @@ expect "text":"thiserror = \\"2\\""
 action ToggleData
 state
 expect "data":null
+file deploy/chart/values.yaml
+action ToggleData
+state
+expect "data":\{"state":"shown","entries":4,"moves":0,"entry":0,"pointer":"/0/replicaCount","text_only":0\}
+expect "text":"/0/ingress/host","tag":"changed · L15 → L15"
+expect "text":"  pullPolicy: IfNotPresent"
+action ToggleData
+state
+expect "data":null
+file deploy/chart/templates/deployment.yaml
+action ToggleData
+state
+expect "status":"A template has no data view: its text is YAML only once it is rendered\."
+expect "data":null
 file src/engine.rs
 action ToggleData
 state
-expect "status":"Only a JSON or TOML file has a data view\."
+expect "status":"Only a JSON, TOML or YAML file has a data view\."
 
 # Moving through the files previews each one's diff.
 file src/engine.rs

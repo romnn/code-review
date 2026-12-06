@@ -16794,17 +16794,20 @@ fn a_json_file_the_engine_falls_back_on_shows_its_text_and_why() {
     assert!(!host.model().pending.is_empty(), "the text is approved");
 }
 
-/// Only a JSON or TOML file changed between two regular files has a data view; any other says
-/// why, and nothing toggles.
+/// Only a JSON, TOML or YAML file changed between two regular files has a data view, and no
+/// template; any other says why, and nothing toggles.
 #[test]
 fn only_json_files_have_a_data_view() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(data_review(dir.path()));
     for (path, why) in [
-        ("notes.txt", "Only a JSON or TOML file has a data view."),
+        (
+            "notes.txt",
+            "Only a JSON, TOML or YAML file has a data view.",
+        ),
         (
             "added.json",
-            "Only a JSON or TOML file changed on both sides has a data view.",
+            "Only a JSON, TOML or YAML file changed on both sides has a data view.",
         ),
     ] {
         host.update(|model| model.show_file(path));
@@ -17026,6 +17029,167 @@ fn enter_jumps_to_the_toml_declaration() {
         status_text(model),
         "Showing the text of /dependencies/thiserror · d shows the data again"
     );
+}
+
+/// A deployment: a commented replica count and a container with its arguments.
+const YAML_OLD: &str = indoc! {"
+    apiVersion: apps/v1
+    kind: Deployment
+    spec:
+      # Scaled by the autoscaler.
+      replicas: 2
+      template:
+        spec:
+          containers:
+            - name: web
+              image: nginx:1.27
+              args:
+                - serve
+"};
+
+/// The deployment's next version: its comment reworded beside a changed replica count, its
+/// image bumped and an argument added.
+const YAML_NEW: &str = indoc! {"
+    apiVersion: apps/v1
+    kind: Deployment
+    spec:
+      # Scaled by the autoscaler, from 3 up.
+      replicas: 3
+      template:
+        spec:
+          containers:
+            - name: web
+              image: nginx:1.28
+              args:
+                - serve
+                - --port=8080
+"};
+
+/// The window over a review of the deployment's change, with its data view on, settled.
+fn yaml_shown(dir: &Path) -> Host {
+    let review = review_of(
+        dir,
+        &[("deploy.yaml", YAML_OLD)],
+        &[("deploy.yaml", YAML_NEW)],
+    );
+    data_shown(review, "deploy.yaml")
+}
+
+/// A YAML file's data view lists each changed value by its path in its document with its real
+/// lines; the hunk that also rewords a comment is left to the text.
+#[test]
+fn the_yaml_data_view_lists_changes_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = yaml_shown(dir.path());
+    let model = host.model();
+    assert!(model.shows_data(), "{}", model.status);
+    assert_eq!(
+        entry_headers(model),
+        [
+            (
+                "/0/spec/replicas".to_owned(),
+                "changed · L5 → L5".to_owned()
+            ),
+            (
+                "/0/spec/template/spec/containers/0/image".to_owned(),
+                "changed · L10 → L10".to_owned()
+            ),
+            (
+                "/0/spec/template/spec/containers/0/args/1".to_owned(),
+                "added · L13".to_owned()
+            ),
+            ("hunk at L4–5".to_owned(), "text only · open".to_owned()),
+        ]
+    );
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Shown {
+            entries: 3,
+            moves: 0,
+            entry: 0,
+            pointer: Some("/0/spec/replicas".to_owned()),
+            text_only: 1,
+        })
+    );
+}
+
+/// Space in a YAML data view approves the hunks it shows whole, the bumped image and the added
+/// argument, and leaves open the hunk whose line holds a comment.
+#[test]
+fn the_yaml_data_view_approves_only_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = yaml_shown(dir.path());
+    let units = host.model().view().unwrap().units_of_file("deploy.yaml");
+    assert_eq!(
+        units.len(),
+        3,
+        "a hunk each for the replicas, the image and the argument"
+    );
+    let commented = host.model().rows.data.as_ref().unwrap().text_only.clone();
+    assert_eq!(commented.len(), 1);
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    let accepted: Vec<UnitId> = units
+        .iter()
+        .copied()
+        .filter(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
+        .collect();
+    assert_eq!(accepted.len(), 2, "{}", model.status);
+    assert!(
+        !accepted.contains(&commented[0]),
+        "the commented hunk stays open"
+    );
+    assert_eq!(
+        status_text(model),
+        "Approved what the data view shows (2 units); 1 hunk shows only in the text view."
+    );
+}
+
+/// Enter in a YAML data view shows the text at the hunk of the selected entry's member.
+#[test]
+fn enter_jumps_to_the_yaml_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = yaml_shown(dir.path());
+    host.dispatch(Action::NextHunk);
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let code: Vec<String> = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(rows::Cell::own_code)
+        .collect();
+    assert!(
+        code.iter().any(|line| line.contains("image: nginx:1.28")),
+        "{code:?}"
+    );
+    assert_eq!(
+        status_text(model),
+        "Showing the text of /0/spec/template/spec/containers/0/image · d shows the data again"
+    );
+}
+
+/// A template named as YAML, such as a Helm chart's, has no data view: its text is YAML only
+/// once rendered, so `d` says so and nothing is read.
+#[test]
+fn a_yaml_template_has_no_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "chart/templates/deployment.yaml";
+    let review = review_of(dir.path(), &[(path, YAML_OLD)], &[(path, YAML_NEW)]);
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    assert_eq!(
+        status_text(host.model()),
+        "A template has no data view: its text is YAML only once it is rendered."
+    );
+    assert_eq!(host.model().data_state(), None);
+    assert!(host.jobs.is_empty(), "nothing is read");
 }
 
 /// A TOML file and a JSON file with the same blobs never share a read: the JSON file's data

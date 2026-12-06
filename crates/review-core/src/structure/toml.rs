@@ -78,6 +78,7 @@ pub(super) fn read<'a>(
         trivia: Trivia {
             comments: layout.comments,
             commas: layout.commas,
+            markers: Vec::new(),
         },
     })
 }
