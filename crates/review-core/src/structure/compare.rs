@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::align::{Budget, Element, align};
-use super::json::{Document, Member, Shape, Value};
+use super::tree::{Document, Member, Shape, Spelled, Value};
 use super::{DataEdit, DataPath, Fallback, Key, Location, PathPart};
 
 /// The state of one comparison.
@@ -65,6 +65,16 @@ impl<'d> Comparison<'d> {
             .spend_output(size_of::<DataEdit>().saturating_add(bytes))
     }
 
+    /// Charges the output budget for the fragments of `locations`, once they are found;
+    /// returns whether they fit.
+    fn holds(&self, locations: &[&Location]) -> bool {
+        let fragments = locations
+            .iter()
+            .map(|location| location.fragments.len())
+            .fold(0, usize::saturating_add);
+        self.budget.spend_output(fragment_bytes(fragments))
+    }
+
     /// Lists `value`, at the current new path, as added; returns whether it fit the output
     /// budget.
     fn add(&mut self, value: &Value, member: Option<&Member>) -> bool {
@@ -72,6 +82,9 @@ impl<'d> Comparison<'d> {
             return false;
         }
         let new = self.locate(Version::New, value, member);
+        if !self.holds(&[&new]) {
+            return false;
+        }
         self.edits.push(DataEdit::Add { new });
         true
     }
@@ -83,6 +96,9 @@ impl<'d> Comparison<'d> {
             return false;
         }
         let old = self.locate(Version::Old, value, member);
+        if !self.holds(&[&old]) {
+            return false;
+        }
         self.edits.push(DataEdit::Remove { old });
         true
     }
@@ -100,16 +116,21 @@ impl<'d> Comparison<'d> {
         }
         let old = self.locate(Version::Old, old, old_member);
         let new = self.locate(Version::New, new, new_member);
+        if !self.holds(&[&old, &new]) {
+            return false;
+        }
         self.edits.push(DataEdit::Replace { old, new });
         true
     }
 
-    /// Where `value` is, at the current path of `version`, with `member`'s key if it is one.
+    /// Where `value` is, at the current path of `version`, with `member`'s key if it is one,
+    /// and the stretches that declare it.
     fn locate(&self, version: Version, value: &Value, member: Option<&Member>) -> Location {
         Location {
             path: DataPath::from(self.path(version).clone()),
             bytes: value.bytes.clone(),
-            key: member.map(|member| member.key_bytes.clone()),
+            key: member.map(|member| member.declared.clone()),
+            fragments: self.document(version).fragments(value, member),
         }
     }
 
@@ -117,6 +138,13 @@ impl<'d> Comparison<'d> {
         match version {
             Version::Old => &self.old_path,
             Version::New => &self.new_path,
+        }
+    }
+
+    fn document(&self, version: Version) -> &'d Document<'d> {
+        match version {
+            Version::Old => self.old,
+            Version::New => self.new,
         }
     }
 
@@ -188,10 +216,19 @@ impl<'d> Comparison<'d> {
             if !self.fits(bytes) {
                 return;
             }
+            let (old_keys, new_keys) = (keys(self.old, &old_kept), keys(self.new, &new_kept));
+            let fragments = old_keys
+                .iter()
+                .chain(&new_keys)
+                .map(|key| key.fragments.len())
+                .fold(0, usize::saturating_add);
+            if !self.budget.spend_output(fragment_bytes(fragments)) {
+                return;
+            }
             self.edits.push(DataEdit::KeyOrder {
                 path: DataPath::from(self.new_path.clone()),
-                old: keys(&old_kept),
-                new: keys(&new_kept),
+                old: old_keys,
+                new: new_keys,
             });
         }
 
@@ -217,9 +254,7 @@ impl<'d> Comparison<'d> {
             };
             self.old_path.push(key.clone());
             self.new_path.push(key);
-            let old_spelling = self.old.source.get(old_member.key_bytes.clone());
-            let new_spelling = self.new.source.get(new_member.key_bytes.clone());
-            if old_spelling == new_spelling {
+            if same_spelling(self.old, old_member, self.new, new_member) {
                 self.value(
                     &old_member.value,
                     &new_member.value,
@@ -315,14 +350,32 @@ impl<'d> Comparison<'d> {
     }
 }
 
-/// The keys of `members`, in their order.
-fn keys(members: &[&Member]) -> Vec<Key> {
+/// Whether `old`'s key, in `old_document`, and `new`'s, in `new_document`, are spelled alike
+/// where it matters: a key and value spelled whole, a JSON member or a TOML key-value pair,
+/// spells its key once, and a respelling of it shows only if its member is replaced; a TOML
+/// table may name its key in several places, or in another's header, and stays compared by
+/// its members, so a respelling there is left to the text.
+fn same_spelling(
+    old_document: &Document<'_>,
+    old: &Member,
+    new_document: &Document<'_>,
+    new: &Member,
+) -> bool {
+    let whole = |member: &Member| member.value.spelled == Spelled::Whole;
+    !(whole(old) && whole(new))
+        || old_document.source.get(old.key_bytes.clone())
+            == new_document.source.get(new.key_bytes.clone())
+}
+
+/// The keys of `members`, of `document`, in their order.
+fn keys(document: &Document<'_>, members: &[&Member]) -> Vec<Key> {
     members
         .iter()
         .map(|member| Key {
             name: member.key.clone(),
             bytes: member.key_bytes.clone(),
             value: member.value.bytes.clone(),
+            fragments: document.fragments(&member.value, Some(member)),
         })
         .collect()
 }
@@ -338,6 +391,11 @@ pub(super) fn path_bytes(path: &[PathPart]) -> usize {
             size_of::<PathPart>().saturating_add(key)
         })
         .fold(0, usize::saturating_add)
+}
+
+/// The bytes the `count` fragments of a location or a key hold.
+pub(super) fn fragment_bytes(count: usize) -> usize {
+    count.saturating_mul(size_of::<std::ops::Range<usize>>())
 }
 
 /// Which version a path or a location belongs to.

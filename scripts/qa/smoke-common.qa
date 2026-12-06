@@ -48,12 +48,14 @@ expect "tinted":false
 
 # d shows a JSON file's changes by path. The demo's settings only took another layout in
 # revision 1, so the data is the same, and its one hunk shows only in the text view: Space
-# approves nothing there, and d shows the text again. A file that is no JSON has no data view.
+# approves nothing there, and d shows the text again. A TOML file has a data view too: the
+# demo's manifest gains a dependency, shown as the line that declares it. A file that is
+# neither has none.
 file config/settings.json
 action ToggleData
 state
 expect "data":\{"state":"shown","entries":0,"moves":0,"entry":0,"pointer":null,"text_only":1\}
-expect "text":"The data is the same: only its layout changed\."
+expect "text":"The data is the same\. See the text diff for source changes\."
 expect "text":"Shown only in the text view"
 action ToggleApprove
 state
@@ -61,10 +63,18 @@ expect "status":"Nothing here shows whole in the data view: 1 hunk shows only in
 action ToggleData
 state
 expect "data":null
+file Cargo.toml
+action ToggleData
+state
+expect "data":\{"state":"shown","entries":1,"moves":0,"entry":0,"pointer":"/dependencies/thiserror","text_only":0\}
+expect "text":"thiserror = \\"2\\""
+action ToggleData
+state
+expect "data":null
 file src/engine.rs
 action ToggleData
 state
-expect "status":"Only a JSON file has a data view\."
+expect "status":"Only a JSON or TOML file has a data view\."
 
 # Moving through the files previews each one's diff.
 file src/engine.rs

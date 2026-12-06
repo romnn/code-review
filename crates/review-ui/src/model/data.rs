@@ -1,10 +1,12 @@
 //! The selected data file's data view: its changes by path in place of its text (ADR 17).
 //!
-//! The reviewer turns it on for a JSON file whose both versions are regular files, and off
-//! again, with `d`; it stays on for that file, by display path, for the session.
+//! The reviewer turns it on for a JSON or TOML file whose both versions are regular files, and
+//! off again, with `d`; it stays on for that file, by display path, for the session.
 //! While it is on, a job reads both versions in the background and compares them by path, keyed
-//! by their blobs, as a PDF's read is (see the `pages` module): one job reads at a time, and
-//! one result is kept, for the pair read last.
+//! by their blobs and the format the file's name says, as a PDF's read is keyed by its blobs
+//! (see the `pages` module): one job reads at a time, and one result is kept, for the pair read
+//! last.
+//! Two files with the same blobs in different formats never share a result.
 //! A result lands only while its pair is still the one the selected file shows, and shows with
 //! the next frame, as anything that replaces the rows does (ADR 13); until then the text shows.
 //! A job whose pair the selected file no longer shows stops before it reads and before it
@@ -25,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use review_core::structure::{StructuralDiff, diff_json};
+use review_core::structure::{DataFormat, StructuralDiff, diff_json, diff_toml};
 use review_core::syntax::Language;
 use review_core::{Changes, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
 
@@ -55,10 +57,17 @@ struct Compared {
     diff: StructuralDiff,
 }
 
+/// What a data view reads: a file's blobs and the format it compares them in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DataPair {
+    blobs: Pair,
+    format: DataFormat,
+}
+
 /// A pair, with what reading and comparing its versions found.
 #[derive(Debug)]
 pub struct DataRead {
-    pair: Pair,
+    pair: DataPair,
     shows: Structured,
 }
 
@@ -90,13 +99,13 @@ pub(super) struct Data {
     /// The files whose data view the reviewer turned on, by display path, for the session.
     on: HashSet<String>,
     /// The pair the selected file's data view shows, while it is on.
-    wanted: Option<Pair>,
+    wanted: Option<DataPair>,
     /// The pair read last, and what reading it found.
     read: Option<DataRead>,
     /// A read that landed for the pair wanted, which shows with the next frame.
     arrived: Option<DataRead>,
     /// The job that reads a pair now.
-    reading: Option<Running>,
+    reading: Option<Running<DataPair>>,
     /// The selected entry.
     entry: usize,
     /// The summaries of moves the reviewer expanded, by the display path of their file, for the
@@ -109,7 +118,7 @@ pub(super) struct Data {
 /// The summaries of moves expanded in one pair's data view, by entry.
 #[derive(Debug)]
 struct Expanded {
-    pair: Pair,
+    pair: DataPair,
     summaries: HashSet<usize>,
 }
 
@@ -130,7 +139,7 @@ impl Data {
     }
 
     /// Whether `pair` was read, or its read waits to show.
-    fn holds(&self, pair: &Pair) -> bool {
+    fn holds(&self, pair: &DataPair) -> bool {
         [&self.read, &self.arrived]
             .into_iter()
             .flatten()
@@ -421,8 +430,8 @@ impl Model {
         });
     }
 
-    /// `d`: shows the selected JSON file's changes by path in place of its text, or its text
-    /// again at the place it was left, or says why it has no data view.
+    /// `d`: shows the selected JSON or TOML file's changes by path in place of its text, or its
+    /// text again at the place it was left, or says why it has no data view.
     pub(super) fn toggle_data(&mut self) {
         let path = match self.data_target() {
             Ok(path) => path,
@@ -469,11 +478,11 @@ impl Model {
     /// The file `d` turns the data view on or off for: the shown file, when it has one.
     fn data_target(&self) -> Result<String, &'static str> {
         if self.folder.is_some() {
-            return Err("A folder's diff has no data view: open one of its JSON files.");
+            return Err("A folder's diff has no data view: open one of its JSON or TOML files.");
         }
-        let path = self.selected.clone().ok_or(NOT_JSON)?;
-        let laid = self.laid_out().ok_or(NOT_JSON)?;
-        let view = laid.source().ok_or(NOT_JSON)?;
+        let path = self.selected.clone().ok_or(NOT_DATA)?;
+        let laid = self.laid_out().ok_or(NOT_DATA)?;
+        let view = laid.source().ok_or(NOT_DATA)?;
         data_pair(&view, &path)?;
         Ok(path)
     }
@@ -748,38 +757,45 @@ impl Model {
 }
 
 /// What a file without a data view is told.
-const NOT_JSON: &str = "Only a JSON file has a data view.";
+const NOT_DATA: &str = "Only a JSON or TOML file has a data view.";
 
-/// The pair of blobs `path`'s data view reads in `view`, or why it has none: it must be a
-/// JSON file, changed between two regular files.
-fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<Pair, &'static str> {
-    if Language::from_path(path) != Some(Language::Json) {
-        return Err(NOT_JSON);
-    }
+/// The pair `path`'s data view reads in `view`, or why it has none: it must be a JSON or TOML
+/// file, by its name, changed between two regular files.
+fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static str> {
+    let format = match Language::from_path(path) {
+        Some(Language::Json) => DataFormat::Json,
+        Some(Language::Toml) => DataFormat::Toml,
+        _ => return Err(NOT_DATA),
+    };
     let units = view.units_of_file(path);
     let file = units
         .first()
         .and_then(|&unit| view.file(unit).ok())
-        .ok_or(NOT_JSON)?;
+        .ok_or(NOT_DATA)?;
     match (&file.old, &file.new) {
-        (Some(old), Some(new)) if super::is_regular(old) && super::is_regular(new) => Ok(Pair {
-            base: Some(old.oid.clone()),
-            head: Some(new.oid.clone()),
-            page: None,
-        }),
-        _ => Err("Only a JSON file changed on both sides has a data view."),
+        (Some(old), Some(new)) if super::is_regular(old) && super::is_regular(new) => {
+            Ok(DataPair {
+                blobs: Pair {
+                    base: Some(old.oid.clone()),
+                    head: Some(new.oid.clone()),
+                    page: None,
+                },
+                format,
+            })
+        }
+        _ => Err("Only a JSON or TOML file changed on both sides has a data view."),
     }
 }
 
-/// Reads `pair`'s versions as text within the text blob ceiling and compares them by path;
-/// runs in the background, and ends with nothing before it reads and before it compares once
-/// it is no longer `wanted`.
+/// Reads `pair`'s versions as text within the text blob ceiling and compares them by path in
+/// its format; runs in the background, and ends with nothing before it reads and before it
+/// compares once it is no longer `wanted`.
 #[tracing::instrument(skip_all)]
-fn read_data(review: &Review, pair: &Pair, wanted: &dyn Fn() -> bool) -> Option<Structured> {
+fn read_data(review: &Review, pair: &DataPair, wanted: &dyn Fn() -> bool) -> Option<Structured> {
     if !wanted() {
         return None;
     }
-    let (base, head) = read(review, pair, review_core::git::MAX_TEXT_BLOB_BYTES);
+    let (base, head) = read(review, &pair.blobs, review_core::git::MAX_TEXT_BLOB_BYTES);
     if !wanted() {
         return None;
     }
@@ -799,7 +815,11 @@ fn read_data(review: &Review, pair: &Pair, wanted: &dyn Fn() -> bool) -> Option<
         (Ok(old), Ok(new)) => (old, new),
         (Err(why), _) | (_, Err(why)) => return Some(Structured::Fallback(why)),
     };
-    Some(match diff_json(&old, &new) {
+    let diff = match pair.format {
+        DataFormat::Json => diff_json(&old, &new),
+        DataFormat::Toml => diff_toml(&old, &new),
+    };
+    Some(match diff {
         Ok(diff) => Structured::Entries(Arc::new(Compared {
             entries: Arc::new(rows::data_entries(&old, &new, &diff)),
             old,

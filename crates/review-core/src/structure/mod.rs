@@ -1,8 +1,9 @@
-//! Compares two versions of a JSON document by path, for a view that lists what changed in the
-//! data instead of in the lines.
+//! Compares two versions of a JSON or TOML document by path, for a view that lists what changed
+//! in the data instead of in the lines.
 //!
-//! [`diff_json`] reads both versions as strict RFC 8259 JSON and reports each change as a
-//! [`DataEdit`] at a [`DataPath`], with the exact bytes of the values on each side.
+//! [`diff_json`] reads both versions as strict RFC 8259 JSON, and [`diff_toml`] as TOML 1.1, and
+//! each reports each change as a [`DataEdit`] at a [`DataPath`], with the exact bytes of the
+//! values on each side.
 //! A document it cannot read exactly, or whose comparison would exceed its bounds, is a
 //! [`Fallback`]: the text view must show it instead.
 //!
@@ -10,22 +11,28 @@
 //!
 //! - Values whose tokens are equal are unchanged, so re-indenting or re-wrapping shows nothing.
 //! - Scalars compare by their source text, never by their parsed value, so `1` and `1.0`
-//!   differ.
-//! - Object members match by their decoded key; a key spelled with other escapes replaces its
-//!   member.
+//!   differ, and so do TOML's `'x'` and `"x"`, or `1_000` and `1000`.
+//! - Object and table members match by their decoded key; a key spelled with other escapes
+//!   replaces its member, where a key and its value are spelled together.
+//! - A TOML table compares by its members wherever the document declares them, so the same
+//!   data under a header or under dotted keys is the same, and only its text says how it is
+//!   spelled.
 //! - Array elements align by a sequence diff over equal elements; a lone changed element
 //!   compares in place, and every other change is removals and additions.
-//! - A value removed at one path and added unchanged at another is a [`DataEdit::Move`] only
-//!   when its tokens occur as a value exactly once in each version, one of its ends was
-//!   removed or added whole, and its keys are spelled alike if either has escapes.
+//! - In JSON, a value removed at one path and added unchanged at another is a
+//!   [`DataEdit::Move`] only when its tokens occur as a value exactly once in each version, one
+//!   of its ends was removed or added whole, and its keys are spelled alike if either has
+//!   escapes.
 //!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
-//!   and so does one removed and added at the same path.
+//!   and so does one removed and added at the same path, and any TOML value that moved.
 
 mod align;
 mod compare;
 pub(crate) mod coverage;
 mod json;
 mod moves;
+mod toml;
+mod tree;
 
 use std::fmt;
 use std::ops::Range;
@@ -85,27 +92,50 @@ impl fmt::Display for DataPath {
     }
 }
 
+/// The formats a document can be compared in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DataFormat {
+    /// Strict RFC 8259 JSON, compared by [`diff_json`].
+    #[default]
+    Json,
+    /// TOML 1.1, compared by [`diff_toml`].
+    Toml,
+}
+
 /// A value in one version of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Location {
     /// The value's path in that version.
     pub path: DataPath,
-    /// The whole value, as byte offsets into that version's source.
+    /// The whole value, as byte offsets into that version's source; for a TOML table, from
+    /// the start of its first fragment to the end of its last, which may hold other values.
     pub bytes: Range<usize>,
-    /// The member's key with its quotes, as byte offsets into that version's source, when the
-    /// value is an object member.
+    /// The member's key as its declaration spells it, as byte offsets into that version's
+    /// source, when the value is an object or table member: a JSON key with its quotes, a TOML
+    /// key-value pair's whole key, dotted parts included, or the key that first names a TOML
+    /// table, in a header or a dotted key.
     pub key: Option<Range<usize>>,
+    /// For TOML, the stretches of that version's source that declare the value, as byte
+    /// offsets, in order, those apart only by whitespace and comments joined: one for a scalar,
+    /// an array or an inline table, its key through its value when it is a member; for a table,
+    /// its header, if it has one, and the declarations of its members, wherever they are.
+    /// None for JSON, whose value is its bytes, from its key when it is a member.
+    pub fragments: Vec<Range<usize>>,
 }
 
-/// An object member's key in one version of a document.
+/// An object or table member's key in one version of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Key {
     /// The key with its escapes decoded.
     pub name: String,
-    /// The key with its quotes, as byte offsets into that version's source.
+    /// The key as spelled where it first names the member, as byte offsets into that version's
+    /// source: a JSON key with its quotes, or the part of a TOML key or header that names it.
     pub bytes: Range<usize>,
-    /// The member's value, as byte offsets into that version's source.
+    /// The member's value, as byte offsets into that version's source, as [`Location::bytes`]
+    /// says.
     pub value: Range<usize>,
+    /// The stretches that declare the member, as [`Location::fragments`] says: none for JSON.
+    pub fragments: Vec<Range<usize>>,
 }
 
 /// The object or array that holds a moved value, in one version of a document.
@@ -189,7 +219,35 @@ pub struct StructuralDiff {
     /// preceded it, and an object's [`DataEdit::KeyOrder`] before the changes inside it.
     /// A move is where its value is in the new version, and a split container's
     /// [`DataEdit::Container`] is where the container would be, before the edits of its values.
+    /// A TOML table is where its first fragment is.
     pub edits: Vec<DataEdit>,
+    /// The format the versions were compared in.
+    pub format: DataFormat,
+    /// What the old version spells beside its data; nothing for JSON.
+    pub old_trivia: Trivia,
+    /// What the new version spells beside its data; nothing for JSON.
+    pub new_trivia: Trivia,
+}
+
+/// What a TOML version spells beside its data, as its parser reads it, which a view that
+/// approves what it shows must leave to the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trivia {
+    /// Every comment, as byte offsets into the version's source, in order.
+    pub comments: Vec<Range<usize>>,
+    /// Every comma that separates the values of an array or an inline table, in order; none
+    /// inside a string or a comment.
+    pub commas: Vec<Comma>,
+}
+
+/// A comma that separates the values of a TOML array or inline table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comma {
+    /// Where it is, as a byte offset into the version's source.
+    pub at: usize,
+    /// Whether it is trailing: the array or inline table closes after it, past whitespace and
+    /// comments, so it separates nothing.
+    pub trailing: bool,
 }
 
 /// Why a document must be shown as text instead of compared by path.
@@ -202,7 +260,7 @@ pub enum Fallback {
         side: Side,
     },
     /// A version does not parse as JSON.
-    #[error("the {} version is not valid json at line {line}", version(*.side))]
+    #[error("the {} version is not valid JSON at line {line}", version(*.side))]
     Syntax {
         /// The version.
         side: Side,
@@ -258,6 +316,15 @@ pub enum Fallback {
         side: Side,
         /// The path of the repeated member.
         path: DataPath,
+    },
+    /// A version is not valid TOML 1.1: it does not parse, or it breaks one of TOML's rules,
+    /// such as a key or a table defined twice, or a bad escape.
+    #[error("the {} version is not valid TOML at line {line}", version(*.side))]
+    Toml {
+        /// The version.
+        side: Side,
+        /// The one-based line of the first error.
+        line: usize,
     },
     /// A version nests objects and arrays deeper than the comparison reads.
     #[error("the {} version nests deeper than {limit} levels", version(*.side))]
@@ -355,16 +422,54 @@ pub(crate) fn diff_json_within(
     compare_read(&old, &new, limits)
 }
 
-/// Compares two read versions by path, then pairs the moves between them.
+/// Compares two read versions of a JSON document by path, then pairs the moves between them.
 fn compare_read(
-    old: &json::Document<'_>,
-    new: &json::Document<'_>,
+    old: &tree::Document<'_>,
+    new: &tree::Document<'_>,
     limits: &Limits,
 ) -> Result<StructuralDiff, Fallback> {
     let budget = align::Budget::new(limits);
     let edits = compare::Comparison::run(old, new, &budget)?;
     let edits = moves::pair(old, new, edits, limits.moves, &budget);
-    Ok(StructuralDiff { edits })
+    Ok(StructuralDiff {
+        edits,
+        ..StructuralDiff::default()
+    })
+}
+
+/// Compares `old` with `new`, two versions of a TOML document, by path.
+///
+/// Both versions must be valid TOML 1.1, as a conforming parser reads it: no key or table
+/// defined twice, no dotted key extending a table a header defined, no bad escape.
+/// The comparison is bounded as [`diff_json`]'s is, but pairs no moves: a value that moved
+/// shows as removed where it was and added where it is.
+/// Each edit's locations carry the fragments that declare its values, and the diff carries
+/// each version's comments, which a view that approves what it shows must leave to the text.
+///
+/// # Errors
+///
+/// Returns [`Fallback::Toml`] naming the first version that is not valid TOML and the line of
+/// its first error, or the bound the comparison would exceed.
+pub fn diff_toml(old: &str, new: &str) -> Result<StructuralDiff, Fallback> {
+    diff_toml_within(old, new, &Limits::default())
+}
+
+/// Compares `old` with `new` as [`diff_toml`] does, within `limits`.
+pub(crate) fn diff_toml_within(
+    old: &str,
+    new: &str,
+    limits: &Limits,
+) -> Result<StructuralDiff, Fallback> {
+    let old = toml::read(old, Side::Base, limits)?;
+    let new = toml::read(new, Side::Head, limits)?;
+    let budget = align::Budget::new(limits);
+    let edits = compare::Comparison::run(&old, &new, &budget)?;
+    Ok(StructuralDiff {
+        edits,
+        format: DataFormat::Toml,
+        old_trivia: old.trivia,
+        new_trivia: new.trivia,
+    })
 }
 
 #[cfg(test)]

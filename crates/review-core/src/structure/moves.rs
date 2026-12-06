@@ -35,7 +35,7 @@ use std::ops::Range;
 
 use super::align::Budget;
 use super::compare::path_bytes;
-use super::json::{Document, Shape, Value};
+use super::tree::{Document, Shape, Value};
 use super::{DataEdit, DataPath, Holder, Key, Location, PathPart};
 use crate::view::Side;
 
@@ -470,6 +470,7 @@ impl<'p, 'd> Pass<'p, 'd> {
             path: DataPath::from(parts),
             bytes: value.bytes.clone(),
             key: walk.key.clone(),
+            fragments: Vec::new(),
         })
     }
 
@@ -590,6 +591,7 @@ impl<'p, 'd> Pass<'p, 'd> {
                     path: DataPath::from(parts),
                     bytes: value.bytes.clone(),
                     key,
+                    fragments: Vec::new(),
                 },
             })
         };
@@ -754,8 +756,9 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::super::align::Budget;
-    use super::super::json::{self, Document, Shape, Value};
+    use super::super::json;
     use super::super::tests::{describe, described};
+    use super::super::tree::{Document, Shape, Value};
     use super::super::{
         DataEdit, Holder, Limits, Location, StructuralDiff, compare, compare_read, diff_json,
         diff_json_within,

@@ -14,64 +14,9 @@ use std::ops::Range;
 
 use tree_sitter::{Node, Parser};
 
-use super::{DataPath, Fallback, Limits, PathPart};
+use super::tree::{Document, Member, Shape, Spelled, Value, line_at};
+use super::{DataFormat, DataPath, Fallback, Limits, PathPart, Trivia};
 use crate::view::Side;
-
-/// One version of a document, read.
-#[derive(Debug)]
-pub(super) struct Document<'a> {
-    /// The source text the ranges point into.
-    pub source: &'a str,
-    /// Every token in source order: punctuation, whole strings, numbers and literals.
-    pub tokens: Vec<Range<usize>>,
-    /// The single top-level value.
-    pub root: Value,
-}
-
-/// One value of a [`Document`].
-#[derive(Debug)]
-pub(super) struct Value {
-    /// The whole value in the source.
-    pub bytes: Range<usize>,
-    /// The value's tokens, as indices into [`Document::tokens`].
-    pub tokens: Range<usize>,
-    /// A hash of the value's tokens, so two values with equal tokens hash alike.
-    pub hash: u64,
-    /// What kind of value it is.
-    pub shape: Shape,
-}
-
-/// The kinds of [`Value`] the comparison tells apart.
-#[derive(Debug)]
-pub(super) enum Shape {
-    /// An object's members, in source order.
-    Object(Vec<Member>),
-    /// An array's elements, in source order.
-    Array(Vec<Value>),
-    /// A string, number, `true`, `false` or `null`, compared by its source text.
-    Scalar,
-}
-
-/// One member of an object.
-#[derive(Debug)]
-pub(super) struct Member {
-    /// The key with its escapes decoded.
-    pub key: String,
-    /// The key in the source, with its quotes.
-    pub key_bytes: Range<usize>,
-    /// The member's value.
-    pub value: Value,
-}
-
-impl Document<'_> {
-    /// The source text of the token at `index`.
-    pub fn token(&self, index: usize) -> &str {
-        self.tokens
-            .get(index)
-            .and_then(|range| self.source.get(range.clone()))
-            .unwrap_or_default()
-    }
-}
 
 /// Reads `source`, the `side` version of a document, as strict JSON within `limits`.
 pub(super) fn read<'a>(
@@ -120,9 +65,12 @@ pub(super) fn read<'a>(
     let root = value.ok_or(Fallback::Empty { side })?;
     reader.check_gaps()?;
     Ok(Document {
+        format: DataFormat::Json,
         source,
+        text: Cow::Borrowed(source),
         tokens: reader.tokens,
         root,
+        trivia: Trivia::default(),
     })
 }
 
@@ -152,11 +100,6 @@ fn parseable(source: &str) -> Cow<'_, str> {
     }
     // Swapping one ASCII byte for another keeps the text UTF-8.
     String::from_utf8(bytes).map_or(Cow::Borrowed(source), Cow::Owned)
-}
-
-/// The one-based line of `byte` in `source`.
-pub(super) fn line_at(source: &str, byte: usize) -> usize {
-    1 + crate::text::line_breaks_before(source, byte)
 }
 
 /// The first error or missing node under `node`, in source order, or `node` itself.
@@ -265,6 +208,7 @@ impl Reader<'_, '_> {
             bytes: node.byte_range(),
             tokens: first_token..self.tokens.len(),
             hash: hasher.finish(),
+            spelled: Spelled::Whole,
             shape,
         })
     }
@@ -342,6 +286,7 @@ impl Reader<'_, '_> {
         Ok(Member {
             key,
             key_bytes: key_node.byte_range(),
+            declared: key_node.byte_range(),
             value: value.ok_or_else(|| syntax(self))?,
         })
     }

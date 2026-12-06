@@ -121,15 +121,18 @@ impl Images {
 /// A job that reads or compares a pair of the selected file, with the flag that tells it the
 /// selected file shows another pair now, which ends it at its next boundary with nothing to
 /// land.
+///
+/// The pair is whatever names what the job reads: its blobs, or for a data view its blobs and
+/// the format they are compared in.
 #[derive(Debug)]
-pub(super) struct Running {
-    pair: Pair,
+pub(super) struct Running<P = Pair> {
+    pair: P,
     superseded: Arc<AtomicBool>,
 }
 
-impl Running {
+impl<P: Clone> Running<P> {
     /// A job for `pair`, with what it asks at its boundaries: whether it is still wanted.
-    pub(super) fn start(pair: &Pair) -> (Self, impl Fn() -> bool + Send + use<>) {
+    pub(super) fn start(pair: &P) -> (Self, impl Fn() -> bool + Send + use<P>) {
         let superseded = Arc::new(AtomicBool::new(false));
         let wanted = {
             let superseded = Arc::clone(&superseded);
@@ -144,7 +147,7 @@ impl Running {
 
     /// Tells the job it is superseded unless `wanted` says its pair still shows; once told, it
     /// stays superseded, even if its pair shows again before it ends.
-    pub(super) fn follow(&self, wanted: impl FnOnce(&Pair) -> bool) {
+    pub(super) fn follow(&self, wanted: impl FnOnce(&P) -> bool) {
         if !wanted(&self.pair) {
             self.superseded.store(true, Ordering::Relaxed);
         }
