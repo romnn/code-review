@@ -14,6 +14,8 @@ clap.workspace = true
 # The formats a changed image's comparison decodes.
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 nucleo-matcher.workspace = true
+hayro = { workspace = true, optional = true }
+hayro-interpret = { workspace = true, optional = true }
 notify.workspace = true
 parking_lot.workspace = true
 pdfium-embed = { workspace = true, optional = true }
@@ -55,12 +57,16 @@ tempfile.workspace = true
 [features]
 default = ["pdf"]
 # A changed PDF's page-by-page text diff and rendered pages, through the pdfium library the
-# build embeds; without it a changed PDF is a binary file.
+# build embeds. It wins over `pdf-rust` when both are on.
 pdf = ["dep:pdfium-embed"]
+# The same through hayro, in pure Rust, with no library to load, for the static Linux release.
+# Without either, a changed PDF's row says this build has no preview.
+pdf-rust = ["dep:hayro", "dep:hayro-interpret"]
 
 [lints]
 workspace = true
 
 [package.metadata.cargo-fc]
-# `default` enables exactly `pdf`, so the `default` row already covers it.
+# `default` enables exactly `pdf`, so the `default` row already covers it. `pdf-rust` stays in,
+# alone and beside `default`, which checks that pdfium wins when both are on.
 exclude_features = ["pdf"]

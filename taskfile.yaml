@@ -119,11 +119,13 @@ tasks:
             - uv run --script scripts/grammars/sync.py --self-test
 
     third-party:
-        desc: "write THIRD-PARTY-SYNTAXES again from review-languages' query and grammar licenses and the bat syntaxes two-face embeds"
+        desc: "write THIRD-PARTY-SYNTAXES again from review-languages' query and grammar licenses and the bat syntaxes two-face embeds, and THIRD-PARTY-HAYRO from the locked hayro crates"
         env:
             REVIEW_WRITE_THIRD_PARTY: "1"
         cmds:
             - cargo nextest run -P default -p review-ui -E 'test(third_party_syntaxes_are_acknowledged)' {{.CLI_ARGS}}
+            # THIRD-PARTY-HAYRO checks in the build that reads PDFs with hayro alone.
+            - cargo nextest run -P default -p review-ui --no-default-features --features pdf-rust -E 'test(third_party_hayro_is_acknowledged)' {{.CLI_ARGS}}
 
     lint:actions:
         desc: "lint GitHub Actions workflows"
@@ -171,14 +173,19 @@ tasks:
         internal: true
         requires:
             vars: [GORELEASER_ARGS]
+        vars:
+            GIT_COMMON_DIR:
+                sh: git rev-parse --path-format=absolute --git-common-dir
         cmds:
             # The image ships zig and cargo-zigbuild but not goreleaser, and its Rust lags stable:
             # rustup installs the current stable over it, and goreleaser adds the release targets.
             # safe.directory: the bind-mounted repo is owned by another uid.
+            # The repository's git directory is mounted read-only where it is on the host as well,
+            # which a worktree's `.git` file points to.
             - >-
                 docker run --rm -e GITHUB_TOKEN -e TAP_GITHUB_TOKEN -e "HOST_UID=$(id -u)" -e
-                "HOST_GID=$(id -g)" {{.DOCKER_ENV}} -v "${PWD}:/workspace" -w /workspace
-                {{.ZIGBUILD_IMAGE}} bash -euo pipefail -c ' fix_perms() { for d in target
+                "HOST_GID=$(id -g)" {{.DOCKER_ENV}} -v "${PWD}:/workspace" -v
+                "{{.GIT_COMMON_DIR}}:{{.GIT_COMMON_DIR}}:ro" -w /workspace {{.ZIGBUILD_IMAGE}} bash -euo pipefail -c ' fix_perms() { for d in target
                 goreleaser-dist crates/review-languages/_cache; do [ -e "$d" ] && chown -R
                 "${HOST_UID}:${HOST_GID}" "$d" || true; done; }; trap fix_perms EXIT; case "$(uname
                 -m)" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=arm64 ;; *) echo "unsupported
@@ -189,18 +196,20 @@ tasks:
                 "$(pwd)"; goreleaser {{.GORELEASER_ARGS}}'
 
     build:goreleaser:
-        desc: "cross-build every release target using goreleaser, without release optimizations"
+        desc: "cross-build and archive every release target using goreleaser, without release optimizations, and check the Linux artifacts (needs python3, readelf and tmux)"
         cmds:
             # The container builds from the grammar cache, filled here on the host.
             - task: grammars:fetch
             - task: goreleaser
               vars:
-                  GORELEASER_ARGS: "build --snapshot --clean"
-                  # The snapshot only proves that every target compiles and links.
+                  GORELEASER_ARGS: "release --snapshot --clean"
+                  # The snapshot proves that every target compiles, links and archives, and writes
+                  # the cask; it publishes nothing.
                   # LTO with one codegen unit dominates its build time, and `task release` keeps it.
                   DOCKER_ENV: >-
                       -e CARGO_PROFILE_RELEASE_OPT_LEVEL=0 -e CARGO_PROFILE_RELEASE_LTO=off -e
                       CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256
+            - scripts/release/check.sh goreleaser-dist
 
     release:
         desc: "release using goreleaser"

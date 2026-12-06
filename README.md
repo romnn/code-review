@@ -44,7 +44,8 @@ cargo install --locked --git https://github.com/romnn/code-review review-cli
 ```
 
 Prebuilt binaries for macOS, Linux and Windows are on the
-[releases page](https://github.com/romnn/code-review/releases). A build from source needs `git`, a
+[releases page](https://github.com/romnn/code-review/releases); on Linux, the `_gnu` archives need
+glibc 2.28 or newer, and the others are static binaries. A build from source needs `git`, a
 C and C++ compiler, and network; the [guide](docs/guide.md#building-from-source) says how to build
 offline.
 
@@ -240,5 +241,5 @@ everything committed, and dropping a review.
 
 The engine, `review-core`, is [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 The shared app model, `review-ui`, the apps and `cr` are
-[GPL-3.0-or-later](crates/review-ui/LICENSE). The syntaxes and pdfium they embed keep their own
-licenses, which the [guide](docs/guide.md#third-party-licenses) lists.
+[GPL-3.0-or-later](crates/review-ui/LICENSE). The syntaxes, pdfium and hayro they embed keep their
+own licenses, which the [guide](docs/guide.md#third-party-licenses) lists.

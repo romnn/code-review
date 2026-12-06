@@ -35,5 +35,9 @@ jobs:
                   path: crates/review-languages/_cache
                   key: grammars-${{ runner.os }}-${{ hashFiles('crates/review-languages/languages.toml', 'crates/review-grammar-sources/src/**') }}
                   restore-keys: grammars-${{ runner.os }}-
+            # The release check extracts a changed PDF's text with each Linux build of `cr` for this
+            # machine in tmux.
+            - name: Install tmux
+              run: command -v tmux || { sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux; }
             - name: Release (dry-run)
               run: task build:goreleaser

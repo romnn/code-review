@@ -4,8 +4,9 @@
 //! A file whose content changed as one opaque unit is read once it shows, whether or not the
 //! front end shows images, since the text diff needs none; only a PDF's pages are kept. The
 //! same read decodes an image for the image comparison where the front end shows images, so
-//! no blob is read twice. Without the `pdf` feature nothing is read here and every such file
-//! is no PDF.
+//! no blob is read twice.
+//! A build without a PDF engine reads only that a file is a PDF, which its row then says it
+//! cannot preview.
 //!
 //! Where the front end shows images and has no page viewer, a PDF's selected page pair renders
 //! above its text until the reviewer hides it, for the rest of the session; nothing renders
@@ -18,8 +19,8 @@
 //! only while its pair is still the one the selected file shows, and its first changed page
 //! pair shows first.
 //! A job whose pair the selected file no longer shows stops before it reads, between versions
-//! and between pages, and lands nothing, so it lets go of pdfium, which every page render
-//! waits for, as soon as it can.
+//! and between pages, and lands nothing, so it lets go of the engine, which a page render may
+//! wait for, as soon as it can.
 //! Review state is untouched: the PDF is one opaque unit, approved as a whole, and its page
 //! rows are for reading.
 
@@ -53,6 +54,8 @@ pub enum Read {
     },
     /// A PDF that shows as a binary file, and why.
     Binary(String),
+    /// A PDF no engine reads, with what its row says instead.
+    Unavailable(String),
     /// A version too large to read and none read as a PDF, and why: a PDF that says so when
     /// its path names one, and otherwise no PDF.
     TooLarge(String),
@@ -140,16 +143,9 @@ impl Pdfs {
     }
 }
 
-/// Whether PDFs are read, as the `pdf` feature says.
-const READS_PDFS: bool = cfg!(feature = "pdf");
-
 impl Model {
-    /// What reading `pair` found, once it was read; every file is no PDF without the `pdf`
-    /// feature.
+    /// What reading `pair` found, once it was read.
     pub(super) fn read_pdf(&self, pair: &Pair) -> Option<&Read> {
-        if !READS_PDFS {
-            return Some(&Read::NotPdf);
-        }
         let (_, read) = self.pdfs.read.as_ref().filter(|(read, _)| read == pair)?;
         match read {
             Read::TooLarge(_) if !self.names_pdf() => Some(&Read::NotPdf),
@@ -167,9 +163,6 @@ impl Model {
     /// Follows the pair the selected file shows, when its content is opaque, and starts
     /// reading it unless it is read or another pair is being read.
     pub(super) fn follow_pdf(&mut self, wanted: Option<&Pair>) {
-        if !READS_PDFS {
-            return;
-        }
         self.pdfs.wanted = wanted.cloned();
         // The viewer belongs to the diff it opened over, and its renders to the PDF's blobs.
         let selected = self.selected.as_deref();
@@ -228,7 +221,7 @@ impl Model {
         if self.pdfs.wanted.as_ref() == Some(&pair) {
             self.pdfs.page = match &read {
                 Read::Pages { pages, .. } => pages.first_changed(),
-                Read::NotPdf | Read::Binary(_) | Read::TooLarge(_) => 0,
+                Read::NotPdf | Read::Binary(_) | Read::Unavailable(_) | Read::TooLarge(_) => 0,
             };
             self.pdfs.read = Some((pair.clone(), read));
         }
@@ -295,6 +288,7 @@ impl Model {
         let shows = match self.read_pdf(wanted)? {
             Read::NotPdf => return None,
             Read::Binary(why) | Read::TooLarge(why) => PdfShows::Binary(why.clone()),
+            Read::Unavailable(why) => PdfShows::Unavailable(why.clone()),
             Read::Pages { pages, .. } => {
                 let mut navigator = pages.describe(self.pdfs.page)?;
                 if let Some(keys) = self.page_keys() {
@@ -449,6 +443,10 @@ fn read_pages(
                     head: bytes(head),
                 }),
             }
+        }
+        // A build that reads no PDF says so whatever else either version has.
+        (Err(Fallback::Unavailable(why)), _) | (_, Err(Fallback::Unavailable(why))) => {
+            Read::Unavailable(why)
         }
         (Err(fallback), _) => Read::Binary(fallback.reason("base")),
         (_, Err(fallback)) => Read::Binary(fallback.reason("head")),

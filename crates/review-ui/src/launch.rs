@@ -409,7 +409,7 @@ mod tests {
         assert!(bound(&terminal, "Quit"));
         // A window built with PDF support reads a PDF's pages in its page viewer rather than
         // hiding them, and a terminal has no page viewer's keys.
-        let viewer = cfg!(feature = "pdf");
+        let viewer = crate::pdf::READS_PDFS;
         assert_eq!(bound(&window, "ViewPages"), viewer);
         assert_eq!(bound(&window, "TogglePages"), !viewer);
         assert!(!bound(&terminal, "ViewPages"));
