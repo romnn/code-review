@@ -15,7 +15,7 @@ use std::ops::Range;
 use tree_sitter::{Node, Parser};
 
 use super::tree::{Document, Member, Shape, Spelled, Value, line_at};
-use super::{DataPath, Fallback, Limits, PathPart};
+use super::{DataFormat, DataPath, Fallback, Limits, PathPart};
 use crate::view::Side;
 
 /// Reads `source`, the `side` version of a document, as strict JSON within `limits`.
@@ -65,6 +65,7 @@ pub(super) fn read<'a>(
     let root = value.ok_or(Fallback::Empty { side })?;
     reader.check_gaps()?;
     Ok(Document {
+        format: DataFormat::Json,
         source,
         text: Cow::Borrowed(source),
         tokens: reader.tokens,

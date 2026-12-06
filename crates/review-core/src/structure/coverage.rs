@@ -14,10 +14,13 @@
 //! TOML can say the same data in other words, a dotted key for a header or a trailing comma,
 //! which the comparison finds equal, and it has comments, so its rule is the stricter one:
 //! a chunk is shown whole only when every byte it changes, token or whitespace, lies inside a
-//! visible edit's fragments, or in the whitespace around one with the comma that may part it
-//! from its neighbor, and none lies inside a comment.
+//! visible edit's fragments, or in the whitespace around one with a comma that must part it
+//! from its neighbor, and none lies inside a comment or a hidden edit's fragments.
+//! A changed stretch on a line with a comment the shown fragments leave out, or one that holds
+//! a carriage return or reaches the end of a version without a final line break, needs the
+//! text too, since the view's rows show neither.
 //! A key reorder shows a kept member's fragments only where its text is the same in both
-//! versions, since the order alone is what it shows.
+//! versions, since the order alone is what it shows; hidden, it hides every kept member's.
 //!
 //! Whitespace the formatting proof cannot judge, such as a changed line ending, always needs
 //! the text.
@@ -51,7 +54,7 @@ struct Version<'s> {
     /// The visible edits' spans, each widened over what may lie around it, merged and in
     /// order.
     shown: Vec<Range<usize>>,
-    /// The hidden edits' spans, merged and in order; TOML's rule never reads them.
+    /// The hidden edits' spans, merged and in order.
     hidden: Vec<Range<usize>>,
     /// The comments, in order: none for JSON.
     comments: &'s [Range<usize>],
@@ -77,7 +80,7 @@ impl<'s> Coverage<'s> {
             };
             match format {
                 DataFormat::Json => each_span(edit, add),
-                DataFormat::Toml => each_fragment(edit, (old, new), &mut add),
+                DataFormat::Toml => each_fragment(edit, (old, new), shows, &mut add),
             }
         }
         old_version.finish();
@@ -131,29 +134,28 @@ impl<'s> Coverage<'s> {
 }
 
 /// Passes `found` each fragment of a TOML `edit`, between the versions `old` and `new`, with
-/// the version it is in: each value's, and each kept member's of a key reorder whose text is
-/// the same in both versions.
+/// the version it is in: each value's, and of a key reorder, while it `shows`, each kept
+/// member's whose text is the same in both versions, or, hidden, every kept member's.
 fn each_fragment(
     edit: &DataEdit,
     (old, new): (&str, &str),
+    shows: bool,
     found: &mut impl FnMut(Side, Range<usize>),
 ) {
-    let mut location = |side: Side, location: &Location| {
-        for fragment in &location.fragments {
+    let mut fragments = |side: Side, fragments: &[Range<usize>]| {
+        for fragment in fragments {
             found(side, fragment.clone());
         }
     };
     match edit {
-        DataEdit::Add { new: added } => location(Side::Head, added),
-        DataEdit::Remove { old: removed } => location(Side::Base, removed),
-        DataEdit::Replace { old: before, new: after }
-        | DataEdit::Move {
+        DataEdit::Add { new: added } => fragments(Side::Head, &added.fragments),
+        DataEdit::Remove { old: removed } => fragments(Side::Base, &removed.fragments),
+        DataEdit::Replace {
             old: before,
             new: after,
-            ..
         } => {
-            location(Side::Base, before);
-            location(Side::Head, after);
+            fragments(Side::Base, &before.fragments);
+            fragments(Side::Head, &after.fragments);
         }
         DataEdit::KeyOrder {
             old: before,
@@ -166,19 +168,15 @@ fn each_fragment(
                 let Some(old_key) = olds.get(new_key.name.as_str()) else {
                     continue;
                 };
-                if texts(old, old_key) != texts(new, new_key) {
+                if shows && texts(old, old_key) != texts(new, new_key) {
                     continue;
                 }
-                for (side, key) in [(Side::Base, *old_key), (Side::Head, new_key)] {
-                    for fragment in &key.fragments {
-                        found(side, fragment.clone());
-                    }
-                }
+                fragments(Side::Base, &old_key.fragments);
+                fragments(Side::Head, &new_key.fragments);
             }
         }
-        DataEdit::Container {
-            side, bytes, key, ..
-        } => found(*side, super::spanned(bytes, key.as_ref())),
+        // TOML pairs no moves, so no move or split container reaches here.
+        DataEdit::Move { .. } | DataEdit::Container { .. } => {}
     }
 }
 
@@ -244,7 +242,7 @@ impl<'s> Version<'s> {
     }
 
     /// Adds `span`, shown when `shows`, a shown one widened over the whitespace around it, and
-    /// in TOML over a comma that may part it from the value beside it in an array or an inline
+    /// in TOML over a comma that parts it from the value beside it in an array or an inline
     /// table, with the whitespace past that comma, on each side.
     fn add(&mut self, span: Range<usize>, shows: bool) {
         if !shows {
@@ -252,7 +250,11 @@ impl<'s> Version<'s> {
             return;
         }
         let bytes = self.source.as_bytes();
-        let before = |at: usize| at.checked_sub(1).and_then(|before| bytes.get(before)).copied();
+        let before = |at: usize| {
+            at.checked_sub(1)
+                .and_then(|before| bytes.get(before))
+                .copied()
+        };
         let back = |mut start: usize| {
             while before(start).is_some_and(is_space) {
                 start -= 1;
@@ -268,10 +270,13 @@ impl<'s> Version<'s> {
         let mut start = back(span.start.min(bytes.len()));
         let mut end = forward(span.end.min(bytes.len()));
         if self.format == DataFormat::Toml {
+            // A comma before the span parts it from the value before; one after parts it from
+            // the value after only when one follows, and is otherwise an optional trailing
+            // comma, which no edit shows.
             if before(start) == Some(b',') {
                 start = back(start - 1);
             }
-            if bytes.get(end) == Some(&b',') {
+            if bytes.get(end) == Some(&b',') && !closes(bytes, end + 1) {
                 end = forward(end + 1);
             }
         }
@@ -309,20 +314,47 @@ impl<'s> Version<'s> {
             || covering(&self.shown, bytes.start).is_some_and(|span| bytes.end <= span.end)
     }
 
-    /// Whether `bytes`, a changed stretch, lies inside one visible edit's widened span and
-    /// clear of every comment.
+    /// Whether `bytes`, a changed stretch of a TOML version, lies inside one visible edit's
+    /// widened span, clear of every comment and every hidden edit's fragments, on lines with no
+    /// comment the visible spans leave out, and holds nothing the view's rows show otherwise:
+    /// a carriage return, or the end of a version that lacks a final line break.
     fn shows(&self, bytes: &Range<usize>) -> bool {
-        if bytes.is_empty() {
-            return true;
+        let Some(text) = self
+            .source
+            .get(bytes.clone())
+            .filter(|text| !text.is_empty())
+        else {
+            return bytes.is_empty();
+        };
+        if text.contains('\r') || (bytes.end == self.source.len() && !self.source.ends_with('\n')) {
+            return false;
         }
+        if overlaps(self.comments, bytes) || overlaps(&self.hidden, bytes) {
+            return false;
+        }
+        let lines = self.lines_of(bytes);
         let first = self
             .comments
-            .partition_point(|comment| comment.end <= bytes.start);
-        let commented = self
+            .partition_point(|comment| comment.end <= lines.start);
+        let unshown = self
             .comments
-            .get(first)
-            .is_some_and(|comment| comment.start < bytes.end);
-        !commented && self.around(bytes)
+            .iter()
+            .skip(first)
+            .take_while(|comment| comment.start < lines.end)
+            .any(|comment| {
+                covering(&self.shown, comment.start).is_none_or(|span| span.end < comment.end)
+            });
+        !unshown && self.around(bytes)
+    }
+
+    /// The bytes of the whole lines that hold a byte of `bytes`, which is not empty.
+    fn lines_of(&self, bytes: &Range<usize>) -> Range<usize> {
+        let line = |byte: usize| self.lines.partition_point(|&start| start <= byte);
+        let first = line(bytes.start).saturating_sub(1);
+        let after = line(bytes.end.saturating_sub(1).max(bytes.start));
+        let start = self.lines.get(first).copied().unwrap_or(0);
+        let end = self.lines.get(after).copied().unwrap_or(self.source.len());
+        start..end
     }
 
     /// Whether a token byte of `bytes` lies inside a hidden edit's span.
@@ -351,6 +383,30 @@ fn merge(spans: &mut Vec<Range<usize>>) {
         }
         joins
     });
+}
+
+/// Whether a span of `spans`, in order and apart, shares a byte with `bytes`.
+fn overlaps(spans: &[Range<usize>], bytes: &Range<usize>) -> bool {
+    let first = spans.partition_point(|span| span.end <= bytes.start);
+    spans.get(first).is_some_and(|span| span.start < bytes.end)
+}
+
+/// Whether the first byte from `at` on in `bytes`, past whitespace and comments, closes an
+/// array or an inline table, or is the end of the text.
+fn closes(bytes: &[u8], at: usize) -> bool {
+    let mut at = at;
+    loop {
+        match bytes.get(at) {
+            Some(&byte) if is_space(byte) => at += 1,
+            Some(b'#') => {
+                while bytes.get(at).is_some_and(|&byte| byte != b'\n') {
+                    at += 1;
+                }
+            }
+            Some(b']' | b'}') | None => return true,
+            Some(_) => return false,
+        }
+    }
 }
 
 /// The span of `spans`, merged and in order, that holds `byte`.

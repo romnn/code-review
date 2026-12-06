@@ -61,11 +61,15 @@ table, a trailing comma, a comment.
   path, in the same order among the values around it, which the text diff only moved. In TOML,
   which can say the same data in other words, the rule is positive: every byte the chunk
   changes, token or whitespace, lies inside a visible edit's fragments, or in the whitespace
-  around one with the comma that may part it from its neighbor in an array or an inline table,
-  and none lies inside a comment. So a changed comment keeps its unit open even inside an array
-  the view shows, and a rewrite with no entry, such as a trailing comma or a dotted key for a
-  header, stays open. A key reorder shows a kept member's fragments only where its text is the
-  same in both versions, since it shows only the order. The edits a view hides are the key
+  around one with a comma that must part it from its neighbor in an array or an inline table,
+  never an optional trailing comma, and none lies inside a comment or a hidden edit's fragments.
+  So a changed comment keeps its unit open even inside an array the view shows, and a rewrite
+  with no entry, such as a trailing comma or a dotted key for a header, stays open. A changed
+  byte on a line with a comment the visible fragments leave out, a carriage return, or a change
+  that reaches the end of a version without a final line break needs the text too, since the
+  view's rows show none of them. A key reorder shows a kept member's fragments only where its
+  text is the same in both versions, since it shows only the order, and hidden it hides every
+  kept member's fragments, even where a visible replacement covers the same bytes. The edits a view hides are the key
   reorders the reviewer hid. While a summary of moves is folded the keys mark nothing and say
   so, since it hides where each value went, which the text may say only through an ancestor's
   key. Every other unit, a unit that is not
@@ -117,8 +121,8 @@ table, a trailing comma, a comment.
   its fragments as the file spells them, each from the start of its line when only indentation
   comes before it there, and never dedented, since a multi-line string's lines are its content
   and a change of their indentation must show; a value declared in several places shows each
-  run as a snippet of its own, the later ones under a line naming their lines, such as
-  `⋯ L12–20`, and its header names every run, such as `added · L1–5, L12–20`. A key spelled
+  run as a snippet of its own, its header naming each version's first run, such as
+  `added · L1–5`, and each later run under a line naming its own, such as `⋯ L12–20`. A key spelled
   with other escapes shows its whole member, key and value, and so does an added or removed
   member whose key is spelled with escapes, such as one left beside a move that split the
   object holding it. A key reorder names the kept keys in
@@ -174,6 +178,12 @@ table, a trailing comma, a comment.
   a reworded comment, or a comment beside a changed value in the same unit leaves the unit to
   the text, and so does a member a key reorder moved whose text changed too.
 - A TOML value that moved shows as removed where it was and added where it is.
+- Known limitations: Enter on a key reorder of a TOML table only headers or dotted keys
+  declare, such as the parent `a` of `[a.b]` and `[a.c]`, looks for a hunk that changes a kept
+  key where it is first named, which may be another table's header, so it can land on an
+  unrelated edit. And every edit holds a list of fragments, empty for JSON, so a huge JSON
+  comparison reaches its bound on what its edits hold a little earlier than its edits alone
+  would.
 - An added member's place among the object's other members shows only as its line, since a
   key reorder lists the kept keys alone; RFC 8259 gives an object's members no order.
 - A live review that captures a new version of the file shows its text until the new version's

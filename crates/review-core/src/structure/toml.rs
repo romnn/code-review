@@ -31,7 +31,7 @@ use toml_parser::parser::EventReceiver;
 use toml_parser::{ErrorSink, Span};
 
 use super::tree::{Document, Member, Shape, Spelled, Value, line_at};
-use super::{Fallback, Limits};
+use super::{DataFormat, Fallback, Limits};
 use crate::view::Side;
 
 /// The tokens that stand for where a table opens and closes, and an array, which TOML spells
@@ -69,6 +69,7 @@ pub(super) fn read<'a>(
     };
     sealer.seal(&mut root);
     Ok(Document {
+        format: DataFormat::Toml,
         source,
         text: Cow::Owned(sealer.text),
         tokens: sealer.tokens,
@@ -322,11 +323,17 @@ fn whole(bytes: Range<usize>, shape: Shape) -> Value {
 fn parts(header: Option<Range<usize>>, shape: Shape) -> Value {
     let extents: Vec<Range<usize>> = match &shape {
         Shape::Object(members) => members.iter().map(extent).collect(),
-        Shape::Array(elements) => elements.iter().map(|element| element.bytes.clone()).collect(),
+        Shape::Array(elements) => elements
+            .iter()
+            .map(|element| element.bytes.clone())
+            .collect(),
         Shape::Scalar => Vec::new(),
     };
     let all = || header.iter().chain(&extents);
-    let bytes = match (all().map(|part| part.start).min(), all().map(|part| part.end).max()) {
+    let bytes = match (
+        all().map(|part| part.start).min(),
+        all().map(|part| part.end).max(),
+    ) {
         (Some(start), Some(end)) => start..end,
         _ => 0..0,
     };
@@ -662,7 +669,11 @@ mod tests {
             ("a = 1 # one", "a = 1 # uno"),
         ];
         for (old, new) in alike {
-            assert_eq!(described(old, new)?, Vec::<String>::new(), "{old:?} -> {new:?}");
+            assert_eq!(
+                described(old, new)?,
+                Vec::<String>::new(),
+                "{old:?} -> {new:?}"
+            );
         }
         Ok(())
     }
@@ -720,7 +731,13 @@ mod tests {
         "#};
         let new = old.replace("  second", "    second");
         let diff = diff_toml(old, &new)?;
-        let [DataEdit::Replace { old: before, new: after }] = diff.edits.as_slice() else {
+        let [
+            DataEdit::Replace {
+                old: before,
+                new: after,
+            },
+        ] = diff.edits.as_slice()
+        else {
             eyre::bail!("expected one replacement, got {:?}", diff.edits);
         };
         assert_eq!(fragments(old, before), old.trim_end());
@@ -733,7 +750,12 @@ mod tests {
     /// extending an inline table, and a bad escape.
     #[test]
     fn invalid_toml_falls_back() {
-        let at = |line: usize| Some(Fallback::Toml { side: Side::Head, line });
+        let at = |line: usize| {
+            Some(Fallback::Toml {
+                side: Side::Head,
+                line,
+            })
+        };
         let new = |text: &str| diff_toml("", text).err();
         let twice = indoc! {"
             a = 1

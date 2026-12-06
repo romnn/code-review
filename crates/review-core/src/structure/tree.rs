@@ -1,19 +1,23 @@
 //! The document model the comparison reads every format into: a tree of values, each with the
 //! stretches of source that spell it out, and the tokens that decide which values are equal.
 //!
-//! A JSON value is one stretch, its bytes.
+//! A JSON value is one stretch, its bytes, from its key when it is a member.
 //! A TOML table is not: TOML resolves a value's path from its key and the table its
 //! declaration is under, so one table may be declared in several stretches of a file, and each
 //! of its members wherever the file declares it.
 //! So each value says how its source spells it, and [`Document::fragments`] finds the
-//! stretches of a member or a value from that.
+//! stretches of a TOML member or value from that.
 
 use std::borrow::Cow;
 use std::ops::Range;
 
+use super::DataFormat;
+
 /// One version of a document, read.
 #[derive(Debug)]
 pub(super) struct Document<'a> {
+    /// The format the document was read in.
+    pub format: DataFormat,
     /// The source text every value's ranges point into.
     pub source: &'a str,
     /// The text the tokens point into: the source itself for JSON, whose tokens are its own; for
@@ -98,13 +102,17 @@ impl Document<'_> {
     }
 
     /// The stretches of source that declare `member`, or `value` when it is no member, in
-    /// order, those apart only by whitespace and comments joined.
+    /// order, those apart only by whitespace and comments joined; none for JSON, whose value
+    /// is its bytes, from its key when it is a member, which its location already holds.
     ///
     /// A value spelled whole is one stretch: its member's key through its value, or the value
     /// alone.
     /// A value spelled in parts is its header and the stretches of each of its members or
     /// elements.
     pub fn fragments(&self, value: &Value, member: Option<&Member>) -> Vec<Range<usize>> {
+        if self.format == DataFormat::Json {
+            return Vec::new();
+        }
         let mut fragments = Vec::new();
         match member {
             Some(member) => collect_member(member, &mut fragments),
@@ -113,10 +121,7 @@ impl Document<'_> {
         fragments.sort_by_key(|fragment| fragment.start);
         fragments.dedup_by(|next, kept| {
             let joins = next.start <= kept.end
-                || self
-                    .source
-                    .get(kept.end..next.start)
-                    .is_some_and(is_trivia);
+                || self.source.get(kept.end..next.start).is_some_and(is_trivia);
             if joins {
                 kept.end = kept.end.max(next.end);
             }

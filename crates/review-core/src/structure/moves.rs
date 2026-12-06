@@ -34,9 +34,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::align::Budget;
-use super::compare::{fragment_bytes, path_bytes};
+use super::compare::path_bytes;
 use super::tree::{Document, Shape, Value};
-use super::{DataEdit, DataPath, Holder, Key, Location, PathPart, spanned};
+use super::{DataEdit, DataPath, Holder, Key, Location, PathPart};
 use crate::view::Side;
 
 /// Pairs the moves among `edits`, the path comparison of `old` with `new`, spending at most
@@ -224,10 +224,9 @@ impl<'p, 'd> Pass<'p, 'd> {
         Ok(edit.clone())
     }
 
-    /// `location`, copied once its path and fragments are charged; the edit that holds it
-    /// charges its slot.
+    /// `location`, copied once its path is charged; the edit that holds it charges its slot.
     fn copy_location(&self, location: &Location) -> Result<Location, Stopped> {
-        self.charge(location_bytes(location))?;
+        self.charge(path_bytes(location.path.parts()))?;
         Ok(location.clone())
     }
 
@@ -461,7 +460,7 @@ impl<'p, 'd> Pass<'p, 'd> {
             .iter()
             .map(Step::bytes)
             .fold(path_bytes(root_parts), usize::saturating_add);
-        self.charge(bytes.saturating_add(fragment_bytes(1)))?;
+        self.charge(bytes)?;
         let parts = root_parts
             .iter()
             .cloned()
@@ -471,7 +470,7 @@ impl<'p, 'd> Pass<'p, 'd> {
             path: DataPath::from(parts),
             bytes: value.bytes.clone(),
             key: walk.key.clone(),
-            fragments: vec![spanned(&value.bytes, walk.key.as_ref())],
+            fragments: Vec::new(),
         })
     }
 
@@ -580,14 +579,10 @@ impl<'p, 'd> Pass<'p, 'd> {
         value: &'v Value,
         location: &Location,
     ) -> Result<Vec<Child<'v>>, Stopped> {
-        let child = |pass: &mut Self, step: Step<'v>, value: &'v Value, key: Option<Range<usize>>| {
+        let child = |pass: &mut Self, step: Step<'v>, value: &'v Value, key| {
             let parts = location.path.parts();
             pass.spend(parts.len().saturating_add(1))?;
-            pass.charge(
-                path_bytes(parts)
-                    .saturating_add(step.bytes())
-                    .saturating_add(fragment_bytes(1)),
-            )?;
+            pass.charge(path_bytes(parts).saturating_add(step.bytes()))?;
             let mut parts = parts.to_vec();
             parts.push(step.part());
             Ok(Child {
@@ -595,8 +590,8 @@ impl<'p, 'd> Pass<'p, 'd> {
                 location: Location {
                     path: DataPath::from(parts),
                     bytes: value.bytes.clone(),
-                    fragments: vec![spanned(&value.bytes, key.as_ref())],
                     key,
+                    fragments: Vec::new(),
                 },
             })
         };
@@ -724,32 +719,22 @@ impl<T> Ends<T> {
     }
 }
 
-/// The bytes a copy of `edit` holds beyond its slot: its paths, their keys' text, its keys'
-/// names and the fragments of its locations and keys.
+/// The bytes a copy of `edit` holds beyond its slot: its paths, their keys' text and its keys'
+/// names.
 fn held(edit: &DataEdit) -> usize {
+    let path = |location: &Location| path_bytes(location.path.parts());
     match edit {
-        DataEdit::Add { new: location } | DataEdit::Remove { old: location } => {
-            location_bytes(location)
-        }
+        DataEdit::Add { new: location } | DataEdit::Remove { old: location } => path(location),
         DataEdit::Replace { old, new } | DataEdit::Move { old, new, .. } => {
-            location_bytes(old).saturating_add(location_bytes(new))
+            path(old).saturating_add(path(new))
         }
         DataEdit::KeyOrder { path, old, new } => old
             .iter()
             .chain(new)
-            .map(|key| {
-                size_of::<Key>()
-                    .saturating_add(key.name.len())
-                    .saturating_add(fragment_bytes(key.fragments.len()))
-            })
+            .map(|key| size_of::<Key>().saturating_add(key.name.len()))
             .fold(path_bytes(path.parts()), usize::saturating_add),
         DataEdit::Container { path, .. } => path_bytes(path.parts()),
     }
-}
-
-/// The bytes a copy of `location` holds beyond its own size: its path and its fragments.
-fn location_bytes(location: &Location) -> usize {
-    path_bytes(location.path.parts()).saturating_add(fragment_bytes(location.fragments.len()))
 }
 
 /// The edit that marks `value`, at `location` in the `side` version, as split.
@@ -772,8 +757,8 @@ mod tests {
 
     use super::super::align::Budget;
     use super::super::json;
-    use super::super::tree::{Document, Shape, Value};
     use super::super::tests::{describe, described};
+    use super::super::tree::{Document, Shape, Value};
     use super::super::{
         DataEdit, Holder, Limits, Location, StructuralDiff, compare, compare_read, diff_json,
         diff_json_within,

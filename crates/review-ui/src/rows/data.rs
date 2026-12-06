@@ -139,7 +139,8 @@ impl EntryKind {
 /// Where an entry is in one version of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot {
-    /// The zero-based lines that hold what the entry shows of that version.
+    /// The zero-based lines that hold what the entry shows of that version; for a TOML value
+    /// declared in several places, those of its first run, which its header names.
     pub lines: Range<usize>,
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
     /// hunk: those of the value, moved or not, of the whole member, for one added or removed
@@ -204,8 +205,8 @@ pub enum EntryShows {
 /// One run of declarations of a TOML value, as the file spells it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snippet {
-    /// The line above it that says where it is, such as `⋯ L12–20`, for each run but the
-    /// entry's first, whose lines its header names.
+    /// The line above it that says where it is, such as `⋯ L12–20`, for each run but the first
+    /// of each version, whose lines the entry's header names.
     pub label: Option<String>,
     /// The new version's text, empty for a run of the old version.
     pub text: String,
@@ -260,24 +261,14 @@ impl DataEntry {
     }
 
     /// The header's tag: the kind and the one-based lines in each version that has it, such as
-    /// `changed · L41 → L57`, each run of a TOML value declared in several places apart, such
-    /// as `added · L1–5, L12–20`.
+    /// `changed · L41 → L57`; for a TOML value declared in several places, the lines of its
+    /// first run, each later run naming its own above it.
     #[must_use]
     pub fn tag(&self) -> String {
         let lines = [&self.old, &self.new]
             .into_iter()
             .flatten()
-            .map(|spot| {
-                if spot.changed.len() > 1 {
-                    spot.changed
-                        .iter()
-                        .map(line_label)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                } else {
-                    line_label(&spot.lines)
-                }
-            })
+            .map(|spot| line_label(&spot.lines))
             .collect::<Vec<_>>()
             .join(" → ");
         format!("{} · {lines}", self.kind.label())
@@ -736,14 +727,12 @@ fn runs(text: &str, starts: &LineStarts, location: &Location) -> Vec<Run> {
         .collect()
 }
 
-/// Where `runs` are: from the first one's lines to the last one's, and each run's lines, where
-/// Enter looks for the declarations' hunk.
+/// Where `runs` are: the first one's lines, which the header names, and each run's lines,
+/// where Enter looks for the declarations' hunk.
 fn runs_spot(runs: &[Run]) -> Spot {
     let changed: Vec<Range<usize>> = runs.iter().map(|run| run.lines.clone()).collect();
-    let first = changed.first().map_or(0, |lines| lines.start);
-    let last = changed.last().map_or(first + 1, |lines| lines.end);
     Spot {
-        lines: first..last,
+        lines: changed.first().cloned().unwrap_or(0..1),
         changed,
         keys: Vec::new(),
         key: None,
@@ -764,12 +753,17 @@ fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
             text: text.to_owned(),
         };
     }
-    let removed = old.iter().map(|run| (run, Side::Base));
-    let added = new.iter().map(|run| (run, Side::Head));
+    let removed = old
+        .iter()
+        .enumerate()
+        .map(|(index, run)| (index, run, Side::Base));
+    let added = new
+        .iter()
+        .enumerate()
+        .map(|(index, run)| (index, run, Side::Head));
     let snippets = removed
         .chain(added)
-        .enumerate()
-        .map(|(index, (run, side))| {
+        .map(|(index, run, side)| {
             let (before, text) = match side {
                 Side::Base => (run.text.as_str(), ""),
                 Side::Head => ("", run.text.as_str()),
@@ -1834,8 +1828,9 @@ mod tests {
         Ok(())
     }
 
-    /// A TOML table declared in two places shows each run of its declarations, the second
-    /// under a line naming where it is, and its header names both.
+    /// A TOML table declared in two places shows each run of its declarations, the header
+    /// naming the first's lines and a line above the second naming its own, so no lines show
+    /// twice.
     #[test]
     fn a_split_toml_table_shows_each_run() -> eyre::Result<()> {
         let old = indoc! {"
@@ -1855,10 +1850,7 @@ mod tests {
         assert_eq!(
             shown(&toml_rows(old, new)?),
             [
-                (
-                    RowKind::DataPath,
-                    "/workspace [added · L1–2, L7–8]".to_owned()
-                ),
+                (RowKind::DataPath, "/workspace [added · L1–2]".to_owned()),
                 (RowKind::Added, "[workspace]".to_owned()),
                 (RowKind::Added, r#"members = ["a"]"#.to_owned()),
                 (RowKind::Info, "⋯ L7–8".to_owned()),

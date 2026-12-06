@@ -1410,8 +1410,10 @@ impl Changes<'_> {
     /// token that differs: one inside an edit, or one of a value both versions keep unchanged
     /// at the same path, which the text diff only moved.
     /// For TOML, which can spell the same data otherwise and has comments, every byte it
-    /// changes lies inside a visible edit's fragments, or in the whitespace and the comma
-    /// around one, and none inside a comment.
+    /// changes lies inside a visible edit's fragments, or in the whitespace around one with a
+    /// comma that must part it from its neighbor, none lies inside a comment or a hidden edit's
+    /// fragments, none shares a line with a comment the visible fragments leave out, and none
+    /// is a carriage return or the end of a version without a final line break.
     /// Every unit that is not a chunk needs the text.
     #[must_use]
     pub fn units_shown(

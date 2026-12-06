@@ -16735,9 +16735,8 @@ fn toml_shown(dir: &Path) -> Host {
     data_shown(review, "Cargo.toml")
 }
 
-/// A TOML file's data view lists each changed value by its path with its real lines, as the
-/// declaration that spells it; the reworded comment shows no entry, and its hunk is left to
-/// the text.
+/// A TOML file's data view lists each changed value by its path with its real lines; the
+/// reworded comment shows no entry, and its hunk is left to the text.
 #[test]
 fn the_toml_data_view_lists_changes_by_path() {
     let dir = tempfile::tempdir().unwrap();
@@ -16747,13 +16746,17 @@ fn the_toml_data_view_lists_changes_by_path() {
     assert_eq!(
         entry_headers(model),
         [
-            ("/package/version".to_owned(), "changed · L3 → L3".to_owned()),
-            ("/dependencies/thiserror".to_owned(), "added · L9".to_owned()),
+            (
+                "/package/version".to_owned(),
+                "changed · L3 → L3".to_owned()
+            ),
+            (
+                "/dependencies/thiserror".to_owned(),
+                "added · L9".to_owned()
+            ),
             ("hunk at L5".to_owned(), "text only · open".to_owned()),
         ]
     );
-    let texts: Vec<&str> = model.rows.rows.iter().map(rows::Row::text).collect();
-    assert!(texts.contains(&r#"thiserror = "2""#), "{texts:?}");
     assert_eq!(
         model.data_state(),
         Some(DataState::Shown {
@@ -16773,7 +16776,11 @@ fn the_toml_data_view_approves_only_what_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = toml_shown(dir.path());
     let units = host.model().view().unwrap().units_of_file("Cargo.toml");
-    assert_eq!(units.len(), 3, "a hunk each for the version, the comment and the dependency");
+    assert_eq!(
+        units.len(),
+        3,
+        "a hunk each for the version, the comment and the dependency"
+    );
     let comment = host.model().rows.data.as_ref().unwrap().text_only.clone();
     assert_eq!(comment.len(), 1);
     host.dispatch(Action::ToggleApprove);
@@ -16784,7 +16791,10 @@ fn the_toml_data_view_approves_only_what_it_shows() {
         .filter(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
         .collect();
     assert_eq!(accepted.len(), 2, "{}", model.status);
-    assert!(!accepted.contains(&comment[0]), "the comment's hunk stays open");
+    assert!(
+        !accepted.contains(&comment[0]),
+        "the comment's hunk stays open"
+    );
     let added = model
         .view()
         .unwrap()

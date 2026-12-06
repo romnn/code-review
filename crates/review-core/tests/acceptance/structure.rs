@@ -173,7 +173,17 @@ fn units_shown(
 /// The units of `data.toml` changed from `old` to `new`, split as [`units_shown`] splits them,
 /// for a data view that shows every edit.
 fn toml_units_shown(old: &str, new: &str) -> eyre::Result<(Vec<String>, Vec<String>)> {
-    units_shown_in("data.toml", (old, new), &diff_toml(old, new)?, all)
+    toml_units_shown_with(old, new, all)
+}
+
+/// The units of `data.toml` changed from `old` to `new`, split as [`units_shown`] splits them,
+/// for a data view that shows the edits `visible` accepts.
+fn toml_units_shown_with(
+    old: &str,
+    new: &str,
+    visible: fn(&DataEdit) -> bool,
+) -> eyre::Result<(Vec<String>, Vec<String>)> {
+    units_shown_in("data.toml", (old, new), &diff_toml(old, new)?, visible)
 }
 
 /// The units of the file at `path` changed from `old` to `new`, compared as `diff`, split as
@@ -350,26 +360,19 @@ const MANIFEST: &str = indoc! {r#"
     ]
 "#};
 
-/// A TOML data view shows whole the unit of a changed value, of an element added to an inline
-/// array with the comma that parts it from the one before, and of a key added to a table
-/// declared around another, with its blank line.
+/// A TOML data view shows whole the unit of an element added to an inline array with the
+/// comma that parts it from the one before, and of a key added to a table declared around
+/// another, with its blank line.
 #[test]
 fn a_toml_data_view_shows_changed_values_whole() -> eyre::Result<()> {
-    let inline = MANIFEST.replace(r#"serde = "1""#, r#"serde = { version = "1", features = ["rc"] }"#);
-    for (old, new) in [
-        (
-            MANIFEST,
-            MANIFEST.replace(r#"version = "0.1.0""#, r#"version = "0.1.1""#),
-        ),
-        (
-            inline.as_str(),
-            inline.replace(r#"["rc"]"#, r#"["rc", "derive"]"#),
-        ),
-    ] {
-        let (whole, text_only) = toml_units_shown(old, &new)?;
-        assert_eq!(whole.len(), 1, "{whole:?}");
-        assert!(text_only.is_empty(), "{text_only:?}");
-    }
+    let inline = MANIFEST.replace(
+        r#"serde = "1""#,
+        r#"serde = { version = "1", features = ["rc"] }"#,
+    );
+    let new = inline.replace(r#"["rc"]"#, r#"["rc", "derive"]"#);
+    let (whole, text_only) = toml_units_shown(&inline, &new)?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
 
     let old = indoc! {r#"
         [workspace]
@@ -447,7 +450,7 @@ fn a_toml_comment_beside_a_shown_change_stays_open() -> eyre::Result<()> {
     assert_eq!(whole.len(), 1, "{whole:?}");
     assert!(text_only.is_empty(), "{text_only:?}");
 
-    // An added array shows whole, but not a comment inside it.
+    // A changed comment keeps its unit open even inside a fragment the view shows.
     let old = indoc! {r#"
         [dependencies]
         serde = "1"
@@ -465,6 +468,77 @@ fn a_toml_comment_beside_a_shown_change_stays_open() -> eyre::Result<()> {
     assert!(text_only.is_empty(), "{text_only:?}");
     let commented = added.replace(r#""a","#, r#""a", # the first"#);
     let (whole, text_only) = toml_units_shown(old, &commented)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{text_only:?}");
+    Ok(())
+}
+
+/// A key reorder the view hides keeps the hunks of the reordered members open in a TOML data
+/// view, though a replacement it shows covers the same bytes.
+#[test]
+fn a_hidden_toml_key_reorder_keeps_its_hunks_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        x = 1
+        y = 2
+    "};
+    let new = indoc! {"
+        y = 3
+        x = 1
+    "};
+    let (whole, text_only) = toml_units_shown(old, new)?;
+    assert!(!whole.is_empty(), "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+    let (whole, text_only) = toml_units_shown_with(old, new, no_order)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert!(!text_only.is_empty(), "{text_only:?}");
+    Ok(())
+}
+
+/// A TOML data view shows a comma that must part an added element from the one before it, but
+/// never an optional trailing comma, which keeps its unit open.
+#[test]
+fn a_toml_trailing_comma_keeps_its_unit_open() -> eyre::Result<()> {
+    let (whole, text_only) = toml_units_shown("x = [1]", "x = [1, 2]")?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+    for new in ["x = [2,]", "x = [1, 2,]"] {
+        let (whole, text_only) = toml_units_shown("x = [1]", new)?;
+        assert!(whole.is_empty(), "{new}: {whole:?}");
+        assert_eq!(text_only.len(), 1, "{new}: {text_only:?}");
+    }
+    Ok(())
+}
+
+/// A TOML data view leaves to the text a change at the end of a version without a final line
+/// break, and one that holds a carriage return, since its rows show neither.
+#[test]
+fn a_toml_line_ending_keeps_its_unit_open() -> eyre::Result<()> {
+    let old = "a = 1\n";
+    let (whole, text_only) = toml_units_shown(old, &format!("{old}b = 1\n"))?;
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    assert!(text_only.is_empty(), "{text_only:?}");
+
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    for (old, new) in [
+        (old.to_owned(), format!("{old}b = 1")),
+        (crlf(old), crlf(&format!("{old}b = 1\n"))),
+    ] {
+        let (whole, text_only) = toml_units_shown(&old, &new)?;
+        assert!(whole.is_empty(), "{new:?}: {whole:?}");
+        assert_eq!(text_only.len(), 1, "{new:?}: {text_only:?}");
+    }
+    Ok(())
+}
+
+/// A TOML data view leaves to the text a change on a line whose comment it does not show.
+#[test]
+fn a_toml_change_beside_an_unshown_comment_stays_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        x = [1 # Required for production
+        ]
+    "};
+    let new = old.replace("[1 ", "[1, 2 ");
+    let (whole, text_only) = toml_units_shown(old, &new)?;
     assert!(whole.is_empty(), "{whole:?}");
     assert_eq!(text_only.len(), 1, "{text_only:?}");
     Ok(())

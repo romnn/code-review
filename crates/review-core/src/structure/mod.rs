@@ -115,10 +115,11 @@ pub struct Location {
     /// key-value pair's whole key, dotted parts included, or the key that first names a TOML
     /// table, in a header or a dotted key.
     pub key: Option<Range<usize>>,
-    /// The stretches of that version's source that declare the value, as byte offsets, in
-    /// order, those apart only by whitespace and comments joined: one for a value spelled whole,
-    /// such as any JSON value, its key through its value when it is a member; for a TOML table,
+    /// For TOML, the stretches of that version's source that declare the value, as byte
+    /// offsets, in order, those apart only by whitespace and comments joined: one for a scalar,
+    /// an array or an inline table, its key through its value when it is a member; for a table,
     /// its header, if it has one, and the declarations of its members, wherever they are.
+    /// None for JSON, whose value is its bytes, from its key when it is a member.
     pub fragments: Vec<Range<usize>>,
 }
 
@@ -133,7 +134,7 @@ pub struct Key {
     /// The member's value, as byte offsets into that version's source, as [`Location::bytes`]
     /// says.
     pub value: Range<usize>,
-    /// The stretches that declare the member, as [`Location::fragments`] says.
+    /// The stretches that declare the member, as [`Location::fragments`] says: none for JSON.
     pub fragments: Vec<Range<usize>>,
 }
 
@@ -448,12 +449,6 @@ pub(crate) fn diff_toml_within(
         old_comments: old.comments,
         new_comments: new.comments,
     })
-}
-
-/// The one stretch a value spelled whole takes, `bytes`, from its member's `key` when it is
-/// one.
-fn spanned(bytes: &Range<usize>, key: Option<&Range<usize>>) -> Range<usize> {
-    key.map_or(bytes.start, |key| key.start)..bytes.end
 }
 
 #[cfg(test)]
