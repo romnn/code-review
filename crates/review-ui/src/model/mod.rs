@@ -243,10 +243,13 @@ struct Place {
     /// The selected hunk: its index depends on the view, the hunk does not.
     hunk: Option<crate::rows::Hunk>,
     top: present::Anchor,
-    /// What the top row showed, to find it again in rows laid out in another view.
+    /// What the top row showed, to find it again in rows laid out in another view or layout.
     key: Option<present::RowKey>,
     /// The view the rows were laid out in when the place was taken.
     view: crate::config::DiffView,
+    /// The layout the rows were laid out in when the place was taken: unified and side by side
+    /// build different rows.
+    layout: crate::config::DiffLayout,
 }
 
 /// A `/` search in the diff or the buffer.
@@ -351,6 +354,10 @@ impl Blobs {
                 .into_iter()
                 .filter_map(|head| Some((head.clone(), self.syntax_of(&head)?)))
                 .collect(),
+            sources: move_sources(view, file)
+                .into_iter()
+                .filter_map(|source| Some((source.clone(), self.syntax_of(&source)?)))
+                .collect(),
         }
     }
 
@@ -413,6 +420,32 @@ fn side_key(side: &review_core::analysis::EntrySide) -> state::SideKey {
         oid: side.oid.clone(),
         path: side.path.clone(),
     }
+}
+
+/// The base versions the moves into `file` leave, whose lines a move's edits show: every
+/// file's base version is highlighted, so these are too.
+fn move_sources(
+    view: &rows::Source<'_>,
+    file: &review_core::analysis::FileChange,
+) -> Vec<state::SideKey> {
+    let analysis = view.analysis();
+    let mut sources: Vec<state::SideKey> = Vec::new();
+    for found in &analysis.moves {
+        if !file.units.contains(&found.target.unit) {
+            continue;
+        }
+        let source = analysis
+            .unit(found.source.unit)
+            .and_then(|unit| analysis.file_of(unit))
+            .and_then(|source| source.old.as_ref())
+            .map(side_key);
+        if let Some(source) = source
+            && !sources.contains(&source)
+        {
+            sources.push(source);
+        }
+    }
+    sources
 }
 
 /// The heads that `file`'s chunks that changed since they were reviewed show their reviewed

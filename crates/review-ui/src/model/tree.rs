@@ -331,15 +331,19 @@ impl Model {
             self.select_first_open_hunk();
         }
         self.diff_scroll.stop();
-        // A place taken in the other view names a row of other rows: it is found again by
-        // what it showed.
+        // A place taken in the other view or layout names a row of other rows: it is found
+        // again by what it showed.
         // A remembered place is its row alone: a wrapped line shows from its start.
         let top = place
             .as_ref()
             .map_or_else(super::present::Anchor::default, |place| match &place.key {
-                Some(key) if place.view != self.presented.view => key
-                    .find(&self.rows)
-                    .map_or(place.top, |row| super::present::Anchor { row, ..place.top }),
+                Some(key)
+                    if place.view != self.presented.view
+                        || place.layout != self.presented.layout =>
+                {
+                    key.find(&self.rows)
+                        .map_or(place.top, |row| super::present::Anchor { row, ..place.top })
+                }
                 _ => place.top,
             });
         // A file seen for the first time shows from its first change that needs the reviewer,
@@ -377,6 +381,7 @@ impl Model {
                     top,
                     key,
                     view: self.presented.view,
+                    layout: self.presented.layout,
                 },
             );
         }

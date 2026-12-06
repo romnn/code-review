@@ -933,6 +933,8 @@ mod tests {
             quiet: false,
             moved: false,
             reviewed: None,
+            slot: None,
+            source: None,
         }
     }
 
@@ -942,7 +944,7 @@ mod tests {
             unit: "u1-0".parse().unwrap(),
             hunk: Some(0),
             source: 0,
-            body: Body::Pair(Pair { left, right }),
+            body: Body::Pair(Box::new(Pair { left, right })),
         }
     }
 

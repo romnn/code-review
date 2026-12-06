@@ -14,7 +14,7 @@ use review_core::UnitId;
 
 use crate::config::{Density, DiffLayout, DiffView};
 
-use super::{Body, Cell, Layout, Note, Pair, Row, RowKind};
+use super::{Body, Cell, Layout, Note, Pair, Row, RowKind, Slot};
 
 /// How the rows are laid out on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,8 @@ struct Lane {
 
 /// The lane a row pairs in, or `None` for a row that stays across the width: the tool's own
 /// rows.
+/// A line with a place side by side goes to the side its place names, as a line a move kept
+/// does to each side, from each of its versions.
 fn lane_of(row: &Row) -> Option<Lane> {
     let (side, nested) = match row.kind() {
         RowKind::Removed => (Side::Removed, false),
@@ -105,7 +107,20 @@ fn lane_of(row: &Row) -> Option<Lane> {
         RowKind::NestedSame => (Side::Context, true),
         _ => return None,
     };
+    let side = match slot_of(row) {
+        Some(Slot { old: true, .. }) => Side::Removed,
+        Some(Slot { old: false, .. }) => Side::Added,
+        None => side,
+    };
     Some(Lane { side, nested })
+}
+
+/// The place side by side of a row's line, where it has one.
+fn slot_of(row: &Row) -> Option<Slot> {
+    match &row.body {
+        Body::Code(cell) => cell.slot,
+        Body::Pair(_) | Body::Note(_) => None,
+    }
 }
 
 /// Takes the row's cell; only called on code rows.
@@ -116,13 +131,16 @@ fn into_cell(row: Row) -> Option<Cell> {
     }
 }
 
-/// Pairs removed lines with the added lines right after them, and unchanged lines with
-/// themselves; a nested diff's old lines likewise with its new lines.
+/// Pairs removed lines with the added lines right after them, as their places side by side
+/// say, and unchanged lines with themselves; a nested diff's old lines likewise with its new
+/// lines.
 ///
 /// A run of removed lines and the run of added lines that follows it pair only within one unit
-/// and hunk, and only with lines of their own kind (a nested diff's with a nested diff's),
-/// line by line, and the shorter side is padded; anything between them, such as a move's row,
-/// ends the run.
+/// and hunk, and only with lines of their own kind (a nested diff's with a nested diff's); a
+/// removed line and an added line face each other only where they take the same row, as the
+/// edit script's pairing put them, and every other line faces padding, in the order of the
+/// rows, never in the order of the lines alone.
+/// Anything between the runs, such as a move's row, ends the run.
 fn pair(rows: Vec<Row>, projected: &mut [usize]) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter().peekable();
@@ -162,60 +180,114 @@ fn pair(rows: Vec<Row>, projected: &mut [usize]) -> Vec<Row> {
                     unit,
                     hunk,
                     source,
-                    body: Body::Pair(Pair {
+                    body: Body::Pair(Box::new(Pair {
                         left: Some(left),
                         right: Some(right),
-                    }),
+                    })),
                 });
             }
             Side::Removed | Side::Added => {
                 let (file, unit, hunk) = (row.file, row.unit, row.hunk);
-                let run = |next: &Row, side: Side| {
+                let next = |next: &Row, side: Side| {
                     lane_of(next) == Some(Lane { side, nested })
                         && next.unit == unit
                         && next.hunk == hunk
                 };
-                let mut removed: Vec<Row> = Vec::new();
-                let mut added: Vec<Row> = Vec::new();
+                let mut run = Run {
+                    file,
+                    unit,
+                    hunk,
+                    removed: Vec::new(),
+                    added: Vec::new(),
+                };
                 if side == Side::Removed {
-                    removed.push(row);
-                    while let Some(next) = rows.next_if(|next| run(next, Side::Removed)) {
-                        removed.push(next);
+                    run.removed.push(row);
+                    while let Some(row) = rows.next_if(|row| next(row, Side::Removed)) {
+                        run.removed.push(row);
                     }
                 } else {
-                    added.push(row);
+                    run.added.push(row);
                 }
                 // The added lines right after the removed ones, of the same unit and hunk.
-                while let Some(next) = rows.next_if(|next| run(next, Side::Added)) {
-                    added.push(next);
+                while let Some(row) = rows.next_if(|row| next(row, Side::Added)) {
+                    run.added.push(row);
                 }
-                let lines = removed.len().max(added.len());
-                let mut removed = removed.into_iter();
-                let mut added = added.into_iter();
-                for _ in 0..lines {
-                    let left = removed.next();
-                    let right = added.next();
-                    let index = out.len();
-                    let mut source = usize::MAX;
-                    for row in [&left, &right].into_iter().flatten() {
-                        set(projected, row.source, index);
-                        source = source.min(row.source);
-                    }
-                    out.push(Row {
-                        file,
-                        unit,
-                        hunk,
-                        source,
-                        body: Body::Pair(Pair {
-                            left: left.and_then(into_cell),
-                            right: right.and_then(into_cell),
-                        }),
-                    });
-                }
+                run.push(&mut out, projected);
             }
         }
     }
     out
+}
+
+/// A run of removed lines and the run of added lines after it, of one unit and display hunk.
+struct Run {
+    file: usize,
+    unit: UnitId,
+    hunk: Option<usize>,
+    removed: Vec<Row>,
+    added: Vec<Row>,
+}
+
+impl Run {
+    /// Pushes the run's lines side by side onto `out`: two lines in one row face each other;
+    /// otherwise the line of the earlier row comes first, and a line without a row faces
+    /// padding, the removed one first.
+    /// The run is found again at its first row, wherever its first line lands, so a unit that
+    /// starts with it starts there.
+    fn push(self, out: &mut Vec<Row>, projected: &mut [usize]) {
+        let Self {
+            file,
+            unit,
+            hunk,
+            removed,
+            added,
+        } = self;
+        let (first, first_source) = (
+            out.len(),
+            removed
+                .iter()
+                .chain(&added)
+                .map(|row| row.source)
+                .min()
+                .unwrap_or(usize::MAX),
+        );
+        let mut removed = removed.into_iter().peekable();
+        let mut added = added.into_iter().peekable();
+        loop {
+            let row_of = |row: Option<&Row>| row.and_then(slot_of).map(|slot| slot.row);
+            let (left_row, right_row) = (row_of(removed.peek()), row_of(added.peek()));
+            let (left, right) = match (removed.peek().is_some(), added.peek().is_some()) {
+                (false, false) => break,
+                (true, false) => (removed.next(), None),
+                (false, true) => (None, added.next()),
+                (true, true) => match (left_row, right_row) {
+                    (Some(left), Some(right)) if left == right => (removed.next(), added.next()),
+                    (Some(left), Some(right)) if right < left => (None, added.next()),
+                    _ => (removed.next(), None),
+                },
+            };
+            let index = out.len();
+            let mut source = usize::MAX;
+            for row in [&left, &right].into_iter().flatten() {
+                set(projected, row.source, index);
+                source = source.min(row.source);
+            }
+            out.push(Row {
+                file,
+                unit,
+                hunk,
+                source,
+                body: Body::Pair(Box::new(Pair {
+                    left: left.and_then(into_cell),
+                    right: right.and_then(into_cell),
+                })),
+            });
+        }
+        set(projected, first_source, first);
+        if let Some(row) = out.get_mut(first) {
+            row.source = first_source;
+        }
+    }
 }
 
 /// Records that the unified row `source` now shows at the row `at`, through whatever earlier
@@ -429,8 +501,21 @@ mod tests {
                 quiet: false,
                 moved: false,
                 reviewed: None,
+                slot: None,
+                source: None,
             }),
         }
+    }
+
+    /// `row`, its line in row `at` side by side, on the side its kind names.
+    fn at(mut row: Row, at: usize) -> Row {
+        if let Body::Code(cell) = &mut row.body {
+            cell.slot = Some(Slot {
+                row: at,
+                old: matches!(cell.kind, RowKind::Removed | RowKind::NestedOld),
+            });
+        }
+        row
     }
 
     fn note(kind: RowKind, text: &str, unit: UnitId, hunk: Option<usize>) -> Row {
@@ -471,19 +556,19 @@ mod tests {
             .unzip()
     }
 
-    /// An unbalanced replacement pairs line by line and pads the shorter side; a real blank
-    /// line stays a line, never padding, and every line survives once, in order.
+    /// An unbalanced replacement pairs its lines as their rows say and pads the rest; a real
+    /// blank line stays a line, never padding, and every line survives once, in order.
     #[test]
     fn unbalanced_replacements_pad_without_losing_blank_lines() {
         let unit = unit_id("u1-0");
         let rows = vec![
             note(RowKind::Header, "lines 1–3", unit, Some(0)),
-            code(RowKind::Removed, "old one", unit, Some(0)),
-            code(RowKind::Removed, "", unit, Some(0)),
-            code(RowKind::Removed, "old three", unit, Some(0)),
-            code(RowKind::Added, "new one", unit, Some(0)),
+            at(code(RowKind::Removed, "old one", unit, Some(0)), 0),
+            at(code(RowKind::Removed, "", unit, Some(0)), 1),
+            at(code(RowKind::Removed, "old three", unit, Some(0)), 2),
+            at(code(RowKind::Added, "new one", unit, Some(0)), 0),
             code(RowKind::Context, "same", unit, None),
-            code(RowKind::Added, "", unit, Some(0)),
+            at(code(RowKind::Added, "", unit, Some(0)), 3),
         ];
         let shown = present(layout(rows), SIDE_BY_SIDE);
         let (left, right) = sides(&shown);
@@ -526,14 +611,16 @@ mod tests {
             cell.text = super::super::with_ending("end", review_core::LineEnding::Missing);
             cell.content_len = 3;
         }
-        let rows = vec![removed, code(RowKind::Added, "end", unit, Some(0))];
+        let rows = vec![
+            at(removed, 0),
+            at(code(RowKind::Added, "end", unit, Some(0)), 0),
+        ];
         let shown = present(layout(rows), SIDE_BY_SIDE);
-        let Body::Pair(Pair {
-            left: Some(left),
-            right: Some(right),
-        }) = &shown.rows[0].body
-        else {
+        let Body::Pair(pair) = &shown.rows[0].body else {
             panic!("one pair: {:?}", shown.rows);
+        };
+        let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
+            panic!("both sides: {pair:?}");
         };
         assert!(left.text.contains("no newline at end of file"));
         assert_eq!(left.code(), "end");
@@ -547,15 +634,15 @@ mod tests {
         let first = unit_id("u1-0");
         let second = unit_id("u1-1");
         let rows = vec![
-            code(RowKind::Removed, "a", first, Some(0)),
-            code(RowKind::Added, "b", second, Some(0)),
-            code(RowKind::Removed, "c", second, Some(1)),
+            at(code(RowKind::Removed, "a", first, Some(0)), 0),
+            at(code(RowKind::Added, "b", second, Some(0)), 0),
+            at(code(RowKind::Removed, "c", second, Some(1)), 1),
             note(RowKind::Moved, "↗ moved to x.rs:1–2", second, Some(1)),
-            code(RowKind::Removed, "d", second, Some(1)),
-            code(RowKind::NestedOld, "e", second, Some(1)),
-            code(RowKind::NestedNew, "f", second, Some(1)),
+            at(code(RowKind::Removed, "d", second, Some(1)), 1),
+            at(code(RowKind::NestedOld, "e", second, Some(1)), 2),
+            at(code(RowKind::NestedNew, "f", second, Some(1)), 2),
             code(RowKind::NestedSame, "g", second, Some(1)),
-            code(RowKind::Added, "h", second, Some(1)),
+            at(code(RowKind::Added, "h", second, Some(1)), 1),
         ];
         let shown = present(layout(rows), SIDE_BY_SIDE);
         let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
@@ -589,6 +676,42 @@ mod tests {
         assert_eq!(
             right,
             [None, some("b"), None, None, some("f"), some("g"), some("h")]
+        );
+    }
+
+    /// Lines face each other only where their rows say: a removed line before the row of the
+    /// added line after it faces padding rather than that line, an added line of an earlier row
+    /// comes first, a line without a row faces padding, and a line a move kept stands in the
+    /// column its row names, each version in its own.
+    #[test]
+    fn lines_face_each_other_only_in_one_row() {
+        let unit = unit_id("u1-0");
+        let rows = vec![
+            at(code(RowKind::Removed, "inserted before", unit, Some(0)), 0),
+            at(code(RowKind::Removed, "old", unit, Some(0)), 2),
+            code(RowKind::Removed, "no row", unit, Some(0)),
+            at(code(RowKind::Added, "added first", unit, Some(0)), 1),
+            at(code(RowKind::Added, "new", unit, Some(0)), 2),
+        ];
+        let some = |text: &str| Some(text.to_owned());
+        let (left, right) = sides(&present(layout(rows), SIDE_BY_SIDE));
+        assert_eq!(
+            left,
+            [some("inserted before"), None, some("old"), some("no row")]
+        );
+        assert_eq!(right, [None, some("added first"), some("new"), None]);
+
+        let mut kept_old = code(RowKind::NestedSame, "fn a() {", unit, Some(0));
+        let mut kept_new = code(RowKind::NestedSame, "    fn a() {", unit, Some(0));
+        for (row, old) in [(&mut kept_old, true), (&mut kept_new, false)] {
+            if let Body::Code(cell) = &mut row.body {
+                cell.slot = Some(Slot { row: 0, old });
+            }
+        }
+        let (left, right) = sides(&present(layout(vec![kept_old, kept_new]), SIDE_BY_SIDE));
+        assert_eq!(
+            (left, right),
+            (vec![some("fn a() {")], vec![some("    fn a() {")])
         );
     }
 
@@ -1095,10 +1218,13 @@ mod tests {
         );
         // An unchanged line shows its base line on the left and its head line on the right.
         let shifted = shown.rows.iter().find_map(|row| match &row.body {
-            Body::Pair(Pair {
-                left: Some(left),
-                right: Some(right),
-            }) if left.kind == RowKind::Context => {
+            Body::Pair(pair) => {
+                let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
+                    return None;
+                };
+                if left.kind != RowKind::Context {
+                    return None;
+                }
                 let head_line = right.head.as_ref()?.line;
                 let base_line = left.base?;
                 (head_line != base_line).then_some((head_line, base_line))
@@ -1144,7 +1270,7 @@ mod tests {
             .skip(note + 1)
             .map_while(|row| match &row.body {
                 Body::Pair(pair) if pair.left.iter().chain(&pair.right).all(nested) => {
-                    Some((row, pair))
+                    Some((row, pair.as_ref()))
                 }
                 Body::Code(_) | Body::Pair(_) | Body::Note(_) => None,
             })
@@ -1164,38 +1290,31 @@ mod tests {
             .collect()
     }
 
-    /// Side by side, a move's edits pair like any diff: the left half is the source's lines
-    /// numbered as they are in the source file (src/report.rs 9–19 in the demo's base), the
-    /// right half the moved lines numbered as they are in src/format.rs; old lines pair only
-    /// with new ones of the same block, and no row changes owners.
-    #[test]
-    fn a_move_with_edits_pairs_its_source_and_its_target() {
-        let (_dir, review) = demo_review(1);
-        let history = review.history().unwrap();
-        let view = history.current_view().unwrap();
-        let order = review_core::walkthrough::partition(&view).order();
-        let shown = present(
-            build(
-                &crate::rows::Source::Verified(view),
-                &order,
-                &Folds::default(),
-            ),
-            SIDE_BY_SIDE,
-        );
+    /// The rows of the move's edits under the note at the move's target that names `from`,
+    /// side by side, checked against the files the move leaves and enters: each left line is
+    /// the `source` line its number names, each right line the `target_path` line its number
+    /// names in `target`, their numbers run on without a gap, and a pair holds two kept lines or
+    /// two edited ones, never one of each.
+    /// Returns the left and the right line numbers.
+    fn check_move_columns(
+        shown: &Layout,
+        from: &str,
+        source: &[String],
+        target_path: &str,
+        target: &[String],
+    ) -> (Vec<usize>, Vec<usize>) {
         let note = shown
             .rows
             .iter()
             .position(|row| {
                 row.kind() == RowKind::Moved
                     && row.text().starts_with('↙')
-                    && row.text().contains("from src/report.rs:9–19")
+                    && row.text().contains(from)
             })
             .unwrap();
         let moved = &shown.rows[note];
         let block = nested_block(&shown.rows, note);
         assert!(block.len() > 5, "the edits show paired: {}", block.len());
-        let source = tree_lines("base-1", "src/report.rs");
-        let target = tree_lines("head-1", "src/format.rs");
         let mut lefts = Vec::new();
         let mut rights = Vec::new();
         for (row, pair) in &block {
@@ -1219,7 +1338,7 @@ mod tests {
             }
             if let Some(right) = &pair.right {
                 let head = right.head.as_ref().expect("the target side is numbered");
-                assert_eq!(head.path, "src/format.rs");
+                assert_eq!(head.path, target_path);
                 assert_eq!(
                     right.code(),
                     target[head.line],
@@ -1229,10 +1348,145 @@ mod tests {
                 rights.push(head.line);
             }
         }
+        assert!(lefts.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert!(rights.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        (lefts, rights)
+    }
+
+    /// Side by side, a move's edits pair like any diff: the left half is the source's lines
+    /// numbered as they are in the source file (src/report.rs 9–19 in the demo's base), the
+    /// right half the moved lines numbered as they are in src/format.rs; old lines pair only
+    /// with new ones of the same block, and no row changes owners.
+    #[test]
+    fn a_move_with_edits_pairs_its_source_and_its_target() {
+        let (_dir, review) = demo_review(1);
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let order = review_core::walkthrough::partition(&view).order();
+        let folds = Folds {
+            layout: DiffLayout::SideBySide,
+            ..Folds::default()
+        };
+        let shown = present(
+            build(&crate::rows::Source::Verified(view), &order, &folds),
+            SIDE_BY_SIDE,
+        );
+        let (lefts, _) = check_move_columns(
+            &shown,
+            "from src/report.rs:9–19",
+            &tree_lines("base-1", "src/report.rs"),
+            "src/format.rs",
+            &tree_lines("head-1", "src/format.rs"),
+        );
         let expected: Vec<usize> = (8..8 + lefts.len()).collect();
         assert_eq!(lefts, expected, "the left numbers run from report.rs:9");
         assert_eq!(lefts.last().map(|line| line + 1), Some(19));
-        assert!(rights.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    }
+
+    /// Side by side, a move into an `impl` block that wraps a line anew and renames a word in it
+    /// shows each side's own lines in its own column, numbered in its own file: the left the
+    /// source's lines, in their old indentation, one of them long, and the right the target's,
+    /// re-indented, that line wrapped onto three, the line it pairs with beside it and the
+    /// others facing padding.
+    #[test]
+    fn a_rewrapped_move_shows_each_column_from_its_own_file() {
+        let function = indoc::indoc! {"
+            fn summarize(values: &[u32], weights: &[u32]) -> u32 {
+                let first = values[0] * 2;
+                let second = values[1] + 7;
+                let third = combine(values[2], weights[2], values[3], weights[3], LIMIT);
+                let fourth = values[3] * 3;
+                let fifth = values[4] - 1;
+                let sixth = values[5] / 2;
+                let seventh = values[6] % 5;
+                let eighth = values[7] + 3;
+                let ninth = values[8] * 9;
+                let tenth = values[9] - 4;
+                let eleventh = values[10] + 6;
+                first + second + third + fourth + fifth + sixth + seventh + eighth + ninth
+            }
+        "};
+        let wrapped = indoc::indoc! {"
+            combine(
+                    values[2], weights[2], values[3], weights[3], CEILING,
+                );"};
+        let moved = function
+            .replace(
+                "combine(values[2], weights[2], values[3], weights[3], LIMIT);",
+                wrapped,
+            )
+            .lines()
+            .map(|line| format!("    {line}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        let source = indoc::formatdoc! {"
+            use std::fmt;
+            {function}fn tail() {{}}
+        "};
+        let target = indoc::formatdoc! {"
+            struct Holder;
+
+            impl Holder {{
+            {moved}}}
+        "};
+        let left = indoc::indoc! {"
+            use std::fmt;
+            fn tail() {}
+        "};
+        let dir = tempfile::tempdir().unwrap();
+        let review = crate::testing::review_of(
+            dir.path(),
+            &[("a.rs", source.as_str()), ("b.rs", "struct Holder;\n")],
+            &[("a.rs", left), ("b.rs", target.as_str())],
+        );
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let units = view.units_of_file("b.rs");
+        let folds = Folds {
+            layout: DiffLayout::SideBySide,
+            ..Folds::default()
+        };
+        let shown = present(
+            build(&crate::rows::Source::Verified(view), &units, &folds),
+            SIDE_BY_SIDE,
+        );
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let (lefts, rights) = check_move_columns(
+            &shown,
+            "from a.rs:2",
+            &lines(&source),
+            "b.rs",
+            &lines(&target),
+        );
+        assert_eq!(
+            rights.len(),
+            lefts.len() + 2,
+            "the wrapped line takes three"
+        );
+        let block = nested_block(
+            &shown.rows,
+            shown
+                .rows
+                .iter()
+                .position(|row| row.kind() == RowKind::Moved)
+                .unwrap(),
+        );
+        assert!(
+            block
+                .iter()
+                .any(|(_, pair)| pair.left.is_none() && pair.right.is_some()),
+            "a line of the wrapped call faces padding"
+        );
+        // Each source line takes its colors from the line it is in the base of a.rs, which this
+        // file's highlights do not cover, its text being the source's own.
+        for (_, pair) in &block {
+            if let Some(left) = &pair.left {
+                let source = left.source.as_ref().expect("a source line names its base");
+                assert_eq!(source.side.path, "a.rs");
+                assert_eq!(Some(source.line), left.base);
+                assert_eq!(left.head, None);
+            }
+        }
     }
 
     /// Side by side, what changed since a review pairs the line as it was reviewed, on the
@@ -1256,7 +1510,7 @@ mod tests {
             .rows
             .iter()
             .filter_map(|row| match &row.body {
-                Body::Pair(pair) => Some(pair),
+                Body::Pair(pair) => Some(pair.as_ref()),
                 Body::Code(_) | Body::Note(_) => None,
             })
             .filter(|pair| {

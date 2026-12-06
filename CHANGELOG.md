@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A moved block shows its edits as a hunk does.** A block that moved, was re-indented and had
+  a few words changed shows each line once where it arrived, only those words marked, instead of
+  every line twice; Python keeps a re-indent visible, since it reads indentation. Edited lines
+  shown old above new pair with the line most like them, so a line inserted among them no longer
+  sets every later line against the wrong one, side by side too, where a line with no such
+  partner faces an empty side. Cached analyses are computed again.
 - **hellnah policies highlight their conditions.** In a `.toml` file of a `hellnah` folder,
   each `when` value is highlighted as the CEL expression it is, rather than as one flat string.
   CEL files (`.cel`) are highlighted too.

@@ -97,6 +97,8 @@ mod tests {
             quiet: false,
             moved: false,
             reviewed: None,
+            slot: None,
+            source: None,
         }
     }
 
@@ -159,14 +161,14 @@ mod tests {
     fn a_pair_wraps_each_side_apart() {
         let mut layout = Layout {
             rows: vec![
-                row(Body::Pair(Pair {
+                row(Body::Pair(Box::new(Pair {
                     left: Some(cell("aaaa bbbb cccc")),
                     right: Some(cell("")),
-                })),
-                row(Body::Pair(Pair {
+                }))),
+                row(Body::Pair(Box::new(Pair {
                     left: None,
                     right: Some(cell("dddd eeee")),
-                })),
+                }))),
             ],
             ..Layout::default()
         };

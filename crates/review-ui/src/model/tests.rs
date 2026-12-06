@@ -2481,7 +2481,7 @@ fn both_halves_of_a_cut_pair_say_so() {
 
 /// The file view shows moved code at both ends of a move, in the move's color: the moved lines
 /// where they left, under their note, signed removed, and where they arrived the lines the move
-/// kept, signed added, with its edits still removed and added in red and green.
+/// kept, signed added, its edited line among them shown once, its edits marked.
 #[test]
 fn moved_code_shows_in_the_move_color() {
     use crate::paint::code::{At, code_cell};
@@ -2538,22 +2538,43 @@ fn moved_code_shows_in_the_move_color() {
     for (.., shown) in kept {
         assert_eq!(*shown, Piece::new("+", palette.moved_sign));
     }
-    let edit = |kind| {
-        target
-            .iter()
-            .find(|(each, moved, ..)| *moved && *each == kind)
-            .unwrap()
+    // The edited line shows once among them, in the move's color, what it deleted shown
+    // deleted on its mark and what it inserted marked.
+    let (index, cell) = model
+        .rows
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(index, row)| {
+            let cell = row.cells().next()?;
+            (cell.moved && !cell.deleted.is_empty()).then_some((index, cell))
+        })
+        .expect("a line the move edited shows once");
+    assert_eq!(cell.kind, rows::RowKind::NestedSame);
+    assert_ne!(cell.highlights.len(), 0, "it inserted something");
+    let at = At {
+        row: index,
+        file: model.rows.rows[index].file,
+        column: Column::Whole,
     };
-    let (.., background, shown) = edit(rows::RowKind::NestedNew);
-    assert_eq!(
-        *background,
-        Some(palette.added_line),
-        "its edits stay added"
+    let painted = code_cell(model, &palette, at, cell);
+    assert_eq!(painted.background, Some(palette.moved_line));
+    assert_eq!(painted.sign, Piece::new("+", palette.moved_sign));
+    let marked = |range: &std::ops::Range<usize>| {
+        painted.layers.iter().flatten().any(|run| {
+            run.range.start <= range.start
+                && range.end <= run.range.end
+                && run.style.background.is_some()
+        })
+    };
+    assert!(
+        cell.deleted.iter().all(marked),
+        "its deleted text shows on a mark"
     );
-    assert_eq!(*shown, Piece::new("+", palette.added_sign));
-    let (.., background, shown) = edit(rows::RowKind::NestedOld);
-    assert_eq!(*background, Some(palette.removed_line), "and removed");
-    assert_eq!(*shown, Piece::new("−", palette.removed_sign));
+    assert!(
+        cell.highlights.iter().all(marked),
+        "what it inserted is marked"
+    );
 }
 
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
@@ -4747,6 +4768,8 @@ fn a_press_on_a_line_ending_lands_at_the_code_end() {
                     quiet: false,
                     moved: false,
                     reviewed: None,
+                    slot: None,
+                    source: None,
                 }),
             }],
             ..rows::Layout::default()

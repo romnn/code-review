@@ -20,15 +20,19 @@ use crate::syntax::FileSyntax;
 use review_core::analysis::{Chunk, FileUnit, UnitKind, kept_code};
 use review_core::scope::breadcrumb;
 use review_core::{
-    Changes, Collapse, Delta, LineEnding, LineRun, MoveView, NoteAttachment, Reopened,
-    ResolvedNote, ReviewedBaseline, RevisionView, ShownRun, Side, SideDiff, SinceReviewed,
-    Standing, UnitId, UnitState, Verdict, split_line_ending,
+    Changes, Collapse, Delta, LineEnding, LineRun, MoveScript, MoveView, NoteAttachment, Reopened,
+    ResolvedNote, ReviewedBaseline, RevisionView, ShownRun, Side, SinceReviewed, Standing, UnitId,
+    UnitState, Verdict, split_line_ending,
 };
 
 mod data;
 mod moves;
 mod once;
+mod pairs;
 mod present;
+#[cfg(test)]
+mod readability;
+mod words;
 mod wrap;
 
 pub use data::{
@@ -207,6 +211,33 @@ pub struct Cell {
     /// For a line of a change as it was reviewed, where it is in the head reviewed then, for
     /// its syntax: it has no line of the current files.
     pub reviewed: Option<ReviewedLine>,
+    /// For a line of a stretch shown in two versions, where it stands side by side.
+    pub slot: Option<Slot>,
+    /// For a line of a move's source that has no head line, where it is in the base file it
+    /// leaves, which may be another file than the row's, for its syntax.
+    pub source: Option<SourceLine>,
+}
+
+/// A line of the base version of a file a move leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceLine {
+    /// That version.
+    pub side: crate::state::SideKey,
+    /// The zero-based line there.
+    pub line: usize,
+}
+
+/// Where a line of a stretch shown in two versions stands side by side, as its edit script
+/// pairs its lines by how alike they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    /// Its row among the lines of its hunk side by side: an old and a new line of one stretch
+    /// with the same row face each other, a line whose row no other takes faces padding, and
+    /// the rows grow down each side.
+    pub row: usize,
+    /// Whether it is the old version, in the left column, rather than the new one, in the
+    /// right.
+    pub old: bool,
 }
 
 /// A line of a head file as it was reviewed at an earlier revision.
@@ -354,8 +385,9 @@ pub struct Pair {
 pub enum Body {
     /// A line of code across the whole width.
     Code(Cell),
-    /// Two lines of code side by side.
-    Pair(Pair),
+    /// Two lines of code side by side, apart from the row, so a row of one line takes no room
+    /// for two.
+    Pair(Box<Pair>),
     /// One of the tool's own lines, across the whole width.
     Note(Note),
 }
@@ -1069,6 +1101,8 @@ fn plain_cell(kind: RowKind, text: String) -> Cell {
         quiet: false,
         moved: false,
         reviewed: None,
+        slot: None,
+        source: None,
     }
 }
 
@@ -1092,6 +1126,9 @@ struct Pusher<'a> {
     moved: bool,
     /// Whether a changed line may show once, as the unified layout shows it.
     once: bool,
+    /// The first row side by side the next script's lines take, so the lines of two scripts
+    /// in one hunk never share a row.
+    slots: usize,
 }
 
 impl Pusher<'_> {
@@ -1123,17 +1160,17 @@ impl Pusher<'_> {
     }
 
     /// Pushes the lines of one chunk side, with their highlights and line-ending markers;
-    /// added lines carry their head-file position, counting from `head`. Lines inside
-    /// `moved` show as one linked move row instead, unless the move is expanded.
-    fn side(
-        &mut self,
-        text: &str,
-        highlights: &[Range<usize>],
-        kind: RowKind,
-        head: Option<&HeadLine>,
-        base: Option<usize>,
-        moved: Option<&MovedSpan<'_>>,
-    ) {
+    /// added lines carry their head-file position.
+    /// Lines inside `moved` show as one linked move row instead, unless the move is expanded.
+    fn side(&mut self, side: &ChunkSide<'_>, moved: Option<&MovedSpan<'_>>) {
+        let ChunkSide {
+            text,
+            highlights,
+            kind,
+            head,
+            base,
+            slots,
+        } = *side;
         // Blank lines right beside a moved block fold into it rather than standing alone.
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         let blank = |index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
@@ -1166,7 +1203,7 @@ impl Pusher<'_> {
                     });
                     if span.expanded
                         && !span.source
-                        && let Some(inner) = &span.found.inner
+                        && let Some(script) = &span.found.script
                     {
                         // The move's edits say more than the moved lines themselves; their new
                         // side is this side's moved lines, and their old side the source's.
@@ -1175,10 +1212,14 @@ impl Pusher<'_> {
                             line: head.line + span.lines.start,
                         });
                         let source = span.found.source.location.line.saturating_sub(1);
-                        self.move_edits(inner, start.as_ref(), Some(source));
+                        let old = span.from.as_ref().map(|side| SourceLine {
+                            side: side.clone(),
+                            line: source,
+                        });
+                        self.move_edits(script, start.as_ref(), old.as_ref());
                     }
                 }
-                let shows_inner = !span.source && span.found.inner.is_some();
+                let shows_inner = !span.source && span.found.script.is_some();
                 if range.contains(&index) && (!span.expanded || shows_inner) {
                     offset += line.len();
                     continue;
@@ -1211,6 +1252,10 @@ impl Pusher<'_> {
                 head: position,
                 base: base.map(|start| start + index),
                 moved,
+                slot: slots.get(index).map(|&row| Slot {
+                    row,
+                    old: kind == RowKind::Removed,
+                }),
                 ..self.cell(kind, with_ending(split.content, split.ending))
             });
             offset += line.len();
@@ -1219,7 +1264,8 @@ impl Pusher<'_> {
 
     /// Pushes the lines of `chunk` as its edit script shows them: each new line once where the
     /// layout allows it and nothing that changed would hide, and otherwise its old lines above
-    /// its new ones, the words that changed marked. `old` says where its old lines are.
+    /// its new ones, the words that changed marked, each in its row side by side.
+    /// `old` says where its old lines are.
     fn edited_chunk(&mut self, chunk: &Chunk, head_path: Option<&str>, old: &OldLines) {
         let old_lines: Vec<&str> = chunk.removed.split_inclusive('\n').collect();
         let new: Vec<&str> = chunk.added.split_inclusive('\n').collect();
@@ -1229,9 +1275,14 @@ impl Pusher<'_> {
                 line: chunk.new.start + line,
             })
         };
-        for shown in once::lines(chunk, self.once) {
+        let first = self.slots;
+        for shown in once::lines(once::Script::of(chunk), self.once) {
             let cell = match shown {
-                once::Shown::Removed { line, words } => {
+                once::Shown::Removed {
+                    line,
+                    words,
+                    paired,
+                } => {
                     let split = split_line_ending(old_lines.get(line).copied().unwrap_or_default());
                     let at = chunk.old.start + line;
                     Cell {
@@ -1245,15 +1296,21 @@ impl Pusher<'_> {
                             }),
                             OldLines::Base | OldLines::Nowhere => None,
                         },
+                        slot: Some(self.slot(first, paired.slot, true)),
                         ..self.cell(RowKind::Removed, with_ending(split.content, split.ending))
                     }
                 }
-                once::Shown::Added { line, words } => {
+                once::Shown::Added {
+                    line,
+                    words,
+                    paired,
+                } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
                     Cell {
                         content_len: split.content.len(),
                         highlights: words,
                         head: head(line),
+                        slot: Some(self.slot(first, paired.slot, false)),
                         ..self.cell(RowKind::Added, with_ending(split.content, split.ending))
                     }
                 }
@@ -1262,6 +1319,7 @@ impl Pusher<'_> {
                     text,
                     inserted,
                     deleted,
+                    ..
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
                     Cell {
@@ -1275,6 +1333,37 @@ impl Pusher<'_> {
             };
             self.add_cell(cell);
         }
+    }
+
+    /// The place side by side of row `row` of a script whose rows start at `first`, of its old
+    /// side or its new one, which takes the rows up to it.
+    fn slot(&mut self, first: usize, row: usize, old: bool) -> Slot {
+        let row = first + row;
+        self.slots = self.slots.max(row + 1);
+        Slot { row, old }
+    }
+
+    /// The row side by side of each line of `chunk`, of its old side and of its new side, as
+    /// its edit script pairs them.
+    fn chunk_slots(&mut self, chunk: &Chunk) -> ChunkSlots {
+        let first = self.slots;
+        let count = |text: &str| text.split_inclusive('\n').count();
+        let mut slots = ChunkSlots {
+            old: vec![first; count(&chunk.removed)],
+            new: vec![first; count(&chunk.added)],
+        };
+        for shown in once::lines(once::Script::of(chunk), false) {
+            let (side, line, row) = match shown {
+                once::Shown::Removed { line, paired, .. } => (&mut slots.old, line, paired.slot),
+                once::Shown::Added { line, paired, .. } => (&mut slots.new, line, paired.slot),
+                once::Shown::Once { .. } => continue,
+            };
+            if let Some(slot) = side.get_mut(line) {
+                *slot = first + row;
+            }
+            self.slots = self.slots.max(first + row + 1);
+        }
+        slots
     }
 
     /// Pushes the head lines of `chunk`, only reformatted, each once and quietly, numbered in the
@@ -1294,39 +1383,112 @@ impl Pusher<'_> {
         }
     }
 
-    /// Pushes a move's edits, `diff`, as moved code: the lines it kept, re-indented with their
-    /// block or not, in the move's color, and its edited lines old and new, marked with the
-    /// words they changed; numbered as [`Self::diff`] numbers.
-    fn move_edits(&mut self, diff: &SideDiff, head: Option<&HeadLine>, old: Option<usize>) {
-        let mut new_line = 0;
-        let mut old_line = 0;
-        for (line, changed) in moves::edits(diff).lines {
-            // A kept line shows its new version, numbered on both sides.
-            let (kind, shown) = match line {
-                moves::EditLine::Kept(line) | moves::EditLine::Shifted(line) => {
-                    (RowKind::NestedSame, line)
+    /// Pushes a move's edits as its edit script shows them, as moved code: each line once where
+    /// the layout allows it and nothing that changed would hide, in the move's color, the words
+    /// it inserted marked and the ones it deleted shown deleted where they stood, and otherwise
+    /// its old lines above its new ones, marked with the words they changed.
+    /// Side by side, each column shows its own side's lines, the source's numbered from `old` in
+    /// the base and the target's from `head`, each line beside the one it pairs with, the lines
+    /// the move kept in its color.
+    fn move_edits(
+        &mut self,
+        script: &MoveScript,
+        head: Option<&HeadLine>,
+        old: Option<&SourceLine>,
+    ) {
+        let ends = MoveEnds {
+            source: script.source.split_inclusive('\n').collect(),
+            target: script.target.split_inclusive('\n').collect(),
+            head,
+            old,
+        };
+        let shown = once::lines(
+            once::Script {
+                removed: &script.source,
+                added: &script.target,
+                edits: &script.edits,
+            },
+            self.once,
+        );
+        // The target line each row side by side holds, so a kept source line beside its target
+        // line equal byte for byte takes that line's syntax colors.
+        let targets: HashMap<usize, usize> = shown
+            .iter()
+            .filter_map(|shown| match shown {
+                once::Shown::Added { line, paired, .. } => Some((paired.slot, *line)),
+                _ => None,
+            })
+            .collect();
+        let first = self.slots;
+        for shown in shown {
+            let cell = match shown {
+                once::Shown::Removed {
+                    line,
+                    words,
+                    paired,
+                } => {
+                    let text = ends.source.get(line).copied().unwrap_or_default();
+                    let split = split_line_ending(text);
+                    let kind = if paired.unchanged {
+                        RowKind::NestedSame
+                    } else {
+                        RowKind::NestedOld
+                    };
+                    let head = targets
+                        .get(&paired.slot)
+                        .filter(|&&new| ends.target.get(new) == Some(&text))
+                        .and_then(|&new| ends.head(new));
+                    Cell {
+                        content_len: split.content.len(),
+                        highlights: words,
+                        base: ends.base(Some(line)),
+                        source: head.is_none().then(|| ends.source(line)).flatten(),
+                        head,
+                        slot: Some(self.slot(first, paired.slot, true)),
+                        ..self.cell(kind, with_ending(split.content, split.ending))
+                    }
                 }
-                moves::EditLine::Old(old) => (RowKind::NestedOld, old),
-                moves::EditLine::New(new) => (RowKind::NestedNew, new),
+                once::Shown::Added {
+                    line,
+                    words,
+                    paired,
+                } => {
+                    let split = ends.target_line(line);
+                    let kind = if paired.unchanged {
+                        RowKind::NestedSame
+                    } else {
+                        RowKind::NestedNew
+                    };
+                    Cell {
+                        content_len: split.content.len(),
+                        highlights: words,
+                        head: ends.head(line),
+                        slot: Some(self.slot(first, paired.slot, false)),
+                        ..self.cell(kind, with_ending(split.content, split.ending))
+                    }
+                }
+                once::Shown::Once {
+                    line,
+                    old,
+                    text,
+                    inserted,
+                    deleted,
+                } => Cell {
+                    content_len: text.len(),
+                    highlights: inserted,
+                    deleted,
+                    head: ends.head(line),
+                    base: ends.base(old),
+                    ..self.cell(
+                        RowKind::NestedSame,
+                        with_ending(&text, ends.target_line(line).ending),
+                    )
+                },
             };
-            let mut cell = Cell {
-                content_len: shown.text.len(),
-                highlights: changed,
+            self.add_cell(Cell {
                 moved: true,
-                ..self.cell(kind, with_ending(&shown.text, shown.ending))
-            };
-            if kind != RowKind::NestedOld {
-                cell.head = head.map(|head| HeadLine {
-                    path: head.path.clone(),
-                    line: head.line + new_line,
-                });
-                new_line += 1;
-            }
-            if kind != RowKind::NestedNew {
-                cell.base = old.map(|start| start + old_line);
-                old_line += 1;
-            }
-            self.add_cell(cell);
+                ..cell
+            });
         }
     }
 
@@ -1353,28 +1515,94 @@ impl Pusher<'_> {
                 return;
             }
         }
-        // Moved code shows its own way, line for line.
-        self.side(
-            &chunk.removed,
-            &chunk.removed_highlights(),
-            RowKind::Removed,
-            None,
-            Some(chunk.old.start),
-            removed,
-        );
+        // Moved code shows its own way, line for line, each line side by side beside the one
+        // its script pairs it with.
+        let slots = self.chunk_slots(chunk);
+        let old = ChunkSide {
+            text: &chunk.removed,
+            highlights: &chunk.removed_highlights(),
+            kind: RowKind::Removed,
+            head: None,
+            base: Some(chunk.old.start),
+            slots: &slots.old,
+        };
+        self.side(&old, removed);
         let head = head_path.map(|path| HeadLine {
             path: path.to_owned(),
             line: chunk.new.start,
         });
-        self.side(
-            &chunk.added,
-            &chunk.added_highlights(),
-            RowKind::Added,
-            head.as_ref(),
-            None,
-            added,
-        );
+        let new = ChunkSide {
+            text: &chunk.added,
+            highlights: &chunk.added_highlights(),
+            kind: RowKind::Added,
+            head: head.as_ref(),
+            base: None,
+            slots: &slots.new,
+        };
+        self.side(&new, added);
     }
+}
+
+/// One side of a chunk as its lines show one by one.
+#[derive(Clone, Copy)]
+struct ChunkSide<'a> {
+    /// Its lines, each with its line ending.
+    text: &'a str,
+    /// The words its lines changed, in `text`'s bytes.
+    highlights: &'a [Range<usize>],
+    /// Removed or added.
+    kind: RowKind,
+    /// Where its first line is in the head file, for an added side.
+    head: Option<&'a HeadLine>,
+    /// Where its first line is in the base file, for a removed side.
+    base: Option<usize>,
+    /// The row side by side of each of its lines.
+    slots: &'a [usize],
+}
+
+/// A move's two runs of lines as its edits show them, and where each starts: the target's in
+/// the head, the source's in the base of the file it leaves.
+struct MoveEnds<'a> {
+    /// The source lines, each with its line ending.
+    source: Vec<&'a str>,
+    /// The target lines, each with its line ending.
+    target: Vec<&'a str>,
+    head: Option<&'a HeadLine>,
+    old: Option<&'a SourceLine>,
+}
+
+impl MoveEnds<'_> {
+    /// Target line `line` in the head.
+    fn head(&self, line: usize) -> Option<HeadLine> {
+        self.head.map(|head| HeadLine {
+            path: head.path.clone(),
+            line: head.line + line,
+        })
+    }
+
+    /// Source line `line` in the base, where there is one.
+    fn base(&self, line: Option<usize>) -> Option<usize> {
+        Some(self.old?.line + line?)
+    }
+
+    /// Source line `line` in the base of the file the move leaves.
+    fn source(&self, line: usize) -> Option<SourceLine> {
+        self.old.map(|old| SourceLine {
+            side: old.side.clone(),
+            line: old.line + line,
+        })
+    }
+
+    /// Target line `line` split from its ending.
+    fn target_line(&self, line: usize) -> review_core::SplitLine<'_> {
+        split_line_ending(self.target.get(line).copied().unwrap_or_default())
+    }
+}
+
+/// The row side by side of each line of a chunk, of its old side and of its new side.
+struct ChunkSlots {
+    old: Vec<usize>,
+    new: Vec<usize>,
 }
 
 /// Pushes the one header row of display hunk `hunk`: where it is, what kind of change it is,
@@ -1485,6 +1713,7 @@ fn hunk_rows(
         quiet,
         moved: false,
         once: folds.layout == DiffLayout::Unified,
+        slots: 0,
     };
     let shown = hunk
         .at()
@@ -1606,6 +1835,8 @@ fn header(view: &Source<'_>, unit: UnitId, run: Option<&Range<usize>>) -> String
 /// The lines of one chunk side that a move takes away or brings in.
 struct MovedSpan<'a> {
     found: &'a MoveView,
+    /// The base version of the file the move leaves, for the syntax of its lines.
+    from: Option<crate::state::SideKey>,
     /// Whether these are the lines the move takes away, rather than the ones it brings in; a
     /// move within one changed stretch has both ends in one unit.
     source: bool,
@@ -1651,23 +1882,15 @@ fn move_text(found: &MoveView, source: bool) -> String {
         ("↙", "from", &found.source.location)
     };
     // A move that only re-indented its code says how far, after where it went.
-    let (edits, shifted) = match (found.kind, &found.inner) {
+    let shift = found
+        .script
+        .as_ref()
+        .and_then(|script| moves::reindent(&script.source, &script.target));
+    let (edits, shifted) = match (found.kind, shift) {
         (review_core::analysis::MoveKind::Moved, _) => ("", String::new()),
-        (review_core::analysis::MoveKind::MovedWithEdits, Some(inner)) => {
-            let edits = moves::edits(inner);
-            if edits.reindented {
-                let way = if edits.shift > 0 {
-                    "deeper"
-                } else {
-                    "shallower"
-                };
-                (
-                    "",
-                    format!(", re-indented {} {way}", edits.shift.unsigned_abs()),
-                )
-            } else {
-                (" with edits", String::new())
-            }
+        (review_core::analysis::MoveKind::MovedWithEdits, Some(shift)) => {
+            let way = if shift > 0 { "deeper" } else { "shallower" };
+            ("", format!(", re-indented {} {way}", shift.unsigned_abs()))
         }
         (review_core::analysis::MoveKind::MovedWithEdits, None) => (" with edits", String::new()),
     };
@@ -1768,10 +1991,19 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
                     // reviewer folds them: they are changes to review like any other. The file
                     // view shows every line, so there the moved lines show too, under their
                     // note.
-                    let edits = !source && found.inner.is_some();
+                    let edits = !source && found.script.is_some();
                     let open = edits || folds.view == DiffView::File;
+                    let from = view
+                        .file(found.source.unit)
+                        .ok()
+                        .and_then(|file| file.old.as_ref())
+                        .map(|side| crate::state::SideKey {
+                            oid: side.oid.clone(),
+                            path: side.path.clone(),
+                        });
                     Some(MovedSpan {
                         found,
+                        from,
                         source,
                         lines: moved_lines(found, source, chunk)?,
                         expanded: expanded != open,
@@ -2649,11 +2881,17 @@ mod tests {
             "the move's ID stays out of the text: {}",
             target.text()
         );
+        // The edited line shows once where the code arrived, what it inserted marked and what
+        // it deleted shown deleted.
         let edits = |layout: &Layout| {
-            layout
-                .rows
-                .iter()
-                .any(|row| row.unit == target.unit && row.kind() == RowKind::NestedNew)
+            layout.rows.iter().any(|row| {
+                row.unit == target.unit
+                    && row.cells().any(|cell| {
+                        cell.kind == RowKind::NestedSame
+                            && !cell.highlights.is_empty()
+                            && !cell.deleted.is_empty()
+                    })
+            })
         };
         assert!(edits(&layout), "the edits show by default");
         let added = layout

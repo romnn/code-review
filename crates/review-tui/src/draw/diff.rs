@@ -901,6 +901,8 @@ mod tests {
             quiet: false,
             moved: false,
             reviewed: None,
+            slot: None,
+            source: None,
         };
         let shown = 0..text.len();
         let mark = palette.mark(palette.background, palette.kind_added);

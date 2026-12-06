@@ -1,11 +1,11 @@
-//! A chunk's lines as the unified layout shows them, from its edit script (ADR 6): where the
-//! change is tokens inserted and a few short ones deleted, each new line shows once, the
-//! tokens it inserted marked and the deleted ones shown deleted where they stood; everywhere else
-//! the old lines show above the new ones, with the words that changed marked.
+//! A chunk's lines as the unified layout shows them, from its edit script (ADR 6), and a move's
+//! from its own: where the change is tokens inserted and a few short ones deleted, each new line
+//! shows once, the tokens it inserted marked and the deleted ones shown deleted where they stood;
+//! everywhere else the old lines show above the new ones, with the words that changed marked.
 //!
 //! Lines go together when kept code joins them, an old line with the new line its kept tokens
-//! went to, and when one change or whitespace change touches them: each group is a stretch of
-//! old lines and a stretch of new ones that no edit crosses.
+//! went to, when a blank line is kept whole, and when one change or whitespace change touches
+//! them: each group is a stretch of old lines and a stretch of new ones that no edit crosses.
 //! A line no kept code joins is a removed or an added line of its own.
 //!
 //! A removed or an added line marks the words it changed only when it keeps some code beside
@@ -19,95 +19,301 @@
 //! never interleave word by word; and every mark starts and ends between whole characters, so a
 //! deleted accent never joins the letter before it. The marks cover every byte a change
 //! replaced, whitespace inside a string too.
+//!
+//! The old and new lines of each group, and of each stretch between groups, pair by how alike
+//! they are ([`pairs`]): side by side a line faces the line it pairs with, and a line shown in
+//! two versions marks only the words that differ from it.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use review_core::analysis::{Chunk, Edit, EditKind, kept_code};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::moves;
+use super::pairs::{self, Budget, Pair, Stretch};
+use super::words;
 
 /// The longest deletion a line shows deleted, in characters.
 const MAX_DELETION: usize = 32;
 
-/// How one line of a chunk shows.
+/// Two texts and the edit script between them: a chunk's removed and added lines, or a move's
+/// source and target lines.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Script<'a> {
+    /// The old text, each line with its line ending.
+    pub removed: &'a str,
+    /// The new text, each line with its line ending.
+    pub added: &'a str,
+    /// The steps from `removed` to `added`, which cover both in order, byte for byte.
+    pub edits: &'a [Edit],
+}
+
+impl<'a> Script<'a> {
+    /// The removed and added lines of `chunk` and its edit script.
+    pub(super) fn of(chunk: &'a Chunk) -> Self {
+        Self {
+            removed: &chunk.removed,
+            added: &chunk.added,
+            edits: &chunk.edits,
+        }
+    }
+}
+
+/// How one line of a script shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
     /// Removed line `line`, with the words it changed, in its content's bytes.
     Removed {
         line: usize,
         words: Vec<Range<usize>>,
+        /// Its place side by side; see [`Paired`].
+        paired: Paired,
     },
     /// Added line `line`, with the words it changed.
     Added {
         line: usize,
         words: Vec<Range<usize>>,
+        paired: Paired,
     },
     /// Added line `line` shown once: `text` is its content with the deleted words spliced in at
     /// `deleted`, and `inserted` the words it inserted, both in `text`'s bytes.
+    /// `old` is the old line it pairs with, where it pairs with one.
     Once {
         line: usize,
+        old: Option<usize>,
         text: String,
         inserted: Vec<Range<usize>>,
         deleted: Vec<Range<usize>>,
     },
 }
 
-/// The lines of `chunk` as they show, each new line once where it can when `once` allows it, and
-/// otherwise its old lines above its new ones. In the unified layout, the lines between two
-/// groups that show once show as one block, old above new, so a rewrite whose few kept words tie
-/// its lines into small groups still reads as its old code and then its new code. Side by side
-/// pairs the old and new lines of each group with each other, so there each group and the lines
-/// before it show on their own.
-pub(super) fn lines(chunk: &Chunk, once: bool) -> Vec<Shown> {
-    let shape = Shape::of(chunk);
+/// Where a line shown in two versions stands side by side, and how it reads there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Paired {
+    /// Its row among the script's lines side by side: an old and a new line with the same row
+    /// face each other, a line whose row no other line takes faces nothing, and the rows grow
+    /// down each side.
+    pub slot: usize,
+    /// Whether its group changed nothing but layout, so it reads as kept code, as most lines of
+    /// a move with edits do.
+    pub unchanged: bool,
+}
+
+/// The lines of `script` as they show, each new line once where it can when `once` allows it,
+/// and otherwise its old lines above its new ones.
+/// In the unified layout, the lines between two groups that show once show as one block, old
+/// above new, so a rewrite whose few kept words tie its lines into small groups still reads as
+/// its old code and then its new code; a blank line kept whole joins such a block rather than
+/// splitting it.
+/// Side by side pairs the old and new lines of each group with each other, so there each group
+/// and the lines before it show on their own.
+pub(super) fn lines(script: Script<'_>, once: bool) -> Vec<Shown> {
+    let shape = Shape::of(script);
+    let mut pairing = Pairing {
+        shape: &shape,
+        budget: Budget::default(),
+        slots: 0,
+    };
     let mut shown = Vec::new();
-    // The block's old lines and new lines so far.
-    let mut block = (Vec::new(), Vec::new());
+    let mut block = Block::default();
     let (mut old_at, mut new_at) = (0, 0);
-    for group in groups(chunk, &shape.old.lines, &shape.new.lines) {
-        block
-            .0
-            .extend((old_at..group.old.start).map(|line| shape.removed(line)));
-        block
-            .1
-            .extend((new_at..group.new.start).map(|line| shape.added(line)));
-        let lines = once.then(|| shape.once_lines(&group)).flatten();
-        if lines.is_some() || !once {
-            end_block(&mut shown, &mut block);
+    for group in &shape.groups {
+        block.add(pairing.two_versions(old_at..group.old.start, new_at..group.new.start, false));
+        if !once {
+            block.end(&mut shown);
         }
-        if let Some(lines) = lines {
-            shown.extend(lines);
+        let pairs = pairing.pairs(&group.old, &group.new);
+        let lines = if once && group.blank && !block.is_empty() {
+            None
         } else {
-            block
-                .0
-                .extend(group.old.clone().map(|line| shape.removed(line)));
-            block
-                .1
-                .extend(group.new.clone().map(|line| shape.added(line)));
-            if !once {
-                end_block(&mut shown, &mut block);
+            shape.once_lines(group, &pairs)
+        };
+        match lines {
+            Some(lines) if once => {
+                block.end(&mut shown);
+                shown.extend(pairing.with_slots(lines));
+            }
+            lines => {
+                let unchanged = lines.is_some_and(|lines| lines.iter().all(Shown::unmarked));
+                block.add(pairing.place(&group.old, &group.new, &pairs, unchanged));
+                if !once {
+                    block.end(&mut shown);
+                }
             }
         }
         (old_at, new_at) = (group.old.end, group.new.end);
     }
-    block
-        .0
-        .extend((old_at..shape.old.lines.count()).map(|line| shape.removed(line)));
-    block
-        .1
-        .extend((new_at..shape.new.lines.count()).map(|line| shape.added(line)));
-    end_block(&mut shown, &mut block);
+    block.add(pairing.two_versions(
+        old_at..shape.old.lines.count(),
+        new_at..shape.new.lines.count(),
+        false,
+    ));
+    block.end(&mut shown);
     shown
 }
 
-/// Shows `block`, its old lines above its new ones, and starts a new one.
-fn end_block(shown: &mut Vec<Shown>, block: &mut (Vec<Shown>, Vec<Shown>)) {
-    shown.append(&mut block.0);
-    shown.append(&mut block.1);
+impl Shown {
+    /// Whether the line shows once and marks nothing: kept, but for its layout.
+    fn unmarked(&self) -> bool {
+        match self {
+            Self::Once {
+                inserted, deleted, ..
+            } => inserted.is_empty() && deleted.is_empty(),
+            Self::Removed { .. } | Self::Added { .. } => false,
+        }
+    }
 }
 
-/// The lines of one side of a chunk.
+/// Lines shown in two versions so far: the old ones, which show first, and the new ones.
+#[derive(Default)]
+struct Block {
+    old: Vec<Shown>,
+    new: Vec<Shown>,
+}
+
+impl Block {
+    fn is_empty(&self) -> bool {
+        self.old.is_empty() && self.new.is_empty()
+    }
+
+    fn add(&mut self, mut lines: Block) {
+        self.old.append(&mut lines.old);
+        self.new.append(&mut lines.new);
+    }
+
+    /// Shows the block, its old lines above its new ones, and starts a new one.
+    fn end(&mut self, shown: &mut Vec<Shown>) {
+        shown.append(&mut self.old);
+        shown.append(&mut self.new);
+    }
+}
+
+/// The pairing of a script's lines: its shape, what is left of the budget for aligning lines,
+/// and the next row side by side.
+struct Pairing<'a> {
+    shape: &'a Shape<'a>,
+    budget: Budget,
+    slots: usize,
+}
+
+impl Pairing<'_> {
+    /// The pairs of the old lines `old` and the new lines `new`, in the script's lines.
+    fn pairs(&mut self, old: &Range<usize>, new: &Range<usize>) -> Vec<Pair> {
+        if old.is_empty() || new.is_empty() {
+            return Vec::new();
+        }
+        let shape = self.shape;
+        let old_lines: Vec<&str> = old
+            .clone()
+            .map(|line| line_text(&shape.old.lines, line))
+            .collect();
+        let new_lines: Vec<&str> = new
+            .clone()
+            .map(|line| line_text(&shape.new.lines, line))
+            .collect();
+        let local = |pair: &Pair| {
+            (old.contains(&pair.old) && new.contains(&pair.new)).then(|| Pair {
+                old: pair.old - old.start,
+                new: pair.new - new.start,
+            })
+        };
+        let anchors: Vec<Pair> = shape.anchors.iter().filter_map(local).collect();
+        let linked = |pair: Pair| {
+            shape.links.contains(&Pair {
+                old: old.start + pair.old,
+                new: new.start + pair.new,
+            })
+        };
+        pairs::pair(
+            &Stretch {
+                old: &old_lines,
+                new: &new_lines,
+                linked: &linked,
+                anchors: &anchors,
+            },
+            &mut self.budget,
+        )
+        .into_iter()
+        .map(|pair| Pair {
+            old: old.start + pair.old,
+            new: new.start + pair.new,
+        })
+        .collect()
+    }
+
+    /// The old lines `old` and the new lines `new`, paired, in two versions.
+    fn two_versions(&mut self, old: Range<usize>, new: Range<usize>, unchanged: bool) -> Block {
+        let pairs = self.pairs(&old, &new);
+        self.place(&old, &new, &pairs, unchanged)
+    }
+
+    /// The old lines `old` and the new lines `new` in two versions, each in its row side by
+    /// side: a pair of `pairs` in one, and a line it leaves alone in one of its own, the old
+    /// ones before a pair first.
+    fn place(
+        &mut self,
+        old: &Range<usize>,
+        new: &Range<usize>,
+        pairs: &[Pair],
+        unchanged: bool,
+    ) -> Block {
+        let shape = self.shape;
+        let mut block = Block::default();
+        let (mut old_at, mut new_at) = (old.start, new.start);
+        let ends = pairs.iter().copied().map(Some).chain(std::iter::once(None));
+        for pair in ends {
+            let (old_end, new_end) = pair.map_or((old.end, new.end), |pair| (pair.old, pair.new));
+            for line in old_at..old_end {
+                let paired = self.next(unchanged);
+                block.old.push(shape.removed(line, None, paired));
+            }
+            for line in new_at..new_end {
+                let paired = self.next(unchanged);
+                block.new.push(shape.added(line, None, paired));
+            }
+            if let Some(pair) = pair {
+                let paired = self.next(unchanged);
+                let differing = shape.differing(pair);
+                block.old.push(shape.removed(
+                    pair.old,
+                    differing.as_ref().map(|words| words.old.as_slice()),
+                    paired,
+                ));
+                block.new.push(shape.added(
+                    pair.new,
+                    differing.as_ref().map(|words| words.new.as_slice()),
+                    paired,
+                ));
+                (old_at, new_at) = (pair.old + 1, pair.new + 1);
+            }
+        }
+        block
+    }
+
+    /// The next row side by side.
+    fn next(&mut self, unchanged: bool) -> Paired {
+        let slot = self.slots;
+        self.slots += 1;
+        Paired { slot, unchanged }
+    }
+
+    /// `lines` of a group shown once, each added line among them in a row of its own.
+    fn with_slots(&mut self, lines: Vec<Shown>) -> Vec<Shown> {
+        lines
+            .into_iter()
+            .map(|line| match line {
+                Shown::Added { line, words, .. } => Shown::Added {
+                    line,
+                    words,
+                    paired: self.next(false),
+                },
+                other => other,
+            })
+            .collect()
+    }
+}
+
+/// The lines of one side of a script.
 struct Lines<'a> {
     text: &'a str,
     /// Where each line starts, then the text's end.
@@ -144,21 +350,27 @@ impl<'a> Lines<'a> {
         self.of(range.start)..self.of(range.end - 1) + 1
     }
 
-    /// The bytes of line `line` without its ending.
-    fn content(&self, line: usize) -> Range<usize> {
+    /// The bytes of line `line` with its ending.
+    fn whole(&self, line: usize) -> Range<usize> {
         let start = self.starts.get(line).copied().unwrap_or(self.text.len());
         let end = self
             .starts
             .get(line + 1)
             .copied()
             .unwrap_or(self.text.len());
-        let text = self.text.get(start..end).unwrap_or_default();
+        start..end
+    }
+
+    /// The bytes of line `line` without its ending.
+    fn content(&self, line: usize) -> Range<usize> {
+        let whole = self.whole(line);
+        let text = self.text.get(whole.clone()).unwrap_or_default();
         // As `split_line_ending` splits it: a `\r` is part of the ending only before `\n`.
         let content = match text.strip_suffix('\n') {
             Some(rest) => rest.strip_suffix('\r').unwrap_or(rest),
             None => text,
         };
-        start..start + content.len()
+        whole.start..whole.start + content.len()
     }
 
     /// The parts of `range` on each line it touches, without line endings.
@@ -173,7 +385,7 @@ impl<'a> Lines<'a> {
     }
 }
 
-/// One side of a chunk, worked out once for all its groups.
+/// One side of a script, worked out once for all its groups.
 struct Side<'a> {
     lines: Lines<'a>,
     /// The words each line changed, in the line's own bytes.
@@ -200,12 +412,7 @@ impl<'a> Side<'a> {
         let kept = marks
             .iter()
             .enumerate()
-            .map(|(line, marked)| {
-                kept_code(
-                    lines.text.get(lines.content(line)).unwrap_or_default(),
-                    marked,
-                )
-            })
+            .map(|(line, marked)| kept_code(line_text(&lines, line), marked))
             .collect();
         let mut whitespace = vec![false; lines.count()];
         for range in spaces {
@@ -228,22 +435,25 @@ impl<'a> Side<'a> {
     }
 
     /// What line `line` marks as a removed or an added line: nothing when it keeps no code, as a
-    /// line new or gone whole, and otherwise the words it changed.
-    /// Only the rows leave the words out: what a line keeps, and with it which groups show once,
-    /// counts every word it changed, so a line deleted whole never reads as kept.
+    /// line new or gone whole, and otherwise the words it changed, narrowed to `differing`, the
+    /// words that differ from the line it pairs with, where it pairs with one.
+    /// What a line keeps, and with it which groups show once, counts every word it changed, so
+    /// a line deleted whole never reads as kept; a line that pairs keeps what its narrowed marks
+    /// leave, so it marks what differs from its partner.
     /// Changed words with only whitespace between them mark as one run, which reads better than
     /// a box per word and hides nothing on a line that shows whole.
-    fn marked(&self, line: usize) -> Vec<Range<usize>> {
-        if self.kept(line) == 0 {
+    fn marked(&self, line: usize, differing: Option<&[Range<usize>]>) -> Vec<Range<usize>> {
+        let content = line_text(&self.lines, line);
+        let narrowed = differing.map(|differing| words::narrow(self.marks(line), differing));
+        let (marks, kept) = match &narrowed {
+            Some(narrowed) => (narrowed.as_slice(), kept_code(content, narrowed)),
+            None => (self.marks(line), self.kept(line)),
+        };
+        if kept == 0 {
             return Vec::new();
         }
-        let content = self
-            .lines
-            .text
-            .get(self.lines.content(line))
-            .unwrap_or_default();
         let mut runs: Vec<Range<usize>> = Vec::new();
-        for word in self.marks(line) {
+        for word in marks {
             match runs.last_mut() {
                 Some(last)
                     if content
@@ -267,25 +477,54 @@ impl<'a> Side<'a> {
     }
 }
 
-/// A chunk's two sides and the deletions its changes made.
+/// Line `line` of `lines` without its ending.
+fn line_text<'a>(lines: &Lines<'a>, line: usize) -> &'a str {
+    lines.text.get(lines.content(line)).unwrap_or_default()
+}
+
+/// A script's two sides, the deletions its changes made, its groups and how its lines tie.
 struct Shape<'a> {
-    chunk: &'a Chunk,
+    script: Script<'a>,
     old: Side<'a>,
     new: Side<'a>,
     /// The deletions, in the order of their old bytes.
     deletions: Vec<Deletion>,
+    /// The groups of lines that show together, in order.
+    groups: Vec<Group>,
+    /// The old and new lines kept code or a blank line kept whole joins.
+    links: HashSet<Pair>,
+    /// The joined lines equal byte for byte, in order on both sides.
+    anchors: Vec<Pair>,
 }
 
 impl<'a> Shape<'a> {
-    fn of(chunk: &'a Chunk) -> Self {
-        let (old, new) = (Lines::new(&chunk.removed), Lines::new(&chunk.added));
-        let marks = Marks::of(chunk, &old, &new);
-        let spaces = chunk
+    fn of(script: Script<'a>) -> Self {
+        let (old, new) = (Lines::new(script.removed), Lines::new(script.added));
+        let marks = Marks::of(script, &old, &new);
+        let spaces = script
             .edits
             .iter()
-            .filter(|edit| edit.kind == EditKind::Whitespace && indent(chunk, edit).is_none());
+            .filter(|edit| edit.kind == EditKind::Whitespace && indent(script, edit).is_none());
+        let Grouped { groups, links } = groups(script, &old, &new);
+        let mut anchors: Vec<Pair> = links
+            .iter()
+            .copied()
+            .filter(|pair| old.text.get(old.whole(pair.old)) == new.text.get(new.whole(pair.new)))
+            .collect();
+        anchors.sort_unstable();
+        // One old line may join two new ones, as a line split in two does, so only anchors in
+        // order on both sides stay.
+        let mut ordered: Vec<Pair> = Vec::with_capacity(anchors.len());
+        for anchor in anchors {
+            if ordered
+                .last()
+                .is_none_or(|last| last.old < anchor.old && last.new < anchor.new)
+            {
+                ordered.push(anchor);
+            }
+        }
         Self {
-            chunk,
+            script,
             old: Side::new(
                 old,
                 &marks.old,
@@ -293,27 +532,43 @@ impl<'a> Shape<'a> {
             ),
             new: Side::new(new, &marks.new, spaces.map(|edit| edit.added.clone())),
             deletions: marks.deletions,
+            groups,
+            links,
+            anchors: ordered,
         }
     }
 
-    /// Removed line `line`, with what it marks.
-    fn removed(&self, line: usize) -> Shown {
+    /// Removed line `line`, with what it marks against the words that `differing` says differ
+    /// from the line it pairs with, at `paired`.
+    fn removed(&self, line: usize, differing: Option<&[Range<usize>]>, paired: Paired) -> Shown {
         Shown::Removed {
             line,
-            words: self.old.marked(line),
+            words: self.old.marked(line, differing),
+            paired,
         }
     }
 
     /// Added line `line`, with what it marks.
-    fn added(&self, line: usize) -> Shown {
+    fn added(&self, line: usize, differing: Option<&[Range<usize>]>, paired: Paired) -> Shown {
         Shown::Added {
             line,
-            words: self.new.marked(line),
+            words: self.new.marked(line, differing),
+            paired,
         }
     }
 
-    /// The new lines of `group` shown once, or `None` when the group must show both versions.
-    fn once_lines(&self, group: &Group) -> Option<Vec<Shown>> {
+    /// The words that differ between the two lines of `pair`, or `None` when they are too long
+    /// to tell.
+    fn differing(&self, pair: Pair) -> Option<words::Differing> {
+        words::differing(
+            line_text(&self.old.lines, pair.old),
+            line_text(&self.new.lines, pair.new),
+        )
+    }
+
+    /// The new lines of `group` shown once, or `None` when the group must show both versions;
+    /// each pairs with its old line of `pairs`.
+    fn once_lines(&self, group: &Group, pairs: &[Pair]) -> Option<Vec<Shown>> {
         let (old, new) = (&self.old, &self.new);
         if old.spaced(group.old.clone()) || new.spaced(group.new.clone()) {
             return None;
@@ -331,7 +586,7 @@ impl<'a> Shape<'a> {
             .take_while(|deletion| old.lines.of(deletion.word.start) < group.old.end)
         {
             let text = self
-                .chunk
+                .script
                 .removed
                 .get(deletion.word.clone())
                 .unwrap_or_default();
@@ -376,25 +631,31 @@ impl<'a> Shape<'a> {
                 .map(|(_, deletion)| {
                     (
                         deletion.at - new.lines.content(line).start,
-                        self.chunk
+                        self.script
                             .removed
                             .get(deletion.word.clone())
                             .unwrap_or_default(),
                     )
                 })
                 .collect();
+            let old_line = pairs
+                .iter()
+                .find(|pair| pair.new == line)
+                .map(|pair| pair.old);
             // A line that keeps no code and deletes nothing is a new line, as an added line
-            // shows it.
-            if new.kept(line) == 0 && ghosts.is_empty() {
-                shown.push(self.added(line));
+            // shows it, unless it is a blank line kept whole.
+            let kept_blank = old_line.is_some_and(|old_line| self.kept_blank(old_line, line));
+            if new.kept(line) == 0 && ghosts.is_empty() && !kept_blank {
+                // Its row side by side is set where the group shows.
+                shown.push(self.added(line, None, Paired::default()));
                 continue;
             }
             let content = self
-                .chunk
+                .script
                 .added
                 .get(new.lines.content(line))
                 .unwrap_or_default();
-            let once = splice(line, content, new.marks(line), &ghosts);
+            let once = splice(line, old_line, content, new.marks(line), &ghosts);
             if !whole_characters(&once) {
                 return None;
             }
@@ -402,9 +663,14 @@ impl<'a> Shape<'a> {
         }
         Some(shown)
     }
-}
 
-impl Shape<'_> {
+    /// Whether new line `new` is a blank line kept whole from old line `old`.
+    fn kept_blank(&self, old: usize, new: usize) -> bool {
+        self.links.contains(&Pair { old, new })
+            && line_text(&self.new.lines, new).trim().is_empty()
+            && self.new.marks(new).is_empty()
+    }
+
     /// Whether new line `line` reads as itself with old text at one place at most: its
     /// `deletions` other than lost indentation stand at one offset, and the `deleted`
     /// characters there and the word the line inserts from there take at most
@@ -428,11 +694,7 @@ impl Shape<'_> {
             return false;
         }
         let start = self.new.lines.content(line).start;
-        let content = self
-            .chunk
-            .added
-            .get(self.new.lines.content(line))
-            .unwrap_or_default();
+        let content = line_text(&self.new.lines, line);
         let inserted = self
             .new
             .marks(line)
@@ -449,48 +711,70 @@ impl Shape<'_> {
     }
 }
 
-/// A stretch of old lines and the stretch of new lines that go together.
+/// A stretch of old lines and the stretch of new lines that go together, and whether they are
+/// only one blank line kept whole.
 #[derive(Debug, Clone)]
 struct Group {
     old: Range<usize>,
     new: Range<usize>,
+    blank: bool,
 }
 
 /// The old lines and the new lines a set of lines spans, where it has any.
 type Spans = (Option<Range<usize>>, Option<Range<usize>>);
 
-/// The groups of `chunk`'s lines that show together, in order, none crossing another.
-fn groups(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Group> {
+/// A script's groups, and the old and new lines kept code or a blank line kept whole joins.
+struct Grouped {
+    groups: Vec<Group>,
+    links: HashSet<Pair>,
+}
+
+/// The groups of `script`'s lines that show together, in order, none crossing another.
+fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
     // One node per old line, then one per new line.
     let mut sets = Sets::new(old.count() + new.count());
     let offset = old.count();
-    for edit in &chunk.edits {
+    let mut links = HashSet::new();
+    let mut blanks = HashSet::new();
+    for edit in script.edits {
+        // A blank line kept whole joins its old line and its new line, as kept code does: one
+        // the same text holds on both sides, or one between line breaks that stay where they
+        // were when only the indentation after them changed.
+        if edit.kind != EditKind::Changed {
+            for pair in kept_blanks(script, edit, old, new) {
+                sets.union(pair.old, offset + pair.new);
+                links.insert(pair);
+                blanks.insert(pair);
+            }
+        }
         match edit.kind {
             // A kept line's code joins its old line and its new line; the same text breaks
             // lines in the same places on both sides.
             EditKind::Same => {
-                let text = chunk.removed.get(edit.removed.clone()).unwrap_or_default();
+                let text = script.removed.get(edit.removed.clone()).unwrap_or_default();
                 let mut at = 0;
                 for piece in text.split_inclusive('\n') {
                     if !piece.trim().is_empty() {
-                        sets.union(
-                            old.of(edit.removed.start + at),
-                            offset + new.of(edit.added.start + at),
-                        );
+                        let pair = Pair {
+                            old: old.of(edit.removed.start + at),
+                            new: new.of(edit.added.start + at),
+                        };
+                        sets.union(pair.old, offset + pair.new);
+                        links.insert(pair);
                     }
                     at += piece.len();
                 }
             }
             // A re-indent ties the line it indents, not the line whose break comes before it.
-            EditKind::Whitespace if indent(chunk, edit).is_some() => {
+            EditKind::Whitespace if indent(script, edit).is_some() => {
                 sets.union(old.of(edit.removed.end), offset + new.of(edit.added.end));
             }
             EditKind::Changed | EditKind::Whitespace => {
-                let lines: Vec<usize> = old
+                let touched: Vec<usize> = old
                     .span(&edit.removed)
                     .chain(new.span(&edit.added).map(|line| offset + line))
                     .collect();
-                for pair in lines.windows(2) {
+                for pair in touched.windows(2) {
                     if let &[first, second] = pair {
                         sets.union(first, second);
                     }
@@ -518,10 +802,14 @@ fn groups(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Group> {
     let mut groups: Vec<Group> = spans
         .into_iter()
         .filter_map(|(old, new)| {
-            Some(Group {
-                old: old?,
-                new: new?,
-            })
+            let (old, new) = (old?, new?);
+            let blank = old.len() == 1
+                && new.len() == 1
+                && blanks.contains(&Pair {
+                    old: old.start,
+                    new: new.start,
+                });
+            Some(Group { old, new, blank })
         })
         .collect();
     groups.sort_by_key(|group| (group.old.start, group.new.start));
@@ -533,11 +821,52 @@ fn groups(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Group> {
             Some(last) if group.old.start < last.old.end || group.new.start < last.new.end => {
                 last.old = last.old.start.min(group.old.start)..last.old.end.max(group.old.end);
                 last.new = last.new.start.min(group.new.start)..last.new.end.max(group.new.end);
+                last.blank = false;
             }
             _ => merged.push(group),
         }
     }
-    merged
+    Grouped {
+        groups: merged,
+        links,
+    }
+}
+
+/// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
+/// its two stretches hold at the same place among their line breaks, equal byte for byte.
+fn kept_blanks(script: Script<'_>, edit: &Edit, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Pair> {
+    let (Some(removed), Some(added)) = (
+        script.removed.get(edit.removed.clone()),
+        script.added.get(edit.added.clone()),
+    ) else {
+        return Vec::new();
+    };
+    if removed.matches('\n').count() != added.matches('\n').count() {
+        return Vec::new();
+    }
+    let mut kept = Vec::new();
+    let (mut old_at, mut new_at) = (edit.removed.start, edit.added.start);
+    for (old_piece, new_piece) in removed
+        .split_inclusive('\n')
+        .zip(added.split_inclusive('\n'))
+    {
+        let whole = |lines: &Lines<'_>, at: usize, piece: &str| {
+            let line = lines.of(at);
+            (lines.whole(line).start == at && piece.ends_with('\n') && piece.trim().is_empty())
+                .then_some(line)
+        };
+        if old_piece == new_piece
+            && let (Some(old_line), Some(new_line)) =
+                (whole(old, old_at, old_piece), whole(new, new_at, new_piece))
+        {
+            kept.push(Pair {
+                old: old_line,
+                new: new_line,
+            });
+        }
+        (old_at, new_at) = (old_at + old_piece.len(), new_at + new_piece.len());
+    }
+    kept
 }
 
 /// Disjoint sets of lines, joined as kept code and edits tie them.
@@ -605,12 +934,12 @@ enum Indent {
 /// starts with the other's, so the line shown once with the difference marked reads back as
 /// both versions.
 /// Indentation in tabs against spaces, or a line broken or joined, shows both versions.
-fn indent(chunk: &Chunk, edit: &Edit) -> Option<Indent> {
+fn indent(script: Script<'_>, edit: &Edit) -> Option<Indent> {
     if edit.kind != EditKind::Whitespace {
         return None;
     }
-    let removed = chunk.removed.get(edit.removed.clone())?;
-    let added = chunk.added.get(edit.added.clone())?;
+    let removed = script.removed.get(edit.removed.clone())?;
+    let added = script.added.get(edit.added.clone())?;
     let breaks = |gap: &str| gap.rfind('\n').map_or(0, |at| at + 1);
     let (old_breaks, new_breaks) = (breaks(removed), breaks(added));
     if removed.get(..old_breaks) != added.get(..new_breaks) {
@@ -622,8 +951,8 @@ fn indent(chunk: &Chunk, edit: &Edit) -> Option<Indent> {
             .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
     };
     if old_breaks == 0
-        && !(starts_line(&chunk.removed, edit.removed.start)
-            && starts_line(&chunk.added, edit.added.start))
+        && !(starts_line(script.removed, edit.removed.start)
+            && starts_line(script.added, edit.added.start))
     {
         return None;
     }
@@ -633,8 +962,8 @@ fn indent(chunk: &Chunk, edit: &Edit) -> Option<Indent> {
             .and_then(|rest| rest.chars().next())
             .is_some_and(|next| !next.is_whitespace())
     };
-    if !code_follows(&chunk.removed, edit.removed.end)
-        || !code_follows(&chunk.added, edit.added.end)
+    if !code_follows(script.removed, edit.removed.end)
+        || !code_follows(script.added, edit.added.end)
     {
         return None;
     }
@@ -667,10 +996,10 @@ struct Marks {
 }
 
 impl Marks {
-    fn of(chunk: &Chunk, old: &Lines<'_>, new: &Lines<'_>) -> Self {
+    fn of(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Self {
         let mut marks = Self::default();
-        for edit in &chunk.edits {
-            match (edit.kind, indent(chunk, edit)) {
+        for edit in script.edits {
+            match (edit.kind, indent(script, edit)) {
                 (EditKind::Changed, _) => {}
                 (_, Some(Indent::Gained(word))) => {
                     marks.new.push(word);
@@ -695,8 +1024,8 @@ impl Marks {
             // that gained a word marks that word.
             if let ([old_word], [new_word]) = (old_words.as_slice(), new_words.as_slice()) {
                 let PairMarks { deleted, inserted } = pair_marks(
-                    chunk.removed.get(old_word.clone()).unwrap_or_default(),
-                    chunk.added.get(new_word.clone()).unwrap_or_default(),
+                    script.removed.get(old_word.clone()).unwrap_or_default(),
+                    script.added.get(new_word.clone()).unwrap_or_default(),
                 );
                 for (part, at) in deleted {
                     let part = old_word.start + part.start..old_word.start + part.end;
@@ -789,7 +1118,7 @@ fn pair_marks(old: &str, new: &str) -> PairMarks {
 /// run of inserted words of `new`; `None` when they share no word of letters or digits, whose
 /// marks would split code into characters, or are too long to align.
 fn word_marks(old: &str, new: &str) -> Option<PairMarks> {
-    let (old_words, new_words) = (moves::words(old), moves::words(new));
+    let (old_words, new_words) = (words::words(old), words::words(new));
     let old_texts: Vec<&str> = old_words
         .iter()
         .map(|word| old.get(word.clone()).unwrap_or_default())
@@ -798,20 +1127,21 @@ fn word_marks(old: &str, new: &str) -> Option<PairMarks> {
         .iter()
         .map(|word| new.get(word.clone()).unwrap_or_default())
         .collect();
-    let matched = moves::lcs(&old_texts, &new_texts)?;
-    if !matched.iter().any(|&(at, _)| {
+    let matched = words::lcs(&old_texts, &new_texts)?;
+    if !matched.iter().any(|pair| {
         old_texts
-            .get(at)
+            .get(pair.old)
             .is_some_and(|word| word.chars().any(char::is_alphanumeric))
     }) {
         return None;
     }
     let mut marks = PairMarks::default();
     let (mut i, mut j) = (0, 0);
-    for (old_end, new_end) in matched
+    let ends = matched
         .into_iter()
-        .chain(std::iter::once((old_words.len(), new_words.len())))
-    {
+        .map(|pair| (pair.old, pair.new))
+        .chain(std::iter::once((old_words.len(), new_words.len())));
+    for (old_end, new_end) in ends {
         let stands = new_words.get(j).map_or(new.len(), |word| word.start);
         for word in old_words.get(i..old_end).unwrap_or_default() {
             match marks.deleted.last_mut() {
@@ -831,11 +1161,13 @@ fn word_marks(old: &str, new: &str) -> Option<PairMarks> {
     Some(marks)
 }
 
-/// New line `line`, `content`, with the `ghosts` (where each stands, and its text) spliced in
-/// before whatever stands there, and its `inserted` words moved past them. No ghost stands
-/// inside an inserted word: a deletion stands where the words that took its place start.
+/// New line `line`, `content`, paired with `old`, with the `ghosts` (where each stands, and its
+/// text) spliced in before whatever stands there, and its `inserted` words moved past them.
+/// No ghost stands inside an inserted word: a deletion stands where the words that took its
+/// place start.
 fn splice(
     line: usize,
+    old: Option<usize>,
     content: &str,
     inserted: &[Range<usize>],
     ghosts: &[(usize, &str)],
@@ -863,6 +1195,7 @@ fn splice(
         .collect();
     Shown::Once {
         line,
+        old,
         text,
         inserted,
         deleted,
@@ -891,7 +1224,7 @@ fn whole_characters(shown: &Shown) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use indoc::indoc;
     use review_core::analysis::{Edit, LineRange};
 
@@ -950,14 +1283,18 @@ mod tests {
             }
             out
         };
-        lines(chunk, true)
+        lines(Script::of(chunk), true)
             .into_iter()
             .map(|shown| match shown {
-                Shown::Removed { line: at, words } => {
+                Shown::Removed {
+                    line: at, words, ..
+                } => {
                     let marks: Vec<_> = words.into_iter().map(|word| (word, '[', ']')).collect();
                     format!("- {}", marked(&line(&chunk.removed, at), &marks))
                 }
-                Shown::Added { line: at, words } => {
+                Shown::Added {
+                    line: at, words, ..
+                } => {
                     let marks: Vec<_> = words.into_iter().map(|word| (word, '[', ']')).collect();
                     format!("+ {}", marked(&line(&chunk.added, at), &marks))
                 }
@@ -978,13 +1315,13 @@ mod tests {
             .collect()
     }
 
-    /// Checks that the rows of `chunk` read back as its old version and its new one, each
+    /// Checks that the rows of `script` read back as its old version and its new one, each
     /// without the layout the proof showed means nothing: a line shown once gives the old
     /// version all but what it inserted, and the new version all but what it deleted. Returns how
     /// many lines shown once inserted and deleted something.
-    fn read_back(chunk: &Chunk) -> (usize, usize) {
+    pub(in crate::rows) fn read_back(script: Script<'_>) -> (usize, usize) {
         let layout = |side: fn(&Edit) -> &Range<usize>| -> Vec<Range<usize>> {
-            chunk
+            script
                 .edits
                 .iter()
                 .filter(|edit| edit.kind == Layout)
@@ -1002,17 +1339,17 @@ mod tests {
                 }
             }
         };
-        let (old_side, new_side) = (Lines::new(&chunk.removed), Lines::new(&chunk.added));
+        let (old_side, new_side) = (Lines::new(script.removed), Lines::new(script.added));
         let line_bytes =
             |lines: &Lines<'_>, line: usize| lines.starts[line]..lines.starts[line + 1];
         let (mut old, mut new) = (String::new(), String::new());
         let (mut inserting, mut deleting) = (0, 0);
-        for shown in lines(chunk, true) {
+        for shown in lines(script, true) {
             match shown {
                 Shown::Removed { line, .. } => {
                     read(
                         &mut old,
-                        &chunk.removed,
+                        script.removed,
                         line_bytes(&old_side, line),
                         &old_layout,
                     );
@@ -1020,7 +1357,7 @@ mod tests {
                 Shown::Added { line, .. } => {
                     read(
                         &mut new,
-                        &chunk.added,
+                        script.added,
                         line_bytes(&new_side, line),
                         &new_layout,
                     );
@@ -1030,6 +1367,7 @@ mod tests {
                     text,
                     inserted,
                     deleted,
+                    ..
                 } => {
                     inserting += usize::from(!inserted.is_empty());
                     deleting += usize::from(!deleted.is_empty());
@@ -1050,25 +1388,25 @@ mod tests {
                     }
                     // The line's ending, the same on both sides unless it is layout.
                     let ending = new_side.content(line).end..new_side.starts[line + 1];
-                    read(&mut new, &chunk.added, ending.clone(), &new_layout);
-                    read(&mut old, &chunk.added, ending, &new_layout);
+                    read(&mut new, script.added, ending.clone(), &new_layout);
+                    read(&mut old, script.added, ending, &new_layout);
                 }
             }
         }
         let mut expected = (String::new(), String::new());
         read(
             &mut expected.0,
-            &chunk.removed,
-            0..chunk.removed.len(),
+            script.removed,
+            0..script.removed.len(),
             &old_layout,
         );
         read(
             &mut expected.1,
-            &chunk.added,
-            0..chunk.added.len(),
+            script.added,
+            0..script.added.len(),
             &new_layout,
         );
-        assert_eq!((old, new), expected, "{chunk:?}");
+        assert_eq!((old, new), expected, "{script:?}");
         (inserting, deleting)
     }
 
@@ -1084,11 +1422,11 @@ mod tests {
             let history = review.history().unwrap();
             let view = history.current_view().unwrap();
             for chunk in view.analysis().units.iter().filter_map(|unit| unit.chunk()) {
-                let (inserted, deleted) = read_back(chunk);
+                let (inserted, deleted) = read_back(Script::of(chunk));
                 inserting += inserted;
                 deleting += deleted;
                 let old_side = Lines::new(&chunk.removed);
-                let removed: Vec<usize> = lines(chunk, true)
+                let removed: Vec<usize> = lines(Script::of(chunk), true)
                     .into_iter()
                     .filter_map(|shown| match shown {
                         Shown::Removed { line, .. } => Some(line),
@@ -1096,11 +1434,9 @@ mod tests {
                     })
                     .collect();
                 // A re-indent shows as marks, which the read back already checks.
-                for edit in chunk
-                    .edits
-                    .iter()
-                    .filter(|edit| edit.kind == Whitespace && indent(chunk, edit).is_none())
-                {
+                for edit in chunk.edits.iter().filter(|edit| {
+                    edit.kind == Whitespace && indent(Script::of(chunk), edit).is_none()
+                }) {
                     assert!(
                         old_side
                             .span(&edit.removed)
@@ -1367,7 +1703,7 @@ mod tests {
             (Changed, "== 0", "<= 1"),
             (Same, " {\n", " {\n"),
         ]);
-        let kinds: Vec<(&str, usize)> = lines(&commented, false)
+        let kinds: Vec<(&str, usize)> = lines(Script::of(&commented), false)
             .iter()
             .map(|shown| match shown {
                 Shown::Removed { line, .. } => ("-", *line),

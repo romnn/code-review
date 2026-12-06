@@ -290,7 +290,7 @@ expect "diff_style":"bold"
 key |
 state
 expect "layout":"side-by-side","effective_layout":"side-by-side"
-expect "row_count":24,
+expect "row_count":26,
 expect "kind":"Pair"
 shot 11-side-by-side
 drag 109 12 139 14

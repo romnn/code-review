@@ -64,7 +64,7 @@ and the front ends paint it.
   by their exact lines, which another alignment would cut differently, so a review an earlier
   version stored keeps aligning lines byte for byte, and a binary that predates the record fails
   to read the log rather than marking chunks the review does not cut. Interdiffs, the runs a partial approval takes, the line
-  maps of correspondence and a move's inner diff stay byte-exact.
+  maps of correspondence and a move's inner diff, which `cr show` prints, stay byte-exact.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
   token diff as an edit script (`Chunk::edits`): steps that are the same text, layout, changed
@@ -91,7 +91,9 @@ and the front ends paint it.
   a missing final newline. In a language the proof does not support or a file with a parse
   error, no gap is layout.
 - **What shows once, and what shows twice.** Lines go together where kept code joins an old line
-  to a new one, or one change or whitespace change touches them, in groups no edit crosses. A
+  to a new one, where a blank line is kept whole, equal byte for byte at the same place among
+  the line breaks of a step that changes no code, or where one change or whitespace change
+  touches them, in groups no edit crosses. A
   group shows once, each new line in its new layout, numbered in the head file, with a `~` and the
   line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
   when nothing that changed in it would hide: it has no whitespace change but a re-indent, and each
@@ -110,10 +112,12 @@ and the front ends paint it.
   text makes it harder to read and the mark already says it is gone. It is
   never copied, found, or painted over by a find match or a selection. Any other group shows its
   old lines above its new ones. A line no kept code joins shows as a removed or an added line of
-  its own, as does a line of a group shown once that keeps no code and deletes nothing. The
+  its own, as does a line of a group shown once that keeps no code and deletes nothing, unless it
+  is a blank line kept whole, which shows once. The
   lines between two groups shown once, such groups and lines of their own, form one block, old
   above new, so a rewrite whose few kept words tie its lines into small groups reads as its old
-  code and then its new code. The hunk above shows once, in seven rows: the call opened and
+  code and then its new code; a blank line kept whole inside such a block stays in it rather than
+  splitting it. The hunk above shows once, in seven rows: the call opened and
   closed, two chunks shown once, around the re-indented fields, reformatting of their own.
   A re-indent, a whitespace change between the same line breaks where one side's indentation
   starts with the other's, shows on its line: the indentation it gained marked as inserted, and
@@ -131,11 +135,28 @@ and the front ends paint it.
   edited line, such as `Ok(Expectation {` becoming `Self {`, marks what changed. review-core
   counts the code a line keeps (`kept_code`) for every row that shows a chunk's lines. In the
   unified and side-by-side rows the words are first narrowed to what differs, so a reworded
-  comment, one token, keeps its other words; the rows of a chunk beside a move count the
-  chunk's own token spans, so there such a comment marks nothing. Which groups show once is
-  decided first, from every word each line changed, so a line deleted whole never reads as one
-  that keeps code. A similarity threshold for line pairs was rejected: it would drop the
-  brace-only matches that tie an edited line to its old version.
+  comment, one token, keeps its other words, and a line shown in two versions that pairs with a
+  line of the other version (below) marks only the words that differ from it and keeps the code
+  those leave; the rows of a chunk beside a move count the chunk's own token spans, so there
+  such a comment marks nothing. Which groups show once is decided first, from every word each
+  line changed, so a line deleted whole never reads as one that keeps code.
+- **Lines shown in two versions pair by how alike they are.** The old and new lines of each
+  group, and of each stretch between groups, pair once for every surface (`rows/pairs.rs`). The
+  lines the script keeps whole, equal byte for byte, are anchors and always pair. Between two
+  anchors one monotone alignment chooses the pairs whose similarities add up to the most,
+  against leaving lines unpaired, which costs nothing. Lines are compared by their words,
+  trimmed of whitespace, as a weighted Dice coefficient in which words of letters and digits
+  weigh four times what punctuation weighs. A pair the script links, kept code joining its two
+  lines, may pair however little the two share, so `Ok(Expectation {` still pairs with `Self {`
+  by their brace; lines it does not link pair only when at least half alike. Alignments that
+  score alike are told apart by how many pairs sit beside an anchor or another pair, then by
+  how close the pairs keep to the diagonals of the anchors around them, then by a fixed order.
+  The table cells and the word comparisons of one script are capped; a stretch past what is left
+  keeps its anchors and leaves its other lines unpaired, rather than pairing them in order,
+  which would set every line after an insertion against the wrong one. So a line inserted into
+  a group of edited lines faces nothing, and each edited line its old version. A similarity
+  threshold for every pair was rejected: it would drop the brace-only matches that tie an
+  edited line to its old version.
 - **A mark is a step beyond its line.** It is the deleted or added file color at one step of
   lightness beyond the line's background, as the diff style and a soft unselected hunk leave
   it ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)), so it reads as
@@ -147,19 +168,35 @@ and the front ends paint it.
   sides byte for byte but the proven layout (leaving out what a line shown once inserted gives
   the old side, and leaving out what it deleted the new), while every whitespace change but a
   re-indent shows both versions.
-- **One view for every comparison of two versions,** in steps. Hunks in the unified layout come
-  first; a chunk that a move touches still shows line for line, and a formatting-only one shows
-  its new lines once, quietly, both versions side by side. Then a move's edits and what changed since a review
-  ([ADR 9](0009-a-hunk-changed-since-it-was-reviewed-shows-what-changed-on-top-of-it.md)) take the
-  same script, between the move's source and target or the reviewed and the current version; they compare snippets, so
-  without both whole files their whitespace is never layout. review-ui's own line pairing and
-  word diff for moves (`rows/moves.rs`) give way to it. `SideDiff` keeps its lines, which
-  `cr show --json` prints. A data file's changed values in its data view are chunks of the same
-  script, in no file
+- **One view for every comparison of two versions.** A chunk that a move touches still shows
+  line for line, and a formatting-only one shows its new lines once, quietly, both versions side
+  by side. A move with edits shows its edits as a hunk shows its own, from an edit script the
+  engine builds for it (`Move::edits`) once moves are found and plain moves proven, over the
+  exact source and target lines, line endings included. Its tokens and gap keys come from the
+  base file the lines leave and the head file they enter, each parsed in the language its own
+  path names, never the language the file has at the head, so a file renamed from `.txt` to
+  `.json` is not read as JSON before the rename; where the two ends are not in one language the
+  proof supports, where either file has a parse error, or where the revision's parse budget has
+  run out, no gap is layout. The gaps are judged one by one, so a move that renames something
+  can still have its other gaps proven layout, and the first line's indentation, whose gap
+  starts before the lines on each side, is layout where neither key records it, or both record
+  the same. A moved Rust block re-indented with a few words changed shows each line once with
+  only those words marked; a Python function moved into a class keeps its new indentation
+  marked, since Python reads it. The script is a display hint only: it never makes a move plain
+  or acknowledgeable, and the units, moves and their IDs stay what move detection made them. The
+  move's note still says how far a move re-indented its code, every line alike, from a
+  comparison of its two runs of lines line by line. What changed since a review
+  ([ADR 9](0009-a-hunk-changed-since-it-was-reviewed-shows-what-changed-on-top-of-it.md)) takes
+  the same script between the reviewed and the current version; it compares snippets, so its
+  whitespace is never layout. `SideDiff` keeps its lines for `cr show`. A data file's changed
+  values in its data view are chunks of the same script, in no file
   ([ADR 17](0017-a-data-files-changes-show-by-path.md)).
-- **Side by side keeps both versions,** each column its own side's text, marked from the same
-  alignment, each group's old lines beside its new ones. It is the layout for reading the old code whole, so the one-copy view has no setting
-  of its own.
+- **Side by side keeps both versions,** each column its own side's text and line ending,
+  numbered in its own file, marked from the same alignment, each group and each stretch between
+  groups on its own. A line stands beside the line it pairs with, and a line that pairs with none
+  faces padding. A move's edits show the source's lines on the left and the target's on the
+  right, the lines the move kept in its color in both columns. It is the layout for reading the
+  old code whole, so the one-copy view has no setting of its own.
 - **A stored review's state does not change.** It keeps its alignment, and with it its units,
   marks, notes, partial approvals and correspondences; only how a hunk's lines are drawn
   changes.
@@ -175,13 +212,15 @@ and the front ends paint it.
   new review aligns lines by code. A wrap is three units where it was one.
 - Deleted code is read in its mark inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
-- The analysis format changes (13, and 16 for the alignment), and cached analyses are
-  recomputed. The edit script is
+- The analysis format changes (13, 16 for the alignment, and 17 for the moves' scripts), and
+  cached analyses and the correspondences between them are recomputed. The edit script is
   larger than the highlighted ranges it replaces.
-- A switch between unified and side by side finds the reader's line by its key, since the two
-  build different rows.
-- review-ui loses `rows/moves.rs`'s line and word alignment, engine logic in a front end, once
-  moves take the script; until then the one-copy rows reuse its word alignment.
+- A switch between unified and side by side, or back to a file left in the other layout, finds
+  the reader's line by its key, since the two build different rows.
+- A move's edits need no line or word alignment of their own in review-ui; the one-copy rows
+  and the pairing share one word split (`rows/words.rs`).
+- Side by side, a rewrite whose lines share little takes a row for each old line and each new
+  line, rather than setting unrelated lines beside each other.
 - The token diff breaks ties without regard to lines: deleting a statement next to an edited
   one that ends alike, such as two lines ending in `);`, can align the edit across both, and
   that group then shows its old lines above its new ones.
@@ -195,9 +234,11 @@ and the front ends paint it.
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
 - `crates/review-core/src/syntax.rs` (leaf tokens, gap keys, wrap sites, the touching check)
+- `crates/review-core/src/analysis/build.rs` (`move_edits`, a move's script)
 - `crates/review-ui/src/rows/once.rs` (groups, what shows once, the marks)
+- `crates/review-ui/src/rows/pairs.rs` (lines paired by how alike they are)
 - `crates/review-ui/src/paint/code.rs` (`marks_layer`)
 - `crates/review-core/src/analysis/moves.rs` (what counts as a move)
-- `crates/review-ui/src/rows/moves.rs` (the move edits this replaces)
+- `crates/review-ui/src/rows/moves.rs` (the re-indent a move's note names)
 - `crates/review-cli/src/render.rs` (`SideDiff` in `cr show --json`)
 - PLAN.md, "Format-independent classification" and "Move detection"

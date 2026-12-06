@@ -116,7 +116,7 @@ state
 expect "effective_layout":"side-by-side"
 expect "first_right_clips":\{"width":1248\.0,"quiet":[0-9]+,"marked":[1-9][0-9]*\}
 resize 1600x1000
-drag 1110 280 1300 360
+drag 1110 280 1300 390
 state
 expect "column":"Right"
 key y
