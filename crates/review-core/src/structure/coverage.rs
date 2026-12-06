@@ -22,6 +22,8 @@
 //! none of them.
 //! A key reorder shows a kept member's fragments only where its text is the same in both
 //! versions, since the order alone is what it shows; hidden, it hides every kept member's.
+//! The commas are those the parser read as separators, never punctuation inside a string or a
+//! comment, and every check runs in time linear in the stretch and the gaps around it.
 //!
 //! Whitespace the formatting proof cannot judge, such as a changed line ending, always needs
 //! the text.
@@ -29,7 +31,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::{DataEdit, DataFormat, Key, Location, StructuralDiff};
+use super::{Comma, DataEdit, DataFormat, Key, Location, StructuralDiff, Trivia};
 use crate::analysis::{Chunk, EditKind};
 use crate::view::Side;
 
@@ -57,8 +59,8 @@ struct Version<'s> {
     shown: Vec<Range<usize>>,
     /// The hidden edits' spans, merged and in order.
     hidden: Vec<Range<usize>>,
-    /// The comments, in order: none for JSON.
-    comments: &'s [Range<usize>],
+    /// The comments and the separating commas, in order: none for JSON.
+    trivia: &'s Trivia,
 }
 
 impl<'s> Coverage<'s> {
@@ -71,8 +73,8 @@ impl<'s> Coverage<'s> {
         visible: &dyn Fn(usize) -> bool,
     ) -> Self {
         let format = diff.format;
-        let mut old_version = Version::new(old, format, &diff.old_comments);
-        let mut new_version = Version::new(new, format, &diff.new_comments);
+        let mut old_version = Version::new(old, format, &diff.old_trivia);
+        let mut new_version = Version::new(new, format, &diff.new_trivia);
         for (index, edit) in diff.edits.iter().enumerate() {
             let shows = visible(index);
             let mut add = |side, span| match side {
@@ -228,7 +230,7 @@ fn is_space(byte: u8) -> bool {
 }
 
 impl<'s> Version<'s> {
-    fn new(source: &'s str, format: DataFormat, comments: &'s [Range<usize>]) -> Self {
+    fn new(source: &'s str, format: DataFormat, trivia: &'s Trivia) -> Self {
         let lines = std::iter::once(0)
             .chain(source.match_indices('\n').map(|(at, _)| at + 1))
             .collect();
@@ -238,7 +240,7 @@ impl<'s> Version<'s> {
             lines,
             shown: Vec::new(),
             hidden: Vec::new(),
-            comments,
+            trivia,
         }
     }
 
@@ -274,10 +276,10 @@ impl<'s> Version<'s> {
             // A comma before the span parts it from the value before; one after parts it from
             // the value after only when one follows, and is otherwise an optional trailing
             // comma, which no edit shows.
-            if before(start) == Some(b',') {
-                start = back(start - 1);
+            if let Some(comma) = start.checked_sub(1).and_then(|at| self.comma(at)) {
+                start = back(comma.at);
             }
-            if bytes.get(end) == Some(&b',') && !closes(bytes, end + 1) {
+            if self.comma(end).is_some_and(|comma| !comma.trailing) {
                 end = forward(end + 1);
             }
         }
@@ -321,6 +323,10 @@ impl<'s> Version<'s> {
     /// otherwise: a trailing comma, a carriage return, or the end of a version that lacks a
     /// final line break.
     fn shows(&self, bytes: &Range<usize>) -> bool {
+        let comments = &self.trivia.comments;
+        if overlaps(comments, bytes) || overlaps(&self.hidden, bytes) {
+            return false;
+        }
         if self.touches_trailing_comma(bytes) {
             return false;
         }
@@ -334,15 +340,9 @@ impl<'s> Version<'s> {
         if text.contains('\r') || (bytes.end == self.source.len() && !self.source.ends_with('\n')) {
             return false;
         }
-        if overlaps(self.comments, bytes) || overlaps(&self.hidden, bytes) {
-            return false;
-        }
         let lines = self.lines_of(bytes);
-        let first = self
-            .comments
-            .partition_point(|comment| comment.end <= lines.start);
-        let unshown = self
-            .comments
+        let first = comments.partition_point(|comment| comment.end <= lines.start);
+        let unshown = comments
             .iter()
             .skip(first)
             .take_while(|comment| comment.start < lines.end)
@@ -358,19 +358,25 @@ impl<'s> Version<'s> {
     /// left trailing by a removal, or one removed or added with an element, needs the text.
     fn touches_trailing_comma(&self, bytes: &Range<usize>) -> bool {
         let source = self.source.as_bytes();
-        let trailing = |at: usize| source.get(at) == Some(&b',') && closes(source, at + 1);
-        if bytes.clone().any(trailing) {
+        let commas = &self.trivia.commas;
+        let first = commas.partition_point(|comma| comma.at < bytes.start);
+        let inside = commas
+            .iter()
+            .skip(first)
+            .take_while(|comma| comma.at < bytes.end)
+            .any(|comma| comma.trailing);
+        if inside {
             return true;
         }
+        let trailing = |at: usize| self.comma(at).is_some_and(|comma| comma.trailing);
+        let comments = &self.trivia.comments;
         let mut before = bytes.start;
         loop {
             while before > 0 && source.get(before - 1).copied().is_some_and(is_space) {
                 before -= 1;
             }
-            let ending = self
-                .comments
-                .binary_search_by_key(&before, |comment| comment.end);
-            match ending.ok().and_then(|index| self.comments.get(index)) {
+            let ending = comments.binary_search_by_key(&before, |comment| comment.end);
+            match ending.ok().and_then(|index| comments.get(index)) {
                 Some(comment) => before = comment.start,
                 None => break,
             }
@@ -380,15 +386,21 @@ impl<'s> Version<'s> {
             while source.get(after).copied().is_some_and(is_space) {
                 after += 1;
             }
-            let starting = self
-                .comments
-                .binary_search_by_key(&after, |comment| comment.start);
-            match starting.ok().and_then(|index| self.comments.get(index)) {
+            let starting = comments.binary_search_by_key(&after, |comment| comment.start);
+            match starting.ok().and_then(|index| comments.get(index)) {
                 Some(comment) => after = comment.end,
                 None => break,
             }
         }
         before.checked_sub(1).is_some_and(trailing) || trailing(after)
+    }
+
+    /// The comma that separates two values of an array or an inline table at byte `at`, as
+    /// the parser read it, never one inside a string or a comment.
+    fn comma(&self, at: usize) -> Option<&Comma> {
+        let commas = &self.trivia.commas;
+        let index = commas.binary_search_by_key(&at, |comma| comma.at).ok()?;
+        commas.get(index)
     }
 
     /// The bytes of the whole lines that hold a byte of `bytes`, which is not empty.
@@ -433,24 +445,6 @@ fn merge(spans: &mut Vec<Range<usize>>) {
 fn overlaps(spans: &[Range<usize>], bytes: &Range<usize>) -> bool {
     let first = spans.partition_point(|span| span.end <= bytes.start);
     spans.get(first).is_some_and(|span| span.start < bytes.end)
-}
-
-/// Whether the first byte from `at` on in `bytes`, past whitespace and comments, closes an
-/// array or an inline table, or is the end of the text.
-fn closes(bytes: &[u8], at: usize) -> bool {
-    let mut at = at;
-    loop {
-        match bytes.get(at) {
-            Some(&byte) if is_space(byte) => at += 1,
-            Some(b'#') => {
-                while bytes.get(at).is_some_and(|&byte| byte != b'\n') {
-                    at += 1;
-                }
-            }
-            Some(b']' | b'}') | None => return true,
-            Some(_) => return false,
-        }
-    }
 }
 
 /// The span of `spans`, merged and in order, that holds `byte`.

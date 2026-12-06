@@ -223,10 +223,31 @@ pub struct StructuralDiff {
     pub edits: Vec<DataEdit>,
     /// The format the versions were compared in.
     pub format: DataFormat,
-    /// The old version's comments, as byte offsets into its source, in order; none for JSON.
-    pub old_comments: Vec<Range<usize>>,
-    /// The new version's comments, as byte offsets into its source, in order; none for JSON.
-    pub new_comments: Vec<Range<usize>>,
+    /// What the old version spells beside its data; nothing for JSON.
+    pub old_trivia: Trivia,
+    /// What the new version spells beside its data; nothing for JSON.
+    pub new_trivia: Trivia,
+}
+
+/// What a TOML version spells beside its data, as its parser reads it, which a view that
+/// approves what it shows must leave to the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trivia {
+    /// Every comment, as byte offsets into the version's source, in order.
+    pub comments: Vec<Range<usize>>,
+    /// Every comma that separates the values of an array or an inline table, in order; none
+    /// inside a string or a comment.
+    pub commas: Vec<Comma>,
+}
+
+/// A comma that separates the values of a TOML array or inline table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comma {
+    /// Where it is, as a byte offset into the version's source.
+    pub at: usize,
+    /// Whether it is trailing: the array or inline table closes after it, past whitespace and
+    /// comments, so it separates nothing.
+    pub trailing: bool,
 }
 
 /// Why a document must be shown as text instead of compared by path.
@@ -446,8 +467,8 @@ pub(crate) fn diff_toml_within(
     Ok(StructuralDiff {
         edits,
         format: DataFormat::Toml,
-        old_comments: old.comments,
-        new_comments: new.comments,
+        old_trivia: old.trivia,
+        new_trivia: new.trivia,
     })
 }
 

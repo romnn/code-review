@@ -66,7 +66,8 @@ table, a trailing comma, a comment.
   So a changed comment keeps its unit open even inside an array the view shows, and a rewrite
   with no entry, such as a trailing comma or a dotted key for a header, stays open. A changed
   byte on a line with a comment the visible fragments leave out, a change that holds or touches
-  a trailing comma across whitespace and comments, kept or not, a carriage return, or a change
+  a trailing comma across whitespace and comments, kept or not, as the parser reads commas,
+  never one inside a string or a comment, a carriage return, or a change
   that reaches the end of a version without a final line break needs the text too, since the
   view's rows show none of them. A key reorder shows a kept member's fragments only where its
   text is the same in both versions, since it shows only the order, and hidden it hides every

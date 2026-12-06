@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use super::DataFormat;
+use super::{DataFormat, Trivia};
 
 /// One version of a document, read.
 #[derive(Debug)]
@@ -31,8 +31,8 @@ pub(super) struct Document<'a> {
     pub tokens: Vec<Range<usize>>,
     /// The single top-level value.
     pub root: Value,
-    /// Every comment, as byte offsets into the source, in order: always none for JSON.
-    pub comments: Vec<Range<usize>>,
+    /// The comments and the separating commas, as the parser reads them: always none for JSON.
+    pub trivia: Trivia,
 }
 
 /// One value of a [`Document`].

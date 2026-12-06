@@ -5,7 +5,8 @@
 //! which table each declaration belongs to.
 //! A second pass over `toml_parser`'s events finds what that resolution does not keep: where
 //! each dotted key starts, since a table resolved from `a.x = 1` and `a.y = 3` keeps where its
-//! key `a` was named first only, and where the comments are.
+//! key `a` was named first only, where the comments are, and which commas separate values and
+//! which of those trailing commas are, never punctuation inside a string or a comment.
 //!
 //! A scalar, an array or an inline table is spelled whole, and a key-value pair's declaration
 //! runs from its key, dotted parts included, through its value.
@@ -31,7 +32,7 @@ use toml_parser::parser::EventReceiver;
 use toml_parser::{ErrorSink, Span};
 
 use super::tree::{Document, Member, Shape, Spelled, Value, line_at};
-use super::{DataFormat, Fallback, Limits};
+use super::{Comma, DataFormat, Fallback, Limits, Trivia};
 use crate::view::Side;
 
 /// The tokens that stand for where a table opens and closes, and an array, which TOML spells
@@ -74,7 +75,10 @@ pub(super) fn read<'a>(
         text: Cow::Owned(sealer.text),
         tokens: sealer.tokens,
         root,
-        comments: layout.comments,
+        trivia: Trivia {
+            comments: layout.comments,
+            commas: layout.commas,
+        },
     })
 }
 
@@ -85,6 +89,11 @@ struct Layout {
     starts: HashMap<usize, usize>,
     /// Every comment, in order.
     comments: Vec<Range<usize>>,
+    /// Every comma that separates the values of an array or an inline table, in order.
+    commas: Vec<Comma>,
+    /// The comma read last, by its place in [`Self::commas`], while only whitespace and
+    /// comments have followed it, so a closing bracket next makes it trailing.
+    last_comma: Option<usize>,
     /// The key being read: where it starts, and where its last part read so far starts.
     key: Option<KeyStart>,
     /// Whether the events are inside a table's header, whose key names a table.
@@ -114,6 +123,17 @@ impl Layout {
         self.header = inside;
         self.key = None;
     }
+
+    /// Marks the comma read last trailing, as an array or inline table closes right after it.
+    fn close(&mut self) {
+        if let Some(comma) = self
+            .last_comma
+            .take()
+            .and_then(|index| self.commas.get_mut(index))
+        {
+            comma.trailing = true;
+        }
+    }
 }
 
 impl EventReceiver for Layout {
@@ -139,6 +159,7 @@ impl EventReceiver for Layout {
         _kind: Option<toml_parser::decoder::Encoding>,
         _error: &mut dyn ErrorSink,
     ) {
+        self.last_comma = None;
         if self.header {
             return;
         }
@@ -160,6 +181,41 @@ impl EventReceiver for Layout {
 
     fn comment(&mut self, span: Span, _error: &mut dyn ErrorSink) {
         self.comments.push(span.start()..span.end());
+    }
+
+    fn value_sep(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.last_comma = Some(self.commas.len());
+        self.commas.push(Comma {
+            at: span.start(),
+            trailing: false,
+        });
+    }
+
+    fn scalar(
+        &mut self,
+        _span: Span,
+        _kind: Option<toml_parser::decoder::Encoding>,
+        _error: &mut dyn ErrorSink,
+    ) {
+        self.last_comma = None;
+    }
+
+    fn array_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) -> bool {
+        self.last_comma = None;
+        true
+    }
+
+    fn inline_table_open(&mut self, _span: Span, _error: &mut dyn ErrorSink) -> bool {
+        self.last_comma = None;
+        true
+    }
+
+    fn array_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
+        self.close();
+    }
+
+    fn inline_table_close(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
+        self.close();
     }
 }
 
@@ -805,12 +861,17 @@ mod tests {
         "};
         let diff = diff_toml(old, "a = 1")?;
         let comments: Vec<&str> = diff
-            .old_comments
+            .old_trivia
+            .comments
             .iter()
             .map(|comment| &old[comment.clone()])
             .collect();
         assert_eq!(comments, ["# top", "# one"]);
-        assert!(diff.new_comments.is_empty(), "{:?}", diff.new_comments);
+        assert!(
+            diff.new_trivia.comments.is_empty(),
+            "{:?}",
+            diff.new_trivia.comments
+        );
         Ok(())
     }
 }

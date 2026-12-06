@@ -553,3 +553,33 @@ fn a_toml_change_beside_an_unshown_comment_stays_open() -> eyre::Result<()> {
     assert_eq!(text_only.len(), 1, "{text_only:?}");
     Ok(())
 }
+
+/// Only the commas that part an array's or an inline table's values count as separators: one
+/// inside a string, followed there by a bracket, is part of the string's changed text, which
+/// the view shows.
+#[test]
+fn a_toml_comma_inside_a_string_separates_nothing() -> eyre::Result<()> {
+    for (old, new) in [
+        ("pattern = '[0-9,]'\n", "pattern = '[0-9A-F,]'\n"),
+        (r#"x = ["a,]"]"#, r#"x = ["b,]"]"#),
+    ] {
+        let (whole, text_only) = toml_units_shown(old, new)?;
+        assert_eq!(whole.len(), 1, "{new}: {whole:?}");
+        assert!(text_only.is_empty(), "{new}: {text_only:?}");
+    }
+    Ok(())
+}
+
+/// A long changed comment full of commas and hashes stays open, as any changed comment does.
+#[test]
+fn a_long_changed_comment_stays_open() -> eyre::Result<()> {
+    let old = indoc! {"
+        a = 1 # one
+        b = 2
+    "};
+    let new = old.replace("# one", &format!("# one{}", ", # ".repeat(5000)));
+    let (whole, text_only) = toml_units_shown(old, &new)?;
+    assert!(whole.is_empty(), "{whole:?}");
+    assert_eq!(text_only.len(), 1, "{} units", text_only.len());
+    Ok(())
+}
