@@ -4,9 +4,10 @@ dist: goreleaser-dist
 
 # review-gui is not built here: gpui cannot be cross-compiled from Linux, since its macOS build
 # needs Xcode's Metal compiler and the system frameworks, and its Windows build needs windres.
-# macOS and Windows embed pdfium for changed PDFs (review-cli's default `pdf` feature). Linux
-# builds without it: pdfium is a shared object a static musl binary cannot load, and cr stays a
-# single static binary there (ADR 1).
+# One build embeds pdfium for changed PDFs (review-cli's default `pdf` feature): macOS, Windows,
+# and Linux against glibc 2.28, so it runs on most distributions; the Homebrew cask installs it.
+# The static musl build reads PDFs with hayro instead (`pdf-rust`), since a static binary cannot
+# load pdfium, a shared object (ADR 1).
 builds:
     - id: &cli cr
       builder: rust
@@ -18,6 +19,10 @@ builds:
           - aarch64-apple-darwin
           - x86_64-pc-windows-gnu
           - aarch64-pc-windows-gnullvm
+          # zig links against glibc 2.28's symbols; rustup and cargo see the target without
+          # the version.
+          - x86_64-unknown-linux-gnu.2.28
+          - aarch64-unknown-linux-gnu.2.28
       flags: ["--release", "--package=review-cli"]
       # pdfium-render, which pdfium-embed wraps, is also a cdylib, which zig links for gnullvm
       # without the unwinder Rust's panics need.
@@ -31,13 +36,15 @@ builds:
       targets:
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
-      flags: ["--release", "--package=review-cli", "--no-default-features"]
+      flags: ["--release", "--package=review-cli", "--no-default-features", "--features=pdf-rust"]
 
 archives:
     - id: &archive code-review
       ids: [*cli]
       formats: ["tar.gz"]
-      name_template: &name "code-review_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+      # Its Linux archives say they need glibc, beside the static ones, which keep their names.
+      name_template: >-
+          code-review_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if eq .Os "linux" }}_gnu{{ end }}
       # cr is GPL-3.0-or-later, for the terminal app it contains; the engine inside it is
       # MIT OR Apache-2.0.
       # THIRD-PARTY-SYNTAXES holds the notices of the grammars, Helix queries and bat syntaxes it
@@ -53,15 +60,17 @@ archives:
       format_overrides:
           - goos: windows
             formats: ["zip"]
-    - id: &static-archive code-review-static
+    - id: code-review-static
       ids: [*static]
       formats: ["tar.gz"]
-      name_template: *name
+      name_template: "code-review_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+      # THIRD-PARTY-HAYRO holds the notices of hayro and the fonts and CMaps it embeds here.
       files:
           - *gpl
           - LICENSE-MIT
           - LICENSE-APACHE
           - THIRD-PARTY-SYNTAXES
+          - THIRD-PARTY-HAYRO
 
 checksum:
     name_template: "checksums.txt"
@@ -73,7 +82,8 @@ changelog:
 
 homebrew_casks:
     - name: code-review
-      ids: [*archive, *static-archive]
+      # pdfium's build on every system, the glibc one on Linux.
+      ids: [*archive]
       binaries: [cr]
       description: "Review large diffs and GitHub pull requests hunk by hunk, keeping review state across revisions."
       homepage: "https://github.com/romnn/code-review"

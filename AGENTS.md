@@ -75,7 +75,10 @@ widening a related one.
   Builds use the project's own `target/`.
 - Release binaries are cross-built by `task build:goreleaser` in the cargo-zigbuild image with
   the current stable Rust, which the task installs over the image's older one, so local builds,
-  CI and releases all use stable. The `build` workflow runs it on every pull request.
+  CI and releases all use stable. It archives a snapshot release, writes the cask, and checks
+  the Linux artifacts with `scripts/release/check.sh`: the cask's Linux archives, the static and
+  glibc 2.28 binaries' ELF needs, and a PDF previewed with each in tmux. The `build` workflow
+  runs it on every pull request.
 - Multi-line strings are written out with `indoc!`, `formatdoc!` or `writedoc!`, never with `\n`
   escapes or `concat!`; the ast-grep rules in `.ast-grep/rules/` check it.
 - Tools come from `mise.toml`; on Linux, `task deps:linux` installs the system libraries gpui
@@ -93,7 +96,9 @@ widening a related one.
   `PDFIUM_LIB_DIR` names a directory holding the library of the `chromium/7881` release of
   pdfium-binaries for the target instead (`lib/`, `bin/` on Windows), copied unchecked, so set
   it per target; `CARGO_NET_OFFLINE` alone does not stop the download. `--no-default-features`
-  on `cr`, review-gui or review-tui drops pdfium, and a changed PDF is a binary file.
+  on `cr`, review-gui or review-tui drops every PDF engine, and a changed PDF's row says the
+  build has no preview; `--features pdf-rust` with it reads PDFs with hayro, in pure Rust, as the
+  static Linux release does. With both features on, pdfium wins.
 - Never build Rust under `/tmp`; separate build trees go on disk outside it.
 - Tests that need repositories create small temporary git repos with the `git` CLI.
 - review-gui builds gpui for Wayland only and links only libxkbcommon and fontconfig; at run
