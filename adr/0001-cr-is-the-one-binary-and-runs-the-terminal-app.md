@@ -90,7 +90,8 @@ For PDFs, the alternatives considered were:
   incomplete beside any change it shows, so a change its extract misses cannot pass as none.
   pdfium's text API reports none of these, so its pages are always complete.
   Content hayro's parser stops at partway through a content stream cannot be told apart from
-  its end.
+  its end, and a Type3 font's glyph procedures, which run only as a page renders, are not
+  checked: a Type3 glyph reads as what its font maps it to.
 - Both engines refuse every encrypted PDF, even one that opens without a password, since its
   owner may have forbidden copying its text; hayro, which says nothing of a document's
   encryption, refuses any PDF that holds the name `/Encrypt`.

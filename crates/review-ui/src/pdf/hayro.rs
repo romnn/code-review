@@ -3,8 +3,8 @@
 //! in pure Rust, with no library to load.
 //!
 //! A page's text is what its glyphs map to, in the order its content draws them; a glyph run
-//! stroked right after the same run was filled, in the same places and mapping to the same
-//! text, reads once.
+//! stroked right after a fill it repeats glyph for glyph, the same codes in the same places, each
+//! mapped to the same text or each to none, reads once, as text both filled and stroked does.
 //! Whitespace a glyph maps to is kept as it is.
 //! Between glyphs, a space shows where the next one starts clearly past the end of the last,
 //! and a line break where it sits a line away across the direction they run in, both measured
@@ -17,6 +17,9 @@
 //! Content hayro's parser stops at, such as a syntax error partway through a content stream,
 //! cannot be told apart from the end of the content through hayro's API, and text in optional
 //! content hidden by default is left out as it is from the page's render.
+//! A Type3 font's glyph procedures are neither read nor checked: a Type3 glyph reads as what its
+//! font maps it to, and the procedure that draws it runs only as the page renders, so text a
+//! procedure shows and content it leaves out never mark a page incomplete.
 //!
 //! The text is in drawing order, not reading order: columns a page draws line by line across
 //! run together, right-to-left text reads in the order it was drawn, which need not be its
@@ -75,7 +78,7 @@ const UNMAPPED: char = '\u{fffd}';
 const MAX_FORM_DEPTH: u8 = 50;
 
 /// The most forms the check of one page's content enters, each form counted once for each font
-/// state and resources it is drawn with; past them, the page reads as incomplete.
+/// state, resources and depth it is drawn with; past them, the page reads as incomplete.
 const MAX_FORMS: usize = 1000;
 
 /// Each page of the PDF `bytes` as hayro reads it, as [`super::extract`] says.
@@ -280,10 +283,10 @@ fn shows_whole(page: &Page<'_>) -> bool {
 struct Scan {
     /// How many forms the check entered.
     forms: usize,
-    /// The forms that passed, each with whether a font was set as it was drawn and the form
-    /// whose resources it was drawn with, none for the page's: drawn the same way again, it
-    /// passes again.
-    passed: HashSet<(ObjectIdentifier, bool, Option<ObjectIdentifier>)>,
+    /// The forms that passed, each with whether a font was set as it was drawn, the form whose
+    /// resources it was drawn with, none for the page's, and how many forms deep it was drawn:
+    /// drawn the same way again, it passes again. Drawn deeper, it may nest past hayro's depth.
+    passed: HashSet<(ObjectIdentifier, bool, Option<ObjectIdentifier>, u8)>,
 }
 
 impl Scan {
@@ -360,7 +363,7 @@ impl Scan {
         } else {
             scope
         };
-        let drawn = (stream.obj_id(), font, scope);
+        let drawn = (stream.obj_id(), font, scope, depth);
         if self.passed.contains(&drawn) {
             return true;
         }
@@ -434,6 +437,10 @@ enum Stop {
 }
 
 /// The device that collects a page's text as its content draws its glyphs.
+///
+/// hayro gives a device no text rendering mode: text both filled and stroked comes as a fill,
+/// then a stroke of the same run. So each run is read in full before any of it is taken into
+/// the text, and a stroke right after a fill that it repeats glyph for glyph is not taken.
 struct Collector<'w> {
     /// The text so far.
     text: String,
@@ -445,12 +452,11 @@ struct Collector<'w> {
     complete: bool,
     /// Where the last glyph was drawn, to place the next one against.
     pen: Option<Pen>,
-    /// The glyph run taken in last, while it is one that was filled: a stroke of the same run
-    /// right after it draws the same text again.
+    /// The glyph run filled last.
     filled: Run,
-    /// Whether `filled` holds the run taken in last.
+    /// Whether `filled` is the run drawn last, which a stroke right after it may repeat.
     just_filled: bool,
-    /// The glyph run being taken in.
+    /// The glyph run being drawn.
     run: Run,
     /// Whether the text is still wanted.
     wanted: &'w dyn Fn() -> bool,
@@ -458,26 +464,29 @@ struct Collector<'w> {
     stopped: Option<Stop>,
 }
 
-/// A glyph run as the text took it in: each glyph's code and place, and the text they map to.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// A glyph run as read, before any of it is taken into the text.
+#[derive(Debug, Default)]
 struct Run {
-    glyphs: Vec<Placed>,
+    /// Each glyph, in the order drawn.
+    glyphs: Vec<RunGlyph>,
+    /// The text the glyphs say, one after another.
     said: String,
-}
-
-/// A glyph's character code and the bits of the transform that places it on the page.
-#[derive(Debug, PartialEq, Eq)]
-struct Placed {
-    code: u32,
-    place: [u64; 6],
-}
-
-/// What the text held before a glyph run, to go back to.
-#[derive(Debug, Clone, Copy)]
-struct Mark {
-    len: usize,
+    /// How many characters `said` holds.
     chars: usize,
-    complete: bool,
+}
+
+/// A glyph of a run as read.
+#[derive(Debug)]
+struct RunGlyph {
+    /// The character code that drew it.
+    code: u32,
+    /// The bits of the transform that places it on the page.
+    place: [u64; 6],
+    /// Whether it maps to text; one that does not says U+FFFD.
+    mapped: bool,
+    /// Where what it says ends in the run's text.
+    end: usize,
+    /// Where it was drawn, to place the next glyph against.
     pen: Option<Pen>,
 }
 
@@ -510,24 +519,18 @@ impl<'w> Collector<'w> {
         }
     }
 
-    /// Takes in each glyph of `run`, as `props` place them, recording the run in `self.run`.
-    fn glyphs(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {
-        self.run.glyphs.clear();
-        self.run.said.clear();
-        for glyph in run.glyphs() {
-            let placed = props.transform * glyph.transform();
-            let pen = Pen::of(placed, run.writing_mode(), advance(glyph));
-            let mapped = glyph.as_unicode();
-            let mut buffer = [0; 4];
-            let said: &str = match &mapped {
-                Some(BfString::Char(char)) => char.encode_utf8(&mut buffer),
-                Some(BfString::String(string)) => string,
-                None => UNMAPPED.encode_utf8(&mut buffer),
-            };
-            if mapped.is_none() {
+    /// Takes the run read last into the text, glyph by glyph, with the separators the glyphs'
+    /// places call for; the text stops when it would hold more characters than it may.
+    fn take(&mut self) {
+        let run = std::mem::take(&mut self.run);
+        let mut start = 0;
+        for glyph in &run.glyphs {
+            let said = run.said.get(start..glyph.end).unwrap_or_default();
+            start = glyph.end;
+            if !glyph.mapped {
                 self.complete = false;
             }
-            if let (Some(last), Some(pen)) = (self.pen, pen) {
+            if let (Some(last), Some(pen)) = (self.pen, glyph.pen) {
                 let explicit = said.starts_with(char::is_whitespace)
                     || self.text.ends_with(char::is_whitespace);
                 match last.separator(&pen) {
@@ -537,16 +540,12 @@ impl<'w> Collector<'w> {
                 }
             }
             self.push(said);
-            self.pen = pen;
-            self.run.glyphs.push(Placed {
-                code: glyph.char_code(),
-                place: placed.as_coeffs().map(f64::to_bits),
-            });
-            self.run.said.push_str(said);
+            self.pen = glyph.pen;
             if self.stopped.is_some() {
-                return;
+                break;
             }
         }
+        self.run = run;
     }
 
     /// Appends `said` to the text, unless that would take it past its limit, when the text
@@ -563,24 +562,54 @@ impl<'w> Collector<'w> {
         self.chars = chars;
         self.text.push_str(said);
     }
+}
 
-    /// What the text holds now.
-    fn mark(&self) -> Mark {
-        Mark {
-            len: self.text.len(),
-            chars: self.chars,
-            complete: self.complete,
-            pen: self.pen,
+impl Run {
+    /// Reads each glyph of `run`, as `props` place them, in place of the run read before.
+    ///
+    /// It stops past `limit` characters: a run that says more never fits a page's text, so it
+    /// repeats no run that was taken in.
+    fn read(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>, limit: usize) {
+        self.glyphs.clear();
+        self.said.clear();
+        self.chars = 0;
+        for glyph in run.glyphs() {
+            if self.chars > limit {
+                return;
+            }
+            let placed = props.transform * glyph.transform();
+            let mapped = glyph.as_unicode();
+            let before = self.said.len();
+            match &mapped {
+                Some(BfString::Char(char)) => self.said.push(*char),
+                Some(BfString::String(string)) => self.said.push_str(string),
+                None => self.said.push(UNMAPPED),
+            }
+            self.chars += self.said.get(before..).unwrap_or_default().chars().count();
+            self.glyphs.push(RunGlyph {
+                code: glyph.char_code(),
+                place: placed.as_coeffs().map(f64::to_bits),
+                mapped: mapped.is_some(),
+                end: self.said.len(),
+                pen: Pen::of(placed, run.writing_mode(), advance(glyph)),
+            });
         }
     }
 
-    /// Goes back to what the text held at `mark`, before a glyph run that added nothing.
-    fn restore(&mut self, mark: Mark) {
-        self.text.truncate(mark.len);
-        self.chars = mark.chars;
-        self.complete = mark.complete;
-        self.pen = mark.pen;
-        self.stopped = None;
+    /// Whether this run draws the glyphs `other` drew, by the same codes in the same places,
+    /// each mapped to the same text or each to none.
+    fn repeats(&self, other: &Self) -> bool {
+        let same = |glyph: &RunGlyph, other: &RunGlyph| {
+            (glyph.code, glyph.place, glyph.mapped, glyph.end)
+                == (other.code, other.place, other.mapped, other.end)
+        };
+        self.said == other.said
+            && self.glyphs.len() == other.glyphs.len()
+            && self
+                .glyphs
+                .iter()
+                .zip(&other.glyphs)
+                .all(|(glyph, other)| same(glyph, other))
     }
 }
 
@@ -660,12 +689,12 @@ impl<'a> Device<'a> for Collector<'_> {
             self.stopped = Some(Stop::Unwanted);
             return;
         }
-        let mark = self.mark();
-        self.glyphs(run, &props);
-        // Text both filled and stroked comes as a fill, then a stroke of the same glyphs in the
-        // same places mapping to the same text, which adds nothing.
-        if matches!(mode, DrawMode::Stroke(_)) && self.just_filled && self.run == self.filled {
-            self.restore(mark);
+        self.run.read(run, &props, self.limit);
+        let repeat = matches!(mode, DrawMode::Stroke(_))
+            && self.just_filled
+            && self.run.repeats(&self.filled);
+        if !repeat {
+            self.take();
         }
         self.just_filled = matches!(mode, DrawMode::Fill(_) | DrawMode::FillAndStroke(..));
         if self.just_filled {
@@ -694,7 +723,8 @@ impl<'a> Device<'a> for Collector<'_> {
 mod tests {
     use super::*;
     use crate::images::Comparison;
-    use crate::pdf::testing::{OPENS_WITHOUT_PASSWORD, Part, boxed, drawn, in_parts, pdf};
+    use crate::pdf::MAX_PAGE_CHARS;
+    use crate::pdf::testing::{OPENS_WITHOUT_PASSWORD, Part, boxed, chained, drawn, in_parts, pdf};
 
     /// Each page of `pdf` as hayro reads it.
     fn read(pdf: &[u8]) -> Vec<PageRead> {
@@ -762,6 +792,39 @@ mod tests {
             "BT /F1 12 Tf 20 260 Td (A) Tj ET BT 1 Tr /F1 12 Tf 20 260 Td (A) Tj ET",
         ]);
         assert_eq!(texts(&pdf), ["AB", "A"]);
+    }
+
+    /// A form drawn within hayro's depth reads, and drawn again deeper than hayro nests forms,
+    /// where hayro leaves it out, marks its page incomplete, though it read whole nearer the
+    /// page.
+    #[test]
+    fn a_form_drawn_again_past_hayro_s_depth_marks_its_page_incomplete() {
+        let deepest = chained(usize::from(MAX_FORM_DEPTH) - 1);
+        let past = chained(usize::from(MAX_FORM_DEPTH));
+        assert_eq!(texts(&deepest), ["Form Form"]);
+        assert_eq!(completes(&deepest), [true]);
+        assert_eq!(texts(&past), ["Form"]);
+        assert_eq!(completes(&past), [false]);
+    }
+
+    /// Text filled and stroked whose fill takes the last characters a page may hold reads: its
+    /// stroke counts for nothing.
+    #[test]
+    fn a_filled_and_stroked_run_that_fills_the_page_s_quota_reads() {
+        let text = "x".repeat(MAX_PAGE_CHARS);
+        let pdf = drawn(&[&format!("BT /F1 1 Tf 0 10 Td 2 Tr ({text}) Tj ET")]);
+        assert_eq!(texts(&pdf), [text]);
+    }
+
+    /// A stroke of the codes a fill drew in the same places that maps to no text, where the
+    /// fill's font maps them to U+FFFD, is no repeat of it: its page is incomplete.
+    #[test]
+    fn an_unmapped_stroke_never_repeats_a_replacement_character() {
+        let pdf = drawn(&[
+            "BT /F5 12 Tf 20 260 Td (A) Tj ET BT 1 Tr /F2 12 Tf 20 260 Td (A) Tj ET",
+            "BT /F5 12 Tf 20 260 Td (A) Tj ET",
+        ]);
+        assert_eq!(completes(&pdf), [false, true]);
     }
 
     /// hayro would decrypt a PDF whose user password is empty, so its refusal is the engine's.

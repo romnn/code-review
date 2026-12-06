@@ -1,9 +1,9 @@
 //! Tiny PDFs written out for tests.
 //!
 //! Their pages show text in `/F1`, Helvetica, `/F2`, a Helvetica whose `A` draws a glyph no text
-//! maps to, `/F3`, a Helvetica whose `A` reads as `B`, and `/F4`, a font of a kind no engine
-//! knows, and draw `/Fg`, a form XObject that shows `Form`, and `/Fx`, one whose content does not
-//! decode.
+//! maps to, `/F3`, a Helvetica whose `A` reads as `B`, `/F4`, a font of a kind no engine knows,
+//! and `/F5`, a Helvetica whose `A` reads as U+FFFD, and draw `/Fg`, a form XObject that shows
+//! `Form` in a font of its own resources, and `/Fx`, one whose content does not decode.
 
 use std::fmt::Write as _;
 
@@ -18,27 +18,27 @@ pub(crate) enum Part<'c> {
 
 /// A PDF of one page for each of `pages`, each line of a page's text on a line of its own.
 pub(crate) fn pdf(pages: &[&str]) -> Vec<u8> {
-    write(&lines(pages), PAGE, 0, false)
+    write(&lines(pages), PAGE, 0, false, 0)
 }
 
 /// A PDF of `pages`, each `width` × `height` points large.
 pub(crate) fn sized(pages: &[&str], width: f32, height: f32) -> Vec<u8> {
-    write(&lines(pages), &format!("0 0 {width} {height}"), 0, false)
+    write(&lines(pages), &format!("0 0 {width} {height}"), 0, false, 0)
 }
 
 /// A PDF of `pages` whose `MediaBox` is `media_box`, written out as it is.
 pub(crate) fn boxed(pages: &[&str], media_box: &str) -> Vec<u8> {
-    write(&lines(pages), media_box, 0, false)
+    write(&lines(pages), media_box, 0, false, 0)
 }
 
 /// A PDF of `pages` whose rotation turns each a quarter clockwise as it displays.
 pub(crate) fn turned(pages: &[&str]) -> Vec<u8> {
-    write(&lines(pages), PAGE, 90, false)
+    write(&lines(pages), PAGE, 90, false, 0)
 }
 
 /// A PDF of `pages` that asks for a password no one knows.
 pub(crate) fn encrypted(pages: &[&str]) -> Vec<u8> {
-    write(&lines(pages), PAGE, 0, true)
+    write(&lines(pages), PAGE, 0, true, 0)
 }
 
 /// A PDF of one page for each content stream of `contents`, written out as it is.
@@ -47,7 +47,7 @@ pub(crate) fn drawn(contents: &[&str]) -> Vec<u8> {
         .iter()
         .map(|&content| vec![stream(Part::Drawn(content), "")])
         .collect();
-    write(&pages, PAGE, 0, false)
+    write(&pages, PAGE, 0, false, 0)
 }
 
 /// A PDF of one page for each of `pages`, each drawn by its content streams in order.
@@ -59,7 +59,17 @@ pub(crate) fn in_parts(pages: &[&[Part<'_>]]) -> Vec<u8> {
         .iter()
         .map(|parts| parts.iter().map(|&part| stream(part, "")).collect())
         .collect();
-    write(&pages, PAGE, 0, false)
+    write(&pages, PAGE, 0, false, 0)
+}
+
+/// A PDF of one page that draws `/Fg`, then the first of a chain of `links` forms, each drawing
+/// the next and the last drawing `/Fg` again, `links` forms deep.
+///
+/// Only hayro's tests read it: pdfium reports no content it leaves out.
+#[cfg(not(feature = "pdf"))]
+pub(crate) fn chained(links: usize) -> Vec<u8> {
+    let page = vec![stream(Part::Drawn("/Fg Do /C Do"), "")];
+    write(&[page], PAGE, 0, false, links)
 }
 
 /// An encrypted PDF of one page that shows `Secret`, whose user password is empty, so it opens
@@ -102,11 +112,23 @@ fn stream(part: Part<'_>, entries: &str) -> String {
     [dictionary.as_str(), "stream", data, "endstream"].join("\n")
 }
 
-/// A PDF of `pages`, each the objects of its content streams in order.
-fn write(pages: &[Vec<String>], media_box: &str, rotate: u16, encrypted: bool) -> Vec<u8> {
-    // Objects: 1 the catalog, 2 the page tree, 3 to 6 the fonts, 7 and 8 the forms, then each
-    // page and its content streams.
-    let form = |part: Part<'_>| stream(part, " /Type /XObject /Subtype /Form /BBox [0 0 200 280]");
+/// A PDF of `pages`, each the objects of its content streams in order, whose resources name `/C`,
+/// the first of a chain of `links` forms, when there are any.
+fn write(
+    pages: &[Vec<String>],
+    media_box: &str,
+    rotate: u16,
+    encrypted: bool,
+    links: usize,
+) -> Vec<u8> {
+    // Objects: 1 the catalog, 2 the page tree, 3 to 7 the fonts, 8 and 9 the forms, 10 on the
+    // chain's forms, then each page and its content streams.
+    let form = |part: Part<'_>, resources: &str| {
+        stream(
+            part,
+            &format!(" /Type /XObject /Subtype /Form /BBox [0 0 200 280]{resources}"),
+        )
+    };
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         String::new(),
@@ -121,11 +143,28 @@ fn write(pages: &[Vec<String>], media_box: &str, rotate: u16, encrypted: bool) -
          /Encoding << /Type /Encoding /Differences [65 /B] >> >>"
             .to_owned(),
         "<< /Type /Font /Subtype /Bogus /BaseFont /Helvetica >>".to_owned(),
-        form(Part::Drawn("BT /F1 12 Tf 20 200 Td (Form) Tj ET")),
-        form(Part::Corrupt),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /Encoding << /Type /Encoding /Differences [65 /uniFFFD] >> >>"
+            .to_owned(),
+        form(
+            Part::Drawn("BT /F1 12 Tf 20 200 Td (Form) Tj ET"),
+            " /Resources << /Font << /F1 3 0 R >> >>",
+        ),
+        form(Part::Corrupt, ""),
     ];
-    let resources = "<< /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> \
-                     /XObject << /Fg 7 0 R /Fx 8 0 R >> >>";
+    for link in 0..links {
+        let next = objects.len() + 2;
+        let content = if link + 1 < links { "/C Do" } else { "/Fg Do" };
+        objects.push(form(
+            Part::Drawn(content),
+            &format!(" /Resources << /XObject << /C {next} 0 R /Fg 8 0 R >> >>"),
+        ));
+    }
+    let chain = if links > 0 { " /C 10 0 R" } else { "" };
+    let resources = format!(
+        "<< /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R /F5 7 0 R >> \
+         /XObject << /Fg 8 0 R /Fx 9 0 R{chain} >> >>"
+    );
     let mut kids = Vec::new();
     for parts in pages {
         let page = objects.len() + 1;
