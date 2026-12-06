@@ -7,6 +7,7 @@ extend-exclude = [
   "THIRD-PARTY-SYNTAXES",
   "THIRD-PARTY-PDFIUM",
   "THIRD-PARTY-HAYRO",
+  "crates/*/licenses/*",
 ]
 
 [default]

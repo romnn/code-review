@@ -245,6 +245,9 @@ fn marks(
         )
     };
     let mut marks = vec![mark(text.to_owned(), changed)];
+    if !pair.complete && pair.kind != PageKind::Incomplete {
+        marks.push(mark("text incomplete".to_owned(), true));
+    }
     match (sizes.base, sizes.head, seen) {
         (Some(base), Some(head), _) if base != head => {
             marks.push(mark("size changed".to_owned(), true));

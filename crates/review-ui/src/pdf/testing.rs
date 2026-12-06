@@ -1,7 +1,20 @@
-//! Tiny PDFs written out for tests, whose pages show text in `/F1`, Helvetica, and `/F2`, a
-//! Helvetica whose `A` draws a glyph no text maps to.
+//! Tiny PDFs written out for tests.
+//!
+//! Their pages show text in `/F1`, Helvetica, `/F2`, a Helvetica whose `A` draws a glyph no text
+//! maps to, `/F3`, a Helvetica whose `A` reads as `B`, and `/F4`, a font of a kind no engine
+//! knows, and draw `/Fg`, a form XObject that shows `Form`, and `/Fx`, one whose content does not
+//! decode.
 
 use std::fmt::Write as _;
+
+/// A content stream of a page or a form.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Part<'c> {
+    /// A content stream that draws as written.
+    Drawn(&'c str),
+    /// A content stream whose data does not decode with the filter it names.
+    Corrupt,
+}
 
 /// A PDF of one page for each of `pages`, each line of a page's text on a line of its own.
 pub(crate) fn pdf(pages: &[&str]) -> Vec<u8> {
@@ -30,16 +43,36 @@ pub(crate) fn encrypted(pages: &[&str]) -> Vec<u8> {
 
 /// A PDF of one page for each content stream of `contents`, written out as it is.
 pub(crate) fn drawn(contents: &[&str]) -> Vec<u8> {
-    let contents: Vec<String> = contents.iter().map(|&content| content.to_owned()).collect();
-    write(&contents, PAGE, 0, false)
+    let pages: Vec<Vec<String>> = contents
+        .iter()
+        .map(|&content| vec![stream(Part::Drawn(content), "")])
+        .collect();
+    write(&pages, PAGE, 0, false)
 }
+
+/// A PDF of one page for each of `pages`, each drawn by its content streams in order.
+///
+/// Only hayro's tests read it: pdfium reports no content it leaves out.
+#[cfg(not(feature = "pdf"))]
+pub(crate) fn in_parts(pages: &[&[Part<'_>]]) -> Vec<u8> {
+    let pages: Vec<Vec<String>> = pages
+        .iter()
+        .map(|parts| parts.iter().map(|&part| stream(part, "")).collect())
+        .collect();
+    write(&pages, PAGE, 0, false)
+}
+
+/// An encrypted PDF of one page that shows `Secret`, whose user password is empty, so it opens
+/// without one, as qpdf's AES-256 encryption writes it.
+pub(crate) const OPENS_WITHOUT_PASSWORD: &[u8] =
+    include_bytes!("fixtures/opens-without-password.pdf");
 
 /// The `MediaBox` the other writers give a page: 200 × 280 points.
 const PAGE: &str = "0 0 200 280";
 
 /// The content stream of each of `pages`, which shows each line of its text on a line of its
 /// own in 12-point Helvetica, 14 points apart.
-fn lines(pages: &[&str]) -> Vec<String> {
+fn lines(pages: &[&str]) -> Vec<Vec<String>> {
     pages
         .iter()
         .map(|text| {
@@ -52,14 +85,28 @@ fn lines(pages: &[&str]) -> Vec<String> {
                 write!(content, " ({escaped}) Tj T*").ok();
             }
             content.push_str(" ET");
-            content
+            vec![stream(Part::Drawn(&content), "")]
         })
         .collect()
 }
 
-fn write(contents: &[String], media_box: &str, rotate: u16, encrypted: bool) -> Vec<u8> {
-    // Objects: 1 the catalog, 2 the page tree, 3 and 4 the fonts, then each page and its
-    // content.
+/// The object of a content stream that holds `part`, with the dictionary entries `entries`
+/// beyond its length and filter.
+fn stream(part: Part<'_>, entries: &str) -> String {
+    let (data, filter) = match part {
+        Part::Drawn(content) => (content, ""),
+        // Hex digits are all its filter decodes, and it has none.
+        Part::Corrupt => ("this is no hex", " /Filter /ASCIIHexDecode"),
+    };
+    let dictionary = format!("<< /Length {}{filter}{entries} >>", data.len());
+    [dictionary.as_str(), "stream", data, "endstream"].join("\n")
+}
+
+/// A PDF of `pages`, each the objects of its content streams in order.
+fn write(pages: &[Vec<String>], media_box: &str, rotate: u16, encrypted: bool) -> Vec<u8> {
+    // Objects: 1 the catalog, 2 the page tree, 3 to 6 the fonts, 7 and 8 the forms, then each
+    // page and its content streams.
+    let form = |part: Part<'_>| stream(part, " /Type /XObject /Subtype /Form /BBox [0 0 200 280]");
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         String::new(),
@@ -69,23 +116,34 @@ fn write(contents: &[String], media_box: &str, rotate: u16, encrypted: bool) -> 
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
          /Encoding << /Type /Encoding /Differences [65 /cr.unmapped] >> >>"
             .to_owned(),
+        // The code of `A` draws the glyph `B`, as wide, so it reads as `B`.
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /Encoding << /Type /Encoding /Differences [65 /B] >> >>"
+            .to_owned(),
+        "<< /Type /Font /Subtype /Bogus /BaseFont /Helvetica >>".to_owned(),
+        form(Part::Drawn("BT /F1 12 Tf 20 200 Td (Form) Tj ET")),
+        form(Part::Corrupt),
     ];
+    let resources = "<< /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> \
+                     /XObject << /Fg 7 0 R /Fx 8 0 R >> >>";
     let mut kids = Vec::new();
-    for content in contents {
+    for parts in pages {
         let page = objects.len() + 1;
         kids.push(format!("{page} 0 R"));
+        let contents: Vec<String> = (0..parts.len())
+            .map(|part| format!("{} 0 R", page + 1 + part))
+            .collect();
         objects.push(format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [{media_box}] /Rotate {rotate} \
-             /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
-            page + 1
+             /Resources {resources} /Contents [{}] >>",
+            contents.join(" ")
         ));
-        let length = format!("<< /Length {} >>", content.len());
-        objects.push([length.as_str(), "stream", content, "endstream"].join("\n"));
+        objects.extend(parts.iter().cloned());
     }
     let tree = format!(
         "<< /Type /Pages /Kids [{}] /Count {} >>",
         kids.join(" "),
-        contents.len()
+        pages.len()
     );
     if let Some(slot) = objects.get_mut(1) {
         *slot = tree;

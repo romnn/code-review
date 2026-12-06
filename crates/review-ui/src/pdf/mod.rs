@@ -7,8 +7,12 @@
 //! `pdf-rust`.
 //! Both versions of a PDF are therefore always read by the same engine.
 //! A build with neither reads no PDF: a changed PDF's row says the build has no preview.
-//! Every bound holds before the memory it guards is taken: the blob's size before it is read,
-//! the page count before any page, and each page's characters before more of its text is kept.
+//! The bounds cap what cr reads and keeps: the blob's size before it is read, the page count
+//! before any page's text is read, and each page's characters, before pdfium copies its text
+//! out and as hayro's text grows.
+//! What an engine allocates as it opens a document or works within a page is not capped, and a
+//! read no longer wanted stops only between pages, and with hayro between glyph runs; isolating
+//! that work is #194.
 //!
 //! A page's text is compared as extracted, in order, with only its line-break encodings made
 //! one: nothing else is dropped, joined or reordered before deciding whether two pages say the
@@ -178,6 +182,9 @@ pub struct PagePair {
     /// What their rows show: the changes from the base page's text to the head page's, a
     /// missing page's text empty, or the sentences that moved.
     pub rows: PageRows,
+    /// Whether both pages' extracts are complete, as [`PageRead::complete`] says; a missing
+    /// page's is.
+    pub complete: bool,
 }
 
 /// A page as the engine reads it.
@@ -185,7 +192,12 @@ pub struct PagePair {
 pub struct PageRead {
     /// Its text, as extracted.
     pub text: String,
-    /// Whether every glyph of the page mapped to text; a glyph that did not reads as U+FFFD.
+    /// Whether the text holds all the page shows, as far as the engine can tell.
+    ///
+    /// hayro's extract is incomplete where a glyph maps to no text, which reads as U+FFFD, and
+    /// where hayro leaves content out that can be told, as the `hayro` module says.
+    /// pdfium's text API reports neither unmapped glyphs nor content it leaves out, so pdfium's
+    /// pages are always complete: an unmapped glyph reads as whatever pdfium makes of it.
     pub complete: bool,
     /// Its width and height in points as it displays, turned as its rotation says, which is
     /// the size it renders at.
@@ -248,6 +260,7 @@ impl Pages {
                 let (old_text, new_text) = (text(&base, old), text(&head, new));
                 let (compared, rows) = compare(&old_text, &new_text);
                 PagePair {
+                    complete: old_text.complete && new_text.complete,
                     base: old.and_then(|page| u32::try_from(page).ok()),
                     head: new.and_then(|page| u32::try_from(page).ok()),
                     // Only a pair of pages compares as a pair; a page alone is added, removed
@@ -310,7 +323,13 @@ impl Pages {
             PageKind::Reordered => "reordered · extracted text identical",
             PageKind::Unmatched => "no page to compare with",
         };
-        Some(format!("{} · {kind}", sides.join(" → ")))
+        // Pages whose texts compare alike say they are incomplete in their kind.
+        let incomplete = if pair.complete || pair.kind == PageKind::Incomplete {
+            ""
+        } else {
+            " · extracted text incomplete"
+        };
+        Some(format!("{} · {kind}{incomplete}", sides.join(" → ")))
     }
 }
 
@@ -453,7 +472,12 @@ fn compare(old: &PageText, new: &PageText) -> (PageKind, PageRows) {
     }
     let (old, new) = (rows(&old), rows(&new));
     let chunks = Chunk::between(&old, &new);
-    match moved(&old, &new, &chunks).filter(|_| complete) {
+    let passages = if complete {
+        moved(&old, &new, &chunks)
+    } else {
+        None
+    };
+    match passages {
         Some(passages) => (PageKind::Moved, PageRows::Moved(Arc::new(passages))),
         None => (PageKind::Changed, PageRows::Edits(Arc::new(chunks))),
     }
@@ -862,6 +886,48 @@ mod tests {
         let pages = Pages::of(Some(&unmapped(&["B\u{fffd}D"], 0)), Some(&texts(&["BED"])));
         assert_eq!(pages.pairs[0].kind, Changed);
         assert_eq!(edits(&pages.pairs[0].rows)[0].added, "BED\n");
+    }
+
+    /// A page whose text changed where it maps and is incomplete elsewhere says both, so the
+    /// edit shown never hides that the text may differ where it does not map.
+    #[test]
+    fn a_changed_incomplete_page_says_both() {
+        let unmapped = |text: &str| {
+            let mut read = texts(&[text]);
+            read[0].complete = false;
+            read
+        };
+        let pages = Pages::of(
+            Some(&unmapped("Alpha \u{fffd} beta.")),
+            Some(&unmapped("Alpha \u{fffd} gamma.")),
+        );
+        assert_eq!(pages.pairs[0].kind, PageKind::Changed);
+        assert_eq!(
+            pages.describe(0).as_deref(),
+            Some("Base 1/1 → Head 1/1 · text changed · extracted text incomplete")
+        );
+        // A complete pair says only how its text compares.
+        let pages = Pages::of(
+            Some(&texts(&["Alpha beta."])),
+            Some(&texts(&["Alpha gamma."])),
+        );
+        assert_eq!(
+            pages.describe(0).as_deref(),
+            Some("Base 1/1 → Head 1/1 · text changed")
+        );
+    }
+
+    /// An encrypted PDF never reads or renders, even one whose user password is empty, which
+    /// either engine could open without asking.
+    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[test]
+    fn an_encrypted_pdf_that_opens_without_a_password_is_refused() {
+        let pdf = testing::OPENS_WITHOUT_PASSWORD;
+        assert_eq!(extract(pdf, &|| true), Some(Err(Fallback::Encrypted)));
+        assert!(matches!(
+            render(pdf, 0, &|| true),
+            Some(Err(Version::Unreadable(_)))
+        ));
     }
 
     /// An added or deleted PDF is all added or removed pages, each its whole text.

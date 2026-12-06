@@ -2,22 +2,35 @@
 //! content through a device that collects what its glyphs say, and hayro rasterizes the page,
 //! in pure Rust, with no library to load.
 //!
-//! A page's text is what its glyphs map to, in the order its content draws them, each run of
-//! glyphs once whether it is filled, stroked or both.
+//! A page's text is what its glyphs map to, in the order its content draws them; a glyph run
+//! stroked right after the same run was filled, in the same places and mapping to the same
+//! text, reads once.
 //! Whitespace a glyph maps to is kept as it is.
 //! Between glyphs, a space shows where the next one starts clearly past the end of the last,
 //! and a line break where it sits a line away across the direction they run in, both measured
 //! in the font size and writing direction of the glyphs.
-//! A glyph that maps to no text reads as U+FFFD and marks its page incomplete.
+//!
+//! A page reads incomplete when its text may hold less than the page does: a glyph that maps to
+//! no text, which reads as U+FFFD, a warning from hayro, such as a font it cannot load, and
+//! content hayro leaves out without a warning, which is checked for apart from the reading: a
+//! content stream or form that does not decode, and text shown in no font the resources name.
+//! Content hayro's parser stops at, such as a syntax error partway through a content stream,
+//! cannot be told apart from the end of the content through hayro's API, and text in optional
+//! content hidden by default is left out as it is from the page's render.
 //!
 //! The text is in drawing order, not reading order: columns a page draws line by line across
 //! run together, right-to-left text reads in the order it was drawn, which need not be its
 //! logical order, and widely letter-spaced text may read with spaces between its letters.
 //!
-//! hayro takes in a document's page tree as it opens it and cannot stop within a page, so the
-//! bounds are checked between pages and glyph runs: past them, a page's text is no longer kept.
+//! hayro takes in a document's page tree as it opens it and interprets a page to its end once
+//! it starts, so the bounds are checked between pages and before each glyph run: past them, the
+//! page's text is no longer kept.
+//! What hayro allocates within a page is bounded only by the blob's size; isolating the reading
+//! in a process of its own is #194.
 
-use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::peniko::ImageAlphaType;
@@ -25,7 +38,11 @@ use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, Tar
 use hayro::{RenderCache, RenderSettings, render_into};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
-use hayro_interpret::hayro_syntax::page::Page;
+use hayro_interpret::hayro_syntax::content::TypedIter;
+use hayro_interpret::hayro_syntax::content::ops::TypedInstruction;
+use hayro_interpret::hayro_syntax::object::dict::keys::{BBOX, CONTENTS, FORM, RESOURCES, SUBTYPE};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier, Stream};
+use hayro_interpret::hayro_syntax::page::{Page, Resources as PageResources};
 use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf};
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro_interpret::{
@@ -40,14 +57,6 @@ use crate::images::{DISPLAY_EDGE, Decoded, Extent, Version};
 /// hayro reads PDFs.
 pub(super) const READS_PDFS: bool = true;
 
-/// The password every PDF is opened with, which no PDF has.
-///
-/// hayro opens a PDF encrypted with an empty user password without asking, and cannot say
-/// whether a document it opened is encrypted; with this password every encrypted PDF fails to
-/// open, as pdfium's reading refuses each one, since its owner may have forbidden copying its
-/// text.
-const NO_PASSWORD: &str = "cr: a password no PDF has";
-
 /// The units of PDF glyph space in an em, which a glyph's transform scales from.
 const GLYPH_UNITS: f64 = 1000.0;
 
@@ -61,6 +70,13 @@ const LINE_SHIFT: f64 = 0.5;
 
 /// What a glyph that maps to no text reads as.
 const UNMAPPED: char = '\u{fffd}';
+
+/// The deepest forms nest, as hayro interprets them: hayro leaves out a form nested deeper.
+const MAX_FORM_DEPTH: u8 = 50;
+
+/// The most forms the check of one page's content enters, each form counted once for each font
+/// state and resources it is drawn with; past them, the page reads as incomplete.
+const MAX_FORMS: usize = 1000;
 
 /// Each page of the PDF `bytes` as hayro reads it, as [`super::extract`] says.
 ///
@@ -78,9 +94,15 @@ pub(super) fn extract(
     if count > MAX_PAGES {
         return Some(Err(Fallback::TooManyPages(count)));
     }
+    // Whether hayro warned while it read the page, as it does where it cannot load a font.
+    let warned = Arc::new(AtomicBool::new(false));
     // The text of a page's annotations is not its own, as pdfium's text of a page leaves it out.
     let settings = InterpreterSettings {
         render_content: RenderContent::PAGE,
+        warning_sink: Arc::new({
+            let warned = Arc::clone(&warned);
+            move |_| warned.store(true, Ordering::Relaxed)
+        }),
         ..InterpreterSettings::default()
     };
     let cache = InterpreterCache::new();
@@ -107,10 +129,11 @@ pub(super) fn extract(
             Some(Stop::TooMuch) => return Some(Err(Fallback::TooMuchText)),
             None => {}
         }
+        let warned = warned.swap(false, Ordering::Relaxed);
         left = left.saturating_sub(text.chars);
         read.push(PageRead {
             text: text.text,
-            complete: text.complete,
+            complete: text.complete && !warned && shows_whole(page),
             size,
         });
     }
@@ -180,11 +203,187 @@ pub(super) fn render(
 }
 
 /// The PDF `bytes`, opened only when it is not encrypted.
+///
+/// hayro decrypts a PDF whose user password is empty without saying it did, and has no way to
+/// say whether a document is encrypted, so any PDF whose bytes hold the name `/Encrypt`, which
+/// the trailer of every encrypted PDF has, is refused before hayro opens it, as pdfium's reading
+/// refuses every encrypted PDF: its owner may have forbidden copying its text.
+/// A PDF that holds the name for another reason, such as in uncompressed text, is refused too.
 fn open(bytes: &[u8]) -> Result<Pdf, Fallback> {
-    Pdf::new_with_password(bytes.to_vec(), NO_PASSWORD).map_err(|err| match err {
+    if names_encrypt(bytes) {
+        return Err(Fallback::Encrypted);
+    }
+    Pdf::new(bytes.to_vec()).map_err(|err| match err {
         LoadPdfError::Decryption(_) => Fallback::Encrypted,
         LoadPdfError::Invalid => Fallback::Unreadable,
     })
+}
+
+/// Whether `bytes` hold the PDF name `/Encrypt`, however its characters are escaped.
+fn names_encrypt(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|&(_, &byte)| byte == b'/')
+        .any(|(slash, _)| name_is(bytes.get(slash + 1..).unwrap_or_default(), b"Encrypt"))
+}
+
+/// Whether the PDF name whose characters, after its slash, start `name` is `expected`, with
+/// each `#` and two hex digits read as the character they escape.
+fn name_is(mut name: &[u8], expected: &[u8]) -> bool {
+    // PDF's whitespace and delimiters, which end a name.
+    let ends = |byte: u8| b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte);
+    let hex = |digit: u8| match digit {
+        b'a'..=b'f' => digit - b'a' + 10,
+        b'A'..=b'F' => digit - b'A' + 10,
+        _ => digit - b'0',
+    };
+    let mut expected = expected.iter();
+    loop {
+        let (decoded, rest) = match name {
+            [b'#', high, low, rest @ ..] if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() => {
+                ((hex(*high) << 4) | hex(*low), rest)
+            }
+            [byte, rest @ ..] if !ends(*byte) => (*byte, rest),
+            _ => return expected.next().is_none(),
+        };
+        if expected.next() != Some(&decoded) {
+            return false;
+        }
+        name = rest;
+    }
+}
+
+/// Whether hayro took in all of `page`'s content, as far as can be told: every content stream
+/// of the page decodes, and its content draws only forms that decode and shows text only in
+/// fonts its resources name. hayro leaves out what does not, without a warning.
+fn shows_whole(page: &Page<'_>) -> bool {
+    let raw = page.raw();
+    let decodes = if let Some(stream) = raw.get::<Stream<'_>>(CONTENTS) {
+        stream.decoded_data().is_ok()
+    } else if let Some(streams) = raw.get::<Array<'_>>(CONTENTS) {
+        // The streams in order up to the first that is none or does not decode, which are all
+        // of the array's items when every one is a stream that decodes.
+        let decoded = streams
+            .iter::<Stream<'_>>()
+            .take_while(|stream| stream.decoded_data().is_ok())
+            .count();
+        decoded == streams.raw_iter().count()
+    } else {
+        !raw.contains_key(CONTENTS)
+    };
+    decodes && Scan::default().content(page.typed_operations(), page.resources(), None, false, 0)
+}
+
+/// The check of a page's content for what hayro leaves out of it without a warning.
+#[derive(Default)]
+struct Scan {
+    /// How many forms the check entered.
+    forms: usize,
+    /// The forms that passed, each with whether a font was set as it was drawn and the form
+    /// whose resources it was drawn with, none for the page's: drawn the same way again, it
+    /// passes again.
+    passed: HashSet<(ObjectIdentifier, bool, Option<ObjectIdentifier>)>,
+}
+
+impl Scan {
+    /// Whether `ops`, drawn with `resources`, the page's or those of the form `scope`, a font
+    /// the resources name set or not as `font` says, `depth` forms deep, shows text only in
+    /// such fonts and draws only forms that decode.
+    fn content(
+        &mut self,
+        mut ops: TypedIter<'_>,
+        resources: &PageResources<'_>,
+        scope: Option<ObjectIdentifier>,
+        font: bool,
+        depth: u8,
+    ) -> bool {
+        // Whether such a font is set, in each saved graphics state and, last, the current one.
+        let mut fonts = vec![font];
+        while let Some(op) = ops.next() {
+            let current = fonts.last().copied().unwrap_or(false);
+            match op {
+                TypedInstruction::SaveState(_) => fonts.push(current),
+                TypedInstruction::RestoreState(_) if fonts.len() > 1 => {
+                    fonts.pop();
+                }
+                TypedInstruction::TextFont(font) => {
+                    if let Some(slot) = fonts.last_mut() {
+                        *slot = resources.get_font(font.0).is_some();
+                    }
+                }
+                TypedInstruction::ShowText(_)
+                | TypedInstruction::NextLineAndShowText(_)
+                | TypedInstruction::ShowTextWithParameters(_)
+                | TypedInstruction::ShowTexts(_)
+                    if !current =>
+                {
+                    return false;
+                }
+                TypedInstruction::XObject(name)
+                    if !self.form(name.0, resources, scope, current, depth) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether the external object `name` of `resources`, the page's or those of the form
+    /// `scope`, drawn with a font set as `font` says, takes in all its content: one that is no
+    /// form shows no text, and a form must decode, nest within hayro's depth, and pass
+    /// [`Self::content`].
+    fn form(
+        &mut self,
+        name: &Name<'_>,
+        resources: &PageResources<'_>,
+        scope: Option<ObjectIdentifier>,
+        font: bool,
+        depth: u8,
+    ) -> bool {
+        let Some(stream) = resources.get_x_object(name) else {
+            return true;
+        };
+        let dict = stream.dict();
+        if dict
+            .get::<Name<'_>>(SUBTYPE)
+            .is_none_or(|subtype| &*subtype != FORM)
+        {
+            return true;
+        }
+        let own = dict.get::<Dict<'_>>(RESOURCES).map(PageResources::new);
+        // A form without resources of its own draws with those it is drawn with.
+        let scope = if own.is_some() {
+            Some(stream.obj_id())
+        } else {
+            scope
+        };
+        let drawn = (stream.obj_id(), font, scope);
+        if self.passed.contains(&drawn) {
+            return true;
+        }
+        self.forms += 1;
+        if self.forms > MAX_FORMS || depth >= MAX_FORM_DEPTH || dict.get::<[f32; 4]>(BBOX).is_none()
+        {
+            return false;
+        }
+        let Ok(decoded) = stream.decoded_data() else {
+            return false;
+        };
+        let passed = self.content(
+            TypedIter::new(&decoded),
+            own.as_ref().unwrap_or(resources),
+            scope,
+            font,
+            depth + 1,
+        );
+        if passed {
+            self.passed.insert(drawn);
+        }
+        passed
+    }
 }
 
 /// The size `page` displays at, in points, turned as its rotation says, when it is finite and
@@ -246,14 +445,40 @@ struct Collector<'w> {
     complete: bool,
     /// Where the last glyph was drawn, to place the next one against.
     pen: Option<Pen>,
-    /// The last glyph run filled, which a stroke of the same glyphs right after draws again.
-    filled: Option<u64>,
-    /// Hashes a glyph run, to tell the stroke of the run just filled.
-    hasher: RandomState,
+    /// The glyph run taken in last, while it is one that was filled: a stroke of the same run
+    /// right after it draws the same text again.
+    filled: Run,
+    /// Whether `filled` holds the run taken in last.
+    just_filled: bool,
+    /// The glyph run being taken in.
+    run: Run,
     /// Whether the text is still wanted.
     wanted: &'w dyn Fn() -> bool,
     /// Why the text stopped short, once it did; it keeps nothing more after.
     stopped: Option<Stop>,
+}
+
+/// A glyph run as the text took it in: each glyph's code and place, and the text they map to.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Run {
+    glyphs: Vec<Placed>,
+    said: String,
+}
+
+/// A glyph's character code and the bits of the transform that places it on the page.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    code: u32,
+    place: [u64; 6],
+}
+
+/// What the text held before a glyph run, to go back to.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    len: usize,
+    chars: usize,
+    complete: bool,
+    pen: Option<Pen>,
 }
 
 /// Where a glyph was drawn on the page.
@@ -277,35 +502,27 @@ impl<'w> Collector<'w> {
             limit,
             complete: true,
             pen: None,
-            filled: None,
-            hasher: RandomState::new(),
+            filled: Run::default(),
+            just_filled: false,
+            run: Run::default(),
             wanted,
             stopped: None,
         }
     }
 
-    /// The hash of `run`'s glyphs, as `props` place them.
-    fn fingerprint(&self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) -> u64 {
-        let mut hasher = self.hasher.build_hasher();
-        for glyph in run.glyphs() {
-            glyph.char_code().hash(&mut hasher);
-            for coefficient in (props.transform * glyph.transform()).as_coeffs() {
-                coefficient.to_bits().hash(&mut hasher);
-            }
-        }
-        hasher.finish()
-    }
-
-    /// Takes in each glyph of `run`, as `props` place them.
+    /// Takes in each glyph of `run`, as `props` place them, recording the run in `self.run`.
     fn glyphs(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {
+        self.run.glyphs.clear();
+        self.run.said.clear();
         for glyph in run.glyphs() {
             let placed = props.transform * glyph.transform();
             let pen = Pen::of(placed, run.writing_mode(), advance(glyph));
             let mapped = glyph.as_unicode();
-            let said = match &mapped {
-                Some(BfString::Char(char)) => char.to_string(),
-                Some(BfString::String(string)) => string.clone(),
-                None => UNMAPPED.to_string(),
+            let mut buffer = [0; 4];
+            let said: &str = match &mapped {
+                Some(BfString::Char(char)) => char.encode_utf8(&mut buffer),
+                Some(BfString::String(string)) => string,
+                None => UNMAPPED.encode_utf8(&mut buffer),
             };
             if mapped.is_none() {
                 self.complete = false;
@@ -319,8 +536,13 @@ impl<'w> Collector<'w> {
                     _ => {}
                 }
             }
-            self.push(&said);
+            self.push(said);
             self.pen = pen;
+            self.run.glyphs.push(Placed {
+                code: glyph.char_code(),
+                place: placed.as_coeffs().map(f64::to_bits),
+            });
+            self.run.said.push_str(said);
             if self.stopped.is_some() {
                 return;
             }
@@ -340,6 +562,25 @@ impl<'w> Collector<'w> {
         }
         self.chars = chars;
         self.text.push_str(said);
+    }
+
+    /// What the text holds now.
+    fn mark(&self) -> Mark {
+        Mark {
+            len: self.text.len(),
+            chars: self.chars,
+            complete: self.complete,
+            pen: self.pen,
+        }
+    }
+
+    /// Goes back to what the text held at `mark`, before a glyph run that added nothing.
+    fn restore(&mut self, mark: Mark) {
+        self.text.truncate(mark.len);
+        self.chars = mark.chars;
+        self.complete = mark.complete;
+        self.pen = mark.pen;
+        self.stopped = None;
     }
 }
 
@@ -419,13 +660,16 @@ impl<'a> Device<'a> for Collector<'_> {
             self.stopped = Some(Stop::Unwanted);
             return;
         }
-        let fingerprint = self.fingerprint(run, &props);
-        // Text both filled and stroked comes as a fill, then a stroke of the same glyphs.
-        let again = matches!(mode, DrawMode::Stroke(_)) && self.filled == Some(fingerprint);
-        self.filled =
-            matches!(mode, DrawMode::Fill(_) | DrawMode::FillAndStroke(..)).then_some(fingerprint);
-        if !again {
-            self.glyphs(run, &props);
+        let mark = self.mark();
+        self.glyphs(run, &props);
+        // Text both filled and stroked comes as a fill, then a stroke of the same glyphs in the
+        // same places mapping to the same text, which adds nothing.
+        if matches!(mode, DrawMode::Stroke(_)) && self.just_filled && self.run == self.filled {
+            self.restore(mark);
+        }
+        self.just_filled = matches!(mode, DrawMode::Fill(_) | DrawMode::FillAndStroke(..));
+        if self.just_filled {
+            std::mem::swap(&mut self.filled, &mut self.run);
         }
     }
 
@@ -450,8 +694,7 @@ impl<'a> Device<'a> for Collector<'_> {
 mod tests {
     use super::*;
     use crate::images::Comparison;
-    use crate::pdf::testing::{boxed, drawn, pdf};
-    use crate::pdf::{PageKind, Pages};
+    use crate::pdf::testing::{OPENS_WITHOUT_PASSWORD, Part, boxed, drawn, in_parts, pdf};
 
     /// Each page of `pdf` as hayro reads it.
     fn read(pdf: &[u8]) -> Vec<PageRead> {
@@ -463,35 +706,89 @@ mod tests {
         read(pdf).into_iter().map(|page| page.text).collect()
     }
 
-    /// A glyph that maps to no text reads as U+FFFD and marks its page incomplete, so the page
-    /// anchors nothing, though its text is on one page of each version, and never reads as
-    /// unchanged; a page whose glyphs all map is complete.
+    /// Whether each page of `pdf` reads complete.
+    fn completes(pdf: &[u8]) -> Vec<bool> {
+        read(pdf).iter().map(|page| page.complete).collect()
+    }
+
+    /// A glyph that maps to no text reads as U+FFFD and marks its page incomplete; a page whose
+    /// glyphs all map is complete.
     #[test]
-    fn an_unmapped_glyph_makes_its_page_incomplete() {
-        use PageKind::{Incomplete, Same, Unmatched};
-        let cover = "BT /F1 12 Tf 20 260 Td (Cover) Tj ET";
-        let unmapped = "BT /F2 12 Tf 20 260 Td (BAD) Tj ET";
-        let base = read(&drawn(&[cover, unmapped]));
-        let head = read(&drawn(&[
-            cover,
-            "BT /F1 12 Tf 20 260 Td (New) Tj ET",
-            unmapped,
-        ]));
+    fn an_unmapped_glyph_reads_as_a_replacement_character() {
+        let pdf = drawn(&[
+            "BT /F1 12 Tf 20 260 Td (Cover) Tj ET",
+            "BT /F2 12 Tf 20 260 Td (BAD) Tj ET",
+        ]);
+        assert_eq!(texts(&pdf), ["Cover", "B\u{fffd}D"]);
+        assert_eq!(completes(&pdf), [true, false]);
+    }
+
+    /// Content hayro leaves out marks its page incomplete: a content stream that does not
+    /// decode, text in a font the page does not name or before any font is set, as after the
+    /// state that set one is restored, text in a font hayro cannot load, and a form whose content
+    /// does not decode; what hayro does read stays.
+    #[test]
+    fn omitted_content_marks_its_page_incomplete() {
+        let kept = "BT /F1 12 Tf 20 260 Td (Kept) Tj ET";
+        let pdf = in_parts(&[
+            &[Part::Drawn(kept), Part::Corrupt],
+            &[Part::Drawn("BT /F9 12 Tf 20 260 Td (Gone) Tj ET")],
+            &[Part::Drawn("BT 20 260 Td (Bare) Tj ET")],
+            &[Part::Drawn("q /F1 12 Tf Q BT 20 260 Td (Lost) Tj ET")],
+            &[Part::Drawn("BT /F4 12 Tf 20 260 Td (Odd) Tj ET")],
+            &[Part::Drawn("/Fx Do")],
+            // Complete: a font set before a saved state lasts in it, a form shows its text, and
+            // a form drawn more often than the check enters forms is checked once.
+            &[Part::Drawn("BT /F1 12 Tf ET q BT 20 260 Td (Kept) Tj ET Q")],
+            &[Part::Drawn("/Fg Do")],
+            &[Part::Drawn(&"/Fg Do ".repeat(MAX_FORMS + 1))],
+        ]);
         assert_eq!(
-            base.iter()
-                .map(|page| (page.text.as_str(), page.complete))
-                .collect::<Vec<_>>(),
-            [("Cover", true), ("B\u{fffd}D", false)]
+            completes(&pdf),
+            [false, false, false, false, false, false, true, true, true]
         );
-        let kinds = |base: &[PageRead], head: &[PageRead]| -> Vec<PageKind> {
-            Pages::of(Some(base), Some(head))
-                .pairs
-                .iter()
-                .map(|pair| pair.kind)
-                .collect()
-        };
-        assert_eq!(kinds(&base, &head), [Same, Unmatched, Unmatched, Unmatched]);
-        assert_eq!(kinds(&base, &base), [Same, Incomplete]);
+        let texts = texts(&pdf);
+        assert_eq!(texts[0], "Kept");
+        assert_eq!(texts[7], "Form");
+    }
+
+    /// A run stroked right after a fill of the same codes in the same places, in a font that maps
+    /// them to other text, is text of its own.
+    #[test]
+    fn same_codes_in_other_fonts_read_as_their_own_text() {
+        let pdf = drawn(&[
+            "BT /F1 12 Tf 20 260 Td (A) Tj ET BT 1 Tr /F3 12 Tf 20 260 Td (A) Tj ET",
+            // The same text filled, then stroked, reads once.
+            "BT /F1 12 Tf 20 260 Td (A) Tj ET BT 1 Tr /F1 12 Tf 20 260 Td (A) Tj ET",
+        ]);
+        assert_eq!(texts(&pdf), ["AB", "A"]);
+    }
+
+    /// hayro would decrypt a PDF whose user password is empty, so its refusal is the engine's.
+    #[test]
+    fn hayro_could_open_the_encrypted_fixture() {
+        assert!(Pdf::new(OPENS_WITHOUT_PASSWORD.to_vec()).is_ok());
+    }
+
+    /// The name `/Encrypt` is found however its characters are escaped, and only as a whole
+    /// name.
+    #[test]
+    fn the_encrypt_name_is_found_as_a_name() {
+        for (bytes, named) in [
+            (&b"trailer << /Root 1 0 R /Encrypt 5 0 R >>"[..], true),
+            (b"<</Encr#79pt 5 0 R>>", true),
+            (b"/#45ncrypt", true),
+            (b"/EncryptMetadata false", false),
+            (b"/Enc", false),
+            (b"(Encrypt) Tj", false),
+        ] {
+            assert_eq!(
+                names_encrypt(bytes),
+                named,
+                "{}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
     }
 
     /// A gap past a glyph's advance reads as a space unless whitespace is drawn there, a
@@ -523,15 +820,13 @@ mod tests {
 
     /// A page's raster is at least a pixel on each side and at most the display edge on its
     /// longest, as its points at the resolution say, and a page with no finite, positive size
-    /// has none; a page wider than a 32-bit float holds neither reads nor renders, and a thin
-    /// one renders a pixel wide, as `a_thin_page_renders_a_pixel_wide` shows.
+    /// has none; a page wider than a 32-bit float holds neither reads nor renders.
     #[test]
     fn page_sizes_and_rasters_stay_bounded() {
         let raster_of = |width, height| {
             raster(Extent { width, height }).map(|raster| (raster.width, raster.height))
         };
         assert_eq!(raster_of(200.0, 280.0), Some((400, 560)));
-        assert_eq!(raster_of(1.0, 5000.0), Some((1, 2048)));
         assert_eq!(raster_of(100_000.0, 100_000.0), Some((2048, 2048)));
         assert_eq!(raster_of(f32::MAX, 1.0), Some((2048, 1)));
         for (width, height) in [

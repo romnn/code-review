@@ -800,6 +800,7 @@ mod tests {
             pairs: pairs
                 .iter()
                 .map(|&(base, head)| PagePair {
+                    complete: true,
                     base,
                     head,
                     kind: PageKind::Same,
@@ -1051,9 +1052,10 @@ mod tests {
         assert!(small.render(&at(12)).is_some());
     }
 
-    /// A render the reviewer scrolls past stops at each of its boundaries, before each page and
-    /// inside the engine as it renders it, and before it compares them, letting go of the engine
-    /// and the slot.
+    /// A render the reviewer scrolls past stops at each of its boundaries: before each page,
+    /// once the engine has opened the document and before it renders the page, and before the
+    /// pages are compared, letting go of the engine and the slot.
+    /// Within a page's render it cannot stop, which #194 is about.
     #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
     #[test]
     fn a_render_superseded_between_its_pages_stops() {

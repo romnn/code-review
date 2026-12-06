@@ -61,8 +61,9 @@ under a page navigator that `}` and `{` step through. In kitty, Ghostty and WezT
 with `allow-passthrough` in kitty and Ghostty, a changed image shows its two versions side by
 side, as in the desktop app, and so does a PDF's page pair, which `P` hides. Every release reads
 PDFs: the static Linux release with hayro, in pure Rust, and the others with pdfium. hayro reads a
-page's text in the order the page draws it, so columns can run together, and a page whose glyphs
-do not all map to text says its extracted text is incomplete rather than unchanged.
+page's text in the order the page draws it, so columns can run together, and a page whose text it
+cannot read whole, such as one with glyphs that map to no text, says its extracted text is
+incomplete, beside any change it shows, rather than unchanged.
 
 The `[tui.mouse]` table of `~/.config/code-review/config.toml` says what the mouse may do in `cr`,
 each part on unless set off: `select`, `navigate` and `scroll`, or `enabled = false` for none,

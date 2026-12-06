@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Checks the Linux artifacts of a snapshot release that goreleaser left in its dist directory,
 # as `task build:goreleaser` runs it:
+#   - goreleaser built `cr` for each of the four Linux targets, static and for glibc;
 #   - the Homebrew cask installs the glibc archives on Linux, by URL and checksum;
 #   - the static musl binaries have no interpreter and need no shared library;
-#   - the glibc binaries, and the pdfium library they embed, need no glibc symbol newer than 2.28;
-#   - the static and the glibc binary for this machine's architecture each preview a changed PDF,
-#     which loads its engine, hayro or pdfium, as `cr --version` never does.
+#   - the glibc binaries, and the pdfium library each embeds, need no glibc symbol newer than
+#     2.28;
+#   - the static and the glibc binary for this machine's architecture each extract the text of
+#     a changed PDF, which loads its engine, hayro or pdfium, as `cr --version` never does. No
+#     terminal there shows images, so the extraction smoke renders no page.
 #
 # Usage: scripts/release/check.sh [dist]
 #
-# The dist directory defaults to goreleaser-dist. The preview runs each `cr` on a repository of
-# its own with two versions of a PDF, in a tmux server of its own that the check always stops,
-# named CHECK_TMUX_SERVER when that is set.
+# The dist directory defaults to goreleaser-dist. The extraction smoke opens the demo's PDF,
+# changed between its base and head, in each `cr`, with review state of its own, under a tmux
+# server on a socket of its own, which the check always stops.
 # Needs python3, readelf, git and tmux.
 
 set -euo pipefail
@@ -19,11 +22,13 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 dist=$(realpath "${1:-$root/goreleaser-dist}")
 glibc=2.28
+targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+    x86_64-unknown-linux-gnu.2.28 aarch64-unknown-linux-gnu.2.28)
 
 work=$(mktemp -d -t code-review-release-check.XXXXXX)
-server=${CHECK_TMUX_SERVER:-cr-release-check-$$}
+tmux_socket=$work/tmux.sock
 cleanup() {
-    tmux -L "$server" kill-server 2>/dev/null || true
+    tmux -S "$tmux_socket" kill-server 2>/dev/null || true
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -107,114 +112,97 @@ check_static() {
     echo "static: $binary has no interpreter and needs no library"
 }
 
+# The pdfium library pdfium-embed's build script wrote for `$1` whose bytes the binary `$2`
+# holds, which is the library it embeds.
+embedded_pdfium() {
+    local target=$1 binary=$2
+    find "$root/target/${target%%.*}/release/build" -type f -path '*/pdfium-embed*/out/pdfium' \
+        -print0 | python3 -I -c '
+import sys
+
+binary = open(sys.argv[1], "rb").read()
+for path in sys.stdin.buffer.read().split(b"\0"):
+    if path and open(path, "rb").read() in binary:
+        print(path.decode())
+        break
+' "$binary"
+}
+
 check_glibc() {
     local target=$1 binary=$2 newest library
     newest=$(newest_glibc "$binary")
     within_glibc "$newest" || fail "$binary needs glibc $newest, newer than $glibc"
     echo "glibc: $binary needs glibc $newest at most"
-    # pdfium-embed writes the library it embeds to its build script's output directory; the
-    # newest is the one this build embedded.
-    library=$(find "$root/target/${target%%.*}/release/build" -type f \
-        -path '*/pdfium-embed*/out/pdfium' -printf '%T@ %p\n' | sort -n | tail -n 1 | cut -d' ' -f2-)
-    [[ -n $library ]] || fail "no pdfium library built for $target"
+    library=$(embedded_pdfium "$target" "$binary")
+    [[ -n $library ]] || fail "no pdfium library built for $target is the one $binary embeds"
     newest=$(newest_glibc "$library")
     within_glibc "$newest" || fail "the pdfium $binary embeds needs glibc $newest, newer than $glibc"
     echo "glibc: the pdfium it embeds needs glibc $newest at most"
 }
 
-# Writes a PDF of one page for each argument after the path, each page's text one line in
-# Helvetica, to the path `$1`.
-write_pdf() {
-    python3 -I - "$@" <<'EOF'
-import sys
-
-path, pages = sys.argv[1], sys.argv[2:]
-objects = [
-    b"<< /Type /Catalog /Pages 2 0 R >>",
-    b"",
-    b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-]
-kids = []
-for text in pages:
-    page = len(objects) + 1
-    kids.append(f"{page} 0 R")
-    content = f"BT /F1 12 Tf 20 260 Td ({text}) Tj ET".encode()
-    objects.append(
-        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 280] "
-        f"/Resources << /Font << /F1 3 0 R >> >> /Contents {page + 1} 0 R >>".encode()
-    )
-    objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
-objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(pages)} >>".encode()
-pdf = bytearray(b"%PDF-1.4\n")
-offsets = []
-for index, body in enumerate(objects):
-    offsets.append(len(pdf))
-    pdf += b"%d 0 obj\n%s\nendobj\n" % (index + 1, body)
-xref = len(pdf)
-pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
-for offset in offsets:
-    pdf += b"%010d 00000 n \n" % offset
-pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
-open(path, "wb").write(pdf)
-EOF
-}
-
-# A repository under `$1` whose `feature` branch changes the second page of a PDF on `main`.
+# A repository under `$1` whose `feature` branch changes the demo's PDF on `main`.
 make_repo() {
-    local repo=$1
+    local repo=$1 demo=$root/crates/review-core/demo/trees
     local -a git=(git -C "$repo" -c user.name=check -c user.email=check@example.com
         -c commit.gpgsign=false -c init.defaultBranch=main)
     mkdir -p "$repo"
     "${git[@]}" init --quiet
-    write_pdf "$repo/doc.pdf" "Cover page" "Terms one"
-    "${git[@]}" add doc.pdf
+    cp "$demo/base-1/web/manual.pdf" "$repo/manual.pdf"
+    "${git[@]}" add manual.pdf
     "${git[@]}" commit --quiet -m base
     "${git[@]}" checkout --quiet -b feature
-    write_pdf "$repo/doc.pdf" "Cover page" "Terms two"
+    cp "$demo/head-1/web/manual.pdf" "$repo/manual.pdf"
     "${git[@]}" commit --quiet -am head
 }
 
-# `cr` at `$2`, named `$1`, opens the repository's change and shows the PDF's changed page.
-check_preview() {
-    local name=$1 binary=$2 home="$work/$1" screen=""
-    make_repo "$home/repo"
-    tmux -L "$server" new-session -d -s "$name" -x 160 -y 50 \
-        "env TERM=xterm-256color XDG_STATE_HOME='$home/state' '$binary' --repo '$home/repo' \
-            --xdg-data-home '$home/data' --xdg-config-home '$home/config' --home '$home' \
-            main..feature; sleep 600"
+# `cr` at `$2`, named `$1`, opens the repository's change and shows the PDF's changed page's
+# text.
+check_extraction() {
+    local name=$1 binary=$2 state="$work/$1" screen=""
+    tmux -S "$tmux_socket" new-session -d -s "$name" -x 160 -y 50 \
+        "env TERM=xterm-256color XDG_STATE_HOME='$state/state' timeout 120 '$binary' \
+            --repo '$work/repo' --xdg-data-home '$state/data' --xdg-config-home '$state/config' \
+            --home '$state' main..feature"
     for _ in $(seq 120); do
-        screen=$(tmux -L "$server" capture-pane -p -t "$name")
-        if grep -q 'Base 2/2 → Head 2/2 · text changed' <<<"$screen"; then
-            echo "preview: $name shows the changed page of the PDF"
-            tmux -L "$server" kill-session -t "$name"
+        screen=$(tmux -S "$tmux_socket" capture-pane -p -t "$name" 2>/dev/null || true)
+        if grep -q 'Base 2/6 → Head 2/7 · text changed' <<<"$screen"; then
+            echo "extraction: $name shows the changed page's text"
+            tmux -S "$tmux_socket" kill-session -t "$name"
             return
         fi
         sleep 0.5
     done
     printf '%s\n' "$screen" >&2
-    fail "$name did not preview the PDF"
+    fail "$name did not show the PDF's changed page"
 }
 
 check_cask
+make_repo "$work/repo"
 case $(uname -m) in
     x86_64) host=x86_64 ;;
     aarch64 | arm64) host=aarch64 ;;
     *) host="" ;;
 esac
-previewed=0
+declare -A built=()
 while read -r target path; do
     # goreleaser names each artifact's path from the repository's root.
     binary=$path
     [[ $binary == /* ]] || binary=$root/$binary
+    built[$target]=$binary
+done < <(linux_binaries)
+extracted=0
+for target in "${targets[@]}"; do
+    binary=${built[$target]:-}
+    [[ -n $binary ]] || fail "goreleaser built no cr for $target"
     case $target in
         *-musl) check_static "$binary" ;;
-        *-gnu.*) check_glibc "$target" "$binary" ;;
-        *) fail "a Linux build for $target, neither static nor for glibc $glibc" ;;
+        *) check_glibc "$target" "$binary" ;;
     esac
     if [[ $target == "$host"-* ]]; then
-        check_preview "${target%%.*}" "$binary"
-        previewed=$((previewed + 1))
+        check_extraction "${target%%.*}" "$binary"
+        extracted=$((extracted + 1))
     fi
-done < <(linux_binaries)
-((previewed == 2)) || fail "previewed $previewed binaries for $host, not the static and the glibc one"
+done
+((${#built[@]} == ${#targets[@]})) || fail "goreleaser built cr for ${!built[*]}, not only ${targets[*]}"
+((extracted == 2)) || fail "extracted with $extracted binaries for $host, not the static and the glibc one"
 echo "release check: ok"

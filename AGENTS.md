@@ -97,8 +97,9 @@ widening a related one.
   pdfium-binaries for the target instead (`lib/`, `bin/` on Windows), copied unchecked, so set
   it per target; `CARGO_NET_OFFLINE` alone does not stop the download. `--no-default-features`
   on `cr`, review-gui or review-tui drops every PDF engine, and a changed PDF's row says the
-  build has no preview; `--features pdf-rust` with it reads PDFs with hayro, in pure Rust, as the
-  static Linux release does. With both features on, pdfium wins.
+  build has no preview; `--features pdf-rust` with it on `cr` or review-tui reads PDFs with
+  hayro, in pure Rust, as the static Linux release does. review-gui has no `pdf-rust`, and
+  review-ui's own feature rows check both engines. With both features on, pdfium wins.
 - Never build Rust under `/tmp`; separate build trees go on disk outside it.
 - Tests that need repositories create small temporary git repos with the `git` CLI.
 - review-gui builds gpui for Wayland only and links only libxkbcommon and fontconfig; at run

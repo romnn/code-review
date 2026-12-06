@@ -77,13 +77,23 @@ For PDFs, the alternatives considered were:
 - Release archives ship the GPL license next to the MIT and Apache licenses of the engine inside.
 - Release builds download pdfium for every target but the static Linux ones; a build from
   source embeds it too, unless built with `--no-default-features`, which drops every engine,
-  and `--features pdf-rust` with it selects hayro.
+  and `--features pdf-rust` with it selects hayro in `cr` and review-tui; review-gui, which is
+  not released, always reads PDFs with pdfium.
 - hayro's text is what a page's glyphs map to in the order its content draws them, with spaces
   and line breaks inferred from where the glyphs sit.
   Columns drawn line by line across run together, and right-to-left text reads in drawing
   order.
-  A glyph that maps to no text marks its page incomplete, and an incomplete page never anchors a
-  pair of pages and never reads as unchanged, so a wording change it hides cannot pass as none.
+  A page is incomplete where a glyph maps to no text, hayro warns, as it does about a font it
+  cannot load, or hayro leaves content out that can be told: a content stream or form that does
+  not decode, or text in no font the page names.
+  An incomplete page never anchors a pair of pages, never reads as unchanged, and says it is
+  incomplete beside any change it shows, so a change its extract misses cannot pass as none.
+  pdfium's text API reports none of these, so its pages are always complete.
+  Content hayro's parser stops at partway through a content stream cannot be told apart from
+  its end.
+- Both engines refuse every encrypted PDF, even one that opens without a password, since its
+  owner may have forbidden copying its text; hayro, which says nothing of a document's
+  encryption, refuses any PDF that holds the name `/Encrypt`.
 - Both engines read untrusted PDFs in `cr`'s own process, within bounds checked between pages;
   isolating the read in a child process is #194.
 - review-gui is out of scope here.

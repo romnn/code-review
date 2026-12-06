@@ -14,8 +14,8 @@ review-core = { path = "crates/review-core" }
 review-grammar-sources = { path = "crates/review-grammar-sources" }
 review-languages = { path = "crates/review-languages" }
 # Each front end turns on the default features it forwards, `pdf` among them, so
-# `--no-default-features` on any of them drops pdfium all the way down, and `pdf-rust` with it
-# reads PDFs with hayro instead.
+# `--no-default-features` on any of them drops pdfium all the way down, and `pdf-rust` with it,
+# on `cr` or review-tui, reads PDFs with hayro instead.
 review-ui = { path = "crates/review-ui", default-features = false }
 review-tui = { path = "crates/review-tui", default-features = false }
 

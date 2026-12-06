@@ -43,6 +43,8 @@ pub(super) fn extract(
                 let size = document.page_dimensions(page)?;
                 read.push(PageRead {
                     text,
+                    // pdfium's text API reports no glyph it could not map and no content it left
+                    // out, so nothing marks a page incomplete.
                     complete: true,
                     size: Extent {
                         width: size.width_pts,

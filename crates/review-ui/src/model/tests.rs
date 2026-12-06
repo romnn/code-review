@@ -14454,6 +14454,35 @@ fn notches_glide_in_the_page_viewer() {
     assert_eq!(across(&host), panned);
 }
 
+/// A page pair whose text changed and that hayro reads incomplete says both, in the navigator
+/// and in the page viewer's label.
+#[cfg(all(feature = "pdf-rust", not(feature = "pdf")))]
+#[test]
+fn a_changed_incomplete_page_pair_says_both() {
+    use crate::pdf::testing::drawn;
+    let dir = tempfile::tempdir().unwrap();
+    // `/F2`'s `A` maps to no text.
+    let review = review_of(
+        dir.path(),
+        &[("doc.pdf", drawn(&["BT /F2 12 Tf 20 260 Td (A one) Tj ET"]))],
+        &[("doc.pdf", drawn(&["BT /F2 12 Tf 20 260 Td (A two) Tj ET"]))],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("doc.pdf"));
+    host.settle();
+    assert_eq!(
+        host.model().page_navigator().as_deref(),
+        Some("Base 1/1 → Head 1/1 · text changed · extracted text incomplete")
+    );
+    host.dispatch(Action::ViewPages);
+    host.settle();
+    host.update(|model| model.measure_pages(PAGES_VIEWPORT));
+    assert_eq!(
+        viewer_rows(&host)[0].2,
+        "Head 1/1 · text changed · text incomplete [empty]"
+    );
+}
+
 /// `P` opens the page viewer at the page pair the text diff shows, by the navigator's index,
 /// after an inserted page too: each side labelled with its own page number, the page the pair
 /// lacks saying so, and what changed marked at once.
