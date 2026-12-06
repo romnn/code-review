@@ -356,7 +356,7 @@ const MANIFEST: &str = indoc! {r#"
     serde = "1"
     features = [
       "a", # the first
-      "b",
+      "b"
     ]
 "#};
 
@@ -412,7 +412,7 @@ fn a_toml_change_only_the_text_shows_stays_open() -> eyre::Result<()> {
         b = [1]
     "};
     for (old, new) in [
-        (MANIFEST, MANIFEST.replace(r#""b","#, r#""b""#)),
+        (MANIFEST, MANIFEST.replace(r#""b""#, r#""b","#)),
         (header, r#"package.name = "demo""#.to_owned()),
         (
             MANIFEST,
@@ -438,14 +438,14 @@ fn a_toml_change_only_the_text_shows_stays_open() -> eyre::Result<()> {
 fn a_toml_comment_beside_a_shown_change_stays_open() -> eyre::Result<()> {
     let new = MANIFEST
         .replace("# the first", "# the one")
-        .replace(r#""b","#, r#""c","#);
+        .replace(r#""b""#, r#""c""#);
     let (whole, text_only) = toml_units_shown(MANIFEST, &new)?;
     assert!(whole.is_empty(), "{whole:?}");
     assert_eq!(text_only.len(), 1, "{text_only:?}");
     assert!(text_only[0].contains("# the one"), "{text_only:?}");
 
     // Without the comment's change, the element's unit shows whole.
-    let new = MANIFEST.replace(r#""b","#, r#""c","#);
+    let new = MANIFEST.replace(r#""b""#, r#""c""#);
     let (whole, text_only) = toml_units_shown(MANIFEST, &new)?;
     assert_eq!(whole.len(), 1, "{whole:?}");
     assert!(text_only.is_empty(), "{text_only:?}");
@@ -460,7 +460,7 @@ fn a_toml_comment_beside_a_shown_change_stays_open() -> eyre::Result<()> {
         serde = "1"
         features = [
           "a",
-          "b",
+          "b"
         ]
     "#};
     let (whole, text_only) = toml_units_shown(old, added)?;
@@ -494,15 +494,25 @@ fn a_hidden_toml_key_reorder_keeps_its_hunks_open() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A TOML data view shows a comma that must part an added element from the one before it, but
-/// never an optional trailing comma, which keeps its unit open.
+/// A TOML data view shows a comma that must part an added or removed element from the one
+/// before it, but never an optional trailing comma, added, removed or left trailing by a
+/// removal, in an array or an inline table, which keeps its unit open.
 #[test]
 fn a_toml_trailing_comma_keeps_its_unit_open() -> eyre::Result<()> {
-    let (whole, text_only) = toml_units_shown("x = [1]", "x = [1, 2]")?;
-    assert_eq!(whole.len(), 1, "{whole:?}");
-    assert!(text_only.is_empty(), "{text_only:?}");
-    for new in ["x = [2,]", "x = [1, 2,]"] {
-        let (whole, text_only) = toml_units_shown("x = [1]", new)?;
+    for (old, new) in [("x = [1]\n", "x = [1, 2]\n"), ("x = [1, 2]\n", "x = [1]\n")] {
+        let (whole, text_only) = toml_units_shown(old, new)?;
+        assert_eq!(whole.len(), 1, "{new}: {whole:?}");
+        assert!(text_only.is_empty(), "{new}: {text_only:?}");
+    }
+    for (old, new) in [
+        ("x = [1]\n", "x = [2,]\n"),
+        ("x = [1]\n", "x = [1, 2,]\n"),
+        ("x = [1, 2]\n", "x = [1,]\n"),
+        ("x = [1, 2,]\n", "x = [1,]\n"),
+        ("t = { a = 1, b = 2 }\n", "t = { a = 1, }\n"),
+        ("x = [{ a = 1 }, { a = 2 }]\n", "x = [{ a = 1 },]\n"),
+    ] {
+        let (whole, text_only) = toml_units_shown(old, new)?;
         assert!(whole.is_empty(), "{new}: {whole:?}");
         assert_eq!(text_only.len(), 1, "{new}: {text_only:?}");
     }

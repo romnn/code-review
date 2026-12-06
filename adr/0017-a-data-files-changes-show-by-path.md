@@ -65,7 +65,8 @@ table, a trailing comma, a comment.
   never an optional trailing comma, and none lies inside a comment or a hidden edit's fragments.
   So a changed comment keeps its unit open even inside an array the view shows, and a rewrite
   with no entry, such as a trailing comma or a dotted key for a header, stays open. A changed
-  byte on a line with a comment the visible fragments leave out, a carriage return, or a change
+  byte on a line with a comment the visible fragments leave out, a change that holds or touches
+  a trailing comma across whitespace and comments, kept or not, a carriage return, or a change
   that reaches the end of a version without a final line break needs the text too, since the
   view's rows show none of them. A key reorder shows a kept member's fragments only where its
   text is the same in both versions, since it shows only the order, and hidden it hides every
@@ -176,7 +177,9 @@ table, a trailing comma, a comment.
   and a unit that only lays its text out away from every change still needs the text.
 - A TOML unit approves only what its entries' fragments show, so a respelling of the same data,
   a reworded comment, or a comment beside a changed value in the same unit leaves the unit to
-  the text, and so does a member a key reorder moved whose text changed too.
+  the text, and so does a member a key reorder moved whose text changed too. So does an edit
+  beside an array's or an inline table's trailing comma, such as an element appended to a
+  multi-line array that keeps one, since the rows cannot show which comma is left trailing.
 - A TOML value that moved shows as removed where it was and added where it is.
 - Known limitations: Enter on a key reorder of a TOML table only headers or dotted keys
   declare, such as the parent `a` of `[a.b]` and `[a.c]`, looks for a hunk that changes a kept

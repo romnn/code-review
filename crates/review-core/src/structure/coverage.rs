@@ -16,9 +16,10 @@
 //! a chunk is shown whole only when every byte it changes, token or whitespace, lies inside a
 //! visible edit's fragments, or in the whitespace around one with a comma that must part it
 //! from its neighbor, and none lies inside a comment or a hidden edit's fragments.
-//! A changed stretch on a line with a comment the shown fragments leave out, or one that holds
-//! a carriage return or reaches the end of a version without a final line break, needs the
-//! text too, since the view's rows show neither.
+//! A changed stretch on a line with a comment the shown fragments leave out, one that holds or
+//! touches a trailing comma, kept or not, or one that holds a carriage return or reaches the
+//! end of a version without a final line break, needs the text too, since the view's rows show
+//! none of them.
 //! A key reorder shows a kept member's fragments only where its text is the same in both
 //! versions, since the order alone is what it shows; hidden, it hides every kept member's.
 //!
@@ -316,9 +317,13 @@ impl<'s> Version<'s> {
 
     /// Whether `bytes`, a changed stretch of a TOML version, lies inside one visible edit's
     /// widened span, clear of every comment and every hidden edit's fragments, on lines with no
-    /// comment the visible spans leave out, and holds nothing the view's rows show otherwise:
-    /// a carriage return, or the end of a version that lacks a final line break.
+    /// comment the visible spans leave out, and holds or touches nothing the view's rows show
+    /// otherwise: a trailing comma, a carriage return, or the end of a version that lacks a
+    /// final line break.
     fn shows(&self, bytes: &Range<usize>) -> bool {
+        if self.touches_trailing_comma(bytes) {
+            return false;
+        }
         let Some(text) = self
             .source
             .get(bytes.clone())
@@ -345,6 +350,45 @@ impl<'s> Version<'s> {
                 covering(&self.shown, comment.start).is_none_or(|span| span.end < comment.end)
             });
         !unshown && self.around(bytes)
+    }
+
+    /// Whether `bytes`, a changed stretch, or the point where one was when it is empty, holds
+    /// a trailing comma or touches one across whitespace and comments, kept or not: a comma
+    /// whose next token closes its array or inline table, which no row shows, so a separator
+    /// left trailing by a removal, or one removed or added with an element, needs the text.
+    fn touches_trailing_comma(&self, bytes: &Range<usize>) -> bool {
+        let source = self.source.as_bytes();
+        let trailing = |at: usize| source.get(at) == Some(&b',') && closes(source, at + 1);
+        if bytes.clone().any(trailing) {
+            return true;
+        }
+        let mut before = bytes.start;
+        loop {
+            while before > 0 && source.get(before - 1).copied().is_some_and(is_space) {
+                before -= 1;
+            }
+            let ending = self
+                .comments
+                .binary_search_by_key(&before, |comment| comment.end);
+            match ending.ok().and_then(|index| self.comments.get(index)) {
+                Some(comment) => before = comment.start,
+                None => break,
+            }
+        }
+        let mut after = bytes.end;
+        loop {
+            while source.get(after).copied().is_some_and(is_space) {
+                after += 1;
+            }
+            let starting = self
+                .comments
+                .binary_search_by_key(&after, |comment| comment.start);
+            match starting.ok().and_then(|index| self.comments.get(index)) {
+                Some(comment) => after = comment.end,
+                None => break,
+            }
+        }
+        before.checked_sub(1).is_some_and(trailing) || trailing(after)
     }
 
     /// The bytes of the whole lines that hold a byte of `bytes`, which is not empty.
