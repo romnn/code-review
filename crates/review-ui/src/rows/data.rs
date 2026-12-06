@@ -1,11 +1,13 @@
 //! A data file's changes by path, laid out in place of its text while its data view is on
 //! (ADR 17).
 //!
-//! [`data_entries`] turns the engine's comparison of two versions of a JSON document into
-//! entries, one per change, each with its path, its kind, its lines in each version and the
-//! text of its values; [`section`] lays them out as rows: a header row per entry naming its
+//! [`data_entries`] turns the engine's comparison of two versions of a JSON or TOML document
+//! into entries, one per change, each with its path, its kind, its lines in each version and
+//! the text of its values; [`section`] lays them out as rows: a header row per entry naming its
 //! path, then its values as a chunk in no file, the words that changed marked by the engine's
 //! edit script as any changed line is.
+//! A TOML value shows the declarations that spell it, as the file has them: a table declared
+//! in several places shows each run of its declarations as a snippet of its own.
 //! A value moved unchanged is one header naming both paths, and the moves between the same
 //! two containers are summed up in one more, which folds them until it is expanded.
 //!
@@ -19,7 +21,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use review_core::analysis::Chunk;
-use review_core::structure::{DataEdit, DataPath, Holder, Key, Location, PathPart, StructuralDiff};
+use review_core::structure::{
+    DataEdit, DataFormat, DataPath, Holder, Key, Location, PathPart, StructuralDiff,
+};
 use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
 use super::{
@@ -28,7 +32,7 @@ use super::{
 use crate::config::DiffLayout;
 
 /// What the row of a data file whose versions hold the same data says.
-pub const SAME_DATA: &str = "The data is the same: only its layout changed.";
+pub const SAME_DATA: &str = "The data is the same. See the text diff for source changes.";
 
 /// What a data file's data view shows, for its rows.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,8 +144,8 @@ pub struct Spot {
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
     /// hunk: those of the value, moved or not, of the whole member, for one added or removed
     /// whose key is spelled with escapes, or of the key, for a key spelled with other escapes,
-    /// and that of a split container's opening bracket; none for a key reorder, whose keys say
-    /// where it is.
+    /// and that of a split container's opening bracket; those of each run of a TOML value's
+    /// declarations, in order; none for a key reorder, whose keys say where it is.
     pub changed: Vec<Range<usize>>,
     /// The kept keys of a key reorder whose order changed against another key, each on its
     /// line, where Enter looks first for a hunk that deletes or inserts one: those spelled
@@ -192,6 +196,21 @@ pub enum EntryShows {
         /// /releases/0/entries`.
         summary: String,
     },
+    /// The runs of declarations of a TOML value that the file spells in several places, each
+    /// as its text, in order: the old version's, removed, before the new version's, added.
+    Snippets(Vec<Snippet>),
+}
+
+/// One run of declarations of a TOML value, as the file spells it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snippet {
+    /// The line above it that says where it is, such as `⋯ L12–20`, for each run but the
+    /// entry's first, whose lines its header names.
+    pub label: Option<String>,
+    /// The new version's text, empty for a run of the old version.
+    pub text: String,
+    /// The run removed whole, or added whole.
+    pub chunks: Vec<Chunk>,
 }
 
 /// One change in a data file: what its header says and what shows under it.
@@ -241,13 +260,24 @@ impl DataEntry {
     }
 
     /// The header's tag: the kind and the one-based lines in each version that has it, such as
-    /// `changed · L41 → L57`.
+    /// `changed · L41 → L57`, each run of a TOML value declared in several places apart, such
+    /// as `added · L1–5, L12–20`.
     #[must_use]
     pub fn tag(&self) -> String {
         let lines = [&self.old, &self.new]
             .into_iter()
             .flatten()
-            .map(|spot| line_label(&spot.lines))
+            .map(|spot| {
+                if spot.changed.len() > 1 {
+                    spot.changed
+                        .iter()
+                        .map(line_label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    line_label(&spot.lines)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" → ");
         format!("{} · {lines}", self.kind.label())
@@ -365,12 +395,20 @@ impl Layout {
 /// one entry, wherever they are among the other changes: it stands where the first of them is
 /// in the new version, with all of them right after it in the new version's order, which it
 /// folds; every other entry keeps its place.
+/// A TOML comparison pairs no moves, so each of its edits is one entry, in its order.
 #[must_use]
 pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntry> {
     let lines = Lines {
         old: LineStarts::of(old),
         new: LineStarts::of(new),
     };
+    if diff.format == DataFormat::Toml {
+        return diff
+            .edits
+            .iter()
+            .map(|edit| toml_entry(old, new, edit, &lines))
+            .collect();
+    }
     let mut groups: HashMap<Containers<'_>, Vec<(usize, &DataEdit)>> = HashMap::new();
     for (index, edit) in diff.edits.iter().enumerate() {
         if let Some(containers) = Containers::of(edit) {
@@ -647,6 +685,124 @@ fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &L
         within: None,
         spelled: None,
     }
+}
+
+/// The entry of `edit`, a change between `old` and `new`, two versions of a TOML document:
+/// each value it changed shows the declarations that spell it, and a key reorder its keys as a
+/// JSON one does.
+fn toml_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
+    let (kind, before, after) = match edit {
+        DataEdit::Add { new: added } => (EntryKind::Added, None, Some(added)),
+        DataEdit::Remove { old: removed } => (EntryKind::Removed, Some(removed), None),
+        DataEdit::Replace {
+            old: before,
+            new: after,
+        } => (EntryKind::Changed, Some(before), Some(after)),
+        // A key reorder names its keys alike in either format, and TOML has no moves.
+        _ => return entry(old, new, edit, lines),
+    };
+    let old_runs = before.map_or_else(Vec::new, |location| runs(old, &lines.old, location));
+    let new_runs = after.map_or_else(Vec::new, |location| runs(new, &lines.new, location));
+    let pointer = after.or(before).map(|location| location.path.to_string());
+    DataEntry {
+        pointer: pointer.unwrap_or_default(),
+        from: None,
+        kind,
+        old: before.map(|_| runs_spot(&old_runs)),
+        new: after.map(|_| runs_spot(&new_runs)),
+        shows: runs_shown(&old_runs, &new_runs),
+        within: None,
+        spelled: None,
+    }
+}
+
+/// One run of declarations of a TOML value: its zero-based lines and its text as the file has
+/// it.
+struct Run {
+    lines: Range<usize>,
+    text: String,
+}
+
+/// The runs of declarations that spell the TOML value at `location` of `text`, whose lines
+/// start at `starts`: its fragments, each with its lines and its text.
+fn runs(text: &str, starts: &LineStarts, location: &Location) -> Vec<Run> {
+    location
+        .fragments
+        .iter()
+        .map(|fragment| Run {
+            lines: starts.spanned(fragment),
+            text: fragment_text(text, starts, fragment),
+        })
+        .collect()
+}
+
+/// Where `runs` are: from the first one's lines to the last one's, and each run's lines, where
+/// Enter looks for the declarations' hunk.
+fn runs_spot(runs: &[Run]) -> Spot {
+    let changed: Vec<Range<usize>> = runs.iter().map(|run| run.lines.clone()).collect();
+    let first = changed.first().map_or(0, |lines| lines.start);
+    let last = changed.last().map_or(first + 1, |lines| lines.end);
+    Spot {
+        lines: first..last,
+        changed,
+        keys: Vec::new(),
+        key: None,
+        brackets: None,
+        container_key: None,
+    }
+}
+
+/// What a TOML entry shows of the runs of declarations of its value in each version: one run
+/// against one as any changed value is, and otherwise each run whole, the old version's before
+/// the new version's.
+fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
+    if old.len() <= 1 && new.len() <= 1 {
+        let before = old.first().map_or("", |run| run.text.as_str());
+        let text = new.first().map_or("", |run| run.text.as_str());
+        return EntryShows::Value {
+            chunks: Chunk::between(before, text),
+            text: text.to_owned(),
+        };
+    }
+    let removed = old.iter().map(|run| (run, Side::Base));
+    let added = new.iter().map(|run| (run, Side::Head));
+    let snippets = removed
+        .chain(added)
+        .enumerate()
+        .map(|(index, (run, side))| {
+            let (before, text) = match side {
+                Side::Base => (run.text.as_str(), ""),
+                Side::Head => ("", run.text.as_str()),
+            };
+            Snippet {
+                label: (index > 0).then(|| format!("⋯ {}", line_label(&run.lines))),
+                text: text.to_owned(),
+                chunks: Chunk::between(before, text),
+            }
+        })
+        .collect();
+    EntryShows::Snippets(snippets)
+}
+
+/// The text of `fragment` of `text`, whose lines start at `starts`, ending with a line break:
+/// from the start of its line when only indentation comes before it there, so its lines keep
+/// their indentation alike.
+///
+/// It is never dedented: the lines of a TOML multi-line string are its content, and a change of
+/// their indentation must show.
+fn fragment_text(text: &str, starts: &LineStarts, fragment: &Range<usize>) -> String {
+    let line = starts.start_of(fragment.start);
+    let indent = text.get(line..fragment.start).unwrap_or_default();
+    let start = if indent.trim_start_matches([' ', '\t']).is_empty() {
+        line
+    } else {
+        fragment.start
+    };
+    let mut out = text.get(start..fragment.end).unwrap_or_default().to_owned();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// What an entry shows of a value in one version, and the bytes of its change there.
@@ -1014,6 +1170,14 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         };
         match &entry.shows {
             EntryShows::Value { text, chunks } => value_rows(&mut pusher, text, chunks),
+            EntryShows::Snippets(snippets) => {
+                for snippet in snippets {
+                    if let Some(label) = &snippet.label {
+                        pusher.push(RowKind::Info, label.clone());
+                    }
+                    value_rows(&mut pusher, &snippet.text, &snippet.chunks);
+                }
+            }
             EntryShows::Order { old, new } => pusher.push(
                 RowKind::Info,
                 format!("{} → {}", old.join(", "), new.join(", ")),
@@ -1101,7 +1265,7 @@ fn value_rows(pusher: &mut Pusher<'_>, text: &str, chunks: &[Chunk]) {
 mod tests {
     use color_eyre::eyre;
     use indoc::indoc;
-    use review_core::structure::diff_json;
+    use review_core::structure::{diff_json, diff_toml};
 
     use super::super::{Body, Row};
     use super::*;
@@ -1114,8 +1278,23 @@ mod tests {
     /// The rows of the data view of `old` changed to `new`, unified, the summaries of moves
     /// `expanded` showing their moves.
     fn rows_expanded(old: &str, new: &str, expanded: &HashSet<usize>) -> eyre::Result<Layout> {
-        let diff = diff_json(old, new)?;
-        let entries = data_entries(old, new, &diff);
+        laid_out(old, new, &diff_json(old, new)?, expanded)
+    }
+
+    /// The rows of the data view of TOML `old` changed to `new`, unified.
+    fn toml_rows(old: &str, new: &str) -> eyre::Result<Layout> {
+        laid_out(old, new, &diff_toml(old, new)?, &HashSet::new())
+    }
+
+    /// The rows of the data view of `diff`, between `old` and `new`, unified, the summaries of
+    /// moves `expanded` showing their moves.
+    fn laid_out(
+        old: &str,
+        new: &str,
+        diff: &StructuralDiff,
+        expanded: &HashSet<usize>,
+    ) -> eyre::Result<Layout> {
+        let entries = data_entries(old, new, diff);
         let mut layout = Layout::default();
         section(
             &mut layout,
@@ -1601,6 +1780,90 @@ mod tests {
                 "  /later/0 → /done/1 [moved · L3 → L4]",
                 "  /later/1 → /done/3 [moved · L3 → L4]",
                 "/lone → /done/4 [moved · L4 → L4]",
+            ]
+        );
+        Ok(())
+    }
+
+    /// A changed TOML value shows its declaration with its real lines, its changed words
+    /// marked as any short reword's are.
+    #[test]
+    fn a_toml_value_shows_its_declaration() -> eyre::Result<()> {
+        let old = indoc! {r#"
+            [package]
+            name = "demo"
+            version = "0.1.0"
+        "#};
+        let new = old.replace("0.1.0", "0.1.1");
+        assert_eq!(
+            shown(&toml_rows(old, &new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/package/version [changed · L3 → L3]".to_owned()
+                ),
+                (RowKind::Edited, r#"version = "0.1.01""#.to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A TOML multi-line string's lines keep their indentation, which is its content: a line
+    /// indented one space more shows changed, though the key above it is indented further.
+    #[test]
+    fn a_toml_string_keeps_its_indentation() -> eyre::Result<()> {
+        let old = indoc! {r#"
+            [package]
+              description = """
+             second
+            """
+        "#};
+        let new = old.replace(" second", "  second");
+        assert_eq!(
+            shown(&toml_rows(old, &new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/package/description [changed · L2–4 → L2–4]".to_owned()
+                ),
+                (RowKind::Context, r#"  description = """"#.to_owned()),
+                (RowKind::Edited, "  second".to_owned()),
+                (RowKind::Context, r#"""""#.to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A TOML table declared in two places shows each run of its declarations, the second
+    /// under a line naming where it is, and its header names both.
+    #[test]
+    fn a_split_toml_table_shows_each_run() -> eyre::Result<()> {
+        let old = indoc! {"
+            [patch.x]
+            y = 1
+        "};
+        let new = indoc! {r#"
+            [workspace]
+            members = ["a"]
+
+            [patch.x]
+            y = 1
+
+            [workspace.dependencies]
+            serde = "1"
+        "#};
+        assert_eq!(
+            shown(&toml_rows(old, new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/workspace [added · L1–2, L7–8]".to_owned()
+                ),
+                (RowKind::Added, "[workspace]".to_owned()),
+                (RowKind::Added, r#"members = ["a"]"#.to_owned()),
+                (RowKind::Info, "⋯ L7–8".to_owned()),
+                (RowKind::Added, "[workspace.dependencies]".to_owned()),
+                (RowKind::Added, r#"serde = "1""#.to_owned()),
             ]
         );
         Ok(())

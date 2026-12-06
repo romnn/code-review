@@ -32,8 +32,8 @@ mod present;
 mod wrap;
 
 pub use data::{
-    DataEntry, DataRows, DataShows, DataStop, DataView, EntryKind, EntryShows, Spot, TEXT_ONLY,
-    TextOnly, data_entries,
+    DataEntry, DataRows, DataShows, DataStop, DataView, EntryKind, EntryShows, Snippet, Spot,
+    TEXT_ONLY, TextOnly, data_entries,
 };
 pub use present::{Presentation, present};
 pub use wrap::{ScreenRow, WrapRoom, project};

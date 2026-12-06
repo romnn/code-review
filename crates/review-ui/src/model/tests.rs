@@ -16612,17 +16612,17 @@ fn a_json_file_the_engine_falls_back_on_shows_its_text_and_why() {
     assert!(!host.model().pending.is_empty(), "the text is approved");
 }
 
-/// Only a JSON file changed between two regular files has a data view; any other says why,
-/// and nothing toggles.
+/// Only a JSON or TOML file changed between two regular files has a data view; any other says
+/// why, and nothing toggles.
 #[test]
 fn only_json_files_have_a_data_view() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(data_review(dir.path()));
     for (path, why) in [
-        ("notes.txt", "Only a JSON file has a data view."),
+        ("notes.txt", "Only a JSON or TOML file has a data view."),
         (
             "added.json",
-            "Only a JSON file changed on both sides has a data view.",
+            "Only a JSON or TOML file changed on both sides has a data view.",
         ),
     ] {
         host.update(|model| model.show_file(path));
@@ -16691,6 +16691,177 @@ fn a_data_read_for_another_file_never_shows() {
     host.update(|model| model.show_file("data.json"));
     host.settle();
     assert!(host.model().shows_data(), "its own file shows it");
+}
+
+/// A manifest: a package, a commented table of dependencies and another table.
+const TOML_OLD: &str = indoc! {r#"
+    [package]
+    name = "demo"
+    version = "0.1.0"
+
+    # Pinned for the parser.
+    [dependencies]
+    serde = "1"
+    toml_edit = "0.25"
+
+    [dev-dependencies]
+    tempfile = "3"
+"#};
+
+/// The manifest's next version: its version bumped, its comment reworded and a dependency
+/// added.
+const TOML_NEW: &str = indoc! {r#"
+    [package]
+    name = "demo"
+    version = "0.1.1"
+
+    # Pinned for the parser, until 0.26.
+    [dependencies]
+    serde = "1"
+    toml_edit = "0.25"
+    thiserror = "2"
+
+    [dev-dependencies]
+    tempfile = "3"
+"#};
+
+/// The window over a review of the manifest's change, with its data view on, settled.
+fn toml_shown(dir: &Path) -> Host {
+    let review = review_of(
+        dir,
+        &[("Cargo.toml", TOML_OLD)],
+        &[("Cargo.toml", TOML_NEW)],
+    );
+    data_shown(review, "Cargo.toml")
+}
+
+/// A TOML file's data view lists each changed value by its path with its real lines, as the
+/// declaration that spells it; the reworded comment shows no entry, and its hunk is left to
+/// the text.
+#[test]
+fn the_toml_data_view_lists_changes_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = toml_shown(dir.path());
+    let model = host.model();
+    assert!(model.shows_data(), "{}", model.status);
+    assert_eq!(
+        entry_headers(model),
+        [
+            ("/package/version".to_owned(), "changed · L3 → L3".to_owned()),
+            ("/dependencies/thiserror".to_owned(), "added · L9".to_owned()),
+            ("hunk at L5".to_owned(), "text only · open".to_owned()),
+        ]
+    );
+    let texts: Vec<&str> = model.rows.rows.iter().map(rows::Row::text).collect();
+    assert!(texts.contains(&r#"thiserror = "2""#), "{texts:?}");
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Shown {
+            entries: 2,
+            moves: 0,
+            entry: 0,
+            pointer: Some("/package/version".to_owned()),
+            text_only: 1,
+        })
+    );
+}
+
+/// Space in a TOML data view approves the hunks it shows whole, the changed version and the
+/// added dependency, and leaves the reworded comment's hunk open.
+#[test]
+fn the_toml_data_view_approves_only_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = toml_shown(dir.path());
+    let units = host.model().view().unwrap().units_of_file("Cargo.toml");
+    assert_eq!(units.len(), 3, "a hunk each for the version, the comment and the dependency");
+    let comment = host.model().rows.data.as_ref().unwrap().text_only.clone();
+    assert_eq!(comment.len(), 1);
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    let accepted: Vec<UnitId> = units
+        .iter()
+        .copied()
+        .filter(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
+        .collect();
+    assert_eq!(accepted.len(), 2, "{}", model.status);
+    assert!(!accepted.contains(&comment[0]), "the comment's hunk stays open");
+    let added = model
+        .view()
+        .unwrap()
+        .unit(comment[0])
+        .unwrap()
+        .chunk()
+        .unwrap()
+        .added
+        .clone();
+    assert!(added.contains("until 0.26"), "{added}");
+    assert_eq!(
+        status_text(model),
+        "Approved what the data view shows (2 units); 1 hunk shows only in the text view."
+    );
+}
+
+/// Enter in a TOML data view shows the text at the hunk of the selected entry's declaration.
+#[test]
+fn enter_jumps_to_the_toml_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = toml_shown(dir.path());
+    host.dispatch(Action::NextHunk);
+    assert_eq!(
+        host.model().data_state().and_then(|state| match state {
+            DataState::Shown { pointer, .. } => pointer,
+            _ => None,
+        }),
+        Some("/dependencies/thiserror".to_owned())
+    );
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert!(!model.shows_data());
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+    let code: Vec<String> = model.rows.rows[rows]
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(rows::Cell::own_code)
+        .collect();
+    assert!(
+        code.iter().any(|line| line.contains(r#"thiserror = "2""#)),
+        "{code:?}"
+    );
+    assert_eq!(
+        status_text(model),
+        "Showing the text of /dependencies/thiserror · d shows the data again"
+    );
+}
+
+/// A TOML file and a JSON file with the same blobs never share a read: the JSON file's data
+/// shows its entries, and the TOML file's says it is no valid TOML.
+#[test]
+fn files_with_the_same_blobs_in_two_formats_read_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (old, new) = (r#"{"a": 1}"#, r#"{"a": 2}"#);
+    let review = review_of(
+        dir.path(),
+        &[("data.json", old), ("data.toml", old)],
+        &[("data.json", new), ("data.toml", new)],
+    );
+    let mut host = data_shown(review, "data.json");
+    assert!(matches!(
+        host.model().data_state(),
+        Some(DataState::Shown { entries: 1, .. })
+    ));
+    host.update(|model| model.show_file("data.toml"));
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert_eq!(
+        host.model().data_state(),
+        Some(DataState::Fallback(
+            "the old version is not valid TOML at line 1".to_owned()
+        ))
+    );
 }
 
 /// The window over the checkout's review on a branch whose commit changes `data.json` from
