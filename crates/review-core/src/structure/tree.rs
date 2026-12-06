@@ -1,7 +1,7 @@
 //! The document model the comparison reads every format into: a tree of values, each with the
 //! stretches of source that spell it out, and the tokens that decide which values are equal.
 //!
-//! A JSON value is one stretch, its bytes, from its key when it is a member.
+//! A JSON or YAML value is one stretch, its bytes, from its key when it is a member.
 //! A TOML table is not: TOML resolves a value's path from its key and the table its
 //! declaration is under, so one table may be declared in several stretches of a file, and each
 //! of its members wherever the file declares it.
@@ -22,16 +22,18 @@ pub(super) struct Document<'a> {
     pub source: &'a str,
     /// The text the tokens point into: the source itself for JSON, whose tokens are its own; for
     /// TOML, the tree's own tokens spelled out one after another, since its source may spell
-    /// one table in several places.
+    /// one table in several places, and for YAML, since a scalar's token holds what it decodes
+    /// to beside its spelling.
     pub text: Cow<'a, str>,
     /// Every token, as byte offsets into [`Self::text`], in the order of the values they spell:
-    /// punctuation, whole strings, numbers and literals for JSON, in source order; for TOML,
-    /// marks where tables and arrays open and close, keys as spelled and whole scalars.
+    /// punctuation, whole strings, numbers and literals for JSON, in source order; for TOML and
+    /// YAML, marks where tables and arrays open and close, keys as spelled and whole scalars,
+    /// a YAML scalar's spelling followed by a NUL and what it decodes to.
     /// Equal tokens mean equal data spelled alike.
     pub tokens: Vec<Range<usize>>,
-    /// The single top-level value.
+    /// The single top-level value: for YAML, the ordered list of its documents.
     pub root: Value,
-    /// The comments and the separating commas, as the parser reads them: always none for JSON.
+    /// What the version spells beside its data, as [`Trivia`] says: always none for JSON.
     pub trivia: Trivia,
 }
 
@@ -54,7 +56,8 @@ pub(super) struct Value {
 /// How the source spells a [`Value`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Spelled {
-    /// In one stretch, its bytes: any JSON value, and a TOML scalar, array or inline table.
+    /// In one stretch, its bytes: any JSON or YAML value, and a TOML scalar, array or inline
+    /// table.
     Whole,
     /// In its header, if it has one, and its members' declarations, wherever they are: a TOML
     /// table, or an array of tables, whose elements each have a header.
@@ -81,8 +84,8 @@ pub(super) enum Shape {
 pub(super) struct Member {
     /// The key with its escapes decoded.
     pub key: String,
-    /// The key as spelled where it is first named: with its quotes for JSON; for TOML, the
-    /// last part of a key-value pair's key, or the part of a header or a dotted key that
+    /// The key as spelled where it is first named: with its quotes for JSON and YAML; for TOML,
+    /// the last part of a key-value pair's key, or the part of a header or a dotted key that
     /// first names a table.
     pub key_bytes: Range<usize>,
     /// The key as its declaration spells it: [`Self::key_bytes`], or for a TOML key-value pair

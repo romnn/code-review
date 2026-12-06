@@ -27,6 +27,28 @@ fn template_plain(name: &'static str) -> Syntax {
     }
 }
 
+/// A file named as YAML is a template by its name alone when it is a Helm chart's template or
+/// a chezmoi shared template; a values file, a chart and a GitHub workflow, whose `${{ }}` is
+/// YAML text, are not.
+#[test]
+fn templates_are_known_by_their_names() {
+    for path in [
+        "deploy/chart/templates/deployment.yaml",
+        "deploy/chart/templates/service.yml",
+        "home/.chezmoitemplates/models.yaml",
+    ] {
+        assert!(is_template(path), "{path}");
+    }
+    for path in [
+        "deploy/chart/values.yaml",
+        "deploy/chart/Chart.yaml",
+        ".github/workflows/ci.yml",
+        "templates.yaml",
+    ] {
+        assert!(!is_template(path), "{path}");
+    }
+}
+
 /// A template's data takes the language of the file it produces: by the path without the
 /// template's extension, by the path itself for Helm's globs, by chezmoi's names, or by the
 /// first line, and else the template language's own default.

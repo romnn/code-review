@@ -209,7 +209,7 @@ actions! {
     ToggleApproved,
     /// Shows the whole file around its changes, or each hunk apart.
     ToggleView,
-    /// Shows a JSON or TOML file's changes by path in place of its text, or its text again.
+    /// Shows a JSON, TOML or YAML file's changes by path in place of its text, or its text again.
     ToggleData,
     /// Hides a data view's key reorders, which then leave the hunks that make them to the
     /// text, or shows them again.

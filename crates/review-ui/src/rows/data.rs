@@ -1,13 +1,15 @@
 //! A data file's changes by path, laid out in place of its text while its data view is on
 //! (ADR 17).
 //!
-//! [`data_entries`] turns the engine's comparison of two versions of a JSON or TOML document
-//! into entries, one per change, each with its path, its kind, its lines in each version and
-//! the text of its values; [`section`] lays them out as rows: a header row per entry naming its
-//! path, then its values as a chunk in no file, the words that changed marked by the engine's
-//! edit script as any changed line is.
-//! A TOML value shows the declarations that spell it, as the file has them: a table declared
-//! in several places shows each run of its declarations as a snippet of its own.
+//! [`data_entries`] turns the engine's comparison of two versions of a JSON, TOML or YAML
+//! document into entries, one per change, each with its path, its kind, its lines in each
+//! version and the text of its values; [`section`] lays them out as rows: a header row per entry
+//! naming its path, then its values as a chunk in no file, the words that changed marked by the
+//! engine's edit script as any changed line is.
+//! A TOML or YAML value shows the declarations that spell it, as the file has them, never
+//! dedented: a TOML table declared in several places shows each run of its declarations as a
+//! snippet of its own, and a YAML value its key, its block sequence entry's `-` or its
+//! document's markers with it.
 //! A value moved unchanged is one header naming both paths, and the moves between the same
 //! two containers are summed up in one more, which folds them until it is expanded.
 //!
@@ -145,8 +147,8 @@ pub struct Spot {
     /// The zero-based lines whose change the entry shows, where Enter looks for the text's
     /// hunk: those of the value, moved or not, of the whole member, for one added or removed
     /// whose key is spelled with escapes, or of the key, for a key spelled with other escapes,
-    /// and that of a split container's opening bracket; those of each run of a TOML value's
-    /// declarations, in order; none for a key reorder, whose keys say where it is.
+    /// and that of a split container's opening bracket; those of each run of a TOML or YAML
+    /// value's declarations, in order; none for a key reorder, whose keys say where it is.
     pub changed: Vec<Range<usize>>,
     /// The kept keys of a key reorder whose order changed against another key, each on its
     /// line, where Enter looks first for a hunk that deletes or inserts one: those spelled
@@ -386,18 +388,18 @@ impl Layout {
 /// one entry, wherever they are among the other changes: it stands where the first of them is
 /// in the new version, with all of them right after it in the new version's order, which it
 /// folds; every other entry keeps its place.
-/// A TOML comparison pairs no moves, so each of its edits is one entry, in its order.
+/// A TOML or YAML comparison pairs no moves, so each of its edits is one entry, in its order.
 #[must_use]
 pub fn data_entries(old: &str, new: &str, diff: &StructuralDiff) -> Vec<DataEntry> {
     let lines = Lines {
         old: LineStarts::of(old),
         new: LineStarts::of(new),
     };
-    if diff.format == DataFormat::Toml {
+    if diff.format != DataFormat::Json {
         return diff
             .edits
             .iter()
-            .map(|edit| toml_entry(old, new, edit, &lines))
+            .map(|edit| fragment_entry(old, new, edit, &lines))
             .collect();
     }
     let mut groups: HashMap<Containers<'_>, Vec<(usize, &DataEdit)>> = HashMap::new();
@@ -678,10 +680,10 @@ fn replaced(old: &str, new: &str, before: &Location, after: &Location, lines: &L
     }
 }
 
-/// The entry of `edit`, a change between `old` and `new`, two versions of a TOML document:
-/// each value it changed shows the declarations that spell it, and a key reorder its keys as a
-/// JSON one does.
-fn toml_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
+/// The entry of `edit`, a change between `old` and `new`, two versions of a TOML or YAML
+/// document: each value it changed shows the fragments that declare it, and a key reorder its
+/// keys as a JSON one does.
+fn fragment_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry {
     let (kind, before, after) = match edit {
         DataEdit::Add { new: added } => (EntryKind::Added, None, Some(added)),
         DataEdit::Remove { old: removed } => (EntryKind::Removed, Some(removed), None),
@@ -689,11 +691,15 @@ fn toml_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry
             old: before,
             new: after,
         } => (EntryKind::Changed, Some(before), Some(after)),
-        // A key reorder names its keys alike in either format, and TOML has no moves.
+        // A key reorder names its keys alike in every format, and neither TOML nor YAML has
+        // moves.
         _ => return entry(old, new, edit, lines),
     };
-    let old_runs = before.map_or_else(Vec::new, |location| runs(old, &lines.old, location));
-    let new_runs = after.map_or_else(Vec::new, |location| runs(new, &lines.new, location));
+    // The stretches approving from the view counts as shown, so the rows show exactly those.
+    let rendered =
+        review_core::structure::rendered((old, &lines.old.0), before, (new, &lines.new.0), after);
+    let old_runs = runs(old, &lines.old, before, &rendered.old);
+    let new_runs = runs(new, &lines.new, after, &rendered.new);
     let pointer = after.or(before).map(|location| location.path.to_string());
     DataEntry {
         pointer: pointer.unwrap_or_default(),
@@ -707,24 +713,33 @@ fn toml_entry(old: &str, new: &str, edit: &DataEdit, lines: &Lines) -> DataEntry
     }
 }
 
-/// One run of declarations of a TOML value: its zero-based lines and its text as the file has
-/// it.
+/// One run of declarations of a TOML or YAML value: its zero-based lines and its text as the
+/// file has it.
 struct Run {
     lines: Range<usize>,
     text: String,
 }
 
-/// The runs of declarations that spell the TOML value at `location` of `text`, whose lines
-/// start at `starts`: its fragments, each with its lines and its text.
-fn runs(text: &str, starts: &LineStarts, location: &Location) -> Vec<Run> {
-    location
-        .fragments
-        .iter()
-        .map(|fragment| Run {
-            lines: starts.spanned(fragment),
-            text: fragment_text(text, starts, fragment),
-        })
-        .collect()
+/// The runs of declarations that spell the TOML or YAML value at `location` of `text`, if it
+/// is there, whose lines start at `starts`: each of its fragments with its lines and the text
+/// of its stretch of `rendered`, the stretches its row renders.
+fn runs(
+    text: &str,
+    starts: &LineStarts,
+    location: Option<&Location>,
+    rendered: &[Range<usize>],
+) -> Vec<Run> {
+    location.map_or_else(Vec::new, |location| {
+        location
+            .fragments
+            .iter()
+            .zip(rendered)
+            .map(|(fragment, stretch)| Run {
+                lines: starts.spanned(fragment),
+                text: rendered_text(text, stretch),
+            })
+            .collect()
+    })
 }
 
 /// Where `runs` are: the first one's lines, which the header names, and each run's lines,
@@ -741,9 +756,9 @@ fn runs_spot(runs: &[Run]) -> Spot {
     }
 }
 
-/// What a TOML entry shows of the runs of declarations of its value in each version: one run
-/// against one as any changed value is, and otherwise each run whole, the old version's before
-/// the new version's.
+/// What a TOML or YAML entry shows of the runs of declarations of its value in each version:
+/// one run against one as any changed value is, and otherwise each run whole, the old version's
+/// before the new version's.
 fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
     if old.len() <= 1 && new.len() <= 1 {
         let before = old.first().map_or("", |run| run.text.as_str());
@@ -778,21 +793,10 @@ fn runs_shown(old: &[Run], new: &[Run]) -> EntryShows {
     EntryShows::Snippets(snippets)
 }
 
-/// The text of `fragment` of `text`, whose lines start at `starts`, ending with a line break:
-/// from the start of its line when only indentation comes before it there, so its lines keep
-/// their indentation alike.
-///
-/// It is never dedented: the lines of a TOML multi-line string are its content, and a change of
-/// their indentation must show.
-fn fragment_text(text: &str, starts: &LineStarts, fragment: &Range<usize>) -> String {
-    let line = starts.start_of(fragment.start);
-    let indent = text.get(line..fragment.start).unwrap_or_default();
-    let start = if indent.trim_start_matches([' ', '\t']).is_empty() {
-        line
-    } else {
-        fragment.start
-    };
-    let mut out = text.get(start..fragment.end).unwrap_or_default().to_owned();
+/// The text of `stretch`, a stretch of `text` a row renders, ending with a line break, which a
+/// stretch that ends its version without one lacks.
+fn rendered_text(text: &str, stretch: &Range<usize>) -> String {
+    let mut out = text.get(stretch.clone()).unwrap_or_default().to_owned();
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -934,20 +938,16 @@ fn quoted(key: &Key) -> String {
 }
 
 /// Where each line of a text starts, to find the lines of a byte range in one search.
-struct LineStarts(Vec<usize>);
+struct LineStarts(review_core::structure::LineStarts);
 
 impl LineStarts {
     fn of(text: &str) -> Self {
-        let mut starts = vec![0];
-        starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
-        Self(starts)
+        Self(review_core::structure::LineStarts::of(text))
     }
 
     /// The zero-based line that holds byte `byte`.
     fn line(&self, byte: usize) -> usize {
-        self.0
-            .partition_point(|&start| start <= byte)
-            .saturating_sub(1)
+        self.0.line(byte)
     }
 
     /// The zero-based lines that hold a byte of `bytes`, the line of its start when it is
@@ -996,7 +996,7 @@ impl LineStarts {
 
     /// Where the line that holds byte `byte` starts.
     fn start_of(&self, byte: usize) -> usize {
-        self.0.get(self.line(byte)).copied().unwrap_or(0)
+        self.0.start_of(byte)
     }
 }
 
@@ -1260,7 +1260,7 @@ fn value_rows(pusher: &mut Pusher<'_>, text: &str, chunks: &[Chunk]) {
 mod tests {
     use color_eyre::eyre;
     use indoc::indoc;
-    use review_core::structure::{diff_json, diff_toml};
+    use review_core::structure::{diff_json, diff_toml, diff_yaml};
 
     use super::super::{Body, Row};
     use super::*;
@@ -1279,6 +1279,11 @@ mod tests {
     /// The rows of the data view of TOML `old` changed to `new`, unified.
     fn toml_rows(old: &str, new: &str) -> eyre::Result<Layout> {
         laid_out(old, new, &diff_toml(old, new)?, &HashSet::new())
+    }
+
+    /// The rows of the data view of YAML `old` changed to `new`, unified.
+    fn yaml_rows(old: &str, new: &str) -> eyre::Result<Layout> {
+        laid_out(old, new, &diff_yaml(old, new)?, &HashSet::new())
     }
 
     /// The rows of the data view of `diff`, between `old` and `new`, unified, the summaries of
@@ -1857,6 +1862,94 @@ mod tests {
                 (RowKind::Info, "⋯ L7–8".to_owned()),
                 (RowKind::Added, "[workspace.dependencies]".to_owned()),
                 (RowKind::Added, r#"serde = "1""#.to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A changed YAML value shows its member as the file spells it, from the start of its line
+    /// with its indentation, under its path in the first document.
+    #[test]
+    fn a_yaml_value_shows_its_member() -> eyre::Result<()> {
+        let old = indoc! {"
+            spec:
+              replicas: 2
+              paused: false
+        "};
+        let new = old.replace("replicas: 2", "replicas: 3");
+        assert_eq!(
+            shown(&yaml_rows(old, &new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/0/spec/replicas [changed · L2 → L2]".to_owned()
+                ),
+                (RowKind::Edited, "  replicas: 23".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A YAML block scalar shows its header and its lines as the file has them, never dedented:
+    /// a line indented one space more shows changed, and an added block sequence element shows
+    /// with its `-`.
+    #[test]
+    fn a_yaml_block_scalar_keeps_its_indentation() -> eyre::Result<()> {
+        let old = indoc! {"
+            steps:
+              - run: |
+                  cargo build
+                  cargo test
+        "};
+        let new = old.replace("    cargo test", "     cargo test");
+        assert_eq!(
+            shown(&yaml_rows(old, &new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/0/steps/0/run [changed · L2–4 → L2–4]".to_owned()
+                ),
+                (RowKind::Context, "run: |".to_owned()),
+                (RowKind::Context, "      cargo build".to_owned()),
+                (RowKind::Edited, "       cargo test".to_owned()),
+            ]
+        );
+
+        let added = format!("{old}  - run: cargo doc\n");
+        assert_eq!(
+            shown(&yaml_rows(old, &added)?),
+            [
+                (RowKind::DataPath, "/0/steps/1 [added · L5]".to_owned()),
+                (RowKind::Added, "  - run: cargo doc".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    /// A block scalar whose `- run: |2-` line moved deeper, its lines unchanged, decodes
+    /// otherwise; its member reads alike from `run:` in both versions, so it shows from the
+    /// start of its line, where the indentation that changed its value shows.
+    #[test]
+    fn a_yaml_value_changed_by_its_line_shows_that_line() -> eyre::Result<()> {
+        let old = indoc! {"
+            steps:
+              - run: |2-
+                    body
+        "};
+        let new = indoc! {"
+            steps:
+                - run: |2-
+                    body
+        "};
+        assert_eq!(
+            shown(&yaml_rows(old, new)?),
+            [
+                (
+                    RowKind::DataPath,
+                    "/0/steps/0/run [changed · L2–3 → L2–3]".to_owned()
+                ),
+                (RowKind::Edited, "    - run: |2-".to_owned()),
+                (RowKind::Context, "        body".to_owned()),
             ]
         );
         Ok(())

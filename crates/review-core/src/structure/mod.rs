@@ -1,9 +1,9 @@
-//! Compares two versions of a JSON or TOML document by path, for a view that lists what changed
-//! in the data instead of in the lines.
+//! Compares two versions of a JSON, TOML or YAML document by path, for a view that lists what
+//! changed in the data instead of in the lines.
 //!
-//! [`diff_json`] reads both versions as strict RFC 8259 JSON, and [`diff_toml`] as TOML 1.1, and
-//! each reports each change as a [`DataEdit`] at a [`DataPath`], with the exact bytes of the
-//! values on each side.
+//! [`diff_json`] reads both versions as strict RFC 8259 JSON, [`diff_toml`] as TOML 1.1 and
+//! [`diff_yaml`] as a stream of YAML 1.2 documents, and each reports each change as a
+//! [`DataEdit`] at a [`DataPath`], with the exact bytes of the values on each side.
 //! A document it cannot read exactly, or whose comparison would exceed its bounds, is a
 //! [`Fallback`]: the text view must show it instead.
 //!
@@ -11,7 +11,8 @@
 //!
 //! - Values whose tokens are equal are unchanged, so re-indenting or re-wrapping shows nothing.
 //! - Scalars compare by their source text, never by their parsed value, so `1` and `1.0`
-//!   differ, and so do TOML's `'x'` and `"x"`, or `1_000` and `1000`.
+//!   differ, and so do TOML's `'x'` and `"x"`, or `1_000` and `1000`; a YAML scalar compares by
+//!   its text and by what it decodes to, which a block scalar's indentation can change.
 //! - Object and table members match by their decoded key; a key spelled with other escapes
 //!   replaces its member, where a key and its value are spelled together.
 //! - A TOML table compares by its members wherever the document declares them, so the same
@@ -24,18 +25,26 @@
 //!   of its ends was removed or added whole, and its keys are spelled alike if either has
 //!   escapes.
 //!   A value edited while it moved, or one with a copy elsewhere, shows as removed and added,
-//!   and so does one removed and added at the same path, and any TOML value that moved.
+//!   and so does one removed and added at the same path, and any TOML or YAML value that moved.
+//! - A YAML file is an ordered list of documents, its paths starting at a document's index:
+//!   documents with equal data anchor each other in order, and between two anchors those left
+//!   pair by position where both versions have as many, compared by path, and are removed or
+//!   added whole where they have not.
 
 mod align;
 mod compare;
 pub(crate) mod coverage;
 mod json;
 mod moves;
+mod render;
 mod toml;
 mod tree;
+mod yaml;
 
 use std::fmt;
 use std::ops::Range;
+
+pub use render::{LineStarts, Rendered, rendered};
 
 use crate::view::Side;
 
@@ -100,6 +109,8 @@ pub enum DataFormat {
     Json,
     /// TOML 1.1, compared by [`diff_toml`].
     Toml,
+    /// A stream of YAML 1.2 documents, compared by [`diff_yaml`].
+    Yaml,
 }
 
 /// A value in one version of a document.
@@ -109,16 +120,19 @@ pub struct Location {
     pub path: DataPath,
     /// The whole value, as byte offsets into that version's source; for a TOML table, from
     /// the start of its first fragment to the end of its last, which may hold other values.
+    /// A YAML block sequence's element starts at its `-`, and a YAML document at its `---`
+    /// and ends with its `...`, where it has them.
     pub bytes: Range<usize>,
     /// The member's key as its declaration spells it, as byte offsets into that version's
-    /// source, when the value is an object or table member: a JSON key with its quotes, a TOML
-    /// key-value pair's whole key, dotted parts included, or the key that first names a TOML
-    /// table, in a header or a dotted key.
+    /// source, when the value is an object or table member: a JSON or YAML key with its quotes,
+    /// a TOML key-value pair's whole key, dotted parts included, or the key that first names a
+    /// TOML table, in a header or a dotted key.
     pub key: Option<Range<usize>>,
-    /// For TOML, the stretches of that version's source that declare the value, as byte
-    /// offsets, in order, those apart only by whitespace and comments joined: one for a scalar,
-    /// an array or an inline table, its key through its value when it is a member; for a table,
-    /// its header, if it has one, and the declarations of its members, wherever they are.
+    /// For TOML and YAML, the stretches of that version's source that declare the value, as
+    /// byte offsets, in order, those apart only by whitespace and comments joined: one for a
+    /// scalar, an array or an inline table, or any YAML value, its key through its value when
+    /// it is a member; for a TOML table, its header, if it has one, and the declarations of its
+    /// members, wherever they are.
     /// None for JSON, whose value is its bytes, from its key when it is a member.
     pub fragments: Vec<Range<usize>>,
 }
@@ -129,7 +143,8 @@ pub struct Key {
     /// The key with its escapes decoded.
     pub name: String,
     /// The key as spelled where it first names the member, as byte offsets into that version's
-    /// source: a JSON key with its quotes, or the part of a TOML key or header that names it.
+    /// source: a JSON or YAML key with its quotes, or the part of a TOML key or header that
+    /// names it.
     pub bytes: Range<usize>,
     /// The member's value, as byte offsets into that version's source, as [`Location::bytes`]
     /// says.
@@ -229,24 +244,32 @@ pub struct StructuralDiff {
     pub new_trivia: Trivia,
 }
 
-/// What a TOML version spells beside its data, as its parser reads it, which a view that
-/// approves what it shows must leave to the text.
+/// What a TOML or YAML version spells beside its data, which a view that approves what it
+/// shows must leave to the text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Trivia {
-    /// Every comment, as byte offsets into the version's source, in order.
+    /// Every comment, as byte offsets into the version's source, in order: in TOML as its
+    /// parser reads them; in YAML, whose parser reports none, every `#` at the start of a line
+    /// or after a space or a tab, through the end of its line, which may also be text inside a
+    /// string.
     pub comments: Vec<Range<usize>>,
-    /// Every comma that separates the values of an array or an inline table, in order; none
-    /// inside a string or a comment.
+    /// Every comma that separates the values of a TOML array or inline table, or of a YAML flow
+    /// sequence or mapping, in order; none inside a string or a comment.
     pub commas: Vec<Comma>,
+    /// The `---` and `...` markers of every YAML document with no content, in order: an empty
+    /// document holds no data its consumers agree on, since some read it as null and others
+    /// skip it.
+    pub markers: Vec<Range<usize>>,
 }
 
-/// A comma that separates the values of a TOML array or inline table.
+/// A comma that separates the values of a TOML array or inline table, or of a YAML flow
+/// sequence or mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Comma {
     /// Where it is, as a byte offset into the version's source.
     pub at: usize,
-    /// Whether it is trailing: the array or inline table closes after it, past whitespace and
-    /// comments, so it separates nothing.
+    /// Whether it is trailing: the collection closes after it, past whitespace and comments,
+    /// so it separates nothing.
     pub trailing: bool,
 }
 
@@ -346,6 +369,62 @@ pub enum Fallback {
     /// allows.
     #[error("the versions differ too much to compare")]
     TooComplex,
+    /// A version is not valid YAML, or spells something the comparison does not read exactly,
+    /// such as an anchor or a tag.
+    #[error("the {} version {reason} at line {line}", version(*.side))]
+    Yaml {
+        /// The version.
+        side: Side,
+        /// What the comparison found there.
+        reason: YamlReason,
+        /// The one-based line where it is.
+        line: usize,
+    },
+}
+
+/// What a YAML version holds that the comparison does not read, beyond its bounds.
+///
+/// Each would make the data depend on more than the text at a value's path: an anchor and its
+/// aliases share a value, a merge key copies another mapping's members, a tag or a directive
+/// changes how a value is read, a key that is no string matches another key only by what a
+/// loader makes of it, and a repeated key leaves the loader to pick one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YamlReason {
+    /// The version does not parse as YAML.
+    Syntax,
+    /// An anchor, such as `&base`; an alias, such as `*base`, needs one before it.
+    Anchor,
+    /// A merge key, `<<` unquoted.
+    MergeKey,
+    /// An explicit tag, such as `!!binary` or `!Ref`.
+    Tag,
+    /// A directive, `%YAML` or `%TAG`.
+    Directive,
+    /// A key that is a sequence or a mapping, or that `?` introduces.
+    ComplexKey,
+    /// A plain key the YAML 1.2 Core schema reads as no string, such as `012`, `true`, `~` or
+    /// `.inf`.
+    NonStringKey,
+    /// A mapping with the same key twice.
+    DuplicateKey,
+    /// A layout the comparison does not read exactly, though the parser does.
+    Unsupported,
+}
+
+impl fmt::Display for YamlReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Syntax => "is not valid YAML",
+            Self::Anchor => "has a YAML anchor",
+            Self::MergeKey => "has a YAML merge key",
+            Self::Tag => "has a YAML tag",
+            Self::Directive => "has a YAML directive",
+            Self::ComplexKey => "has a complex YAML key",
+            Self::NonStringKey => "has a YAML key that is no string",
+            Self::DuplicateKey => "repeats a YAML key",
+            Self::Unsupported => "has YAML the data view does not read",
+        })
+    }
 }
 
 /// How a [`Fallback`] names a version.
@@ -467,6 +546,50 @@ pub(crate) fn diff_toml_within(
     Ok(StructuralDiff {
         edits,
         format: DataFormat::Toml,
+        old_trivia: old.trivia,
+        new_trivia: new.trivia,
+    })
+}
+
+/// Compares `old` with `new`, two versions of a YAML file, by path.
+///
+/// Each version is read as a stream of YAML 1.2 documents, an ordered list whose paths start
+/// at a document's index, such as `/0/spec/replicas`, even in a file of one document.
+/// Documents with equal data anchor each other in order; between two anchors, or before the
+/// first or after the last, the documents left pair by position where both versions have as
+/// many, each pair compared by path, and are removed or added whole where they have not.
+/// So a value changed in one document of several shows at its path, such as `/1/spec/replicas`.
+/// Each document reads the subset of YAML whose data is its text: block and flow mappings and
+/// sequences, string keys under the YAML 1.2 Core schema, and scalars, which compare by their
+/// whole spelling and by what they decode to.
+/// The comparison is bounded as [`diff_json`]'s is, and pairs no moves.
+/// Each edit's locations carry the fragments that declare its values, and the diff carries
+/// each version's possible comments, the commas of its flow collections and the markers of its
+/// empty documents, which a view that approves what it shows must leave to the text.
+///
+/// # Errors
+///
+/// Returns [`Fallback::Yaml`] naming the first version that does not parse or holds what the
+/// comparison does not read, such as an anchor, a merge key, a tag, a directive, a key that is
+/// no string or a repeated key, with the reason and its line, or the bound the comparison would
+/// exceed.
+pub fn diff_yaml(old: &str, new: &str) -> Result<StructuralDiff, Fallback> {
+    diff_yaml_within(old, new, &Limits::default())
+}
+
+/// Compares `old` with `new` as [`diff_yaml`] does, within `limits`.
+pub(crate) fn diff_yaml_within(
+    old: &str,
+    new: &str,
+    limits: &Limits,
+) -> Result<StructuralDiff, Fallback> {
+    let old = yaml::read(old, Side::Base, limits)?;
+    let new = yaml::read(new, Side::Head, limits)?;
+    let budget = align::Budget::new(limits);
+    let edits = compare::Comparison::run(&old, &new, &budget)?;
+    Ok(StructuralDiff {
+        edits,
+        format: DataFormat::Yaml,
         old_trivia: old.trivia,
         new_trivia: new.trivia,
     })

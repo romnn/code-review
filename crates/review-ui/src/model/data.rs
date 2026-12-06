@@ -1,7 +1,9 @@
 //! The selected data file's data view: its changes by path in place of its text (ADR 17).
 //!
-//! The reviewer turns it on for a JSON or TOML file whose both versions are regular files, and
-//! off again, with `d`; it stays on for that file, by display path, for the session.
+//! The reviewer turns it on for a JSON, TOML or YAML file whose both versions are regular files,
+//! and off again, with `d`; it stays on for that file, by display path, for the session.
+//! A template, such as a Helm chart's `templates/deployment.yaml`, has none, since its text is
+//! YAML only once it is rendered.
 //! While it is on, a job reads both versions in the background and compares them by path, keyed
 //! by their blobs and the format the file's name says, as a PDF's read is keyed by its blobs
 //! (see the `pages` module): one job reads at a time, and one result is kept, for the pair read
@@ -27,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use review_core::structure::{DataFormat, StructuralDiff, diff_json, diff_toml};
+use review_core::structure::{DataFormat, StructuralDiff, diff_json, diff_toml, diff_yaml};
 use review_core::syntax::Language;
 use review_core::{Changes, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
 
@@ -430,8 +432,8 @@ impl Model {
         });
     }
 
-    /// `d`: shows the selected JSON or TOML file's changes by path in place of its text, or its
-    /// text again at the place it was left, or says why it has no data view.
+    /// `d`: shows the selected JSON, TOML or YAML file's changes by path in place of its text,
+    /// or its text again at the place it was left, or says why it has no data view.
     pub(super) fn toggle_data(&mut self) {
         let path = match self.data_target() {
             Ok(path) => path,
@@ -478,7 +480,9 @@ impl Model {
     /// The file `d` turns the data view on or off for: the shown file, when it has one.
     fn data_target(&self) -> Result<String, &'static str> {
         if self.folder.is_some() {
-            return Err("A folder's diff has no data view: open one of its JSON or TOML files.");
+            return Err(
+                "A folder's diff has no data view: open one of its JSON, TOML or YAML files.",
+            );
         }
         let path = self.selected.clone().ok_or(NOT_DATA)?;
         let laid = self.laid_out().ok_or(NOT_DATA)?;
@@ -757,16 +761,33 @@ impl Model {
 }
 
 /// What a file without a data view is told.
-const NOT_DATA: &str = "Only a JSON or TOML file has a data view.";
+const NOT_DATA: &str = "Only a JSON, TOML or YAML file has a data view.";
 
-/// The pair `path`'s data view reads in `view`, or why it has none: it must be a JSON or TOML
-/// file, by its name, changed between two regular files.
+/// What a template named as YAML is told.
+const TEMPLATE: &str = "A template has no data view: its text is YAML only once it is rendered.";
+
+/// The format `path`'s data view compares its versions in, by its name, or why it has none.
+fn data_format(path: &str) -> Result<DataFormat, &'static str> {
+    match Language::from_path(path) {
+        Some(Language::Json) => return Ok(DataFormat::Json),
+        Some(Language::Toml) => return Ok(DataFormat::Toml),
+        _ => {}
+    }
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let extension = file_name.rsplit_once('.').map(|(_, extension)| extension);
+    if !matches!(extension, Some("yaml" | "yml")) {
+        return Err(NOT_DATA);
+    }
+    if crate::syntax::is_template(path) {
+        return Err(TEMPLATE);
+    }
+    Ok(DataFormat::Yaml)
+}
+
+/// The pair `path`'s data view reads in `view`, or why it has none: it must be a JSON, TOML or
+/// YAML file, by its name, that is no template, changed between two regular files.
 fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static str> {
-    let format = match Language::from_path(path) {
-        Some(Language::Json) => DataFormat::Json,
-        Some(Language::Toml) => DataFormat::Toml,
-        _ => return Err(NOT_DATA),
-    };
+    let format = data_format(path)?;
     let units = view.units_of_file(path);
     let file = units
         .first()
@@ -783,7 +804,7 @@ fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static s
                 format,
             })
         }
-        _ => Err("Only a JSON or TOML file changed on both sides has a data view."),
+        _ => Err("Only a JSON, TOML or YAML file changed on both sides has a data view."),
     }
 }
 
@@ -818,6 +839,7 @@ fn read_data(review: &Review, pair: &DataPair, wanted: &dyn Fn() -> bool) -> Opt
     let diff = match pair.format {
         DataFormat::Json => diff_json(&old, &new),
         DataFormat::Toml => diff_toml(&old, &new),
+        DataFormat::Yaml => diff_yaml(&old, &new),
     };
     Some(match diff {
         Ok(diff) => Structured::Entries(Arc::new(Compared {
