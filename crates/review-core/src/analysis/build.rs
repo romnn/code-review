@@ -594,8 +594,8 @@ impl MoveProof<'_> {
 
 /// How many bytes of files the edit scripts of a revision's moves may parse.
 /// The first file that does not fit what is left ends the parsing, and no file is read after
-/// it: the moves left take their tokens from their lines alone, where no whitespace change is
-/// layout.
+/// it: a later move whose two files were both parsed before still has its gaps proven, and any
+/// other takes its tokens from its lines alone, where no whitespace change is layout.
 const MOVE_SCRIPT_BUDGET: usize = 64 << 20;
 
 /// What the edit scripts of a revision's moves share: the blob reader, the texts the proofs

@@ -108,11 +108,16 @@ pub(super) struct Paired {
 /// Side by side pairs the old and new lines of each group with each other, so there each group
 /// and the lines before it show on their own.
 pub(super) fn lines(script: Script<'_>, once: bool) -> Vec<Shown> {
+    lines_within(script, once, words::SCRIPT_WORD_CELLS)
+}
+
+/// [`lines`], with `word_cells` the cells the script's word alignments may take.
+fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown> {
     let shape = Shape::of(script);
     let mut pairing = Pairing {
         shape: &shape,
         budget: Budget::default(),
-        word_cells: words::SCRIPT_WORD_CELLS,
+        word_cells,
         slots: 0,
     };
     let mut shown = Vec::new();
@@ -303,10 +308,16 @@ impl Pairing<'_> {
         block
     }
 
-    /// The words that differ between the two lines of `pair`, or `None` when they are too long
-    /// to tell or the script's word alignments have taken their budget.
+    /// The words that differ between the two lines of `pair`, or `None` when neither line has
+    /// marks to narrow, as a line only re-indented has none, or the lines are too long to tell,
+    /// or the script's word alignments have taken their budget.
+    /// Side by side shows every pair this way, so a pair with nothing to narrow takes nothing,
+    /// as it takes nothing unified, where it shows once.
     fn differing(&mut self, pair: Pair) -> Option<words::Differing> {
         let shape = self.shape;
+        if shape.old.marks(pair.old).is_empty() && shape.new.marks(pair.new).is_empty() {
+            return None;
+        }
         words::differing(
             line_text(&shape.old.lines, pair.old),
             line_text(&shape.new.lines, pair.new),
@@ -1501,6 +1512,71 @@ pub(super) mod tests {
                 "~     [)]))",
             ]
         );
+    }
+
+    /// A long run of re-indented lines, which mark nothing, takes nothing of the word budget
+    /// side by side either: an edit after it, shown in two versions, marks only the words that
+    /// differ from the line it pairs with in both layouts, however small the budget.
+    #[test]
+    fn layout_only_pairs_leave_the_word_budget_to_edits() {
+        let kept: Vec<String> = (0..20)
+            .map(|line| format!("let value_{line} = {line};\n"))
+            .collect();
+        let mut steps: Vec<(EditKind, &str, &str)> = Vec::new();
+        for line in &kept {
+            steps.extend([(Layout, "", "    "), (Same, line.as_str(), line.as_str())]);
+        }
+        // One change across two lines marks all it replaced on each of them.
+        steps.extend([
+            (Same, "call(", "call("),
+            (
+                Changed,
+                indoc! {"
+                    alpha, beta, gamma);
+                    finish(one"},
+                indoc! {"
+                    alpha, delta, gamma);
+                    finish(two"},
+            ),
+            (Same, ");\n", ");\n"),
+        ]);
+        let chunk = chunk(&steps);
+        // What each removed or added line past the re-indented ones marks.
+        let edits = |once: bool| -> Vec<(bool, usize, Vec<String>)> {
+            let marked = |text: &str, line: usize, words: Vec<Range<usize>>| {
+                let line = text.lines().nth(line).unwrap_or_default();
+                words
+                    .into_iter()
+                    .map(|word| line[word].to_owned())
+                    .collect()
+            };
+            lines_within(Script::of(&chunk), once, 500)
+                .into_iter()
+                .filter_map(|shown| match shown {
+                    Shown::Removed { line, words, .. } if line >= 20 => {
+                        Some((true, line, marked(&chunk.removed, line, words)))
+                    }
+                    Shown::Added { line, words, .. } if line >= 20 => {
+                        Some((false, line, marked(&chunk.added, line, words)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let unified = edits(true);
+        let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+        assert_eq!(
+            unified,
+            [
+                (true, 20, words(&["beta"])),
+                (true, 21, words(&["one"])),
+                (false, 20, words(&["delta"])),
+                (false, 21, words(&["two"])),
+            ]
+        );
+        let mut side_by_side = edits(false);
+        side_by_side.sort_by_key(|&(old, line, _)| (!old, line));
+        assert_eq!(side_by_side, unified);
     }
 
     /// A short deletion shows deleted where it stood, before what took its place.

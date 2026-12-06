@@ -180,19 +180,20 @@ and the front ends paint it.
   path names, never the language the file has at the head, so a file renamed from `.txt` to
   `.json` is not read as JSON before the rename; where the two ends are not in one language the
   proof supports, where either file has a parse error, or where the revision's parse budget has
-  run out, no gap is layout; the first file past the budget ends the parsing, and no file is
-  read after it. The gaps are judged one by one, so a move that renames something can still
-  have its other gaps proven layout. The gap before the first token starts before the lines on
-  each side, after different code, so its two keys are not compared whole: it is layout where
-  the lines start with as many line breaks and both keys say the same of the indentation, that
-  it means nothing, as in Rust or inside Python's brackets, or that it is the same bytes. Lines
-  moved out of Python's brackets into statements at column zero show their first dedent like
-  the others, and a move from or to a file's first token, whose gap the proof keeps byte for
-  byte, shows its first line's indentation changed. A moved Rust block re-indented with a few
-  words changed shows each line once with only those words marked; a Python function moved
-  into a class keeps its new indentation marked, since Python reads it. The script is a display
-  hint only: it never makes a move plain or acknowledgeable, and the units, moves and their IDs
-  stay what move detection made them.
+  run out before both its files were parsed, no gap is layout; the first file past the budget
+  ends the parsing, and no file is read after it, while a later move whose two files were both
+  parsed before still has its gaps proven. The gaps are judged one by one, so a move that
+  renames something can still have its other gaps proven layout. The gap before the first
+  token starts before the lines on each side, after different code, so its two keys are not
+  compared whole: it is layout where the lines start with as many line breaks and both keys say
+  the same of the indentation, that it means nothing, as in Rust or inside Python's brackets, or
+  that it is the same bytes. Lines moved out of Python's brackets into statements at column zero
+  show their first dedent like the others, and a move from or to a file's first token, whose gap
+  the proof keeps byte for byte, shows its first line's indentation changed. A moved Rust block
+  re-indented with a few words changed shows each line once with only those words marked; a
+  Python function moved into a class keeps its new indentation marked, since Python reads it. The
+  script is a display hint only: it never makes a move plain or acknowledgeable, and the units,
+  moves and their IDs stay what move detection made them.
   The move's note still says how far a move re-indented its code, every line alike, from a
   comparison of its two runs of lines line by line. What changed since a review
   ([ADR 9](0009-a-hunk-changed-since-it-was-reviewed-shows-what-changed-on-top-of-it.md)) takes
