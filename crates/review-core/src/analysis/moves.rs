@@ -401,5 +401,6 @@ fn finish(chunks: &[ChunkLines<'_>], block: &Block) -> Option<Move> {
             offset: block.target.line,
             len: block.target_len,
         },
+        edits: Vec::new(),
     })
 }

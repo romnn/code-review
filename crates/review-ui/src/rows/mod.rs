@@ -2395,6 +2395,7 @@ mod tests {
             source: end("u1-0001", "a.rs", 10, 12),
             target: end("u1-0002", target, 40, 48),
             inner: None,
+            script: None,
         };
         assert_eq!(
             move_text(&found("a.rs"), true),

@@ -424,6 +424,22 @@ pub struct MoveView {
     /// For a move with edits, the diff from the source lines to the target lines, which shows
     /// the edits; `None` for a plain move, whose sides are equal.
     pub inner: Option<SideDiff>,
+    /// For a move with edits, its source and target lines and the edit script between them,
+    /// from which the apps show its edits as they show a hunk's; `None` for a plain move.
+    /// Never printed: the lines are the units' own, and the script only says how to show them.
+    #[serde(skip)]
+    pub script: Option<MoveScript>,
+}
+
+/// A move's source lines, its target lines and its edit script ([`Move::edits`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveScript {
+    /// The source lines, each with its line ending.
+    pub source: String,
+    /// The target lines, each with its line ending.
+    pub target: String,
+    /// The edit script from `source` to `target`.
+    pub edits: Vec<Edit>,
 }
 
 impl MoveView {
@@ -1337,12 +1353,18 @@ impl Changes<'_> {
             let lines = split_lines(text);
             Some(lines.get(side.offset..side.offset + side.len)?.concat())
         };
-        let inner = match found.kind {
-            MoveKind::Moved => None,
-            MoveKind::MovedWithEdits => Some(side_diff(
-                &lines(found.source, true)?,
-                &lines(found.target, false)?,
-            )),
+        let (inner, script) = match found.kind {
+            MoveKind::Moved => (None, None),
+            MoveKind::MovedWithEdits => {
+                let (source, target) = (lines(found.source, true)?, lines(found.target, false)?);
+                let inner = side_diff(&source, &target);
+                let script = MoveScript {
+                    source,
+                    target,
+                    edits: found.edits.clone(),
+                };
+                (Some(inner), Some(script))
+            }
         };
         Some(MoveView {
             id,
@@ -1350,6 +1372,7 @@ impl Changes<'_> {
             source: end(found.source, true)?,
             target: end(found.target, false)?,
             inner,
+            script,
         })
     }
 

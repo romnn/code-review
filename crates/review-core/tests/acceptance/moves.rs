@@ -3,7 +3,7 @@
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
-use review_core::analysis::MoveKind;
+use review_core::analysis::{EditKind, MoveKind};
 use review_core::{MoveId, UnitState};
 
 use crate::common::{TestRepo, refresh, summaries};
@@ -951,5 +951,347 @@ fn collapse_reasons_and_display_hunks() -> eyre::Result<()> {
     assert_that!(edits.len(), eq(2));
     assert_that!(view.collapse(edits[0])?, none());
     assert_that!(view.display_hunks(&edits), elements_are![eq(&edits)]);
+    Ok(())
+}
+
+/// The steps of a move's edit script, each its kind with its source and its target text,
+/// checked to cover both sides in order, byte for byte.
+fn script_steps(found: &review_core::MoveView) -> eyre::Result<Vec<(EditKind, String, String)>> {
+    let script = found
+        .script
+        .as_ref()
+        .ok_or_else(|| eyre::eyre!("a move with edits has a script: {found:?}"))?;
+    let (mut source_at, mut target_at) = (0, 0);
+    let mut steps = Vec::new();
+    for edit in &script.edits {
+        assert_eq!(
+            (edit.removed.start, edit.added.start),
+            (source_at, target_at)
+        );
+        (source_at, target_at) = (edit.removed.end, edit.added.end);
+        steps.push((
+            edit.kind,
+            script.source[edit.removed.clone()].to_owned(),
+            script.target[edit.added.clone()].to_owned(),
+        ));
+    }
+    assert_eq!(
+        (source_at, target_at),
+        (script.source.len(), script.target.len())
+    );
+    Ok(steps)
+}
+
+/// The changed tokens of `steps`, each with its source and target text.
+fn changed(steps: &[(EditKind, String, String)]) -> Vec<(&str, &str)> {
+    steps
+        .iter()
+        .filter(|(kind, ..)| *kind == EditKind::Changed)
+        .map(|(_, old, new)| (old.as_str(), new.as_str()))
+        .collect()
+}
+
+/// A function long enough that two edits seven lines apart leave it one move: runs of three
+/// equal lines and more on either side of each edit.
+const LONG_FUNCTION: &str = indoc! {"
+    fn summarize(values: &[u32]) -> u32 {
+        let first = values[0] * 2;
+        let second = values[1] + 7;
+        let third = values[2] & 0xff;
+        let fourth = values[3] * 3;
+        let fifth = values[4] - 1;
+        let sixth = values[5] / 2;
+        let seventh = values[6] % 5;
+        let eighth = values[7] + 3;
+        let ninth = values[8] * 9;
+        first + second + third + fourth + fifth + sixth + seventh + eighth + ninth
+    }
+"};
+
+/// A Rust function moved into an `impl` block of another file, re-indented with it and with
+/// two words changed, keeps its edits, and its edit script changes only those words: Rust's
+/// indentation is layout in both files, the first line's too, though the code before it differs
+/// on each side.
+#[test]
+fn a_moves_script_changes_only_the_words_it_edited() -> eyre::Result<()> {
+    let edited = indent(
+        &LONG_FUNCTION
+            .replace("& 0xff", "& 0x0f")
+            .replace("% 5", "% 9"),
+        "    ",
+    );
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.rs",
+                &formatdoc! {"
+                    use std::fmt;
+                    {LONG_FUNCTION}fn tail() {{}}
+                "},
+            ),
+            ("b.rs", "struct Holder;\n"),
+        ],
+        &[
+            (
+                "a.rs",
+                indoc! {"
+                    use std::fmt;
+                    fn tail() {}
+                "},
+            ),
+            (
+                "b.rs",
+                &formatdoc! {"
+                    struct Holder;
+
+                    impl Holder {{
+                    {edited}}}
+                "},
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    assert_that!(moves[0].kind, eq(MoveKind::MovedWithEdits));
+    let steps = script_steps(&moves[0])?;
+    assert_that!(changed(&steps), eq(&vec![("0xff", "0x0f"), ("5", "9")]));
+    // Every changed gap, each line's new indentation among them, is layout.
+    assert!(
+        steps.iter().all(|(kind, ..)| *kind != EditKind::Whitespace),
+        "{steps:#?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|(kind, old, new)| *kind == EditKind::Layout && old.is_empty() && new == "    "),
+        "the first line's indentation is layout: {steps:#?}"
+    );
+    Ok(())
+}
+
+/// A Python function moved into a class in another file, with one call renamed, keeps its new
+/// indentation as changes of its own: Python reads indentation, so the gap before each
+/// statement records it, and its change stays visible beside the rename.
+#[test]
+fn a_python_moves_script_keeps_its_indentation_changes() -> eyre::Result<()> {
+    let function = indoc! {"
+        def summarize(values):
+            first = values[0] * 2
+            second = values[1] + 7
+            third = values[2] & 0xFF
+            fourth = compute(values[3])
+            fifth = values[4] - 1
+            sixth = values[5] // 2
+            return first + second + third + fourth + fifth + sixth
+    "};
+    let method = indent(&function.replace("compute(", "calculate("), "    ");
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.py",
+                &formatdoc! {"
+                    import os
+
+
+                    {function}
+
+                    TAIL = 1
+                "},
+            ),
+            (
+                "b.py",
+                indoc! {"
+                    class Holder:
+                        pass
+                "},
+            ),
+        ],
+        &[
+            (
+                "a.py",
+                indoc! {"
+                    import os
+
+
+                    TAIL = 1
+                "},
+            ),
+            (
+                "b.py",
+                &formatdoc! {"
+                    class Holder:
+                        pass
+
+                    {method}"},
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    let steps = script_steps(&moves[0])?;
+    assert_that!(changed(&steps), eq(&vec![("compute", "calculate")]));
+    // Each of the eight lines gained four spaces of indentation, a change of its own.
+    let indented: Vec<(&str, &str)> = steps
+        .iter()
+        .filter(|(kind, ..)| *kind == EditKind::Whitespace)
+        .map(|(_, old, new)| (old.trim_start_matches('\n'), new.trim_start_matches('\n')))
+        .collect();
+    assert_that!(indented.len(), eq(8), "{steps:#?}");
+    assert!(
+        indented
+            .iter()
+            .all(|(old, new)| new.strip_prefix(old) == Some("    ")),
+        "{indented:?}"
+    );
+    assert!(steps.iter().all(|(kind, ..)| *kind != EditKind::Layout));
+    Ok(())
+}
+
+/// A move out of a file renamed from `.txt` to `.json` judges its source by the path it had:
+/// as text no gap is layout, so its new indentation stays a change, though both its files are
+/// JSON at the head.
+#[test]
+fn a_moves_source_is_judged_in_the_language_of_its_own_path() -> eyre::Result<()> {
+    let block = indoc! {r#"
+        "moved": {
+          "alpha": 1,
+          "beta": 2,
+          "gamma": 3,
+          "delta": 4,
+          "epsilon": 5,
+          "zeta": 6,
+          "eta": 7
+        },
+    "#};
+    let filler = (0..12)
+        .map(|index| format!("  \"key_{index}\": {index},\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let source = indent(block, "  ");
+    let target = indent(&block.replace(r#""delta": 4"#, r#""delta": 40"#), "    ");
+    let (repo, _) = setup(
+        &[
+            (
+                "data.txt",
+                &formatdoc! {r#"
+                    {{
+                    {source}{filler}  "end": 0
+                    }}
+                "#},
+            ),
+            (
+                "b.json",
+                indoc! {r#"
+                    {
+                      "other": 0
+                    }
+                "#},
+            ),
+        ],
+        &[(
+            "b.json",
+            &formatdoc! {r#"
+                {{
+                  "wrapper": {{
+                {target}    "last": 0
+                  }},
+                  "other": 0
+                }}
+            "#},
+        )],
+    )?;
+    repo.git(&["mv", "data.txt", "data.json"])?;
+    repo.write(
+        "data.json",
+        &formatdoc! {r#"
+            {{
+            {filler}  "end": 0
+            }}
+        "#},
+    )?;
+    repo.commit("rename and move out")?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    assert_that!(moves[0].source.location.path.as_str(), eq("data.txt"));
+    let steps = script_steps(&moves[0])?;
+    assert_that!(changed(&steps), eq(&vec![("4", "40")]));
+    assert!(
+        steps.iter().any(|(kind, ..)| *kind == EditKind::Whitespace),
+        "{steps:#?}"
+    );
+    assert!(steps.iter().all(|(kind, ..)| *kind != EditKind::Layout));
+    Ok(())
+}
+
+/// An analysis cached before moves kept their edit scripts, in format 16, is computed again
+/// rather than trusted, so no move with edits is shown without its script.
+#[test]
+fn an_analysis_cached_without_move_scripts_is_recomputed() -> eyre::Result<()> {
+    let edited = FUNCTION.replace("& 0xff", "& 0x0f");
+    let repo = TestRepo::new()?;
+    repo.write(
+        "a.rs",
+        &formatdoc! {"
+            fn keep() {{}}
+            {FUNCTION}fn tail() {{}}
+        "},
+    )?;
+    repo.write("b.rs", "fn other() {}\n")?;
+    let base = repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "a.rs",
+        indoc! {"
+            fn keep() {}
+            fn tail() {}
+        "},
+    )?;
+    repo.write(
+        "b.rs",
+        &formatdoc! {"
+            fn other() {{}}
+            {edited}"},
+    )?;
+    let head = repo.commit("change")?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    let path = review.dir().analysis(
+        &review_core::ObjectId::parse(&base)?,
+        &review_core::ObjectId::parse(&head)?,
+    );
+    let mut cached: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cached["format"] = 16.into();
+    for found in cached["moves"]
+        .as_array_mut()
+        .ok_or_else(|| eyre::eyre!("no moves"))?
+    {
+        found
+            .as_object_mut()
+            .ok_or_else(|| eyre::eyre!("a move is an object"))?
+            .remove("edits");
+    }
+    std::fs::write(&path, serde_json::to_vec(&cached)?)?;
+
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    assert_that!(
+        changed(&script_steps(&moves[0])?),
+        eq(&vec![("0xff", "0x0f")])
+    );
+    let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_that!(
+        rewritten["format"],
+        eq(&serde_json::json!(review_core::analysis::ANALYSIS_FORMAT))
+    );
     Ok(())
 }

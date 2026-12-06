@@ -397,6 +397,50 @@ pub(crate) fn may_vanish(key: &[u8]) -> bool {
     breaks_free(key) && key.get(10) == Some(&2)
 }
 
+/// The indentation a gap with key `key` records after its last line break, empty where it
+/// records none, or `None` when it keeps more of the gap's bytes than that.
+///
+/// A gap between classified tokens keeps no byte of its whitespace but Python's indentation,
+/// recorded as an `i` field after the gap's `w` or `k` field (see `Serializer::gap` and
+/// `Serializer::python_indentation`); a gap kept byte for byte is an `x` field, and the text
+/// before the first token a `p` field.
+/// So two gaps whose keys differ only in what they say of the text before their last line
+/// break, such as whether a blank line or a bracket comes first, are equivalent from there on
+/// when they record the same indentation.
+pub(crate) fn recorded_indentation(key: &[u8]) -> Option<&[u8]> {
+    /// One field of a key, as `push_field` writes it, and what follows it.
+    struct Field<'a> {
+        tag: u8,
+        bytes: &'a [u8],
+        rest: &'a [u8],
+    }
+    fn field(key: &[u8]) -> Option<Field<'_>> {
+        let (&tag, rest) = key.split_first()?;
+        let (length, rest) = rest.split_first_chunk::<8>()?;
+        let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+        Some(Field {
+            tag,
+            bytes: rest.get(..length)?,
+            rest: rest.get(length..)?,
+        })
+    }
+    let gap = field(key)?;
+    if !matches!(gap.tag, b'w' | b'k') {
+        return None;
+    }
+    if gap.rest.is_empty() {
+        return Some(&[]);
+    }
+    match field(gap.rest)? {
+        Field {
+            tag: b'i',
+            bytes,
+            rest: [],
+        } => Some(bytes),
+        Field { .. } => None,
+    }
+}
+
 impl ParsedFile {
     /// What the proof keeps of the gap before token `token`: two gaps with equal keys are
     /// equivalent, so changing one into the other changes nothing. `None` when the file is

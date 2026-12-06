@@ -26,8 +26,9 @@ use crate::syntax::Language;
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.
 ///
-/// Version 16 records the [`Alignment`] that cut the chunks.
-pub const ANALYSIS_FORMAT: u32 = 16;
+/// Version 16 records the [`Alignment`] that cut the chunks, and version 17 the edit script of
+/// each move with edits ([`Move::edits`]).
+pub const ANALYSIS_FORMAT: u32 = 17;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
@@ -444,7 +445,7 @@ pub struct MoveSide {
 }
 
 /// A run of removed lines matched to a run of added lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Move {
     /// Whether the move is exact.
     pub kind: MoveKind,
@@ -452,6 +453,17 @@ pub struct Move {
     pub source: MoveSide,
     /// The added lines.
     pub target: MoveSide,
+    /// For a move with edits, the edit script from its source lines to its target lines, each
+    /// with its line ending, as a chunk's [`Chunk::edits`] are from its removed lines to its
+    /// added ones: its byte ranges count from the first byte of each side's lines.
+    ///
+    /// Tokens and the formatting proof's gap keys come from the base file the lines leave and
+    /// the head file they enter, each in the language of its own path, so a gap is layout only
+    /// where both files' rules show it means nothing.
+    /// It is empty for a plain move, whose sides need no script.
+    /// It is a display hint only: it never makes a move plain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<Edit>,
 }
 
 impl Move {
