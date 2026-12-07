@@ -325,7 +325,6 @@ mod tests {
             runs: 1,
             substantive: len,
             equal: len,
-            witnesses: 1,
         }
     }
 

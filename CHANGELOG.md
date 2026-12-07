@@ -6,10 +6,11 @@
   it, or with a few lines edited, is one move with edits, the new lines shown once, instead of
   several moves; two short runs around an inserted line make one move. Moves are weighed against
   each other as a whole rather than longest first, and a move shows only when it pairs a line of
-  its own, one that occurs once before the change and once after it: a block moved to two
-  places, from two, or whose code a file the change leaves alone also holds, shows removed and
-  added in full. Added code copied from somewhere in the base, a file the change leaves alone
-  included, notes where it came from, as "copied from src/a.rs:3–9", and stays code to review.
+  its own, one that occurs once before the change and once after it. The count covers blobs up
+  to 8 MiB with no NUL byte in their first 8,000 bytes. Within those blobs, a block moved to two
+  places, from two, or whose code an unchanged file also holds, shows removed and added in
+  full. Added code with one exact origin in those base blobs shows a note such as
+  "copied from src/a.rs:3–9" when the origin has a UTF-8 path, and stays code to review.
   Several moves out of or into one hunk each fold to their own line, and Enter on that hunk
   follows each in turn. Cached analyses are computed again.
 - **Breaking:** move IDs carry their evidence. `cr show` prints a move as `m3.4f9a2c1b7e0d`

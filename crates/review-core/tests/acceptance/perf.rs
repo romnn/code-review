@@ -399,11 +399,61 @@ fn analyze_edited_records(
 #[test]
 #[ignore = "performance budget; run in release mode"]
 fn analyzes_eight_thousand_edited_records_quickly() -> eyre::Result<()> {
+    let (control, _) = analyze_edited_records(2, 19, 0)?;
+    eyre::ensure!(
+        control == 1,
+        "expected one move in the smaller fixture, found {control}"
+    );
     let (moves, elapsed) = analyze_edited_records(8_000, 19, 0)?;
     println!("analyzed 8000 edited records with {moves} moves in {elapsed:?}");
+    eyre::ensure!(
+        moves == 0,
+        "generation should exhaust its budget, found {moves} moves"
+    );
     // Most of the time goes to diffing 160,000 lines, which move detection does not own.
     if cfg!(not(debug_assertions)) {
         eyre::ensure!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// Copies 50,000 disjoint three-line records from one unchanged file. Different separators
+/// keep each record a run of its own.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn selects_fifty_thousand_disjoint_copies_quickly() -> eyre::Result<()> {
+    const RECORDS: usize = 50_000;
+    let (mut original, mut added) = (String::new(), String::new());
+    for index in 0..RECORDS {
+        let record = formatdoc! {"
+            let key = record({index});
+            let value = lookup(key);
+            store(key, value);
+        "};
+        original.push_str(&record);
+        added.push_str(&record);
+        original.push_str("old_separator();\n");
+        added.push_str("new_separator();\n");
+    }
+    let repo = TestRepo::new()?;
+    repo.write("original.txt", &original)?;
+    let base = repo.commit("base")?;
+    repo.write("added.txt", &added)?;
+    let head = repo.commit("head")?;
+    let git = Repo::discover(repo.path())?;
+    let (base, head) = (ObjectId::parse(&base)?, ObjectId::parse(&head)?);
+
+    let started = Instant::now();
+    let analysis = analyze(&git, &base, &head)?;
+    let elapsed = started.elapsed();
+    let copies = analysis.copies.len();
+    println!("analyzed {copies} disjoint copies in {elapsed:?}");
+    eyre::ensure!(
+        copies == RECORDS,
+        "found {copies} copies, expected {RECORDS}"
+    );
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
     }
     Ok(())
 }

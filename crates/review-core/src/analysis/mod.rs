@@ -30,9 +30,10 @@ use crate::syntax::Language;
 ///
 /// Version 16 records the [`Alignment`] that cut the chunks, version 17 the edit script of each
 /// move with edits ([`Move::edits`]), version 18 the moves chosen together, with the digest of
-/// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]), and version 19
-/// only the moves that pair a witness line.
-pub const ANALYSIS_FORMAT: u32 = 19;
+/// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]). Version 19 requires
+/// a witness line for each move. Version 20 selects chains that pair a witness and counts
+/// every eligible path when checking whether a copy has one origin.
+pub const ANALYSIS_FORMAT: u32 = 20;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///

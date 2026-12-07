@@ -21,7 +21,7 @@
 //! too, though no copy can name it.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use super::{Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind};
@@ -37,9 +37,6 @@ const MIN_TOKENS: usize = 20;
 /// Lines occurring more often than this in the base are no anchors for a copy; a copy still
 /// extends through them.
 const MAX_ANCHOR_OCCURRENCES: usize = 64;
-/// How many places of a line the index keeps: one more than an anchor may have, so a line past
-/// the limit is known to be one.
-const MAX_POSITIONS: usize = MAX_ANCHOR_OCCURRENCES + 1;
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
 
@@ -91,10 +88,11 @@ struct BaseLine {
     line: usize,
 }
 
-/// A file of the base tree that holds an added line.
+/// A file of the base tree that holds an anchor for an added line.
 struct BaseFile {
-    path: String,
-    /// Each line's interned text, `None` for a line no chunk adds.
+    path: Option<String>,
+    /// Each line's interned text, `None` for a line no chunk adds. Empty when all anchors
+    /// became too common during the scan.
     lines: Vec<Option<u32>>,
 }
 
@@ -113,13 +111,15 @@ pub(super) struct BaseLines {
     /// Each added line's text, line ending included, by its interned number.
     interned: HashMap<String, u32>,
     files: Vec<BaseFile>,
-    /// Where the base holds each interned line, by its number, at most [`MAX_POSITIONS`] places.
-    occurrences: Vec<Vec<BaseLine>>,
+    /// Where the base holds each interned line, or `None` if it cannot anchor a copy because
+    /// it is no code or it occurs too often.
+    occurrences: Vec<Option<Vec<BaseLine>>>,
 }
 
 impl BaseLines {
-    /// Reads the evidence for the chunks of `units`, the changes `files` make to `base`, or
-    /// reads nothing when no chunk has a side as long as a move or a copy.
+    /// Reads the evidence for the chunks of `units`, the changes `files` make to `base`.
+    /// Skips the base tree when no witness or copy is possible, and reads head blobs only
+    /// when a witness candidate occurs exactly once in the base.
     ///
     /// # Errors
     ///
@@ -133,6 +133,7 @@ impl BaseLines {
     ) -> Result<Self, Error> {
         let mut sides: HashMap<&str, (usize, usize)> = HashMap::new();
         let mut interned: HashMap<String, u32> = HashMap::new();
+        let mut occurrences = Vec::new();
         let mut wanted = false;
         for unit in units {
             let Some(chunk) = unit.chunk() else {
@@ -150,10 +151,13 @@ impl BaseLines {
                     *if side == 0 { removed } else { added } += 1;
                 }
             }
-            if !unit.formatting_only {
+            if !unit.formatting_only && added.len() >= MIN_LINES {
                 for line in added {
-                    let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
-                    interned.entry(line.to_owned()).or_insert(next);
+                    interned.entry(line.to_owned()).or_insert_with(|| {
+                        let next = u32::try_from(occurrences.len()).unwrap_or(u32::MAX);
+                        occurrences.push(anchorable(line).then(Vec::new));
+                        next
+                    });
                 }
             }
         }
@@ -166,11 +170,19 @@ impl BaseLines {
                 .filter(|&(_, sides)| sides == (1, 1))
                 .map(|(line, _)| (line.to_owned(), (0, 0)))
                 .collect(),
-            occurrences: vec![Vec::new(); interned.len()],
+            occurrences,
             interned,
             files: Vec::new(),
         };
+        if evidence.counts.is_empty() && evidence.interned.is_empty() {
+            return Ok(evidence);
+        }
         scan_scope(repo, base, blobs, |path, bytes| evidence.add(path, bytes))?;
+        evidence.keep_origins();
+        evidence.counts.retain(|_, (base, _)| *base == 1);
+        if evidence.counts.is_empty() {
+            return Ok(evidence);
+        }
         for file in files {
             let Some(new) = &file.new else {
                 continue;
@@ -191,39 +203,55 @@ impl BaseLines {
         Ok(evidence)
     }
 
-    /// Counts the lines of the base blob `bytes` that may be witnesses, and indexes its added
-    /// lines when its `path` can name them.
+    /// Counts the lines of the base blob `bytes` that may be witnesses and indexes its anchors,
+    /// including when its path cannot be named in a copy note.
     fn add(&mut self, path: Option<String>, bytes: &[u8]) {
         let file = self.files.len();
-        let mut indexed = Vec::new();
-        let mut any = false;
+        let mut has_anchor = false;
         for (line, text) in lines(bytes).enumerate() {
             let Some(text) = text else {
-                indexed.push(None);
                 continue;
             };
             if let Some((base, _)) = self.counts.get_mut(text.trim()) {
                 bump(base);
             }
-            let id = self.interned.get(text).copied();
-            if let Some(id) = id
-                && path.is_some()
-                && let Some(occurrences) = usize::try_from(id)
-                    .ok()
-                    .and_then(|id| self.occurrences.get_mut(id))
+            if let Some(anchor) = self
+                .interned
+                .get(text)
+                .and_then(|&id| usize::try_from(id).ok())
+                .and_then(|id| self.occurrences.get_mut(id))
+                && let Some(positions) = anchor
             {
-                if occurrences.len() < MAX_POSITIONS {
-                    occurrences.push(BaseLine { file, line });
+                if positions.len() == MAX_ANCHOR_OCCURRENCES {
+                    *anchor = None;
+                } else {
+                    positions.push(BaseLine { file, line });
+                    has_anchor = true;
                 }
-                any = true;
             }
-            indexed.push(id);
         }
-        if let (true, Some(path)) = (any, path) {
+        if has_anchor {
             self.files.push(BaseFile {
                 path,
-                lines: indexed,
+                lines: lines(bytes)
+                    .map(|line| self.interned.get(line?).copied())
+                    .collect(),
             });
+        }
+    }
+
+    /// Discards line arrays whose last anchor became too common during the scan.
+    fn keep_origins(&mut self) {
+        let mut anchored = vec![false; self.files.len()];
+        for position in self.occurrences.iter().flatten().flatten() {
+            if let Some(keep) = anchored.get_mut(position.file) {
+                *keep = true;
+            }
+        }
+        for (file, keep) in self.files.iter_mut().zip(anchored) {
+            if !keep {
+                file.lines = Vec::new();
+            }
         }
     }
 
@@ -244,12 +272,12 @@ impl BaseLines {
     /// The lines where each occurrence of `ids` starts in the base, as far as the index keeps
     /// the places of its rarest line.
     fn occurrences_of(&self, ids: &[u32]) -> Vec<BaseLine> {
-        // Every occurrence holds the block's rarest line at the same offset.
+        // Every occurrence holds the block's rarest anchor at the same offset.
         let Some((offset, rarest)) = ids
             .iter()
             .enumerate()
             .filter_map(|(offset, &id)| {
-                let occurrences = self.occurrences.get(usize::try_from(id).ok()?)?;
+                let occurrences = self.occurrences.get(usize::try_from(id).ok()?)?.as_ref()?;
                 Some((offset, occurrences))
             })
             .min_by_key(|(_, occurrences)| occurrences.len())
@@ -302,20 +330,19 @@ impl BaseLines {
             let mut runs = self.runs(&ids, &lines, &free);
             // The longest runs first, so a copy found whole is not cut by a shorter one.
             runs.sort_by_key(|run| (Reverse(run.target.len()), run.target.start));
-            let mut accepted: Vec<Run> = Vec::new();
+            let mut accepted: BTreeMap<usize, Run<'_>> = BTreeMap::new();
             for run in runs {
-                let overlaps = accepted.iter().any(|other| {
-                    other.target.start < run.target.end && run.target.start < other.target.end
-                });
+                // Accepted runs are disjoint, so only the last one starting before this run
+                // ends can overlap it.
+                let overlaps = accepted
+                    .range(..run.target.end)
+                    .next_back()
+                    .is_some_and(|(_, other)| run.target.start < other.target.end);
                 if !overlaps {
-                    accepted.push(run);
+                    accepted.insert(run.target.start, run);
                 }
             }
-            accepted.sort_by_key(|run| run.target.start);
-            for run in accepted {
-                let Some(file) = self.files.get(run.origin.file) else {
-                    continue;
-                };
+            for run in accepted.into_values() {
                 copies.push(Copied {
                     target: MoveSide {
                         unit: unit_index,
@@ -323,9 +350,9 @@ impl BaseLines {
                         len: run.target.len(),
                     },
                     origin: Origin {
-                        path: file.path.clone(),
+                        path: run.path.to_owned(),
                         lines: LineRange {
-                            start: run.origin.line,
+                            start: run.origin_line,
                             len: run.target.len(),
                         },
                     },
@@ -338,22 +365,13 @@ impl BaseLines {
     /// The maximal runs of the `free` lines among `lines`, interned as `ids`, that the base holds
     /// byte for byte, at least [`MIN_LINES`] long with [`MIN_TOKENS`] and a line of code, whose
     /// exact text the base holds only once.
-    fn runs(&self, ids: &[u32], lines: &[&str], free: &[bool]) -> Vec<Run> {
-        let occurrences = |id: u32| {
-            usize::try_from(id)
-                .ok()
-                .and_then(|id| self.occurrences.get(id))
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-        };
+    fn runs(&self, ids: &[u32], lines: &[&str], free: &[bool]) -> Vec<Run<'_>> {
         let anchor = |line: usize| {
-            let (Some(&id), Some(text), Some(true)) =
-                (ids.get(line), lines.get(line), free.get(line).copied())
-            else {
+            if free.get(line).copied() != Some(true) {
                 return None;
-            };
-            let found = occurrences(id);
-            (anchorable(text) && found.len() <= MAX_ANCHOR_OCCURRENCES).then_some(found)
+            }
+            let id = usize::try_from(*ids.get(line)?).ok()?;
+            self.occurrences.get(id)?.as_deref()
         };
         // Whether added line `line` and base line `base` are both of the run.
         let same = |line: usize, base: BaseLine| {
@@ -370,6 +388,13 @@ impl BaseLines {
                 continue;
             };
             'occurrences: for &start in found {
+                let Some(path) = self
+                    .files
+                    .get(start.file)
+                    .and_then(|file| file.path.as_deref())
+                else {
+                    continue;
+                };
                 // Walk back to the first line of the run; one with an earlier anchor is found
                 // from that.
                 let mut back = 0;
@@ -415,7 +440,11 @@ impl BaseLines {
                     && generic_tokens(&text).len() >= MIN_TOKENS
                     && self.occurrences_of(run_ids).len() == 1;
                 if meets {
-                    runs.push(Run { target, origin });
+                    runs.push(Run {
+                        target,
+                        path,
+                        origin_line: origin.line,
+                    });
                 }
             }
         }
@@ -424,16 +453,103 @@ impl BaseLines {
 }
 
 /// A run of added lines the base holds once.
-struct Run {
+struct Run<'a> {
     /// The added lines, as offsets into their chunk's added lines.
     target: Range<usize>,
-    /// Where the base holds them.
-    origin: BaseLine,
+    /// The base path that holds the run.
+    path: &'a str,
+    /// The first line of the run in that base file.
+    origin_line: usize,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::bump;
+    use color_eyre::eyre;
+    use indoc::indoc;
+
+    use super::{BaseLines, MAX_ANCHOR_OCCURRENCES, Repo, bump};
+    use crate::analysis::{Chunk, EntrySide, FileChange, Unit, UnitKind};
+    use crate::git::ChangeStatus;
+    use crate::ids::ObjectId;
+    use crate::testing::{committed, git};
+
+    const CODE: &str = indoc! {"
+        let key = record(0);
+        let value = lookup(key);
+        store(key, value);
+    "};
+
+    fn units(old: &str, new: &str) -> Vec<Unit> {
+        Chunk::between(old, new)
+            .into_iter()
+            .map(|chunk| Unit {
+                file: 0,
+                kind: UnitKind::Chunk(chunk),
+                formatting_only: false,
+                moved: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_deletion_without_evidence_skips_the_base_tree() -> eyre::Result<()> {
+        let dir = committed(&[("original.txt", CODE)])?;
+        let repo = Repo::discover(dir.path())?;
+        let missing = ObjectId::parse(&"1".repeat(40))?;
+        let mut blobs = repo.blob_reader()?;
+
+        BaseLines::scan(&repo, &missing, &mut blobs, &[], &units(CODE, ""))?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_only_addition_skips_the_head_blobs() -> eyre::Result<()> {
+        let dir = committed(&[("original.txt", CODE)])?;
+        let repo = Repo::discover(dir.path())?;
+        let base = ObjectId::parse(&git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        let files = [FileChange {
+            old: None,
+            new: Some(EntrySide {
+                path: "added.txt".to_owned(),
+                mode: serde_json::from_value(serde_json::json!(0o100_644))?,
+                oid: ObjectId::parse(&"1".repeat(40))?,
+                link_target: None,
+            }),
+            status: ChangeStatus::Added,
+            language: None,
+            noise: None,
+            formatting_only: false,
+            units: Vec::new(),
+        }];
+        let mut blobs = repo.blob_reader()?;
+        let units = units("", CODE);
+
+        let evidence = BaseLines::scan(&repo, &base, &mut blobs, &files, &units)?;
+
+        assert_eq!(evidence.copies(&units, &[], |_| Vec::new()).len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn only_copy_anchors_keep_base_file_lines() {
+        let mut evidence = BaseLines {
+            interned: [("\n".to_owned(), 0), ("common();\n".to_owned(), 1)].into(),
+            occurrences: vec![None, Some(Vec::new())],
+            ..BaseLines::default()
+        };
+        evidence.add(
+            Some("common.txt".to_owned()),
+            "common();\n".repeat(MAX_ANCHOR_OCCURRENCES + 1).as_bytes(),
+        );
+        let kept = evidence.files.len();
+
+        evidence.add(Some("blank.txt".to_owned()), b"\n");
+        evidence.add(Some("saturated.txt".to_owned()), b"common();\n");
+
+        assert_eq!(evidence.files.len(), kept);
+        evidence.keep_origins();
+        assert!(evidence.files.iter().all(|file| file.lines.is_empty()));
+    }
 
     /// A count of a line's occurrences stops at its largest value rather than wrapping, so a
     /// line held more often than it can count is never taken for one held once.

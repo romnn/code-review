@@ -618,8 +618,8 @@ Moves are a presentation over review units, not units of their own:
   otherwise only *proposes* a moved with edits pairing, whose differences, including indentation,
   stay visible. The moves' proofs share a parse budget per revision.
 - Every move, plain or with edits, pairs a witness: a line of code whose trimmed text occurs
-  exactly once in the base tree and exactly once in the head tree (ADR 6). A block that pairs one
-  exists once in each tree, so it has no copy, surviving origin, second destination or second
+  exactly once in the eligible blobs of each tree (ADR 6). Within those blobs a block that pairs
+  one exists once in each tree, so it has no copy, surviving origin, second destination or second
   source, whatever else detection found; its other lines ride with it. A block with no line of its
   own is no move: code moved to two places or from two, or that a file the change leaves alone
   also holds in any indentation, shows removed and added, with copy notes.
@@ -629,8 +629,8 @@ Moves are a presentation over review units, not units of their own:
   either side, so a list moved with an entry inserted into it is one move with edits, the entry
   shown once as new; where two runs overlap at their edges the later gives up its first lines. A
   block is one candidate per core, its spans without brackets and blank lines at their ends: a
-  bounded dynamic program finds the qualifying chain that pairs the most code. Only a finished
-  block must meet the thresholds, and one that pairs no witness is dropped.
+  bounded dynamic program finds the qualifying chain that pairs a witness and the most code.
+  Only a finished block must meet the thresholds.
 - Blocks are chosen together, not one at a time: the selection is the set of whole blocks with
   disjoint cores that pairs the most lines of code, the gap lines inside a block pairing none,
   so a weak bridge never beats a strong exact block; fewer blocks, then more paired lines, then
@@ -638,16 +638,18 @@ Moves are a presentation over review units, not units of their own:
   searched exactly, with at most 16 blocks and a million search states per revision; a component
   past them keeps its code removed and added, with no greedy fallback, and a revision whose
   candidates outgrow their bounds shows no moves. No fold rests on the search being complete.
-- The base tree is the evidence, read whole on every analysis that has a chunk side as long as
-  a move: every blob within the 8 MiB cap on diffed blobs, by the sizes `git ls-tree -l` lists
+- The base tree is the evidence, read whole when there are witnesses or copy origins to look
+  for: every blob within the 8 MiB cap on diffed blobs, by the sizes `git ls-tree -l` lists
   before any content is read, and of those every one without a NUL byte in its first 8000 bytes,
   whatever its path, never through the reviewed tree's attributes. The lines that may be
-  witnesses are counted there, and in the head blob of every changed entry, by trimmed text,
-  decoded line by line. If git cannot read the tree, the revision shows no moves and no copies.
+  witnesses are counted there by trimmed text, decoded line by line. Only those counted once
+  in the base need counting in the head blob of every changed entry. If git cannot read the
+  tree, the revision shows no moves and no copies.
 - A run of added lines that no move brings in and that may not have stayed, of at least 3 lines
-  and 20 tokens, whose exact text, line endings included, the base tree holds once, notes "copied from `path:lines`"
-  above its lines in both front ends and in `cr show`. A copy carries no review state and has no
-  ID; its lines stay code to review. A block moved to two places notes the same origin at both.
+  and 20 tokens, whose exact text, line endings included, the eligible base blobs hold once,
+  notes "copied from `path:lines`" when the origin has a UTF-8 path. The note appears above its
+  lines in both front ends and in `cr show`. A copy carries no review state and has no ID; its
+  lines stay code to review. A block moved to two places notes the same origin at both.
 - A move's ID is bound to its evidence (see "Concepts"), so an ID printed before an analysis is
   computed again marks another block only if that block's digest shares the ID's 48-bit prefix.
 - Code that may have stayed where it was is never part of a move. A file's chunks fall into

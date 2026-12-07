@@ -4,8 +4,8 @@
 //! move shows only where that evidence is its own:
 //!
 //! - Every move pairs at least one witness line: a line of code whose trimmed text occurs exactly
-//!   once in the base tree and exactly once in the head tree, as the caller's evidence counts.
-//!   A block that pairs one exists once in the base and once in the head, since a second
+//!   once in the eligible blobs of each tree, as the caller's evidence counts.
+//!   In those blobs a block that pairs one exists once in the base and once in the head, since a second
 //!   occurrence would repeat the witness: it has no copy, surviving origin, second destination
 //!   or second source, whichever other blocks were found. Its other lines carry no identity of
 //!   their own and ride with it. A block without a witness, though unique as a whole, is no move.
@@ -118,10 +118,9 @@ impl<'a> Revision<'a> {
         let chunks = &self.chunks;
         // Candidates that stop short of the whole revision cannot say what competes with what,
         // so no move shows.
-        let Ok(mut found) = candidates::generate(chunks, witness) else {
+        let Ok(found) = candidates::generate(chunks, witness) else {
             return Vec::new();
         };
-        found.retain(|block| block.witnesses > 0);
         let selected: Vec<&candidates::Block> = solve::select(&found)
             .into_iter()
             .filter_map(|block| found.get(block))
@@ -314,21 +313,6 @@ pub(super) mod tests {
             removed_stays: vec![false; removed.len()],
             added_stays: vec![false; added.len()],
         }
-    }
-
-    /// A block moves only when it pairs a witness: the same block, with no line of its own,
-    /// is dropped before the selection.
-    #[test]
-    fn a_block_without_a_witness_is_no_move() {
-        let lines: Vec<String> = (0..5).map(line).collect();
-        let mut chunks = vec![chunk(0, &lines, &[]), chunk(1, &[], &lines)];
-        take_what_may_have_stayed(&mut chunks);
-        let revision = super::Revision { chunks };
-        assert_eq!(revision.detect(|_| true).len(), 1);
-        assert_eq!(revision.detect(|_| false).len(), 0);
-        let witness = line(2);
-        let one = revision.detect(|text| text == witness.trim());
-        assert_eq!(one.len(), 1);
     }
 
     /// A line removed and added in one region of a file may be the same line, re-indented

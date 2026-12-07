@@ -172,10 +172,11 @@ and the front ends paint it.
   the old side, and leaving out what it deleted the new), while every whitespace change but a
   re-indent shows both versions.
 - **A move pairs a line of its own.** A witness is a line of code whose trimmed text occurs
-  exactly once in the base tree and exactly once in the head tree. Every move, plain or with
-  edits, pairs at least one. A block that pairs a witness exists once in the base and once in
-  the head, since a second occurrence of the block would repeat the witness: it has no copy,
-  surviving origin, second destination or second source, and that follows from the block and
+  exactly once in each tree's eligible blobs, those up to 8 MiB with no NUL byte in their first
+  8,000 bytes. Every move, plain or with edits, pairs at least one. Within those blobs a block
+  that pairs a witness exists once in the base and once in the head, since a second occurrence
+  of the block would repeat the witness. There is no copy, surviving origin, second destination
+  or second source within that domain, and that follows from the block and
   the two trees alone, never from which other candidates were found, pruned or searched. A block
   is ambiguous when it has no line of its own; a stretch of it that also occurs elsewhere, such
   as a common `Ok(())`, is no rival, and rides with the block's witnesses by contiguity, as
@@ -200,11 +201,11 @@ and the front ends paint it.
   entry inserted into a moved list, and never across a line that may have stayed; where two
   runs overlap at their edges, the later run gives up its first lines. From each run, bridging
   follows only the bridges that reach on from it, and a dynamic program, whose state is the run,
-  the lines given up entering it and the paired-line count capped at what the density test
-  needs, finds for each core, the spans without the brackets and blank lines at their ends that
-  the last bridge fixes, the qualifying chain that pairs the most lines of code. Only a finished
-  block must have three removed lines, twenty tokens and four in five lines equal. A block that
-  pairs no witness is dropped. Among the rest, the selection is the set of whole blocks with
+  the lines given up entering it, the paired-line count capped at what the density test
+  needs, and whether the chain pairs a witness, finds for each core the qualifying chain that
+  pairs a witness and the most lines of code. The last bridge fixes the core, which excludes
+  brackets and blank lines at the ends. Only a finished block must have three removed lines,
+  twenty tokens and four in five lines equal. The selection is the set of whole blocks with
   disjoint cores that pairs the most lines of code, fewer blocks, then more paired lines, then
   the first found winning a tie; how far code moved counts for nothing. Blocks compete only
   within a conflict component, searched exactly, every block included and excluded in turn:
@@ -221,20 +222,22 @@ and the front ends paint it.
   let two overlapping blocks' outer neighbours coexist while excluding the one between them; so
   was choosing the longest run first, which commits to part of the evidence before weighing the
   whole.
-- **The base tree is the evidence, read whole.** Every analysis with a chunk side as long as a
-  move reads the pinned base tree in one pass: every blob no larger than the 8 MiB cap on
+- **The base tree is the evidence, read whole.** When there are witnesses or copy origins to
+  look for, analysis reads the pinned base tree in one pass: every blob no larger than the 8 MiB cap on
   diffed blobs, by the size `git ls-tree -l` lists before any content is read, so a larger one
   is never streamed, and of those every one without a NUL byte in its first 8000 bytes, whatever
   its path. The lines that may be witnesses, those removed once and added once in the revision,
-  are counted there and in the head blob of every changed entry under the same rule, by trimmed
-  text, decoded line by line, with saturating counters; a base count of one means no unchanged
-  file holds the line. The domain depends on the trees alone, never on the order of reading or
+  are counted there by trimmed text, decoded line by line, with saturating counters. A base
+  count of one means no unchanged file holds the line. Only those possible witnesses need
+  counting in the head blob of every changed entry under the same rule. The domain depends
+  on the trees alone, never on the order of reading or
   on the reviewed tree's attributes, which `git grep` would apply, as a `-diff` attribute hides
   its matches. When git cannot read the tree, the revision shows no moves and no copies.
 - **A copy is a note.** A run of added lines that no move brings in and that may not have
   stayed, of three lines, twenty tokens and a line of code at least, whose exact lines, line
-  endings included, the base tree holds once, notes where above its lines, as "↙ copied from
-  src/a.rs:3–9", in both front ends through review-ui's rows and in `cr show`. The origin is a
+  endings included, the eligible base blobs hold once, notes where above its lines when the
+  origin has a UTF-8 path. It reads "↙ copied from src/a.rs:3–9" in both front ends through
+  review-ui's rows and in `cr show`. Every eligible path counts toward uniqueness. The origin is a
   place in the base, which needs no review unit. A copy carries no review state and has no ID;
   its lines stay added code to review. A block moved to two places is no move, and each place
   notes the origin, which the base holds once.
@@ -297,8 +300,8 @@ and the front ends paint it.
 - Deleted code is read in its mark inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
 - The analysis format changes (13, 16 for the alignment, 17 for the moves' scripts, 18 for
-  moves chosen together, their evidence and the copies, and 19 for witnesses), and cached
-  analyses and the
+  moves chosen together, their evidence and the copies, 19 for witnesses, and 20 for witnessed
+  chain selection and copy origins counted at every path), and cached analyses and the
   correspondences between them are recomputed, each with the alignment its review recorded. The
   edit script is larger than the highlighted ranges it replaces.
 - A moved block with an entry inserted into it is one move with edits, the entry shown once as

@@ -7,6 +7,7 @@ use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::analysis::{EditKind, MoveKind};
+use review_core::git::MAX_TEXT_BLOB_BYTES;
 use review_core::{MoveId, UnitState};
 
 use crate::common::{TestRepo, refresh, summaries};
@@ -1650,6 +1651,24 @@ fn a_block_that_survives_in_any_form_is_no_move() -> eyre::Result<()> {
     Ok(())
 }
 
+#[test]
+fn witnesses_count_only_within_the_text_blob_domain() -> eyre::Result<()> {
+    let path = Path::new("kept.dat");
+    let outside_size_cap = [
+        vec![b'x'; usize::try_from(MAX_TEXT_BLOB_BYTES)?].as_slice(),
+        b"\n",
+        FUNCTION.as_bytes(),
+    ]
+    .concat();
+    assert_that!(moves_beside(path, &outside_size_cap)?.len(), eq(1));
+
+    let mut with_nul = [vec![b'x'; 8_000].as_slice(), b"\0\n", FUNCTION.as_bytes()].concat();
+    assert_that!(moves_beside(path, &with_nul)?, is_empty());
+    with_nul.swap(7_999, 8_000);
+    assert_that!(moves_beside(path, &with_nul)?.len(), eq(1));
+    Ok(())
+}
+
 /// A block a file whose path is not UTF-8 also holds has a second source too, though no copy
 /// note could name that file.
 #[cfg(unix)]
@@ -1658,6 +1677,28 @@ fn a_block_a_file_with_a_path_not_utf8_holds_is_no_move() -> eyre::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
     let path = Path::new(std::ffi::OsStr::from_bytes(b"kept\xff.rs"));
     assert_that!(moves_beside(path, FUNCTION.as_bytes())?, is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_origin_must_be_named_and_unique_among_all_paths() -> eyre::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let unnamed = Path::new(std::ffi::OsStr::from_bytes(b"kept\xff.rs"));
+    for named in [None, Some((Path::new("named.rs"), FUNCTION.as_bytes()))] {
+        let base: Vec<_> = [(unnamed, FUNCTION.as_bytes())]
+            .into_iter()
+            .chain(named)
+            .collect();
+        let (_repo, review) = setup_bytes(&base, &[(Path::new("added.rs"), FUNCTION.as_bytes())])?;
+        let history = review.history()?;
+        let view = history.current_view()?;
+        let [unit] = view.unit_ids()[..] else {
+            eyre::bail!("one added unit: {:?}", view.unit_ids());
+        };
+        assert_that!(view.copies_into(unit), is_empty());
+    }
     Ok(())
 }
 
