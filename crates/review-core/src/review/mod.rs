@@ -1200,23 +1200,46 @@ impl Review {
         Ok(Arc::new(analysis))
     }
 
-    /// Loads the correspondence between `older` and `newer` from the cache, or computes it, and
-    /// writes it to the cache unless the caller publishes the newer revision itself.
+    /// Returns the correspondence between two sealed analyses of this review's archive, reusing
+    /// a memoized or disk-cached correspondence when the same two analysis digests repeat.
+    ///
+    /// Never writes a provisional correspondence to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails or a needed object is missing.
+    pub fn correspond_analyses(
+        &self,
+        older: &Analysis,
+        newer: &Analysis,
+    ) -> Result<Arc<Correspondence>, Error> {
+        self.correspondence(older, newer, Publish::Recorded)
+    }
+
+    /// Loads the correspondence between `older` and `newer` from the memo or disk cache, or
+    /// computes it, and writes it to the disk cache unless the caller publishes the newer revision
+    /// itself.
     fn correspondence(
         &self,
         older: &Analysis,
         newer: &Analysis,
         publish: Publish,
-    ) -> Result<Correspondence, Error> {
+    ) -> Result<Arc<Correspondence>, Error> {
+        if let Some(remembered) = self.memo.correspondence(older, newer) {
+            return Ok(remembered);
+        }
         if let Some(cached) = cached_correspondence(&self.dir, older, newer) {
+            let cached = Arc::new(cached);
+            self.memo.keep_correspondence(Arc::clone(&cached));
             return Ok(cached);
         }
-        let computed = correspond(self.archive.repo(), older, newer)?;
+        let computed = Arc::new(correspond(self.archive.repo(), older, newer)?);
+        self.memo.keep_correspondence(Arc::clone(&computed));
         if publish == Publish::Now {
             let path = self
                 .dir
                 .correspondence([&older.base, &older.head], [&newer.base, &newer.head]);
-            cache::install(&self.dir, &path, &computed);
+            cache::install(&self.dir, &path, computed.as_ref());
         }
         Ok(computed)
     }

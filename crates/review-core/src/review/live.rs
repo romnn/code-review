@@ -79,7 +79,22 @@ impl Review {
     /// more than its limit, so nothing is captured, and an error when the capture, git or the
     /// log fails.
     pub fn live_history(&self, pull_requests: &[CheckoutPullRequest]) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Once, &mut || Ok(()))
+        self.live_history_with(pull_requests, Looks::Once, &|| false, &mut || Ok(()))?
+            .ok_or(Error::Raced("superseded"))
+    }
+
+    /// Does what [`Self::live_history`] does, returning `Ok(None)` without deriving history or
+    /// analysis when `superseded` already reports that a newer capture is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::live_history`].
+    pub fn live_history_unless(
+        &self,
+        pull_requests: &[CheckoutPullRequest],
+        superseded: &dyn Fn() -> bool,
+    ) -> Result<Option<Capture>, Error> {
+        self.live_history_with(pull_requests, Looks::Once, superseded, &mut || Ok(()))
     }
 
     /// Does what [`Self::live_history`] does, capturing the working tree twice and keeping the
@@ -92,18 +107,34 @@ impl Review {
         &self,
         pull_requests: &[CheckoutPullRequest],
     ) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Twice, &mut || Ok(()))
+        self.live_history_with(pull_requests, Looks::Twice, &|| false, &mut || Ok(()))?
+            .ok_or(Error::Raced("superseded"))
+    }
+
+    /// Does what [`Self::confirmed_live_history`] does, returning `Ok(None)` without deriving
+    /// history or analysis when `superseded` already reports that a newer capture is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::confirmed_live_history`].
+    pub fn confirmed_live_history_unless(
+        &self,
+        pull_requests: &[CheckoutPullRequest],
+        superseded: &dyn Fn() -> bool,
+    ) -> Result<Option<Capture>, Error> {
+        self.live_history_with(pull_requests, Looks::Twice, superseded, &mut || Ok(()))
     }
 
     /// See [`Self::live_history`]; `captured` runs as [`Self::capture`] says, where a test makes
-    /// something happen meanwhile.
+    /// something happen meanwhile, and `superseded` skips derivation when a successor is owed.
     #[tracing::instrument(name = "live_history", skip_all, fields(?looks))]
     fn live_history_with(
         &self,
         pull_requests: &[CheckoutPullRequest],
         looks: Looks,
+        superseded: &dyn Fn() -> bool,
         captured: &mut dyn FnMut() -> Result<(), Error>,
-    ) -> Result<Capture, Error> {
+    ) -> Result<Option<Capture>, Error> {
         if !matches!(
             self.meta.target,
             ReviewTarget::Worktree { .. } | ReviewTarget::Checkout { .. }
@@ -111,6 +142,9 @@ impl Review {
             return Err(Error::InvalidTarget(
                 "only a review of a working tree follows it".to_owned(),
             ));
+        }
+        if superseded() {
+            return Ok(None);
         }
         // The revision the capture follows is the last one recorded before it was taken, read
         // without deriving anything, so the capture waits on nothing the history needs.
@@ -121,13 +155,16 @@ impl Review {
             filtered,
         } = match self.capture(pull_requests, looks, captured)? {
             Observed::Captured(captured) => *captured,
-            Observed::Busy(busy) => return Ok(Capture::Busy(busy)),
-            Observed::Moved => return Ok(Capture::Moved),
-            Observed::Replaced => return Ok(Capture::Replaced),
+            Observed::Busy(busy) => return Ok(Some(Capture::Busy(busy))),
+            Observed::Moved => return Ok(Some(Capture::Moved)),
+            Observed::Replaced => return Ok(Some(Capture::Replaced)),
         };
+        if superseded() {
+            return Ok(None);
+        }
         let recorded = self.history()?;
         if recorded.current() != expected {
-            return Ok(Capture::Moved);
+            return Ok(Some(Capture::Moved));
         }
         let last = recorded.revisions().last().copied();
         let history = if last.is_some_and(|last| {
@@ -157,11 +194,11 @@ impl Review {
             };
             self.live_on(&recorded, live)?
         };
-        Ok(Capture::Captured(Box::new(LiveCapture {
+        Ok(Some(Capture::Captured(Box::new(LiveCapture {
             history,
             subject,
             filtered,
-        })))
+        }))))
     }
 
     /// Returns `recorded`, a history of the recorded revisions, with the provisional revision
@@ -422,9 +459,10 @@ mod tests {
         let (_repo, _data, review) = edited_checkout()?;
         // An earlier capture leaves its history in the memo, which the next one starts from.
         capture(&review)?;
-        let captured =
-            review.live_history_with(&[], Looks::Once, &mut || review.refresh().map(drop))?;
-        assert!(matches!(captured, Capture::Moved));
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
+            review.refresh().map(drop)
+        })?;
+        assert!(matches!(captured, Some(Capture::Moved)));
         Ok(())
     }
 
@@ -432,11 +470,57 @@ mod tests {
     #[test]
     fn a_capture_is_discarded_when_the_clone_is_replaced_meanwhile() -> eyre::Result<()> {
         let (_repo, _data, review) = edited_checkout()?;
-        let captured = review.live_history_with(&[], Looks::Once, &mut || {
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
             let clones = review.dir.data_dir().join("clones");
             std::fs::remove_dir_all(&clones).map_err(|err| Error::io("remove", clones, err))
         })?;
-        assert!(matches!(captured, Capture::Replaced));
+        assert!(matches!(captured, Some(Capture::Replaced)));
+        Ok(())
+    }
+
+    /// Repeating the same two analysis digests reuses the memoized correspondence without
+    /// recomputing it, while a different digest computes a fresh correspondence.
+    #[test]
+    fn correspond_analyses_reuses_same_digests() -> eyre::Result<()> {
+        let checkout = Checkout::recorded_twice()?;
+        let review = &checkout.review;
+        let history = review.history()?;
+        let first = history.view(RevisionNumber::FIRST)?.analysis().clone();
+        let second = history.current_view()?.analysis().clone();
+
+        let once = review.correspond_analyses(&first, &second)?;
+        let again = review.correspond_analyses(&first, &second)?;
+        assert!(
+            Arc::ptr_eq(&once, &again),
+            "same analysis digests reuse memo"
+        );
+
+        checkout.write(&[3; VALUES])?;
+        let live = capture(review)?;
+        let third = live.current_view()?.analysis().clone();
+        let other = review.correspond_analyses(&first, &third)?;
+        assert!(!Arc::ptr_eq(&once, &other));
+        assert_eq!(other.newer, third.digest);
+        Ok(())
+    }
+
+    /// A capture superseded while looking at the working tree skips derivation and returns `None`.
+    #[test]
+    fn a_superseded_capture_skips_derivation() -> eyre::Result<()> {
+        let checkout = Checkout::recorded_twice()?;
+        let review = &checkout.review;
+        checkout.write(&[3; VALUES])?;
+        let superseded = std::sync::atomic::AtomicBool::new(false);
+        let result = review.live_history_with(
+            &[],
+            Looks::Once,
+            &|| superseded.load(std::sync::atomic::Ordering::Relaxed),
+            &mut || {
+                superseded.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            },
+        )?;
+        assert!(result.is_none());
         Ok(())
     }
 
@@ -450,12 +534,12 @@ mod tests {
         let other = checkout.another()?;
         checkout.write(&[3; VALUES])?;
         let before = capture(review)?;
-        let captured = review.live_history_with(&[], Looks::Once, &mut || {
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
             let history = other.history()?;
             let view = history.current_view()?;
             other.mark(&view, &view.unit_ids(), MarkVerdict::Accepted)
         })?;
-        let Capture::Captured(captured) = captured else {
+        let Some(Capture::Captured(captured)) = captured else {
             eyre::bail!("the capture was discarded");
         };
         let history = captured.history;

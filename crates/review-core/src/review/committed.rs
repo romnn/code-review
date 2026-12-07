@@ -137,7 +137,7 @@ impl Review {
             let shown = view.analysis();
             self.correspondence(&committed, shown, Publish::Recorded)?
                 .links
-                .into_iter()
+                .iter()
                 .filter(|link| {
                     link.kind == LinkKind::Unchanged
                         && same_head_path(&committed, link.older, shown, link.newer)
