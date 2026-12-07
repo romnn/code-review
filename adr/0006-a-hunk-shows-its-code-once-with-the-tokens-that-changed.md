@@ -183,13 +183,20 @@ and the front ends paint it.
   changelog entry inserted into a moved list, and never across a line that may have stayed, on
   either side; where two runs overlap at their edges, as the brackets of an inserted entry repeat
   those of the entries around it, the later run gives up its first lines. From each run,
-  bridging follows only the bridges that reach on from it, and between two runs it keeps every
-  chain that pairs the most lines, so two pairings as good as each other through different runs,
-  as when an entry of the block arrives twice, are both candidates. Only a finished block must
-  have three removed lines, twenty tokens and four in five lines equal, so bridges follow a gap
-  even where a block is short of that on the way. A block whose removed or added lines the base
-  tree holds byte for byte where they survive unchanged may as well be a copy of that code, so it
-  is no candidate: the selection never sees it. Every removed and every added line costs one,
+  bridging follows only the bridges that reach on from it. Chains are never walked one by one: a
+  block is one candidate for each pair of spans it competes for, its core, the spans without the
+  brackets and blank lines at their ends, which the last bridge fixes. A dynamic program over
+  the runs, whose state is the run, the lines given up entering it and the count of paired lines
+  capped at what the density test needs, finds the qualifying chain that pairs the most lines of
+  code for each core, and with one bit more the score of the best qualifying chain with that core
+  that pairs a line of code the first does not: the block's rival, as when an entry of the block
+  arrives twice and either copy could be the one that moved. A chain that only pairs a line of
+  punctuation more is no rival. Only a finished block must have three removed lines, twenty
+  tokens and four in five lines equal, so bridges follow a gap even where a block is short of
+  that on the way. A block whose core, every line between its first and last line of code, the
+  base tree holds byte for byte where it survives unchanged may as well be a copy of that code,
+  so it is no candidate: the selection never sees it, whichever blank line at its edges it would
+  have shown with. Every removed and every added line costs one,
   each pair of lines of code a block's runs hold saves two, and the lines between its runs keep
   their cost, so a weak bridge never beats a strong exact block and selecting nothing saves
   nothing; among selections that save as much, fewer blocks win, then more paired lines, and how
@@ -202,10 +209,14 @@ and the front ends paint it.
   conflicts are unknown. The brackets and blank lines at a block's two ends compete for nothing,
   so two blocks side by side never fuse into one component over the brace between them; once
   chosen, each block takes back those of its ends no other chosen block took. A block of the best
-  selection shows only when every pair of lines of code behind it is in every competing
+  selection shows only when every pair of lines of code behind it is credited by every competing
   selection: one that saves within one pair of the best, and whose pairs no other selection of
-  the component holds all of and more. A selection another extends is a weaker account of the
-  same pairing, such as a block's exact four lines beside the block bridged across a line
+  the component holds all of and more, which only a selection one pair below the best can be and
+  only a best one can do. A selection credits the pairs of its blocks but those whose rival it
+  could swap in and still save within one pair of the best, so a block whose lines could pair
+  another way about as well shows in full; this also withholds a block where another selection
+  would extend every rival, a loss accepted rather than walking the rivals. A selection another
+  extends is a weaker account of the same pairing, such as a block's exact four lines beside the block bridged across a line
   inserted next to its end, and competes with nothing, so that block shows as one move with
   edits. A block that went to two places, two blocks that came to one, or a near-best selection
   that could add the missing pair only by giving up one of its own all leave the code removed
@@ -305,8 +316,8 @@ and the front ends paint it.
   `cr show` again.
 - Analysing a revision reads every text blob of the base tree when a chunk has a side as long
   as a move, a full pass on each such capture; `crates/review-core/tests/acceptance/perf.rs`
-  holds the bounds to account on a diff of a thousand repeated blocks moved across files and on
-  4,100 records moved in reverse order.
+  holds the bounds to account on a diff of a thousand repeated blocks moved across files, on
+  4,100 records moved in reverse order, and on a move whose 20 records each arrive twice.
 - A switch between unified and side by side, or back to a file left in the other layout, finds
   the reader's line by its key, since the two build different rows. Side by side, each line is
   found at the row that shows it, and a unit lands at the first row of its run, where a line

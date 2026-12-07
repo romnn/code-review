@@ -622,10 +622,11 @@ Moves are a presentation over review units, not units of their own:
   code that occurs at most eight times on each side, and runs within 16 lines of a run found. A
   block bridges runs across gaps of at most 16 lines on either side, so a list moved with an
   entry inserted into it is one move with edits, the entry shown once as new; where two runs
-  overlap at their edges the later gives up its first lines. Between two runs every chain that
-  pairs the most lines is a candidate, so two pairings as good as each other both compete. Only a
-  finished block must meet the thresholds. A block whose removed or added lines survive
-  unchanged elsewhere in the base tree is no candidate.
+  overlap at their edges the later gives up its first lines. A block is one candidate per core,
+  its spans without brackets and blank lines at their ends: a bounded dynamic program finds the
+  qualifying chain that pairs the most code, and the score of the best one with that core that
+  pairs a line of code the first does not, its rival. Only a finished block must meet the
+  thresholds. A block whose core survives unchanged elsewhere in the base tree is no candidate.
 - Blocks are chosen together, not one at a time: every removed and added line costs one, each
   pair of lines of code a block holds saves two, and the gap lines inside a block keep their
   cost, so a weak bridge never beats a strong exact block. The selection is the set of whole
@@ -633,9 +634,10 @@ Moves are a presentation over review units, not units of their own:
   moved does not count. Each conflict component is searched exactly, with at most 16 blocks and
   a million search states per revision; a component past them keeps its code removed and added,
   with no greedy fallback, and a revision whose candidates outgrow their bounds shows no moves.
-- A move shows only when it is unambiguous: every pair of lines of code behind it is in every
-  competing selection, one within one matched line of the best whose pairs no other selection
-  holds all of and more. A selection another extends, such as a block's exact prefix beside the
+- A move shows only when it is unambiguous: every pair of lines of code behind it is credited by
+  every competing selection, one within one matched line of the best whose pairs no other
+  selection holds all of and more. A selection does not credit a block whose rival it could swap
+  in and stay within one matched line of the best. A selection another extends, such as a block's exact prefix beside the
   block bridged across a line inserted near its end, competes with nothing. A block moved to two
   places, two sources for one place, or a near-best selection that could add the missing pair
   only by giving up one of its own shows the code removed and added in full.
