@@ -64,6 +64,92 @@ const LOADING_FRAME: Duration = Duration::from_millis(100);
 /// How often the status line's failure tint fades a step.
 const FLASH_FRAME: Duration = Duration::from_millis(33);
 
+/// How long background-only completions coalesce before drawing a trailing frame.
+pub const BACKGROUND_FRAME: Duration = Duration::from_millis(16);
+
+/// Coalesces background-only traffic to at most one frame per [`BACKGROUND_FRAME`] while
+/// drawing immediately on first paint, input, signals, actionable publications and outgoing
+/// terminal work, with a trailing deadline so the final completion draws once the queue goes
+/// quiet.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameCadence {
+    drawn: bool,
+    due_now: bool,
+    trailing: Option<Instant>,
+}
+
+impl Default for FrameCadence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameCadence {
+    /// Starts with the first frame due immediately.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            drawn: false,
+            due_now: true,
+            trailing: None,
+        }
+    }
+
+    /// Whether at least one frame has been drawn.
+    #[must_use]
+    pub const fn drawn(&self) -> bool {
+        self.drawn
+    }
+
+    /// Notes a batch processed at `now`: `immediate` for input, signals, QA commands or end of
+    /// input; `background` for background job completions and graphics updates.
+    pub fn record(&mut self, now: Instant, immediate: bool, background: bool) {
+        if immediate {
+            self.due_now = true;
+            self.trailing = None;
+        } else if background {
+            self.trailing.get_or_insert(now + BACKGROUND_FRAME);
+        }
+    }
+
+    /// Notes that the event loop woke because its deadline expired (trailing frame, timer or
+    /// animation step), so a frame draws now.
+    pub fn note_timeout(&mut self) {
+        self.due_now = true;
+        self.trailing = None;
+    }
+
+    /// Whether a frame should draw at `now`; `urgent` covers actionable publications
+    /// (`Model::publishes`), outgoing terminal items (`App::has_outgoing`), quitting, or a
+    /// settled QA command waiting for its final frame.
+    #[must_use]
+    pub fn should_draw(&self, now: Instant, urgent: bool) -> bool {
+        !self.drawn
+            || self.due_now
+            || urgent
+            || self.trailing.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// Notes that a frame was drawn, clearing any pending trailing deadline.
+    pub fn did_draw(&mut self) {
+        self.drawn = true;
+        self.due_now = false;
+        self.trailing = None;
+    }
+
+    /// Combines the app's own wake deadline with any due or trailing frame deadline.
+    #[must_use]
+    pub fn wake_at(&self, now: Instant, app_wake: Option<Instant>) -> Option<Instant> {
+        if !self.drawn || self.due_now {
+            return Some(now);
+        }
+        match (app_wake, self.trailing) {
+            (Some(app), Some(trailing)) => Some(app.min(trailing)),
+            (app, trailing) => app.or(trailing),
+        }
+    }
+}
+
 /// Something for the main loop to handle.
 pub enum Message {
     /// A terminal event.
@@ -251,6 +337,13 @@ impl App {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.model().busy() || self.images.busy()
+    }
+
+    /// Whether the terminal has outgoing items (copies, title changes, escape sequences) waiting
+    /// to be sent.
+    #[must_use]
+    pub fn has_outgoing(&self) -> bool {
+        !self.outbox.is_empty()
     }
 
     /// What the terminal must do for the model since the last call.
@@ -3428,5 +3521,61 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("src"));
         assert_eq!(app.model().picker.as_ref().unwrap().query, "");
+    }
+
+    /// First paint, input and actionable publications draw at once; a burst of background-only
+    /// completions coalesces to one trailing frame at `BACKGROUND_FRAME`, and the trailing
+    /// deadline still fires once the queue goes quiet.
+    #[test]
+    fn frame_cadence_coalesces_background_traffic_and_draws_input_at_once() {
+        let start = Instant::now();
+        let mut cadence = FrameCadence::new();
+
+        // First paint always draws at once.
+        assert!(!cadence.drawn());
+        assert!(cadence.should_draw(start, false));
+        cadence.did_draw();
+        assert!(cadence.drawn());
+        assert!(!cadence.should_draw(start, false));
+        assert_eq!(cadence.wake_at(start, None), None);
+
+        // Background-only completions schedule one trailing deadline without drawing immediately.
+        let t1 = start + Duration::from_millis(2);
+        cadence.record(t1, false, true);
+        assert!(!cadence.should_draw(t1, false));
+        let deadline = t1 + BACKGROUND_FRAME;
+        assert_eq!(cadence.wake_at(t1, None), Some(deadline));
+
+        // More background completions within the window keep the original deadline (no starvation).
+        let t2 = t1 + Duration::from_millis(5);
+        cadence.record(t2, false, true);
+        assert!(!cadence.should_draw(t2, false));
+        assert_eq!(cadence.wake_at(t2, None), Some(deadline));
+
+        // Once the queue goes quiet and the trailing deadline arrives, the final frame draws.
+        assert!(cadence.should_draw(deadline, false));
+        cadence.did_draw();
+        assert_eq!(cadence.wake_at(deadline, None), None);
+
+        // Actionable publication (`urgent = true`) draws immediately even inside a coalescing window.
+        let t3 = deadline + Duration::from_millis(1);
+        cadence.record(t3, false, true);
+        assert!(!cadence.should_draw(t3, false));
+        assert!(cadence.should_draw(t3, true));
+        cadence.did_draw();
+
+        // Input (`immediate = true`) draws immediately and cancels any trailing deadline.
+        let t4 = t3 + Duration::from_millis(1);
+        cadence.record(t4, false, true);
+        assert!(!cadence.should_draw(t4, false));
+        cadence.record(t4 + Duration::from_millis(1), true, true);
+        assert!(cadence.should_draw(t4 + Duration::from_millis(1), false));
+        cadence.did_draw();
+
+        // Timeout wake draws even if the clock reads slightly before the stored deadline.
+        let t5 = t4 + Duration::from_millis(3);
+        cadence.record(t5, false, true);
+        cadence.note_timeout();
+        assert!(cadence.should_draw(t5, false));
     }
 }

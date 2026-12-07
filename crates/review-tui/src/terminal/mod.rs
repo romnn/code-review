@@ -49,7 +49,7 @@ use ratatui::layout::Rect;
 use review_ui::model::{Opener, Phase, QuitKind, Settings};
 use review_ui::worker;
 
-use crate::app::{App, Message, Outgoing, next_batch};
+use crate::app::{App, FrameCadence, Message, Outgoing, next_batch};
 use crate::clipboard;
 use crate::color::Colors;
 use crate::graphics::{Environment, Graphics, Uploads};
@@ -479,26 +479,17 @@ fn show(
     app.set_graphics(environment.graphics());
     // Whether the terminal could not be drawn to; it then gets no more frames.
     let mut lost = false;
-    let mut drawn = false;
+    let mut cadence = FrameCadence::new();
     loop {
-        if !lost {
+        let now = Instant::now();
+        let urgent = app.quitting() || app.model().publishes() || app.has_outgoing();
+        let mut drew_first = false;
+        if !lost && cadence.should_draw(now, urgent) {
             // Before taking what goes out, so the title the opened review or a capture brings
             // goes with its frame.
             app.publish();
             let outgoing = app.take_outgoing();
-            for item in &outgoing {
-                match item {
-                    Outgoing::Copy(text) => copier.send(clipboard::Clip {
-                        text: text.clone(),
-                        board: clipboard::Board::Clipboard,
-                    }),
-                    Outgoing::CopyPrimary(text) => copier.send(clipboard::Clip {
-                        text: text.clone(),
-                        board: clipboard::Board::Primary,
-                    }),
-                    Outgoing::Title(_) | Outgoing::Escape(_) => {}
-                }
-            }
+            queue_copies(&outgoing, copier);
             let reached =
                 send(terminal.backend_mut(), outgoing).and_then(|()| draw(&mut terminal, &mut app));
             if let Err(err) = reached {
@@ -506,35 +497,36 @@ fn show(
                 log.write(&format!("the terminal cannot be drawn to: {err}"));
                 lost = true;
                 app.update(|model| model.quit(QuitKind::Unattended));
+            } else {
+                drew_first = !cadence.drawn();
+                cadence.did_draw();
             }
         }
         if app.quitting() {
             break;
         }
-        if checks.panic_after_first_frame && !drawn {
+        if checks.panic_after_first_frame && drew_first {
             panic_on_purpose();
         }
-        drawn = true;
         // A loop that can no longer draw only drains the saves, so no frame wakes it.
-        let Some(batch) = next_batch(&receiver, app.wake_at(Instant::now(), !lost)) else {
+        let now = Instant::now();
+        let wake = if lost {
+            app.wake_at(now, false)
+        } else {
+            cadence.wake_at(now, app.wake_at(now, true))
+        };
+        let Some(batch) = next_batch(&receiver, wake) else {
             break;
         };
-        for message in batch {
-            match message {
-                #[cfg(unix)]
-                Message::Signal(signal) => {
-                    signals::handle(signal, &mut app, &mut terminal, !lost, log);
-                }
-                other => {
-                    if let Message::Input(Event::FocusGained | Event::Resize(..)) = other {
-                        // Nothing reads the asks outside tmux.
-                        ask_tmux.send(()).ok();
-                    }
-                    app.handle(other);
-                }
-            }
-        }
-        app.tick(Instant::now());
+        handle_terminal_batch(
+            batch,
+            &mut app,
+            &mut terminal,
+            !lost,
+            log,
+            &ask_tmux,
+            &mut cadence,
+        );
     }
     // Quitting finished, so a forced exit from now on cuts short only what follows; the
     // exchange fails only once a way out claimed the exit.
@@ -549,6 +541,70 @@ fn show(
         }
     }
     Ok(app.model().phase.clone())
+}
+
+/// Forwards any clipboard and primary-selection copies in `outgoing` to `copier`.
+fn queue_copies(outgoing: &[Outgoing], copier: &worker::Sender<clipboard::Clip>) {
+    for item in outgoing {
+        match item {
+            Outgoing::Copy(text) => copier.send(clipboard::Clip {
+                text: text.clone(),
+                board: clipboard::Board::Clipboard,
+            }),
+            Outgoing::CopyPrimary(text) => copier.send(clipboard::Clip {
+                text: text.clone(),
+                board: clipboard::Board::Primary,
+            }),
+            Outgoing::Title(_) | Outgoing::Escape(_) => {}
+        }
+    }
+}
+
+/// Processes one batch of terminal events, signals and background completions, advancing timers
+/// and updating the frame cadence.
+fn handle_terminal_batch(
+    batch: Vec<Message>,
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<Output>>,
+    draws: bool,
+    log: &Log,
+    ask_tmux: &mpsc::Sender<()>,
+    cadence: &mut FrameCadence,
+) {
+    let mut immediate = false;
+    let mut background = false;
+    if batch.is_empty() {
+        cadence.note_timeout();
+    }
+    for message in batch {
+        match message {
+            #[cfg(unix)]
+            Message::Signal(signal) => {
+                immediate = true;
+                signals::handle(signal, app, terminal, draws, log);
+            }
+            other => {
+                match &other {
+                    Message::Input(_) | Message::InputEnded(_) | Message::Qa(_) => {
+                        immediate = true;
+                    }
+                    Message::Done(_) | Message::Graphics(_) | Message::Prepared(_) => {
+                        background = true;
+                    }
+                    #[cfg(unix)]
+                    Message::Signal(_) => immediate = true,
+                }
+                if let Message::Input(Event::FocusGained | Event::Resize(..)) = other {
+                    // Nothing reads the asks outside tmux.
+                    ask_tmux.send(()).ok();
+                }
+                app.handle(other);
+            }
+        }
+    }
+    let now = Instant::now();
+    app.tick(now);
+    cadence.record(now, immediate, background);
 }
 
 /// Draws one frame inside synchronized output; the trace tells the frames that show the review

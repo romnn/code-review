@@ -52,7 +52,7 @@ use review_ui::model::{Action, Model, Opener, QuitKind, Quitting, Settings};
 use review_ui::state;
 use serde_json::{Map, Value, json};
 
-use crate::app::{App, Message, Outgoing, next_batch};
+use crate::app::{App, FrameCadence, Message, Outgoing, next_batch};
 use crate::color::Colors;
 use crate::draw::{SheetScroll, first_row};
 use crate::graphics::Graphics;
@@ -231,8 +231,18 @@ pub fn run(settings: Settings, opener: Opener) -> color_eyre::eyre::Result<()> {
     let mut waiting: Option<Command> = None;
     // Whether standard input ended, after which the queued commands still run.
     let mut ended = false;
+    let mut cadence = FrameCadence::new();
     loop {
-        session.render();
+        let now = Instant::now();
+        let settled = waiting.is_some() && !session.app.busy();
+        let urgent = settled
+            || session.app.quitting()
+            || session.app.model().publishes()
+            || session.app.has_outgoing();
+        if cadence.should_draw(now, urgent) {
+            session.render();
+            cadence.did_draw();
+        }
         // A command whose work settled answers now that a frame shows it.
         if let Some(command) = waiting.take_if(|_| !session.app.busy()) {
             answer(&session.reply(&command));
@@ -252,8 +262,14 @@ pub fn run(settings: Settings, opener: Opener) -> color_eyre::eyre::Result<()> {
             {
                 Err(err) => answer(&format!("error: {err}")),
                 Ok(Command::State) if rapid => answer(&session.state().to_string()),
-                Ok(_) if rapid => answer("ok"),
-                Ok(command) => waiting = Some(command),
+                Ok(_) if rapid => {
+                    cadence.record(Instant::now(), true, false);
+                    answer("ok");
+                }
+                Ok(command) => {
+                    cadence.record(Instant::now(), true, false);
+                    waiting = Some(command);
+                }
             }
         }
         // The model quits once what the reviewer did is saved; a command still waiting quit it.
@@ -274,27 +290,63 @@ pub fn run(settings: Settings, opener: Opener) -> color_eyre::eyre::Result<()> {
             )
         {
             session.app.update(|model| model.quit(QuitKind::Unattended));
+            cadence.record(Instant::now(), true, false);
             continue;
         }
         // A command waiting for a frame and no work needs no message to go on.
+        let now = Instant::now();
         let wake = if waiting.is_some() && !session.app.busy() {
-            Some(Instant::now())
+            Some(now)
         } else {
-            session.app.wake_at(Instant::now(), true)
+            cadence.wake_at(now, session.app.wake_at(now, true))
         };
         let Some(batch) = next_batch(&receiver, wake) else {
             break;
         };
-        for message in batch {
-            match message {
-                Message::Qa(line) => queue.push_back(line),
-                Message::InputEnded(_) => ended = true,
-                other => session.app.handle(other),
-            }
-        }
-        session.app.tick(Instant::now());
+        handle_qa_batch(
+            batch,
+            &mut session.app,
+            &mut queue,
+            &mut ended,
+            &mut cadence,
+        );
     }
     Ok(())
+}
+
+/// Processes one batch of QA commands and background completions, advancing timers and updating
+/// the frame cadence.
+fn handle_qa_batch(
+    batch: Vec<Message>,
+    app: &mut App,
+    queue: &mut VecDeque<String>,
+    ended: &mut bool,
+    cadence: &mut FrameCadence,
+) {
+    let mut immediate = false;
+    let mut background = false;
+    if batch.is_empty() {
+        cadence.note_timeout();
+    }
+    for message in batch {
+        match message {
+            Message::Qa(line) => {
+                immediate = true;
+                queue.push_back(line);
+            }
+            Message::InputEnded(_) => {
+                immediate = true;
+                *ended = true;
+            }
+            other => {
+                background = true;
+                app.handle(other);
+            }
+        }
+    }
+    let now = Instant::now();
+    app.tick(now);
+    cadence.record(now, immediate, background);
 }
 
 /// Prints one answer line.
