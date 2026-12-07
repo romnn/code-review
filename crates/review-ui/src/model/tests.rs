@@ -19042,22 +19042,95 @@ fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
     );
 }
 
+/// Resetting the approved hunk before its layout lands keeps the cursor on that hunk.
+#[test]
+fn resetting_a_hunk_cancels_the_pending_approval_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = numbered_lines(1_600, &[], "0");
+    let head = numbered_lines(1_600, &[10, 800, 1_550], "1");
+    let review = review_of(dir.path(), &[("big.rs", &base)], &[("big.rs", &head)]);
+    let mut host = Host::open_with(review, whole_file());
+    host.settle();
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    assert_eq!(host.model().hunk, 0);
+
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().selected_layout.has_active());
+    host.dispatch(Action::ResetReview);
+    let unit = host.model().rows.hunks[0].unit;
+    assert_eq!(host.model().pending.get(&unit), Some(&MarkVerdict::Unseen));
+    host.settle();
+    assert!(host.model().hunk_open(0));
+    assert_eq!(host.model().hunk, 0, "the reopened hunk stays selected");
+}
+
+fn large_json(value: u8) -> String {
+    let entries = (0..1_600)
+        .map(|index| format!(r#"  "k{index:04}": {value}"#))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    indoc::formatdoc! {"
+        {{
+        {entries}
+        }}
+    "}
+}
+
+/// A frame drawn before the text layout lands keeps the pending unwrapped request.
+#[test]
+fn frame_does_not_cancel_unwrapped_text_while_data_rows_are_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_json = large_json(0);
+    let new_json = large_json(1);
+    let review = review_of(
+        dir.path(),
+        &[("data.json", &old_json)],
+        &[("data.json", &new_json)],
+    );
+    let mut cfg = whole_file();
+    cfg.appearance.applied.wrap = false;
+    let mut host = Host::open_with(review, cfg);
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert!(host.model().shows_data());
+    assert!(host.model().rows.wrapped.is_some());
+
+    host.dispatch(Action::ToggleData);
+    assert!(host.model().selected_layout.has_active());
+    host.model().data.view_builds.set(0);
+    host.draw();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    assert_eq!(
+        host.model().data.view_builds.get(),
+        0,
+        "the frame uses the requested text view's wrap mode"
+    );
+    host.update(Model::rebuild);
+    let completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
+    host.complete(completion);
+    assert!(
+        host.model().publishes_layout(),
+        "the original text layout is ready to publish"
+    );
+    host.draw();
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().rows.wrapped, None);
+}
+
 /// Synchronous layouts build no async staleness key/stamp, and structured files build `data_view`
 /// at most once per layout request.
 #[test]
 fn synchronous_and_structured_layouts_do_not_duplicate_request_work() {
-    use std::fmt::Write as _;
-
     let dir = tempfile::tempdir().unwrap();
-    let mut old_json = String::from("{\n");
-    let mut new_json = String::from("{\n");
-    for index in 0..1_600 {
-        let comma = if index + 1 < 1_600 { "," } else { "" };
-        writeln!(old_json, "  \"k{index:04}\": 0{comma}").unwrap();
-        writeln!(new_json, "  \"k{index:04}\": 1{comma}").unwrap();
-    }
-    old_json.push_str("}\n");
-    new_json.push_str("}\n");
+    let old_json = large_json(0);
+    let new_json = large_json(1);
     let review = review_of(
         dir.path(),
         &[("small.rs", "fn a() {}\n"), ("data.json", &old_json)],
@@ -19088,6 +19161,21 @@ fn synchronous_and_structured_layouts_do_not_duplicate_request_work() {
         host.model().data.view_builds.get(),
         1,
         "structured layout request must call data_view only once"
+    );
+    host.settle();
+    assert!(host.model().shows_data());
+    host.update(Model::rebuild);
+    host.update(|model| {
+        model.folds.context += 1;
+        model.rebuild();
+    });
+    host.model().data.view_builds.set(0);
+    let completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
+    host.complete(completion);
+    assert_eq!(
+        host.model().data.view_builds.get(),
+        0,
+        "starting the queued layout reuses its prepared data view"
     );
     host.settle();
     assert!(host.model().shows_data());

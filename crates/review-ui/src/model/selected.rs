@@ -21,7 +21,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use review_core::{ReviewPolicy, RevisionNumber, UnitId};
+use review_core::{MarkVerdict, ReviewPolicy, RevisionNumber, UnitId};
 
 use super::data::DataLayoutKey;
 use super::effects::{Because, Outcome, Subject};
@@ -159,8 +159,14 @@ pub(super) enum ViewLanding {
 #[derive(Debug, Default)]
 pub(super) struct PendingNav {
     landing: Option<ViewLanding>,
-    after_approval: Option<Vec<(UnitId, Option<usize>)>>,
+    after_approval: Option<ApprovalAdvance>,
     buffer_restore: Option<BufferRestore>,
+}
+
+#[derive(Debug)]
+pub(super) struct ApprovalAdvance {
+    pub(super) approved: Vec<UnitId>,
+    pub(super) after: Vec<(UnitId, Option<usize>)>,
 }
 
 impl PendingNav {
@@ -191,8 +197,19 @@ impl PendingNav {
     }
 
     /// Schedules an advance to the next unreviewed hunk once the next layout installs.
-    pub(super) fn set_after_approval(&mut self, after: Vec<(UnitId, Option<usize>)>) {
-        self.after_approval = Some(after);
+    pub(super) fn set_after_approval(&mut self, advance: ApprovalAdvance) {
+        self.after_approval = Some(advance);
+    }
+
+    /// Cancels an advance if a later verdict replaces any of the approval's units.
+    pub(super) fn supersede_approval(&mut self, units: &[UnitId]) {
+        if self
+            .after_approval
+            .as_ref()
+            .is_some_and(|advance| units.iter().any(|unit| advance.approved.contains(unit)))
+        {
+            self.after_approval = None;
+        }
     }
 
     /// Cancels any deferred approval advance (e.g. when leaving diff mode).
@@ -274,7 +291,7 @@ struct LayoutRequest {
     shown: u64,
     laid: Laid,
     units: Vec<UnitId>,
-    folds: Folds,
+    folds: Arc<Folds>,
     presentation: Presentation,
     wrap_room: Option<WrapRoom>,
     offload: bool,
@@ -285,7 +302,35 @@ pub(super) struct BuiltLayout {
     view: InstalledView,
     layout: Arc<Layout>,
     hunk_rows: Vec<Range<usize>>,
-    folds: Folds,
+    folds: Arc<Folds>,
+}
+
+struct PreparedLayout {
+    stamp: RequestStamp,
+    request: LayoutRequest,
+}
+
+struct RunningLayout {
+    stamp: RequestStamp,
+    target: InstalledTarget,
+    folds: Arc<Folds>,
+}
+
+enum QueuedLayout {
+    Prepared(Box<PreparedLayout>),
+    /// A large folder whose file walk can wait until the worker is free.
+    Folder {
+        wrap_room: Option<WrapRoom>,
+    },
+}
+
+impl QueuedLayout {
+    fn wrap_room(&self) -> Option<WrapRoom> {
+        match self {
+            Self::Prepared(prepared) => prepared.stamp.wrap_room,
+            Self::Folder { wrap_room } => *wrap_room,
+        }
+    }
 }
 
 /// Outcome of a background selected-layout job on `Lane::Selected`.
@@ -305,15 +350,10 @@ struct WaitingLayout {
 pub(super) struct SelectedLayout {
     /// Monotonic request ID shared with the active worker for early bailout when superseded.
     seq: Arc<AtomicU64>,
-    /// ID of the worker job currently running on `Lane::Selected`, for backpressure (at most one
-    /// job in flight at a time). A superseded worker (`id != current_seq()`) does not count as
-    /// busy.
-    in_flight: Option<u64>,
-    /// Wrap room of the active offloaded request or queued dirty follow-up, for O(1) checks in
-    /// `follow_wrap`.
-    active_wrap: ActiveWrapRoom,
-    /// Whether a newer offloaded layout must be started once `in_flight` returns.
-    dirty: bool,
+    /// The one worker occupying the lane, even after it has been superseded.
+    in_flight: Option<RunningLayout>,
+    /// The latest request to start when the lane frees up.
+    queued: Option<QueuedLayout>,
     /// A finished layout waiting for `Model::publish`.
     waiting: Option<WaitingLayout>,
     /// The currently installed view in `Model::rows` and `Model::hunk_rows`.
@@ -321,14 +361,6 @@ pub(super) struct SelectedLayout {
     /// Count of offloaded stamp builds in tests to verify synchronous layouts build none.
     #[cfg(test)]
     pub(super) key_builds: std::cell::Cell<usize>,
-}
-
-/// The wrap room requested by an active offloaded layout, when one is active.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum ActiveWrapRoom {
-    #[default]
-    None,
-    Active(Option<WrapRoom>),
 }
 
 /// Whether an active background layout already targets the requested wrap width.
@@ -355,7 +387,13 @@ impl SelectedLayout {
 
     /// Whether a non-superseded background layout job is running or queued.
     pub(super) fn busy(&self) -> bool {
-        self.dirty || self.in_flight == Some(self.current_seq())
+        self.queued.is_some() || self.running().is_some()
+    }
+
+    fn running(&self) -> Option<&RunningLayout> {
+        self.in_flight
+            .as_ref()
+            .filter(|running| running.stamp.id == self.current_seq())
     }
 
     /// Whether a finished layout is staged for publication on the next frame.
@@ -370,14 +408,16 @@ impl SelectedLayout {
 
     /// Compares `room` against the wrap room of the most recent active layout request.
     pub(super) fn check_wrap_room(&self, room: Option<WrapRoom>) -> ActiveWrap {
-        let active = match self.active_wrap {
-            ActiveWrapRoom::Active(active) if self.has_active() => active,
-            _ => return ActiveWrap::Idle,
-        };
-        if active == room {
-            ActiveWrap::Matches
-        } else {
-            ActiveWrap::Differs
+        let current = self
+            .queued
+            .as_ref()
+            .map(QueuedLayout::wrap_room)
+            .or_else(|| self.running().map(|running| running.stamp.wrap_room))
+            .or_else(|| self.waiting.as_ref().map(|waiting| waiting.stamp.wrap_room));
+        match current {
+            None => ActiveWrap::Idle,
+            Some(active) if active == room => ActiveWrap::Matches,
+            Some(_) => ActiveWrap::Differs,
         }
     }
 
@@ -386,10 +426,22 @@ impl SelectedLayout {
     pub(super) fn reset(&mut self) {
         self.next_seq();
         self.waiting = None;
-        self.dirty = false;
-        self.active_wrap = ActiveWrapRoom::None;
+        self.queued = None;
         self.installed = None;
     }
+}
+
+fn same_fold_state(
+    request: &Folds,
+    current: &Folds,
+    pending: &HashMap<UnitId, MarkVerdict>,
+) -> bool {
+    request.gaps == current.gaps
+        && request.files == current.files
+        && request.units == current.units
+        && request.opened == current.opened
+        && request.expanded == current.expanded
+        && request.pending == *pending
 }
 
 /// Computes rows, hunk ranges and fold caches for one immutable [`LayoutRequest`].
@@ -468,12 +520,14 @@ impl Model {
         let Some(waiting) = self.selected_layout.waiting.take() else {
             return;
         };
-        if self.matches_request(&waiting.stamp, &waiting.built) {
-            self.selected_layout.active_wrap = ActiveWrapRoom::None;
+        if self.matches_request(
+            &waiting.stamp,
+            &waiting.built.view.target,
+            &waiting.built.folds,
+        ) {
             self.install_selected_layout(waiting.built);
             return;
         }
-        self.selected_layout.active_wrap = ActiveWrapRoom::None;
         if !self.selected_layout.busy() {
             self.request_layout();
         }
@@ -515,8 +569,9 @@ impl Model {
         {
             self.selected_layout.next_seq();
             self.selected_layout.waiting = None;
-            self.selected_layout.dirty = true;
-            self.selected_layout.active_wrap = ActiveWrapRoom::Active(self.wrap_room_for(false));
+            self.selected_layout.queued = Some(QueuedLayout::Folder {
+                wrap_room: self.wrap_room_for(false),
+            });
             return;
         }
 
@@ -524,8 +579,7 @@ impl Model {
         if !request.offload {
             self.selected_layout.next_seq();
             self.selected_layout.waiting = None;
-            self.selected_layout.dirty = false;
-            self.selected_layout.active_wrap = ActiveWrapRoom::None;
+            self.selected_layout.queued = None;
             if let Some(built) = compute_layout(request, &|| false) {
                 self.install_selected_layout(built);
             }
@@ -636,7 +690,7 @@ impl Model {
             shown: self.shown,
             laid,
             units,
-            folds,
+            folds: Arc::new(folds),
             presentation: self.presented,
             wrap_room,
             offload,
@@ -690,7 +744,7 @@ impl Model {
             shown: self.shown,
             laid,
             units,
-            folds,
+            folds: Arc::new(folds),
             presentation: Presentation {
                 view: DiffView::Hunks,
                 ..self.presented
@@ -702,22 +756,48 @@ impl Model {
 
     /// Spawns or coalesces an offloaded [`LayoutRequest`] on `Lane::Selected`.
     fn queue_offloaded_request(&mut self, request: LayoutRequest) {
-        self.selected_layout.waiting = None;
-        let next_id = self.selected_layout.next_seq();
-        self.selected_layout.active_wrap = ActiveWrapRoom::Active(request.wrap_room);
-        if self.selected_layout.in_flight.is_some() {
-            self.selected_layout.dirty = true;
+        let mut stamp = self.request_stamp(self.selected_layout.current_seq(), &request);
+        if let Some(running) = self.selected_layout.running()
+            && running.stamp == stamp
+            && running.target == request.target
+            && same_fold_state(&running.folds, &request.folds, &request.folds.pending)
+            && running.folds.texts.len() == request.folds.texts.len()
+            && running.folds.texts.iter().all(|(path, text)| {
+                request
+                    .folds
+                    .texts
+                    .get(path)
+                    .is_some_and(|wanted| Arc::ptr_eq(text, wanted))
+            })
+            && running.folds.syntax == request.folds.syntax
+        {
             return;
         }
 
-        let stamp = self.request_stamp(next_id, &request);
+        self.selected_layout.waiting = None;
+        stamp.id = self.selected_layout.next_seq();
+        let prepared = PreparedLayout { stamp, request };
+        if self.selected_layout.in_flight.is_some() {
+            self.selected_layout.queued = Some(QueuedLayout::Prepared(Box::new(prepared)));
+        } else {
+            self.start_offloaded_request(prepared);
+        }
+    }
+
+    fn start_offloaded_request(&mut self, prepared: PreparedLayout) {
+        let PreparedLayout { stamp, request } = prepared;
+        let id = stamp.id;
         let seq = Arc::clone(&self.selected_layout.seq);
-        self.selected_layout.in_flight = Some(next_id);
+        self.selected_layout.in_flight = Some(RunningLayout {
+            stamp: stamp.clone(),
+            target: request.target.clone(),
+            folds: Arc::clone(&request.folds),
+        });
         self.spawn(
             Lane::Selected,
             Subject::Always(Because::Layout),
             move || {
-                let cancelled = || seq.load(Ordering::Relaxed) != next_id;
+                let cancelled = || seq.load(Ordering::Relaxed) != id;
                 let built = compute_layout(request, &cancelled);
                 Outcome::LaidOut(Box::new(LaidOut { stamp, built }))
             },
@@ -751,7 +831,12 @@ impl Model {
 
     /// Verifies in O(1) file walks (zero walks over analysis files) that an offloaded layout's
     /// [`RequestStamp`], target, folds and pending marks still match the model's current state.
-    fn matches_request(&self, stamp: &RequestStamp, built: &BuiltLayout) -> bool {
+    fn matches_request(
+        &self,
+        stamp: &RequestStamp,
+        target: &InstalledTarget,
+        folds: &Folds,
+    ) -> bool {
         if stamp.id != self.selected_layout.current_seq()
             || stamp.shown != self.shown
             || stamp.version != self.version
@@ -762,7 +847,7 @@ impl Model {
         {
             return false;
         }
-        match (&built.view.target, &self.folder, &self.selected) {
+        match (target, &self.folder, &self.selected) {
             (InstalledTarget::Folder(expected), Some(current), _) => {
                 if expected != current
                     || stamp.presentation
@@ -777,8 +862,8 @@ impl Model {
             }
             (InstalledTarget::File(expected), None, Some(current)) => {
                 let data_key = self.data.layout_key(expected);
-                let wrap_room = self
-                    .wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
+                let wrap_room =
+                    self.wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
                 if expected != current
                     || stamp.presentation != self.presented
                     || stamp.wrap_room != wrap_room
@@ -790,36 +875,39 @@ impl Model {
             }
             _ => return false,
         }
-        built.folds.gaps == self.folds.gaps
-            && built.folds.files == self.folds.files
-            && built.folds.units == self.folds.units
-            && built.folds.opened == self.folds.opened
-            && built.folds.expanded == self.folds.expanded
-            && built.folds.pending == self.pending
+        same_fold_state(folds, &self.folds, &self.pending)
     }
 
     /// Takes in the result of a background selected-layout job: stages it for publication when
-    /// its stamp and fold state still match, or drops it and starts any queued dirty request.
+    /// its stamp and fold state still match, or drops it and starts the queued request.
     pub(super) fn laid_out_selected(&mut self, laid_out: LaidOut) {
         let LaidOut { stamp, built } = laid_out;
-        let finished = self
+        if self
             .selected_layout
             .in_flight
-            .take_if(|running| *running == stamp.id);
-        let dirty = std::mem::take(&mut self.selected_layout.dirty);
-
-        if let (Some(built), Some(_)) = (built, finished)
-            && !dirty
-            && self.matches_request(&stamp, &built)
+            .take_if(|running| running.stamp.id == stamp.id)
+            .is_none()
         {
-            self.selected_layout.waiting = Some(WaitingLayout { stamp, built });
             return;
         }
 
-        if dirty {
-            self.request_layout();
-        } else if !self.selected_layout.has_active() {
-            self.selected_layout.active_wrap = ActiveWrapRoom::None;
+        if let Some(queued) = self.selected_layout.queued.take() {
+            match queued {
+                QueuedLayout::Prepared(prepared)
+                    if self.matches_request(
+                        &prepared.stamp,
+                        &prepared.request.target,
+                        &prepared.request.folds,
+                    ) =>
+                {
+                    self.start_offloaded_request(*prepared);
+                }
+                _ => self.request_layout(),
+            }
+        } else if let Some(built) = built
+            && self.matches_request(&stamp, &built.view.target, &built.folds)
+        {
+            self.selected_layout.waiting = Some(WaitingLayout { stamp, built });
         }
     }
 
@@ -861,12 +949,13 @@ impl Model {
         let selected_hunk = self.rows.hunks.get(self.hunk).cloned();
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
-        self.folds.texts = built.folds.texts;
-        self.folds.syntax = built.folds.syntax;
-        self.folds.view = built.folds.view;
-        self.folds.layout = built.folds.layout;
-        self.folds.single_file = built.folds.single_file;
-        self.folds.pending = built.folds.pending;
+        let folds = Arc::unwrap_or_clone(built.folds);
+        self.folds.texts = folds.texts;
+        self.folds.syntax = folds.syntax;
+        self.folds.view = folds.view;
+        self.folds.layout = folds.layout;
+        self.folds.single_file = folds.single_file;
+        self.folds.pending = folds.pending;
         self.selected_layout.installed = Some(built.view);
 
         if let Some(found) = selected_hunk.and_then(|hunk| self.rows.hunk_like(&hunk)) {
@@ -884,7 +973,7 @@ impl Model {
         if let Some(landing) = landing {
             self.apply_landing(landing);
         }
-        if let Some(after) = after_approval
+        if let Some(ApprovalAdvance { after, .. }) = after_approval
             && self.mode == Mode::Diff
             && !self.shows_data()
         {

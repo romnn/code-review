@@ -15,6 +15,7 @@ use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
+use super::selected::ApprovalAdvance;
 use super::trust::Decision;
 use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, overview, plural};
 use crate::rows;
@@ -318,16 +319,19 @@ impl Model {
             state::toggled(&badges, toward)
         };
         let data = self.shows_data();
-        let after = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
-            .then(|| self.hunks_after());
+        let advance = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
+            .then(|| ApprovalAdvance {
+                approved: units.clone(),
+                after: self.hunks_after(),
+            });
         if !self.queue_mark(units, verdict, &what) {
             return;
         }
-        if let Some(after) = after {
+        if let Some(advance) = advance {
             if self.selected_layout.has_active() {
-                self.pending_nav.set_after_approval(after);
+                self.pending_nav.set_after_approval(advance);
             } else {
-                self.after_approval(&after);
+                self.after_approval(&advance.after);
             }
         }
         // What the data view leaves to the text is said too, so the file is not taken for done.
@@ -629,6 +633,9 @@ impl Model {
                 "Revision {newer} is available; press R to switch to it before reviewing."
             ));
             return false;
+        }
+        if verdict != MarkVerdict::Accepted {
+            self.pending_nav.supersede_approval(&units);
         }
         for &unit in &units {
             self.pending.insert(unit, verdict);
