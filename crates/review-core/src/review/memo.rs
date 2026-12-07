@@ -1,7 +1,6 @@
 //! The histories a review last read, kept in memory, so a review that reads its history again
 //! and again, as a live working-tree review does on every capture, derives only what is new.
 
-use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analysis::Analysis;
@@ -13,106 +12,6 @@ use crate::ids::ObjectId;
 use crate::store::ReviewDir;
 use crate::store::events::Event;
 use crate::store::log::LogTail;
-
-/// Maximum cached correspondences kept in memory per review.
-const CORRESPONDENCE_CACHE_MAX_ENTRIES: usize = 32;
-
-/// Maximum bytes of cached correspondences kept in memory per review.
-const CORRESPONDENCE_CACHE_MAX_BYTES: usize = 16 << 20;
-
-/// Key for a cached correspondence: the sealed digests of both analyses.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CorrespondenceKey {
-    older: String,
-    newer: String,
-}
-
-/// One entry in [`CorrespondenceCache`].
-#[derive(Debug, Clone)]
-struct CorrespondenceEntry {
-    correspondence: Arc<Correspondence>,
-    bytes: usize,
-    tick: u64,
-}
-
-/// Bounded LRU cache of correspondences keyed by `(older.digest, newer.digest)`.
-#[derive(Debug, Default)]
-struct CorrespondenceCache {
-    entries: HashMap<Arc<CorrespondenceKey>, CorrespondenceEntry>,
-    order: BTreeMap<u64, Arc<CorrespondenceKey>>,
-    retained_bytes: usize,
-    clock: u64,
-}
-
-impl CorrespondenceCache {
-    fn get(&mut self, older: &str, newer: &str) -> Option<Arc<Correspondence>> {
-        if older.is_empty() || newer.is_empty() {
-            return None;
-        }
-        let lookup = CorrespondenceKey {
-            older: older.to_owned(),
-            newer: newer.to_owned(),
-        };
-        let (stored_key, entry) = self.entries.get_key_value(&lookup)?;
-        let stored_key = Arc::clone(stored_key);
-        let old_tick = entry.tick;
-        let correspondence = Arc::clone(&entry.correspondence);
-        self.order.remove(&old_tick);
-        self.clock += 1;
-        let tick = self.clock;
-        if let Some(entry) = self.entries.get_mut(&stored_key) {
-            entry.tick = tick;
-        }
-        self.order.insert(tick, stored_key);
-        Some(correspondence)
-    }
-
-    fn insert(&mut self, correspondence: Arc<Correspondence>) {
-        if correspondence.older.is_empty() || correspondence.newer.is_empty() {
-            return;
-        }
-        let key = CorrespondenceKey {
-            older: correspondence.older.clone(),
-            newer: correspondence.newer.clone(),
-        };
-        let bytes = size_of::<CorrespondenceKey>()
-            + size_of::<CorrespondenceEntry>()
-            + size_of::<Correspondence>()
-            + key.older.len()
-            + key.newer.len()
-            + size_of_val(correspondence.links.as_slice());
-        if bytes > CORRESPONDENCE_CACHE_MAX_BYTES {
-            return;
-        }
-        if let Some(old) = self.entries.remove(&key) {
-            self.order.remove(&old.tick);
-            self.retained_bytes = self.retained_bytes.saturating_sub(old.bytes);
-        }
-        while self.entries.len() >= CORRESPONDENCE_CACHE_MAX_ENTRIES
-            || self.retained_bytes.saturating_add(bytes) > CORRESPONDENCE_CACHE_MAX_BYTES
-        {
-            let Some((_, oldest)) = self.order.pop_first() else {
-                break;
-            };
-            if let Some(evicted) = self.entries.remove(&oldest) {
-                self.retained_bytes = self.retained_bytes.saturating_sub(evicted.bytes);
-            }
-        }
-        self.clock += 1;
-        let tick = self.clock;
-        let key = Arc::new(key);
-        self.order.insert(tick, Arc::clone(&key));
-        self.entries.insert(
-            key,
-            CorrespondenceEntry {
-                correspondence,
-                bytes,
-                tick,
-            },
-        );
-        self.retained_bytes += bytes;
-    }
-}
 
 /// A history of the recorded revisions, with the reader of the log just past the last record
 /// it applied.
@@ -162,6 +61,9 @@ struct Kept {
     analysis: Option<Arc<Analysis>>,
     /// The last history read with a provisional revision on top of a recorded one.
     live: Option<Arc<History>>,
+    /// The last correspondence read or computed, reused between history derivation and display
+    /// for the current capture when both sealed analysis digests match.
+    correspondence: Option<Arc<Correspondence>>,
     /// Whether the log was found replaced, which ends the review for every clone.
     replaced: bool,
 }
@@ -175,7 +77,6 @@ struct Kept {
 pub(super) struct Memo {
     kept: Arc<Mutex<Kept>>,
     evidence: SharedEvidenceCache,
-    correspondences: Arc<Mutex<CorrespondenceCache>>,
 }
 
 impl Memo {
@@ -184,25 +85,32 @@ impl Memo {
         &self.evidence
     }
 
-    /// Returns a cached correspondence for the two sealed analyses, if present.
+    /// Returns the current capture's memoized correspondence when both sealed digests match.
     pub(super) fn correspondence(
         &self,
         older: &Analysis,
         newer: &Analysis,
     ) -> Option<Arc<Correspondence>> {
-        self.correspondences
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&older.digest, &newer.digest)
+        if older.digest.is_empty() || newer.digest.is_empty() {
+            return None;
+        }
+        self.lock()
+            .correspondence
+            .as_ref()
+            .filter(|correspondence| {
+                correspondence.older == older.digest && correspondence.newer == newer.digest
+            })
+            .map(Arc::clone)
     }
 
-    /// Stores `correspondence` in the bounded digest-keyed cache.
+    /// Keeps `correspondence` in place of the previous one for the current capture.
     pub(super) fn keep_correspondence(&self, correspondence: Arc<Correspondence>) {
-        self.correspondences
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(correspondence);
+        if correspondence.older.is_empty() || correspondence.newer.is_empty() {
+            return;
+        }
+        self.lock().correspondence = Some(correspondence);
     }
+
     /// Returns where the next read of the log goes on from, or `None` before anything was read.
     ///
     /// Both are taken under one lock: a clone that keeps its history meanwhile drops what was

@@ -479,8 +479,8 @@ mod tests {
         Ok(())
     }
 
-    /// Repeating the same two analysis digests reuses the memoized correspondence without
-    /// recomputing it, while a different digest computes a fresh correspondence.
+    /// Repeating the current capture's analysis digests reuses the single memoized correspondence
+    /// without retaining an LRU of older pairs.
     #[test]
     fn correspond_analyses_reuses_same_digests() -> eyre::Result<()> {
         let checkout = Checkout::recorded_twice()?;
@@ -493,7 +493,7 @@ mod tests {
         let again = review.correspond_analyses(&first, &second)?;
         assert!(
             Arc::ptr_eq(&once, &again),
-            "same analysis digests reuse memo"
+            "same analysis digests reuse current correspondence slot"
         );
 
         checkout.write(&[3; VALUES])?;
@@ -502,6 +502,12 @@ mod tests {
         let other = review.correspond_analyses(&first, &third)?;
         assert!(!Arc::ptr_eq(&once, &other));
         assert_eq!(other.newer, third.digest);
+
+        let reloaded = review.correspond_analyses(&first, &second)?;
+        assert!(
+            !Arc::ptr_eq(&once, &reloaded),
+            "a newer correspondence replaces the single slot instead of retaining an LRU"
+        );
         Ok(())
     }
 
@@ -537,20 +543,36 @@ mod tests {
         let slot = checkout.review.dir.provisional_analysis();
         assert!(slot.exists(), "provisional slot written on capture");
 
-        // Fresh review open with an empty memo hits the provisional slot and matches cold.
-        let before_mtime = std::fs::metadata(&slot)?.modified()?;
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // Fresh review open with an empty memo hits the provisional slot without recomputing, and
+        // matches a direct analysis that completely bypasses the on-disk slot.
         let reopened = checkout.another()?;
-        let warm = capture(&reopened)?;
-        assert_eq!(warm, cold(&reopened, &warm)?);
-        assert_eq!(
-            warm.current_view()?.analysis().digest,
-            first.current_view()?.analysis().digest
-        );
+        let record = first
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record")
+            .clone();
+        let direct = crate::analysis::build::analyze_with_cache(
+            reopened.archive.repo(),
+            &record.base,
+            &record.head,
+            reopened.alignment,
+            None,
+        )?;
+        let mut steps = Vec::new();
+        let hit = reopened.analysis(
+            &record.base,
+            &record.head,
+            crate::review::Publish::Provisional,
+            &mut |step| steps.push(step),
+        )?;
         assert!(
-            std::fs::metadata(&slot)?.modified()? >= before_mtime,
-            "cache hit touches slot mtime"
+            steps.is_empty(),
+            "provisional cache hit must not recompute: {steps:?}"
         );
+        assert_eq!(hit.as_ref(), &direct);
+
+        let warm = capture(&checkout.another()?)?;
+        assert_eq!(warm.current_view()?.analysis(), &direct);
 
         // Editing again overwrites the same single slot; no per-pair provisional files appear.
         checkout.write(&[2; VALUES])?;
@@ -590,7 +612,18 @@ mod tests {
             with_attr.current_view()?.analysis().files[0].noise,
             Some(crate::analysis::NoiseCategory::Generated)
         );
-        assert_eq!(with_attr, cold(&checkout.another()?, &with_attr)?);
+        let with_attr_record = with_attr
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record");
+        let with_attr_direct = crate::analysis::build::analyze_with_cache(
+            checkout.review.archive.repo(),
+            &with_attr_record.base,
+            &with_attr_record.head,
+            checkout.review.alignment,
+            None,
+        )?;
+        assert_eq!(with_attr.current_view()?.analysis(), &with_attr_direct);
         std::fs::remove_file(&info_attrs)?;
 
         // Alignment mismatch invalidates the cached provisional slot.
@@ -606,10 +639,63 @@ mod tests {
         // The provisional slot participates in the shared cache budget eviction.
         crate::review::cache::evict(checkout.data.path(), 0)?;
         assert!(!slot.exists(), "provisional slot evicted under budget");
+        Ok(())
+    }
 
-        // Changing Git rename config (`diff.renameLimit`) changes `diff_tree`'s ordered
-        // `RawChange` list and invalidates the cached provisional analysis for the exact same
-        // `(base, head)` pair.
+    /// Tampering with a line-range digit in the persisted provisional payload while leaving
+    /// `inputs_digest` and `analysis.digest` untouched fails digest verification and recomputes.
+    #[test]
+    fn provisional_analysis_cache_rejects_damaged_payload() -> eyre::Result<()> {
+        let checkout = Checkout::new()?;
+        checkout.write(&[1; VALUES])?;
+        let first = capture(&checkout.review)?;
+        let slot = checkout.review.dir.provisional_analysis();
+        let record = first
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record")
+            .clone();
+        let direct = crate::analysis::build::analyze_with_cache(
+            checkout.review.archive.repo(),
+            &record.base,
+            &record.head,
+            checkout.review.alignment,
+            None,
+        )?;
+
+        let mut damaged: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        let original_start = damaged["analysis"]["units"][0]["kind"]["new"]["start"]
+            .as_u64()
+            .expect("chunk start line");
+        damaged["analysis"]["units"][0]["kind"]["new"]["start"] =
+            serde_json::json!(original_start + 1);
+        std::fs::write(&slot, serde_json::to_vec(&damaged)?)?;
+
+        let mut steps = Vec::new();
+        let verified = checkout.another()?.analysis(
+            &record.base,
+            &record.head,
+            crate::review::Publish::Provisional,
+            &mut |step| steps.push(step),
+        )?;
+        assert_eq!(
+            steps,
+            [crate::RefreshStep::Analyzing],
+            "damaged provisional payload must fail digest verification and recompute"
+        );
+        assert_eq!(verified.as_ref(), &direct);
+        let repaired: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        assert_eq!(
+            repaired["analysis"]["units"][0]["kind"]["new"]["start"],
+            serde_json::json!(original_start)
+        );
+        Ok(())
+    }
+
+    /// Changing Git rename config (`diff.renameLimit`) changes `diff_tree`'s ordered `RawChange`
+    /// list and invalidates the cached provisional analysis for the exact same `(base, head)` pair.
+    #[test]
+    fn provisional_analysis_cache_invalidates_on_rename_limit_change() -> eyre::Result<()> {
         let rename_repo = testing::committed(&[
             ("one.rs", &source(&[0; VALUES])?),
             ("two.rs", &source(&[1; VALUES])?),
@@ -648,7 +734,18 @@ mod tests {
             4,
             "diff.renameLimit=1 must invalidate cached provisional analysis"
         );
-        assert_eq!(without_renames, cold(&limited_review, &without_renames)?);
+        let record = without_renames
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record");
+        let direct = crate::analysis::build::analyze_with_cache(
+            limited_review.archive.repo(),
+            &record.base,
+            &record.head,
+            limited_review.alignment,
+            None,
+        )?;
+        assert_eq!(without_renames.current_view()?.analysis(), &direct);
         Ok(())
     }
 

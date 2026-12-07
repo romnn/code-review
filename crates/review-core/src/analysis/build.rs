@@ -130,27 +130,23 @@ fn analyze_keys(
         units: Vec::new(),
         regions: HashMap::new(),
     };
-    let mut computed: Vec<(FileEvidenceKey, Arc<CachedFile>)> = Vec::with_capacity(miss_count);
     tracing::info_span!("files", hits = hit_count, misses = miss_count).in_scope(|| {
         for (key, hit) in keys.into_iter().zip(hits) {
-            let file = if let Some(file) = hit {
-                file
+            if let Some(file) = hit {
+                builder.emit_file(key.change, key.language, &file);
             } else {
-                let file = Arc::new(builder.compute_file(&key)?);
-                if cache.is_some() {
-                    computed.push((key.clone(), Arc::clone(&file)));
+                let file = builder.compute_file(&key)?;
+                if let Some(cache) = cache {
+                    let file = Arc::new(file);
+                    builder.emit_file(key.change.clone(), key.language, &file);
+                    cache.insert(key, file);
+                } else {
+                    builder.emit_file(key.change, key.language, &file);
                 }
-                file
-            };
-            builder.emit_file(key.change, key.language, &file);
+            }
         }
         Ok::<_, Error>(())
     })?;
-    if let Some(cache) = cache
-        && !computed.is_empty()
-    {
-        cache.insert_batch(computed);
-    }
 
     let Builder {
         files,
@@ -655,11 +651,8 @@ impl SharedEvidenceCache {
         keys.iter().map(|key| cache.get(key)).collect()
     }
 
-    fn insert_batch(&self, entries: Vec<(FileEvidenceKey, Arc<CachedFile>)>) {
-        let mut cache = self.lock();
-        for (key, file) in entries {
-            cache.insert(key, file);
-        }
+    fn insert(&self, key: FileEvidenceKey, file: Arc<CachedFile>) {
+        self.lock().insert(key, file);
     }
 
     #[cfg(test)]
@@ -1995,6 +1988,37 @@ mod tests {
         check_cached(&repo, &base, &second, &bounded)?;
         assert!(bounded.lock().retained_bytes <= two_bytes);
         assert!(bounded.lock().entries.len() <= 2);
+        Ok(())
+    }
+
+    /// Evidence misses are admitted to the bounded cache as each file is computed rather than
+    /// buffered in memory until the whole file pass ends.
+    #[test]
+    fn evidence_cache_admits_each_file_as_it_is_computed() -> eyre::Result<()> {
+        let dir = testing::committed(&[
+            ("a.rs", "fn a() -> u32 { 1 }\n"),
+            ("b.rs", "fn b() -> u32 { 1 }\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() -> u32 { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() -> u32 { 2 }\n")?;
+        let head = commit_all(dir.path(), "edit both")?;
+        let missing_blob = testing::git(dir.path(), &["rev-parse", "HEAD:b.rs"])?;
+        let loose = dir
+            .path()
+            .join(".git/objects")
+            .join(&missing_blob[..2])
+            .join(&missing_blob[2..]);
+        std::fs::remove_file(&loose)?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        assert!(analyze_with_cache(&repo, &base, &head, Alignment::Code, Some(&cache)).is_err());
+        assert_eq!(
+            cache.lock().entries.len(),
+            1,
+            "a.rs must be admitted before b.rs fails"
+        );
         Ok(())
     }
     /// Only an unchanged line of code that occurs once in each version separates regions: a

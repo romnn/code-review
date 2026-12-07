@@ -507,12 +507,62 @@ impl Analysis {
     ///
     /// Returns [`Error::Encode`] when the analysis cannot be encoded.
     pub fn sealed(mut self) -> Result<Self, Error> {
-        self.digest = String::new();
-        self.digest = json_digest(&self).map_err(|source| Error::Encode {
+        self.digest = self.compute_digest()?;
+        Ok(self)
+    }
+
+    /// Returns whether [`Self::digest`] is non-empty and matches the canonical encoding of every
+    /// other field in `self`.
+    #[must_use]
+    pub(crate) fn has_valid_digest(&self) -> bool {
+        !self.digest.is_empty()
+            && self
+                .compute_digest()
+                .is_ok_and(|digest| digest == self.digest)
+    }
+
+    /// Computes the canonical SHA-256 digest of every field of `self` except [`Self::digest`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Encode`] when the analysis cannot be encoded.
+    fn compute_digest(&self) -> Result<String, Error> {
+        #[derive(Serialize)]
+        struct Unsealed<'a> {
+            format: u32,
+            base: &'a ObjectId,
+            head: &'a ObjectId,
+            alignment: Alignment,
+            files: &'a [FileChange],
+            units: &'a [Unit],
+            moves: &'a [Move],
+            digest: &'a str,
+        }
+
+        let Self {
+            format,
+            base,
+            head,
+            alignment,
+            files,
+            units,
+            moves,
+            digest: _,
+        } = self;
+        json_digest(&Unsealed {
+            format: *format,
+            base,
+            head,
+            alignment: *alignment,
+            files,
+            units,
+            moves,
+            digest: "",
+        })
+        .map_err(|source| Error::Encode {
             what: "analysis",
             source,
-        })?;
-        Ok(self)
+        })
     }
 
     /// Returns the unit at `index`, if it exists.

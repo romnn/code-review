@@ -280,12 +280,19 @@ enum Publish {
 }
 
 /// One persisted provisional analysis, validated against the effective Git inputs that built it.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct ProvisionalAnalysis {
     /// Digest of format, snapshot pair, alignment, ordered raw changes, resolved attributes and
     /// effective languages.
     inputs_digest: String,
     analysis: Analysis,
+}
+
+/// Borrowed view used to serialize the provisional analysis slot without cloning [`Analysis`].
+#[derive(Serialize)]
+struct ProvisionalAnalysisRef<'a> {
+    inputs_digest: &'a str,
+    analysis: &'a Analysis,
 }
 
 /// How many times [`Review::refresh`] reads its target when recording keeps racing.
@@ -1216,9 +1223,9 @@ impl Review {
             cache::install(
                 &self.dir,
                 &self.dir.provisional_analysis(),
-                &ProvisionalAnalysis {
-                    inputs_digest,
-                    analysis: analysis.clone(),
+                &ProvisionalAnalysisRef {
+                    inputs_digest: &inputs_digest,
+                    analysis: &analysis,
                 },
             );
             return Ok(Arc::new(analysis));
@@ -1750,8 +1757,8 @@ fn cached_analysis(
     }
 }
 
-/// Reads the single persisted provisional analysis slot when its format, alignment, snapshot pair
-/// and effective Git inputs digest match.
+/// Reads the single persisted provisional analysis slot when its format, alignment, snapshot pair,
+/// effective Git inputs digest and sealed payload digest all match.
 fn cached_provisional_analysis(
     dir: &ReviewDir,
     base: &ObjectId,
@@ -1768,7 +1775,7 @@ fn cached_provisional_analysis(
                 && entry.analysis.alignment == alignment
                 && &entry.analysis.base == base
                 && &entry.analysis.head == head
-                && !entry.analysis.digest.is_empty()
+                && entry.analysis.has_valid_digest()
         },
     )?;
     Some(cached.analysis)
