@@ -57,10 +57,28 @@ impl Scratch {
     ///
     /// Returns [`Error::MissingObject`] when `source` lacks an object its index or `HEAD`
     /// names, and an error for a bare repository or when git fails.
+    #[tracing::instrument(name = "scratch_new", skip_all, fields(?objects))]
     pub(crate) fn new(
         private: &PrivateRepo,
         source: &Repo,
         objects: Objects,
+    ) -> Result<Self, Error> {
+        Self::new_with_roots(private, source, objects, &[])
+    }
+
+    /// Does what [`Self::new`] does, also importing `extra_roots` in the same combined archive
+    /// import so roots known up front (such as a pre-resolved merge base) share one closure walk
+    /// and pack transfer with `HEAD` and the index.
+    #[tracing::instrument(
+        name = "scratch_new",
+        skip_all,
+        fields(?objects, extra = extra_roots.len())
+    )]
+    pub(crate) fn new_with_roots(
+        private: &PrivateRepo,
+        source: &Repo,
+        objects: Objects,
+        extra_roots: &[ObjectId],
     ) -> Result<Self, Error> {
         let work_tree = source.work_tree().ok_or_else(|| {
             Error::InvalidTarget("a bare repository has no working tree".to_owned())
@@ -110,13 +128,6 @@ impl Scratch {
             .as_ref()
             .map_or_else(|| "ref: refs/heads/unborn".to_owned(), ToString::to_string);
         write(&dir.join("HEAD"), format!("{head}\n").as_bytes())?;
-        let into = match objects {
-            Objects::Private => private.repo(),
-            Objects::Disposable => &scratch.repo,
-        };
-        if let Some(head) = &scratch.head {
-            super::private::import(into, source, std::slice::from_ref(head))?;
-        }
         for (from, name) in [
             (source.git_dir(), "info/sparse-checkout"),
             (source.common_dir(), "info/exclude"),
@@ -131,18 +142,43 @@ impl Scratch {
         }
         if copy_dated(&source.git_dir().join("index"), &scratch.index())? {
             scratch.copy_shared_index(source.git_dir())?;
+            let staged = scratch.index_objects()?;
+            let mut roots = Vec::with_capacity(
+                usize::from(scratch.head.is_some()) + extra_roots.len() + staged.len(),
+            );
+            if let Some(head) = &scratch.head {
+                roots.push(head.clone());
+            }
+            roots.extend(extra_roots.iter().cloned());
+            roots.extend(staged);
+            let into = match objects {
+                Objects::Private => private.repo(),
+                Objects::Disposable => &scratch.repo,
+            };
+            super::private::import(into, source, &roots)?;
         } else {
+            let mut roots =
+                Vec::with_capacity(usize::from(scratch.head.is_some()) + extra_roots.len());
+            if let Some(head) = &scratch.head {
+                roots.push(head.clone());
+            }
+            roots.extend(extra_roots.iter().cloned());
+            let into = match objects {
+                Objects::Private => private.repo(),
+                Objects::Disposable => &scratch.repo,
+            };
+            super::private::import(into, source, &roots)?;
             match &scratch.head {
                 Some(head) => Repo::run_command(scratch.command(), ["read-tree", head.as_str()])?,
                 None => Repo::run_command(scratch.command(), ["read-tree", "--empty"])?,
             };
+            let staged = scratch.index_objects()?;
+            let into = match objects {
+                Objects::Private => private.repo(),
+                Objects::Disposable => &scratch.repo,
+            };
+            super::private::import(into, source, &staged)?;
         }
-        let staged = scratch.index_objects()?;
-        let into = match objects {
-            Objects::Private => private.repo(),
-            Objects::Disposable => &scratch.repo,
-        };
-        super::private::import(into, source, &staged)?;
         Ok(scratch)
     }
 
@@ -184,6 +220,7 @@ impl Scratch {
     /// so the listing tells it to expect them, and fails on any error git reports, such as
     /// `error: invalid object` for a directory whose tree is missing, which git drops and
     /// lists nothing of; a warning, such as for a deprecated setting, counts for nothing.
+    #[tracing::instrument(skip_all)]
     fn index_objects(&mut self) -> Result<Vec<ObjectId>, Error> {
         let args = [
             "-c",
