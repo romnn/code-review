@@ -1,4 +1,5 @@
-//! The performance budget: a 50,000-line diff is analyzed in under a second in release mode.
+//! The performance budget: a 50,000-line diff is analyzed in under a second in release mode, and
+//! a diff that moves many repeated blocks across files stays within its bounds.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -107,6 +108,98 @@ fn analyzes_fifty_thousand_line_diff_quickly() -> eyre::Result<()> {
     eyre::ensure!(
         changed_lines >= 50_000,
         "only {changed_lines} changed lines"
+    );
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// How many bodies the functions of the repeated-blocks fixture share.
+const TEMPLATES: usize = 20;
+
+/// The functions `functions` of a file of the repeated-blocks fixture, in that order: each a
+/// header naming it and one of [`TEMPLATES`] bodies of six lines that every file shares, so
+/// each body line occurs about fifty times across the diff, and with `edited` every fifth
+/// function changes one line of its body.
+fn repeated_blocks(file: usize, functions: impl Iterator<Item = usize>, edited: bool) -> String {
+    let mut text = String::new();
+    for function in functions {
+        let template = (file * 40 + function) % TEMPLATES;
+        let factor = if edited && function % 5 == 0 { 7 } else { 3 };
+        // Writing to a `String` cannot fail.
+        writedoc!(
+            text,
+            "
+                pub fn file{file}_block{function}(input: u64, state: &mut State) -> u64 {{
+                    let first = input.wrapping_mul({template}).rotate_left(3);
+                    let second = first ^ state.seed_{template}.wrapping_add({factor});
+                    state.counter_{template} += second.count_ones() as u64;
+                    let third = second.wrapping_sub(state.counter_{template}) >> 2;
+                    state.history_{template}.push(third);
+                    third.max(first) / {template}.max(1)
+                }}
+            "
+        )
+        .ok();
+    }
+    text
+}
+
+/// Moves the 1,000 functions of 25 files, each one of twenty bodies, into 25 new files in
+/// another order, every fifth function edited, for about 16,000 changed lines whose bodies each
+/// match about fifty places: the candidate blocks of move detection stay within their bounds.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn analyzes_many_repeated_moved_blocks_quickly() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    for file in 0..25 {
+        repo.write(
+            &format!("src/old{file}.rs"),
+            &repeated_blocks(file, 0..40, false),
+        )?;
+    }
+    let base = repo.commit("base")?;
+    for file in 0..25 {
+        // The old files keep a line, so the new ones are additions rather than renames.
+        repo.write(&format!("src/old{file}.rs"), "pub struct State;\n")?;
+        let source = (file + 7) % 25;
+        repo.write(
+            &format!("src/new{file}.rs"),
+            &repeated_blocks(source, (0..40).rev(), true),
+        )?;
+    }
+    let head = repo.commit("head")?;
+    let git = Repo::discover(repo.path())?;
+    let (base, head) = (ObjectId::parse(&base)?, ObjectId::parse(&head)?);
+
+    let started = Instant::now();
+    let analysis = analyze(&git, &base, &head)?;
+    let elapsed = started.elapsed();
+
+    let changed_lines: usize = analysis
+        .units
+        .iter()
+        .filter_map(|unit| unit.chunk())
+        .map(|chunk| chunk.old.len + chunk.new.len)
+        .sum();
+    println!(
+        "analyzed {changed_lines} changed lines in {} units with {} moves in {elapsed:?}",
+        analysis.units.len(),
+        analysis.moves.len()
+    );
+    eyre::ensure!(
+        changed_lines >= 15_000,
+        "only {changed_lines} changed lines"
+    );
+    // Every function is found as a move, so detection stayed within its bounds rather than
+    // giving up on the revision.
+    eyre::ensure!(
+        analysis.moves.len() == 1_000,
+        "{} moves",
+        analysis.moves.len()
     );
     if cfg!(not(debug_assertions)) {
         eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");

@@ -154,8 +154,8 @@ enum Command {
     /// Bare IDs and revisions are taken only when --review names the review; an ID or revision
     /// of another review is refused.
     Mark {
-        /// Unit IDs (`u3-0007@<tag>`) or move IDs (`m3-0001@<tag>`), followed by the verdict:
-        /// seen, accepted, flagged or unseen.
+        /// Unit IDs (`u3-0007@<tag>`) or move IDs (`m3.4f9a2c1b7e0d@<tag>`), followed by the
+        /// verdict: seen, accepted, flagged or unseen.
         #[arg(required = true, num_args = 1..)]
         args: Vec<String>,
         /// Approve instead every unit of a capture of the checkout that its commits hold and

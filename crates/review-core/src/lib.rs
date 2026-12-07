@@ -84,9 +84,9 @@ pub use review::{
 pub use standing::{ReviewPolicy, Standing};
 pub use store::events::MarkVerdict;
 pub use view::{
-    ChangeKind, Changes, Collapse, Counts, Delta, DiffLine, DiffLineKind, FileChangeSummary,
-    FileStatus, FileTone, Interdiff, LineBytes, LineEnding, LineRun, Location, MoveEnd, MoveScript,
-    MoveView, NoteAttachment, Reopened, ResolvedNote, ReviewedBaseline, ReviewedHead, RevisionView,
-    ScopeAnchor, ShownRun, Side, SideDiff, SinceReviewed, SplitLine, Status, UnitsShown,
-    split_line_ending,
+    ChangeKind, Changes, Collapse, CopyView, Counts, Delta, DiffLine, DiffLineKind,
+    FileChangeSummary, FileStatus, FileTone, Interdiff, LineBytes, LineEnding, LineRun, Location,
+    MoveEnd, MoveScript, MoveView, NoteAttachment, Reopened, ResolvedNote, ReviewedBaseline,
+    ReviewedHead, RevisionView, ScopeAnchor, ShownRun, Side, SideDiff, SinceReviewed, SplitLine,
+    Status, UnitsShown, split_line_ending,
 };

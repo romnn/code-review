@@ -106,9 +106,11 @@ fn function_moved_to_another_file_is_one_move() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A block copied to two places is one move and one addition.
+/// A block removed from one file and added to two others has two destinations as well
+/// supported: neither is a move, the removal and both additions show in full, and each addition
+/// notes where the base held the code, which carries no review state.
 #[test]
-fn copied_block_is_one_move_and_one_addition() -> eyre::Result<()> {
+fn a_block_copied_to_two_places_is_no_move() -> eyre::Result<()> {
     let (_repo, review) = setup(
         &[
             (
@@ -151,13 +153,29 @@ fn copied_block_is_one_move_and_one_addition() -> eyre::Result<()> {
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
-    assert_that!(moves[0].kind, eq(MoveKind::Moved));
+    assert_that!(view.moves(), is_empty());
     let analysis = view.analysis();
-    let covered = analysis.units.iter().filter(|unit| unit.moved).count();
-    assert_that!(covered, eq(2));
     assert_that!(analysis.units.len(), eq(3));
+    for unit in view.unit_ids() {
+        assert!(!view.unit(unit)?.moved);
+        assert_that!(view.collapse(unit)?, none());
+    }
+    let copies: Vec<String> = view
+        .unit_ids()
+        .into_iter()
+        .flat_map(|unit| view.copies_into(unit))
+        .map(|copied| {
+            let (lines, origin) = (&copied.location, &copied.origin);
+            format!(
+                "{}:{}–{} ← {}:{}–{}",
+                lines.path, lines.line, lines.end_line, origin.path, origin.line, origin.end_line
+            )
+        })
+        .collect();
+    assert_that!(
+        copies,
+        elements_are![eq("b.rs:2–8 ← a.rs:2–8"), eq("c.rs:2–8 ← a.rs:2–8")]
+    );
     Ok(())
 }
 
@@ -826,7 +844,8 @@ fn partial_move_acknowledgement_leaves_chunk_unreviewed() -> eyre::Result<()> {
         .find(|unit| unit.path == "a.rs")
         .ok_or_else(|| eyre::eyre!("no source unit"))?;
     assert_that!(source.state, eq(UnitState::New));
-    let unknown: MoveId = format!("m{}-0009", view.number()).parse()?;
+    // An ID whose evidence no move of the revision has names nothing.
+    let unknown: MoveId = format!("m{}.000000000000", view.number()).parse()?;
     assert!(matches!(
         review.acknowledge_move(&history.current_view()?, unknown),
         Err(review_core::Error::UnknownMove(_))
@@ -1366,6 +1385,235 @@ fn an_analysis_cached_without_move_scripts_is_recomputed() -> eyre::Result<()> {
     assert_that!(
         rewritten["format"],
         eq(&serde_json::json!(review_core::analysis::ANALYSIS_FORMAT))
+    );
+    Ok(())
+}
+
+/// Each move: its kind and its two ends, as `Moved a.rs:2–8 → b.rs:2–8`.
+fn endpoints(view: &review_core::RevisionView<'_>) -> Vec<String> {
+    view.moves()
+        .into_iter()
+        .map(|found| {
+            let (source, target) = (&found.source.location, &found.target.location);
+            format!(
+                "{:?} {}:{}–{} → {}:{}–{}",
+                found.kind,
+                source.path,
+                source.line,
+                source.end_line,
+                target.path,
+                target.line,
+                target.end_line
+            )
+        })
+        .collect()
+}
+
+/// A block removed from one file and added to another, while a third file the change leaves
+/// alone holds the same lines, may as well be a copy of that file's code: no move shows, and
+/// the base holds the lines twice, so no copy is noted either.
+#[test]
+fn a_copy_surviving_elsewhere_is_evidence_against_a_move() -> eyre::Result<()> {
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.rs",
+                &formatdoc!(
+                    "
+                        fn keep() {{}}
+                        {FUNCTION}fn tail() {{}}
+                    "
+                ),
+            ),
+            ("b.rs", "fn b() {}\n"),
+            (
+                "c.rs",
+                &formatdoc! {"
+                fn c() {{}}
+                {FUNCTION}"},
+            ),
+        ],
+        &[
+            (
+                "a.rs",
+                indoc! {"
+                    fn keep() {}
+                    fn tail() {}
+                "},
+            ),
+            (
+                "b.rs",
+                &formatdoc! {"
+                fn b() {{}}
+                {FUNCTION}"},
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(view.moves(), is_empty());
+    for unit in view.unit_ids() {
+        assert_that!(view.copies_into(unit), is_empty());
+    }
+    Ok(())
+}
+
+/// Code added as a copy of a file the change leaves alone notes where it was copied from, and
+/// stays code to review: the note carries no review state.
+#[test]
+fn a_copy_from_an_unchanged_file_is_noted() -> eyre::Result<()> {
+    let (_repo, review) = setup(
+        &[
+            ("b.rs", "fn b() {}\n"),
+            (
+                "c.rs",
+                &formatdoc! {"
+                    fn c() {{}}
+                    {FUNCTION}fn tail() {{}}
+                "},
+            ),
+        ],
+        &[(
+            "b.rs",
+            &formatdoc! {"
+                fn b() {{}}
+                {FUNCTION}"},
+        )],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(view.moves(), is_empty());
+    let [unit] = view.unit_ids()[..] else {
+        eyre::bail!("one unit: {:?}", view.unit_ids());
+    };
+    let copies = view.copies_into(unit);
+    assert_that!(copies.len(), eq(1));
+    assert_that!(
+        (
+            copies[0].location.path.as_str(),
+            copies[0].location.line,
+            copies[0].location.end_line,
+            copies[0].origin.path.as_str(),
+            copies[0].origin.line,
+            copies[0].origin.end_line
+        ),
+        eq(("b.rs", 2, 8, "c.rs", 2, 8))
+    );
+    assert_that!(view.collapse(unit)?, none());
+    assert_that!(view.state(unit)?, eq(UnitState::New));
+    Ok(())
+}
+
+/// A move ID of the form earlier versions printed, `m1-0000`, numbered moves in order, so after
+/// the analysis is computed again it may name another move: it no longer parses, and an ID whose
+/// evidence no move has acknowledges nothing.
+#[test]
+fn an_old_move_ordinal_is_refused_after_the_cache_is_rebuilt() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(
+        "a.rs",
+        &formatdoc! {"
+            fn keep() {{}}
+            {FUNCTION}fn tail() {{}}
+        "},
+    )?;
+    repo.write("b.rs", "fn other() {}\n")?;
+    let base = repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "a.rs",
+        indoc! {"
+            fn keep() {}
+            fn tail() {}
+        "},
+    )?;
+    repo.write(
+        "b.rs",
+        &formatdoc! {"
+            fn other() {{}}
+            {FUNCTION}"},
+    )?;
+    let head = repo.commit("change")?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    // The cache as format 17 wrote it, whose moves had no evidence.
+    let path = review.dir().analysis(
+        &review_core::ObjectId::parse(&base)?,
+        &review_core::ObjectId::parse(&head)?,
+    );
+    let mut cached: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    cached["format"] = 17.into();
+    for found in cached["moves"]
+        .as_array_mut()
+        .ok_or_else(|| eyre::eyre!("no moves"))?
+    {
+        found
+            .as_object_mut()
+            .ok_or_else(|| eyre::eyre!("a move is an object"))?
+            .remove("evidence");
+    }
+    std::fs::write(&path, serde_json::to_vec(&cached)?)?;
+
+    let review = repo.review()?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert_that!(
+        rewritten["format"],
+        eq(&serde_json::json!(review_core::analysis::ANALYSIS_FORMAT))
+    );
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    assert!(moves[0].id.to_string().starts_with("m1."));
+    assert!(matches!(
+        "m1-0000".parse::<MoveId>(),
+        Err(review_core::ParseIdError::LegacyMove(_))
+    ));
+    let elsewhere: MoveId = "m1.000000000000".parse()?;
+    assert!(matches!(
+        review.acknowledge_move(&view, elsewhere),
+        Err(review_core::Error::UnknownMove(_))
+    ));
+    let history = review.history()?;
+    for unit in summaries(&history, view.number())? {
+        assert_that!(unit.state, eq(UnitState::New));
+    }
+    Ok(())
+}
+
+/// A file of five thousand lines moved whole into another is one plain move, found in time:
+/// each run is walked once, however many of its lines are anchors.
+#[test]
+fn a_large_file_moved_whole_is_one_move() -> eyre::Result<()> {
+    let body = (0..5_000)
+        .map(|index| format!("const VALUE_{index}: u64 = {index} * 7919;\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.rs",
+                &formatdoc! {"
+                fn keep() {{}}
+                {body}"},
+            ),
+            ("b.rs", "fn b() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn keep() {}\n"),
+            (
+                "b.rs",
+                &formatdoc! {"
+                fn b() {{}}
+                {body}"},
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved a.rs:2–5001 → b.rs:2–5001")]
     );
     Ok(())
 }

@@ -4,6 +4,7 @@
 //! It is content-addressed by those IDs, cached on disk, and knows nothing about revision numbers.
 
 pub(crate) mod build;
+mod copies;
 mod edits;
 mod moves;
 mod noise;
@@ -27,9 +28,10 @@ use crate::syntax::Language;
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.
 ///
-/// Version 16 records the [`Alignment`] that cut the chunks, and version 17 the edit script of
-/// each move with edits ([`Move::edits`]).
-pub const ANALYSIS_FORMAT: u32 = 17;
+/// Version 16 records the [`Alignment`] that cut the chunks, version 17 the edit script of each
+/// move with edits ([`Move::edits`]), and version 18 the moves chosen together, with the digest
+/// of their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]).
+pub const ANALYSIS_FORMAT: u32 = 18;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
@@ -83,6 +85,9 @@ pub struct Analysis {
     pub units: Vec<Unit>,
     /// Detected moves, as a presentation over the units.
     pub moves: Vec<Move>,
+    /// Added code the base holds once, as notes over the units that carry no review state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<Copied>,
     /// A digest of the rest of the analysis, which a correspondence records of the analyses
     /// whose units it links, so it never links the units of another analysis of the same
     /// snapshots; see [`Analysis::sealed`].
@@ -466,6 +471,10 @@ pub struct Move {
     /// It is a display hint only: it never makes a move plain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<Edit>,
+    /// A digest of the move's evidence, which its ID carries ([`crate::MoveId`]): the snapshot
+    /// pair, the full evidence of the units at its two ends, in that order, the lines it takes
+    /// of each, and its kind.
+    pub evidence: String,
 }
 
 impl Move {
@@ -479,6 +488,27 @@ impl Move {
     }
 }
 
+/// A run of added lines whose exact text the base tree holds once, and no move brings in: a
+/// note at its destination that says where it was copied from.
+///
+/// A copy carries no review state and has no ID: its lines stay code to review like any other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Copied {
+    /// The added lines.
+    pub target: MoveSide,
+    /// Where the base holds the same lines.
+    pub origin: Origin,
+}
+
+/// Lines of a file of the base tree, which need not belong to any review unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The file's path in the base.
+    pub path: String,
+    /// The lines.
+    pub lines: LineRange,
+}
+
 /// The full evidence of a unit, as recorded with a mark: both sides of the change, paths,
 /// modes and object IDs, and nothing derived such as highlights.
 #[derive(Debug, Serialize)]
@@ -486,6 +516,35 @@ struct Evidence<'a> {
     old: Option<&'a EntrySide>,
     new: Option<&'a EntrySide>,
     change: EvidenceChange<'a>,
+}
+
+/// What a move's ID is bound to: the snapshot pair, the full evidence of the units at its two
+/// ends, the lines it takes of each, and its kind.
+#[derive(Debug, Serialize)]
+struct MoveEvidence<'a> {
+    base: &'a ObjectId,
+    head: &'a ObjectId,
+    /// The evidence digests of the source unit and the target unit, in that order.
+    units: [String; 2],
+    source: RelativeLines,
+    target: RelativeLines,
+    kind: MoveKind,
+}
+
+/// The lines a move takes of one of its units, counted from the first line of that side.
+#[derive(Debug, Serialize)]
+struct RelativeLines {
+    offset: usize,
+    len: usize,
+}
+
+impl From<MoveSide> for RelativeLines {
+    fn from(side: MoveSide) -> Self {
+        Self {
+            offset: side.offset,
+            len: side.len,
+        }
+    }
 }
 
 /// The change part of a unit's evidence.
@@ -600,6 +659,25 @@ impl Analysis {
             change,
         };
         json_digest(&evidence).ok()
+    }
+
+    /// Returns the digest of the evidence of `found`, a move of this analysis, which its ID
+    /// carries: see [`Move::evidence`].
+    #[must_use]
+    pub(crate) fn move_evidence(&self, found: &Move) -> Option<String> {
+        let evidence = MoveEvidence {
+            base: &self.base,
+            head: &self.head,
+            units: [
+                self.evidence_digest(found.source.unit)?,
+                self.evidence_digest(found.target.unit)?,
+            ],
+            source: found.source.into(),
+            target: found.target.into(),
+            kind: found.kind,
+        };
+        let bytes = serde_json::to_vec(&evidence).ok()?;
+        Some(hex_digest(&bytes))
     }
 
     /// Finds the unit whose evidence has `digest`, if exactly one has.

@@ -429,6 +429,18 @@ pub struct MoveView {
     pub script: Option<MoveScript>,
 }
 
+/// Code copied from the base, for display: a note at its destination that carries no review
+/// state, while its lines stay code to review ([`crate::analysis::Copied`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CopyView {
+    /// The unit holding the copied lines.
+    pub unit: UnitId,
+    /// The copied lines, in the head file.
+    pub location: Location,
+    /// The same lines in the base, where they were copied from.
+    pub origin: Location,
+}
+
 /// A move's source lines, its target lines and its edit script ([`Move::edits`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveScript {
@@ -441,9 +453,9 @@ pub struct MoveScript {
 }
 
 impl MoveView {
-    /// Describes the move from the side of `unit`: "moved from `a.rs:3-9` (m1-0000)" at the
-    /// target, "moved to …" at the source, with "with edits" for a move with edits. `None` when
-    /// the move does not touch `unit`.
+    /// Describes the move from the side of `unit`: "moved from `a.rs:3-9` (m1.4f9a2c1b7e0d)" at
+    /// the target, "moved to …" at the source, with "with edits" for a move with edits. `None`
+    /// when the move does not touch `unit`.
     #[must_use]
     pub fn describe_for(&self, unit: UnitId) -> Option<String> {
         let edits = match self.kind {
@@ -972,12 +984,12 @@ impl Changes<'_> {
         if unit.moved
             && let Some(chunk) = unit.chunk()
         {
-            let covering = self.analysis.moves.iter().enumerate().find(|(_, found)| {
-                found.kind == MoveKind::Moved && found.covers(id.index(), chunk)
-            });
-            if let Some(found) = covering
-                .and_then(|(index, found)| self.move_view(MoveId::new(self.number, index), found))
-            {
+            let covering = self
+                .analysis
+                .moves
+                .iter()
+                .find(|found| found.kind == MoveKind::Moved && found.covers(id.index(), chunk));
+            if let Some(found) = covering.and_then(|found| self.move_view(found)) {
                 return Ok(Some(Collapse::Moved(Box::new(found))));
             }
         }
@@ -990,11 +1002,8 @@ impl Changes<'_> {
         self.analysis
             .moves
             .iter()
-            .enumerate()
-            .filter(|(_, found)| {
-                self.id(found.source.unit) == id || self.id(found.target.unit) == id
-            })
-            .filter_map(|(index, found)| self.move_view(MoveId::new(self.number, index), found))
+            .filter(|found| self.id(found.source.unit) == id || self.id(found.target.unit) == id)
+            .filter_map(|found| self.move_view(found))
             .collect()
     }
 
@@ -1319,18 +1328,47 @@ impl<'h> RevisionView<'h> {
 }
 
 impl Changes<'_> {
+    /// Returns the copies whose lines unit `id` adds, in line order.
+    #[must_use]
+    pub fn copies_into(&self, id: UnitId) -> Vec<CopyView> {
+        self.analysis
+            .copies
+            .iter()
+            .filter(|copied| self.id(copied.target.unit) == id)
+            .filter_map(|copied| {
+                let chunk = self.unit(id).ok()?.chunk()?;
+                let file = self.file(id).ok()?;
+                let start = chunk.new.start + copied.target.offset;
+                let origin = copied.origin.lines;
+                Some(CopyView {
+                    unit: id,
+                    location: Location {
+                        path: file.display_path().to_owned(),
+                        line: start + 1,
+                        end_line: start + copied.target.len.max(1),
+                    },
+                    origin: Location {
+                        path: copied.origin.path.clone(),
+                        line: origin.start + 1,
+                        end_line: origin.start + origin.len.max(1),
+                    },
+                })
+            })
+            .collect()
+    }
+
     /// Returns every move of this revision.
     #[must_use]
     pub fn moves(&self) -> Vec<MoveView> {
         self.analysis
             .moves
             .iter()
-            .enumerate()
-            .filter_map(|(index, found)| self.move_view(MoveId::new(self.number, index), found))
+            .filter_map(|found| self.move_view(found))
             .collect()
     }
 
-    fn move_view(&self, id: MoveId, found: &Move) -> Option<MoveView> {
+    fn move_view(&self, found: &Move) -> Option<MoveView> {
+        let id = MoveId::of(self.number, &found.evidence)?;
         let end = |side: crate::analysis::MoveSide, removed: bool| -> Option<MoveEnd> {
             let unit = self.id(side.unit);
             let chunk = self.unit(unit).ok()?.chunk()?;
@@ -1384,15 +1422,23 @@ impl Changes<'_> {
     /// Returns the units a plain move covers completely, on both sides: acknowledging the move
     /// marks exactly these.
     ///
+    /// The ID must name exactly one move of this revision by its evidence, so an ID printed
+    /// before the analysis was computed again names no other code.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::UnknownMove`] for a move of another revision or out of range, and
-    /// [`Error::MoveHasEdits`] for a move with edits.
+    /// Returns [`Error::UnknownMove`] for a move of another revision, or one whose evidence no
+    /// move or more than one of this revision has, and [`Error::MoveHasEdits`] for a move with
+    /// edits.
     pub fn units_covered_by_move(&self, id: MoveId) -> Result<Vec<UnitId>, Error> {
-        let found = (id.revision() == self.number)
-            .then(|| self.analysis.moves.get(id.index()))
-            .flatten()
-            .ok_or(Error::UnknownMove(id))?;
+        let mut named = self
+            .analysis
+            .moves
+            .iter()
+            .filter(|found| id.revision() == self.number && id.names(&found.evidence));
+        let (Some(found), None) = (named.next(), named.next()) else {
+            return Err(Error::UnknownMove(id));
+        };
         if found.kind != MoveKind::Moved {
             return Err(Error::MoveHasEdits(id));
         }

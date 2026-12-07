@@ -846,6 +846,7 @@ mod tests {
                 files: Vec::new(),
                 units: Vec::new(),
                 moves: Vec::new(),
+                copies: Vec::new(),
                 digest: String::new(),
             }))
         };
