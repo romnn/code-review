@@ -1423,7 +1423,8 @@ impl Changes<'_> {
     /// marks exactly these.
     ///
     /// The ID must name exactly one move of this revision by its evidence, so an ID printed
-    /// before the analysis was computed again names no other code.
+    /// before the analysis was computed again names no other code, unless another move's
+    /// evidence digest shares the ID's 48-bit prefix.
     ///
     /// # Errors
     ///

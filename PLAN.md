@@ -83,7 +83,8 @@ in full rather than guessing.
   `u1-0000`; and `m<revision>.<evidence>`, such as `m3.4f9a2c1b7e0d`, twelve hexadecimal digits
   of the SHA-256 of the move's evidence: the snapshot pair, the full evidence of the units at its
   two ends in that order, the lines it takes of each and its kind. A move ID names the one move
-  of its revision with that evidence, or none; the ordinal form earlier versions printed,
+  of its revision whose evidence digest starts with those digits, or none; the ordinal form
+  earlier versions printed,
   `m3-0002`, is refused with a word to run `cr show` again.
   `cr` qualifies them with the review's tag, the first eight hex digits of the SHA-256 of its key
   (`ReviewKey::tag`), as `u3-0007@3fa2b1c0`, and revisions as `3@3fa2b1c0`.
@@ -621,8 +622,10 @@ Moves are a presentation over review units, not units of their own:
   code that occurs at most eight times on each side, and runs within 16 lines of a run found. A
   block bridges runs across gaps of at most 16 lines on either side, so a list moved with an
   entry inserted into it is one move with edits, the entry shown once as new; where two runs
-  overlap at their edges the later gives up its first lines. Only a finished block must meet the
-  thresholds.
+  overlap at their edges the later gives up its first lines. Between two runs every chain that
+  pairs the most lines is a candidate, so two pairings as good as each other both compete. Only a
+  finished block must meet the thresholds. A block whose removed or added lines survive
+  unchanged elsewhere in the base tree is no candidate.
 - Blocks are chosen together, not one at a time: every removed and added line costs one, each
   pair of lines of code a block holds saves two, and the gap lines inside a block keep their
   cost, so a weak bridge never beats a strong exact block. The selection is the set of whole
@@ -631,16 +634,23 @@ Moves are a presentation over review units, not units of their own:
   a million search states per revision; a component past them keeps its code removed and added,
   with no greedy fallback, and a revision whose candidates outgrow their bounds shows no moves.
 - A move shows only when it is unambiguous: every pair of lines of code behind it is in every
-  selection within one matched line of the best. A block moved to two places, two sources for
-  one place, or a near-best selection without the pairing shows the code removed and added in
-  full. So does a block whose removed or added lines survive unchanged elsewhere in the base
-  tree, which is read for that in path order within 32 MiB, files outside the change included.
-- A run of added lines that no move brings in, of at least 3 lines and 20 tokens, whose exact
-  text the base tree holds once, notes "copied from `path:lines`" above its lines in both front
-  ends and in `cr show`. A copy carries no review state and has no ID; its lines stay code to
-  review. A block moved to two places notes the same origin at both.
+  competing selection, one within one matched line of the best whose pairs no other selection
+  holds all of and more. A selection another extends, such as a block's exact prefix beside the
+  block bridged across a line inserted near its end, competes with nothing. A block moved to two
+  places, two sources for one place, or a near-best selection that could add the missing pair
+  only by giving up one of its own shows the code removed and added in full.
+- The base tree is the evidence, read whole on every analysis that has a chunk side as long as
+  a move: every blob within the 8 MiB cap on diffed blobs, by the sizes `git ls-tree -l` lists
+  before any content is read, and of those every one without a NUL byte in its first 8000 bytes,
+  compared line by line byte for byte with line endings, never through the reviewed tree's
+  attributes. A file whose content changed without a chunk of text keeps none of its lines. If
+  git cannot read the tree, the revision shows no moves and no copies.
+- A run of added lines that no move brings in and that may not have stayed, of at least 3 lines
+  and 20 tokens, whose exact text the base tree holds once, notes "copied from `path:lines`"
+  above its lines in both front ends and in `cr show`. A copy carries no review state and has no
+  ID; its lines stay code to review. A block moved to two places notes the same origin at both.
 - A move's ID is bound to its evidence (see "Concepts"), so an ID printed before an analysis is
-  computed again never marks another block.
+  computed again marks another block only if that block's digest shares the ID's 48-bit prefix.
 - Code that may have stayed where it was is never part of a move. A file's chunks fall into
   regions, separated by unchanged lines of code (a letter or digit) whose text occurs once in
   each version, so each marks one place; blank lines, brackets and repeated lines such as Ruby's

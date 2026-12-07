@@ -182,49 +182,63 @@ and the front ends paint it.
   runs of one pair of chunks across gaps of at most sixteen lines on either side, enough for a
   changelog entry inserted into a moved list, and never across a line that may have stayed, on
   either side; where two runs overlap at their edges, as the brackets of an inserted entry repeat
-  those of the entries around it, the later run gives up its first lines. Only a finished block
-  must have three removed lines, twenty tokens and four in five lines equal, so bridges follow a
-  gap even where a block is short of that on the way. Every removed and every added line costs
-  one, each pair of lines of code a block's runs hold saves two, and the lines between its runs
-  keep their cost, so a weak bridge never beats a strong exact block and selecting nothing saves
+  those of the entries around it, the later run gives up its first lines. From each run,
+  bridging follows only the bridges that reach on from it, and between two runs it keeps every
+  chain that pairs the most lines, so two pairings as good as each other through different runs,
+  as when an entry of the block arrives twice, are both candidates. Only a finished block must
+  have three removed lines, twenty tokens and four in five lines equal, so bridges follow a gap
+  even where a block is short of that on the way. A block whose removed or added lines the base
+  tree holds byte for byte where they survive unchanged may as well be a copy of that code, so it
+  is no candidate: the selection never sees it. Every removed and every added line costs one,
+  each pair of lines of code a block's runs hold saves two, and the lines between its runs keep
+  their cost, so a weak bridge never beats a strong exact block and selecting nothing saves
   nothing; among selections that save as much, fewer blocks win, then more paired lines, and how
   far code moved counts for nothing. The selection is the set of whole blocks, disjoint on both
   sides, that saves the most. Blocks compete only within a conflict component, found by sweeping
   each side's spans, and each component is searched exactly, every block included and excluded
-  in turn, after dropping the blocks another beats in every selection, such as one run of a
-  bridged block: sixteen blocks a component at most, and a million states for the revision. A
+  in turn: sixteen blocks a component at most, and a million states for the revision. A
   component past either bound keeps its code removed and added, nothing is chosen greedily, and a
   revision whose runs or bridges outgrow their own bounds shows no move at all, since its
   conflicts are unknown. The brackets and blank lines at a block's two ends compete for nothing,
   so two blocks side by side never fuse into one component over the brace between them; once
   chosen, each block takes back those of its ends no other chosen block took. A block of the best
-  selection shows only when every pair of lines of code behind it is in every selection that
-  saves within one pair of the best: a block that went to two places, two blocks that came to
-  one, or a near-best selection without the pairing all leave the code removed and added in
-  full, while the same pairing split into two blocks is no competition. The base tree is
-  searched in path order, the files the change leaves alone too, within 32 MiB, for code that
-  survives unchanged elsewhere: a block whose removed or added lines survive byte for byte
-  elsewhere may as well be a copy of that code, so it does not show either. A block shown then
-  goes through the plain-move proof and gets its edit script as before. A block's lines are in
-  file order, and so are the moves. An assignment of removed runs to added ones, such as
-  Kuhn-Munkres, was rejected: it cannot let two overlapping blocks' outer neighbours coexist
-  while excluding the one between them. So was choosing the longest run first, which commits to
-  part of the evidence before weighing the whole, and a greedy choice past the search's bounds,
-  which would show a move nothing checked.
-- **A copy is a note.** A run of added lines that no move brings in, of three lines, twenty
-  tokens and a line of code at least, whose exact lines the base tree holds once, notes where
-  above its lines, as "↙ copied from src/a.rs:3–9", in both front ends through review-ui's rows
-  and in `cr show`. The origin is a place in the base, which needs no review unit: an unchanged
-  file, the removed side of one that changed, or code that survives. A copy carries no review
-  state and has no ID; its lines stay added code to review. A block moved to two places is no
-  move, and each place notes the origin, which the base holds once. When the search runs out of
-  budget before the whole tree is read, no occurrence is known to be the only one, so no copy is
-  noted.
+  selection shows only when every pair of lines of code behind it is in every competing
+  selection: one that saves within one pair of the best, and whose pairs no other selection of
+  the component holds all of and more. A selection another extends is a weaker account of the
+  same pairing, such as a block's exact four lines beside the block bridged across a line
+  inserted next to its end, and competes with nothing, so that block shows as one move with
+  edits. A block that went to two places, two blocks that came to one, or a near-best selection
+  that could add the missing pair only by giving up one of its own all leave the code removed
+  and added in full, while the same pairing split into two blocks is no competition. A block
+  shown then goes through the plain-move proof and gets its edit script as before. A block's
+  lines are in file order, and so are the moves. An assignment of removed runs to added ones,
+  such as Kuhn-Munkres, was rejected: it cannot let two overlapping blocks' outer neighbours
+  coexist while excluding the one between them. So was choosing the longest run first, which
+  commits to part of the evidence before weighing the whole, and a greedy choice past the
+  search's bounds, which would show a move nothing checked.
+- **The base tree is the evidence, read whole.** Every analysis reads the pinned base tree in
+  one pass: every blob no larger than the 8 MiB cap on diffed blobs, by the size `git ls-tree
+  -l` lists before any content is read, so a larger one is never streamed, and of those every
+  one without a NUL byte in its first 8000 bytes. The domain depends on the tree alone, not on
+  the order of reading, and never on the reviewed tree's attributes, which `git grep` would
+  apply, as a `-diff` attribute hides its matches. Lines compare byte for byte with their line
+  endings. A changed file keeps the lines no chunk of it removes; one whose content changed
+  without a chunk of text, as a file replaced by binary content, keeps none. When git cannot
+  read the tree, the revision shows no moves and no copies, only its code removed and added.
+- **A copy is a note.** A run of added lines that no move brings in and that may not have
+  stayed, of three lines, twenty tokens and a line of code at least, whose exact lines the base
+  tree holds once, notes where above its lines, as "↙ copied from src/a.rs:3–9", in both front
+  ends through review-ui's rows and in `cr show`. The origin is a place in the base, which needs
+  no review unit: an unchanged file, the removed side of one that changed, or code that
+  survives. A copy carries no review state and has no ID; its lines stay added code to review. A
+  block moved to two places is no move, and each place notes the origin, which the base holds
+  once.
 - **A move's ID is bound to its evidence.** It is `m<revision>.<twelve hexadecimal digits>`,
   such as `m3.4f9a2c1b7e0d`, the digits a SHA-256 of the snapshot pair, the full evidence of the
   units at the move's two ends in that order, the lines it takes of each and its kind. An ID
   names the one move of its revision with that evidence, or none, so an ID printed before an
-  analysis is computed again never marks another block. The ordinal IDs earlier versions printed,
+  analysis is computed again marks another block only if that block's digest shares the ID's
+  48-bit prefix. The ordinal IDs earlier versions printed,
   such as `m3-0002`, are refused with a word to run `cr show` again, and mark nothing.
 - **One view for every comparison of two versions.** A chunk that a move touches still shows
   line for line, and a formatting-only one shows its new lines once, quietly, both versions side
@@ -289,9 +303,10 @@ and the front ends paint it.
   moves rather than some.
 - Move IDs printed before IDs carried their evidence stop working, and `cr mark` says to run
   `cr show` again.
-- Analysing a revision reads the base tree's files, up to the budget, when it has a move or a
-  run of added lines worth searching; `crates/review-core/tests/acceptance/perf.rs` holds the
-  bounds to account on a diff of a thousand repeated blocks moved across files.
+- Analysing a revision reads every text blob of the base tree when a chunk has a side as long
+  as a move, a full pass on each such capture; `crates/review-core/tests/acceptance/perf.rs`
+  holds the bounds to account on a diff of a thousand repeated blocks moved across files and on
+  4,100 records moved in reverse order.
 - A switch between unified and side by side, or back to a file left in the other layout, finds
   the reader's line by its key, since the two build different rows. Side by side, each line is
   found at the row that shows it, and a unit lands at the first row of its run, where a line

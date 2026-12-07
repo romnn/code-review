@@ -9,8 +9,8 @@
   with it: a block moved to two places, or whose code survives unchanged elsewhere, shows removed
   and added in full. Added code copied from somewhere in the base, a file the change leaves alone
   included, notes where it came from, as "copied from src/a.rs:3–9", and stays code to review.
-  Several moves out of or into one hunk each fold to their own line. Cached analyses are computed
-  again.
+  Several moves out of or into one hunk each fold to their own line, and Enter on that hunk
+  follows each in turn. Cached analyses are computed again.
 - **Breaking:** move IDs carry their evidence. `cr show` prints a move as `m3.4f9a2c1b7e0d`
   rather than `m3-0002`, and `cr mark` refuses the old form, which may name another move after
   an analysis is computed again. Run `cr show` again and pass the move ID it prints.

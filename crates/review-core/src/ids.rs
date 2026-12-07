@@ -389,7 +389,8 @@ impl<'de> Deserialize<'de> for UnitId {
 /// ([`crate::analysis::Move::evidence`]).
 ///
 /// The digest binds the ID to the code the move pairs, so an ID printed before an analysis was
-/// computed again never names another move; it names none instead.
+/// computed again names the same move or none, unless another move's digest shares its 48-bit
+/// prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MoveId {
     revision: RevisionNumber,
