@@ -1503,7 +1503,14 @@ mod tests {
     #[test]
     fn evidence_cache_matches_cold_on_formatter_pass() -> eyre::Result<()> {
         let dir = testing::committed(&[
-            ("keep.rs", "fn keep() -> u32 {\n    1\n}\n"),
+            (
+                "keep.rs",
+                indoc! {"
+                    fn keep() -> u32 {
+                        1
+                    }
+                "},
+            ),
             ("format_all.rs", "fn all(a: u32, b: u32) -> u32 { a + b }\n"),
             (
                 "mixed.rs",
@@ -1517,7 +1524,14 @@ mod tests {
             ),
         ])?;
         let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
-        std::fs::write(dir.path().join("keep.rs"), "fn keep() -> u32 {\n    2\n}\n")?;
+        std::fs::write(
+            dir.path().join("keep.rs"),
+            indoc! {"
+                fn keep() -> u32 {
+                    2
+                }
+            "},
+        )?;
         std::fs::write(
             dir.path().join("format_all.rs"),
             "fn all(a: u32, b: u32) -> u32 { a + b + 0 }\n",
@@ -1616,7 +1630,10 @@ mod tests {
         let dir = testing::committed(&[
             (
                 "source.rs",
-                &format!("fn keep_source() {{}}\n\n{moved_block}"),
+                &formatdoc! {"
+                    fn keep_source() {{}}
+
+                    {moved_block}"},
             ),
             ("dest.rs", "fn keep_dest() {}\n"),
             ("other.rs", "fn other() -> u32 { 1 }\n"),
@@ -1637,7 +1654,10 @@ mod tests {
         let edited_block = moved_block.replace("wrapping_sub", "saturating_sub");
         std::fs::write(
             dir.path().join("dest.rs"),
-            format!("fn keep_dest() {{}}\n\n{edited_block}"),
+            formatdoc! {"
+                fn keep_dest() {{}}
+
+                {edited_block}"},
         )?;
         let second = commit_all(dir.path(), "move with edit")?;
         let with_edit = check_cached(&repo, &base, &second, &cache)?;
@@ -1651,7 +1671,10 @@ mod tests {
         // Third capture makes the move exact; `source.rs` still hits cache and must become moved.
         std::fs::write(
             dir.path().join("dest.rs"),
-            format!("fn keep_dest() {{}}\n\n{moved_block}"),
+            formatdoc! {"
+                fn keep_dest() {{}}
+
+                {moved_block}"},
         )?;
         let third = commit_all(dir.path(), "exact move")?;
         let exact = check_cached(&repo, &base, &third, &cache)?;
@@ -1768,7 +1791,12 @@ mod tests {
             let anchor_line_three = compute_gamma(anchor_line_two, input_f, input_g);
         "};
         let dir = testing::committed(&[
-            ("a_source.rs", &format!("fn keep_a() {{}}\n{block}")),
+            (
+                "a_source.rs",
+                &formatdoc! {"
+                    fn keep_a() {{}}
+                    {block}"},
+            ),
             ("b_target.rs", "fn keep_b() {}\n"),
             ("c_crowd.rs", "fn keep_c() {}\n"),
         ])?;
@@ -1776,13 +1804,17 @@ mod tests {
         std::fs::write(dir.path().join("a_source.rs"), "fn keep_a() {}\n")?;
         std::fs::write(
             dir.path().join("b_target.rs"),
-            format!("fn keep_b() {{}}\n{block}"),
+            formatdoc! {"
+                fn keep_b() {{}}
+                {block}"},
         )?;
         // 64 copies in `c_crowd.rs` + 1 copy in `b_target.rs` = 65 added occurrences (> 64).
         let sixty_four = block.repeat(64);
         std::fs::write(
             dir.path().join("c_crowd.rs"),
-            format!("fn keep_c() {{}}\n{sixty_four}"),
+            formatdoc! {"
+                fn keep_c() {{}}
+                {sixty_four}"},
         )?;
         let over_limit = commit_all(dir.path(), "65 occurrences")?;
 
@@ -1800,7 +1832,9 @@ mod tests {
         let sixty_three = block.repeat(63);
         std::fs::write(
             dir.path().join("c_crowd.rs"),
-            format!("fn keep_c() {{}}\n{sixty_three}"),
+            formatdoc! {"
+                fn keep_c() {{}}
+                {sixty_three}"},
         )?;
         let at_limit = commit_all(dir.path(), "64 occurrences")?;
         let hits_before = cache.hits();
@@ -1829,8 +1863,18 @@ mod tests {
         ])?;
         let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
         let padding = "let line_padding = 1234567890;\n".repeat(40);
-        std::fs::write(dir.path().join("a.rs"), format!("fn a() {{}}\n{padding}"))?;
-        std::fs::write(dir.path().join("b.rs"), format!("fn b() {{}}\n{padding}"))?;
+        std::fs::write(
+            dir.path().join("a.rs"),
+            formatdoc! {"
+                fn a() {{}}
+                {padding}"},
+        )?;
+        std::fs::write(
+            dir.path().join("b.rs"),
+            formatdoc! {"
+                fn b() {{}}
+                {padding}"},
+        )?;
         let first = commit_all(dir.path(), "two files")?;
         let repo = Repo::discover(dir.path())?;
 
@@ -1846,7 +1890,12 @@ mod tests {
         assert!(bounded.lock().retained_bytes <= two_bytes);
 
         // Adding a third large file forces eviction while staying within the byte bound.
-        std::fs::write(dir.path().join("c.rs"), format!("fn c() {{}}\n{padding}"))?;
+        std::fs::write(
+            dir.path().join("c.rs"),
+            formatdoc! {"
+                fn c() {{}}
+                {padding}"},
+        )?;
         let second = commit_all(dir.path(), "three files")?;
         check_cached(&repo, &base, &second, &bounded)?;
         assert!(bounded.lock().retained_bytes <= two_bytes);
