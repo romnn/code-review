@@ -1,5 +1,6 @@
 //! The histories a review last read, kept in memory, so a review that reads its history again
 //! and again, as a live working-tree review does on every capture, derives only what is new.
+//! Its evidence cache reuses unchanged per-file diffs and the base tree's move and copy evidence.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -80,7 +81,7 @@ pub(super) struct Memo {
 }
 
 impl Memo {
-    /// Returns the bounded file-local evidence cache shared across captures of this review.
+    /// Returns the bounded analysis evidence shared across captures of this review.
     pub(super) fn evidence_cache(&self) -> &SharedEvidenceCache {
         &self.evidence
     }

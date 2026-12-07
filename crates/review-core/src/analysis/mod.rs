@@ -3,6 +3,7 @@
 //! An analysis is a pure function of its `(base, head)` snapshot pair.
 //! It is content-addressed by those IDs, cached on disk, and knows nothing about revision numbers.
 
+mod base_index;
 pub(crate) mod build;
 mod copies;
 mod edits;
@@ -16,7 +17,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-pub use build::analyze;
+pub use build::{AnalysisDraft, analyze};
 pub use noise::NoiseCategory;
 
 pub(crate) use build::CONTEXT_LINES;
@@ -25,6 +26,13 @@ use crate::error::Error;
 use crate::git::{ChangeStatus, FileMode};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::Language;
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    if cancelled() {
+        return Err(Error::AnalysisCancelled);
+    }
+    Ok(())
+}
 
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.

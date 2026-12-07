@@ -1,4 +1,4 @@
-//! The evidence of moves and copies, read from the base tree in one pass.
+//! The evidence of moves and copies, from the base tree and the changed head blobs.
 //!
 //! - **Witnesses.** A witness is a line of code whose trimmed text occurs exactly once in the base
 //!   tree and exactly once in the head tree; every move pairs one (see the moves module). The
@@ -24,10 +24,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use super::{Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind};
-use crate::error::Error;
+use super::base_index::{BaseIndex, SharedBaseIndex};
 use super::build::LazyBlobs;
-use crate::git::{Blob, BlobReader, EntryType, MAX_TEXT_BLOB_BYTES, Repo};
+use super::{
+    Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind, check_cancelled,
+};
+use crate::error::Error;
+use crate::git::{Blob, EntryType, MAX_TEXT_BLOB_BYTES};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::text::{anchorable, generic_tokens, split_lines};
 
@@ -37,12 +40,12 @@ const MIN_LINES: usize = 3;
 const MIN_TOKENS: usize = 20;
 /// Lines occurring more often than this in the base are no anchors for a copy; a copy still
 /// extends through them.
-const MAX_ANCHOR_OCCURRENCES: usize = 64;
+pub(super) const MAX_ANCHOR_OCCURRENCES: usize = 64;
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
 
 /// Whether `bytes` is text by git's rule: no NUL byte in its first 8000 bytes.
-fn text(bytes: &[u8]) -> bool {
+pub(super) fn text(bytes: &[u8]) -> bool {
     !bytes
         .get(..BINARY_PROBE_BYTES)
         .unwrap_or(bytes)
@@ -51,10 +54,17 @@ fn text(bytes: &[u8]) -> bool {
 
 /// The lines of `bytes`, each with its line ending, decoded on its own; `None` for a line that
 /// is not UTF-8.
-fn lines(bytes: &[u8]) -> impl Iterator<Item = Option<&str>> {
+pub(super) fn lines(bytes: &[u8]) -> impl Iterator<Item = Option<&str>> {
     bytes
         .split_inclusive(|&byte| byte == b'\n')
         .map(|line| std::str::from_utf8(line).ok())
+}
+
+/// The base against which move and copy detection runs.
+pub(super) struct BaseScope<'a> {
+    pub base: &'a ObjectId,
+    pub index: Option<&'a SharedBaseIndex>,
+    pub cancelled: &'a dyn Fn() -> bool,
 }
 
 /// Reads the text blobs of the base tree `base`, the domain of the evidence, in path order,
@@ -64,12 +74,12 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = Option<&str>> {
 ///
 /// Returns an error when git cannot list the tree or read a blob of it.
 fn scan_scope(
-    repo: &Repo,
-    base: &ObjectId,
-    blobs: &mut BlobReader,
+    scope: &BaseScope<'_>,
+    blobs: &mut LazyBlobs,
     mut visit: impl FnMut(Option<String>, &[u8]),
 ) -> Result<(), Error> {
-    for entry in repo.tree_blobs(base)? {
+    for entry in blobs.repo().tree_blobs(scope.base)? {
+        check_cancelled(scope.cancelled)?;
         if entry.size > MAX_TEXT_BLOB_BYTES {
             continue;
         }
@@ -84,9 +94,9 @@ fn scan_scope(
 
 /// A line of a file of the base tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BaseLine {
-    file: usize,
-    line: usize,
+pub(super) struct BaseLine {
+    pub file: usize,
+    pub line: usize,
 }
 
 /// A file of the base tree that holds an anchor for an added line.
@@ -126,9 +136,8 @@ impl BaseLines {
     ///
     /// Returns an error when git cannot list the tree or read a blob.
     pub(super) fn scan(
-        repo: &Repo,
-        base: &ObjectId,
-        blobs: &mut LazyBlobs<'_>,
+        scope: &BaseScope<'_>,
+        blobs: &mut LazyBlobs,
         files: &[FileChange],
         units: &[Unit],
     ) -> Result<Self, Error> {
@@ -137,6 +146,7 @@ impl BaseLines {
         let mut occurrences = Vec::new();
         let mut wanted = false;
         for unit in units {
+            check_cancelled(scope.cancelled)?;
             let Some(chunk) = unit.chunk() else {
                 continue;
             };
@@ -179,15 +189,22 @@ impl BaseLines {
         if evidence.counts.is_empty() && evidence.occurrences.iter().all(Option::is_none) {
             return Ok(evidence);
         }
-        scan_scope(repo, base, blobs.reader()?, |path, bytes| {
-            evidence.add(path, bytes);
-        })?;
-        evidence.keep_origins();
+        let indexed = match scope.index {
+            Some(index) => index.populate(scope, blobs, &mut evidence)?,
+            None => false,
+        };
+        if !indexed {
+            scan_scope(scope, blobs, |path, bytes| {
+                evidence.add(path, bytes);
+            })?;
+            evidence.keep_origins();
+        }
         evidence.counts.retain(|_, (base, _)| *base == 1);
         if evidence.counts.is_empty() {
             return Ok(evidence);
         }
         for file in files {
+            check_cancelled(scope.cancelled)?;
             let Some(new) = &file.new else {
                 continue;
             };
@@ -205,6 +222,63 @@ impl BaseLines {
             }
         }
         Ok(evidence)
+    }
+
+    /// Projects candidate counts and anchors from the full tree.
+    ///
+    /// All possible origins, including unnamed ones, supply their exact lines to the same run
+    /// matcher the scan uses.
+    pub(super) fn read_index(
+        &mut self,
+        index: &BaseIndex,
+        blobs: &mut LazyBlobs,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        for (text, (base, _)) in &mut self.counts {
+            *base = index.count(text);
+        }
+        let mut origins = BTreeMap::new();
+        for (text, &id) in &self.interned {
+            let Some(anchor @ Some(_)) = self.occurrences.get_mut(id as usize) else {
+                continue;
+            };
+            *anchor = index.anchors(text);
+            for position in anchor.iter().flatten() {
+                origins.entry(position.file).or_insert(0);
+            }
+        }
+        for (&file, local) in &mut origins {
+            check_cancelled(cancelled)?;
+            let origin = index.origin(file).ok_or_else(|| Error::UnexpectedOutput {
+                program: "git",
+                command: "ls-tree".to_owned(),
+                detail: format!("base index has no origin for entry {file}"),
+            })?;
+            let Blob::Content(bytes) = blobs.read(&origin.oid)? else {
+                return Err(Error::UnexpectedOutput {
+                    program: "git",
+                    command: "cat-file --batch".to_owned(),
+                    detail: format!("indexed origin {} exceeds the blob size limit", origin.oid),
+                });
+            };
+            *local = self.files.len();
+            self.add_origin(origin.path.clone(), &bytes);
+        }
+        for position in self.occurrences.iter_mut().flatten().flatten() {
+            if let Some(&local) = origins.get(&position.file) {
+                position.file = local;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_origin(&mut self, path: Option<String>, bytes: &[u8]) {
+        self.files.push(BaseFile {
+            path,
+            lines: lines(bytes)
+                .map(|line| self.interned.get(line?).copied())
+                .collect(),
+        });
     }
 
     /// Counts the lines of the base blob `bytes` that may be witnesses and indexes its anchors,
@@ -235,12 +309,7 @@ impl BaseLines {
             }
         }
         if has_anchor {
-            self.files.push(BaseFile {
-                path,
-                lines: lines(bytes)
-                    .map(|line| self.interned.get(line?).copied())
-                    .collect(),
-            });
+            self.add_origin(path, bytes);
         }
     }
 
@@ -312,9 +381,11 @@ impl BaseLines {
         units: &[Unit],
         moves: &[Move],
         stays: impl Fn(UnitIndex) -> Vec<bool>,
-    ) -> Vec<Copied> {
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<Copied>, Error> {
         let mut copies = Vec::new();
         for (index, unit) in units.iter().enumerate() {
+            check_cancelled(cancelled)?;
             let (UnitKind::Chunk(chunk), false) = (&unit.kind, unit.formatting_only) else {
                 continue;
             };
@@ -363,7 +434,7 @@ impl BaseLines {
                 });
             }
         }
-        copies
+        Ok(copies)
     }
 
     /// The maximal runs of the `free` lines among `lines`, interned as `ids`, that the base holds
@@ -471,9 +542,9 @@ mod tests {
     use color_eyre::eyre;
     use indoc::indoc;
 
-    use super::{BaseLines, LazyBlobs, MAX_ANCHOR_OCCURRENCES, Repo, bump};
+    use super::{BaseLines, BaseScope, LazyBlobs, MAX_ANCHOR_OCCURRENCES, bump};
     use crate::analysis::{Chunk, EntrySide, FileChange, Unit, UnitKind};
-    use crate::git::ChangeStatus;
+    use crate::git::{ChangeStatus, Repo};
     use crate::ids::ObjectId;
     use crate::testing::{committed, git};
 
@@ -502,7 +573,12 @@ mod tests {
         let missing = ObjectId::parse(&"1".repeat(40))?;
         let mut blobs = LazyBlobs::new(&repo);
 
-        BaseLines::scan(&repo, &missing, &mut blobs, &[], &units(CODE, ""))?;
+        let scope = BaseScope {
+            base: &missing,
+            index: None,
+            cancelled: &|| false,
+        };
+        BaseLines::scan(&scope, &mut blobs, &[], &units(CODE, ""))?;
         Ok(())
     }
 
@@ -514,7 +590,12 @@ mod tests {
         let missing = ObjectId::parse(&"1".repeat(40))?;
         let mut blobs = LazyBlobs::new(&repo);
 
-        BaseLines::scan(&repo, &missing, &mut blobs, &[], &units("", "\n\n\n"))?;
+        let scope = BaseScope {
+            base: &missing,
+            index: None,
+            cancelled: &|| false,
+        };
+        BaseLines::scan(&scope, &mut blobs, &[], &units("", "\n\n\n"))?;
         Ok(())
     }
 
@@ -540,9 +621,19 @@ mod tests {
         let mut blobs = LazyBlobs::new(&repo);
         let units = units("", CODE);
 
-        let evidence = BaseLines::scan(&repo, &base, &mut blobs, &files, &units)?;
+        let scope = BaseScope {
+            base: &base,
+            index: None,
+            cancelled: &|| false,
+        };
+        let evidence = BaseLines::scan(&scope, &mut blobs, &files, &units)?;
 
-        assert_eq!(evidence.copies(&units, &[], |_| Vec::new()).len(), 1);
+        assert_eq!(
+            evidence
+                .copies(&units, &[], |_| Vec::new(), &|| false)?
+                .len(),
+            1
+        );
         Ok(())
     }
 

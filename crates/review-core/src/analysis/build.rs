@@ -1,5 +1,6 @@
 //! Computing an [`Analysis`] from a snapshot pair.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
@@ -7,6 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Serialize;
 
+use super::base_index::SharedBaseIndex;
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
@@ -88,8 +90,7 @@ pub(crate) fn analyze_with_cache(
     alignment: Alignment,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
-    let keys = file_evidence_keys(repo, base, head, alignment)?;
-    analyze_keys(repo, base, head, alignment, keys, cache)
+    analyze_diff(repo, base, head, alignment, cache)?.complete(&|| false)
 }
 
 /// Finishes an analysis from already-prepared Git inputs, avoiding duplicate `diff_tree` and
@@ -106,17 +107,124 @@ pub(crate) fn analyze_prepared(
     prepared: PreparedAnalysis,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
-    analyze_keys(repo, base, head, alignment, prepared.keys, cache)
+    build_diff(repo, base, head, alignment, prepared.keys, cache)?.complete(&|| false)
 }
 
-fn analyze_keys(
+/// The ordered files and units of a snapshot pair, before move and copy detection.
+///
+/// Completion consumes the draft and adds annotations to the same files and units.
+pub struct AnalysisDraft {
+    base: ObjectId,
+    head: ObjectId,
+    alignment: Alignment,
+    builder: Builder,
+    index: Option<SharedBaseIndex>,
+}
+
+impl AnalysisDraft {
+    /// The changed entries, in display order.
+    #[must_use]
+    pub fn files(&self) -> &[FileChange] {
+        &self.builder.files
+    }
+
+    /// The review units, in the same order and with the same evidence as in the complete analysis.
+    #[must_use]
+    pub fn units(&self) -> &[Unit] {
+        &self.builder.units
+    }
+
+    /// Detects moves and copies and seals the analysis.
+    ///
+    /// Checks `cancelled` between blob reads and detector steps.
+    /// The caller can cache the returned analysis after successful completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AnalysisCancelled`] when cancellation is observed, or an error when the
+    /// analysis cannot be encoded.
+    pub fn complete(self, cancelled: &dyn Fn() -> bool) -> Result<Analysis, Error> {
+        let Self {
+            base,
+            head,
+            alignment,
+            builder:
+                Builder {
+                    files,
+                    mut units,
+                    mut blobs,
+                    regions,
+                },
+            index,
+        } = self;
+        let stopped = Cell::new(false);
+        let cancelled = &|| {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        let scope = copies::BaseScope {
+            base: &base,
+            index: index.as_ref(),
+            cancelled,
+        };
+        let Annotations { moves, copies } =
+            detect_moves(&scope, &files, &mut units, &regions, &mut blobs)?;
+        let analysis = tracing::info_span!("seal").in_scope(|| {
+            let mut analysis = Analysis {
+                format: ANALYSIS_FORMAT,
+                base,
+                head,
+                alignment,
+                files,
+                units,
+                moves,
+                copies,
+                digest: String::new(),
+            };
+            let mut digests = HashMap::new();
+            let evidence: Vec<String> = analysis
+                .moves
+                .iter()
+                .map(|found| {
+                    analysis
+                        .move_evidence(found, &mut digests)
+                        .unwrap_or_default()
+                })
+                .collect();
+            for (found, evidence) in analysis.moves.iter_mut().zip(evidence) {
+                found.evidence = evidence;
+            }
+            analysis.sealed()
+        })?;
+        super::check_cancelled(cancelled)?;
+        Ok(analysis)
+    }
+}
+
+/// Builds the ordered files and units of a pinned snapshot pair.
+///
+/// # Errors
+///
+/// Returns an error when git fails or an object is missing.
+pub(crate) fn analyze_diff(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<AnalysisDraft, Error> {
+    let keys = file_evidence_keys(repo, base, head, alignment)?;
+    build_diff(repo, base, head, alignment, keys, cache)
+}
+
+fn build_diff(
     repo: &Repo,
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
     keys: Vec<FileEvidenceKey>,
     cache: Option<&SharedEvidenceCache>,
-) -> Result<Analysis, Error> {
+) -> Result<AnalysisDraft, Error> {
     let hits = match cache {
         Some(cache) => cache.lookup_batch(&keys),
         None => vec![None; keys.len()],
@@ -148,39 +256,12 @@ fn analyze_keys(
         Ok::<_, Error>(())
     })?;
 
-    let Builder {
-        files,
-        mut units,
-        mut blobs,
-        regions,
-    } = builder;
-    let (moves, copies) = detect_moves(repo, base, &files, &mut units, &regions, &mut blobs);
-    tracing::info_span!("seal").in_scope(|| {
-        let mut analysis = Analysis {
-            format: ANALYSIS_FORMAT,
-            base: base.clone(),
-            head: head.clone(),
-            alignment,
-            files,
-            units,
-            moves,
-            copies,
-            digest: String::new(),
-        };
-        let mut digests = HashMap::new();
-        let evidence: Vec<String> = analysis
-            .moves
-            .iter()
-            .map(|found| {
-                analysis
-                    .move_evidence(found, &mut digests)
-                    .unwrap_or_default()
-            })
-            .collect();
-        for (found, evidence) in analysis.moves.iter_mut().zip(evidence) {
-            found.evidence = evidence;
-        }
-        analysis.sealed()
+    Ok(AnalysisDraft {
+        base: base.clone(),
+        head: head.clone(),
+        alignment,
+        builder,
+        index: cache.map(|cache| cache.base.clone()),
     })
 }
 
@@ -254,72 +335,90 @@ fn inputs_digest(
     })
 }
 
+#[derive(Default)]
+struct Annotations {
+    moves: Vec<Move>,
+    copies: Vec<Copied>,
+}
+
 /// Detects the moves and copies of the assembled review with the base tree's lines as evidence,
 /// then runs formatting proofs and move edit scripts over them with fresh budgets.
 fn detect_moves(
-    repo: &Repo,
-    base: &ObjectId,
+    scope: &copies::BaseScope<'_>,
     files: &[FileChange],
     units: &mut [Unit],
     regions: &HashMap<UnitIndex, usize>,
-    blobs: &mut LazyBlobs<'_>,
-) -> (Vec<Move>, Vec<Copied>) {
-    let (mut moves, copies) = tracing::info_span!("moves")
-        .in_scope(|| moves_and_copies(repo, base, blobs, files, units, regions));
+    blobs: &mut LazyBlobs,
+) -> Result<Annotations, Error> {
+    let mut annotations = tracing::info_span!("moves")
+        .in_scope(|| moves_and_copies(scope, blobs, files, units, regions))?;
     let mut proof = MoveProof {
         blobs,
+        cancelled: scope.cancelled,
         texts: HashMap::new(),
         budget: MOVE_PROOF_BUDGET,
     };
-    for found in &mut moves {
+    for found in &mut annotations.moves {
+        super::check_cancelled(scope.cancelled)?;
         if found.kind == MoveKind::MovedWithEdits
             && move_is_formatting_only(found, units, files, &mut proof)
         {
             found.kind = MoveKind::Moved;
         }
     }
-    moves::cover(units, &moves);
+    moves::cover(units, &annotations.moves);
     let MoveProof { blobs, texts, .. } = proof;
     let mut sources = MoveSources {
         blobs,
+        cancelled: scope.cancelled,
         texts,
         parsed: HashMap::new(),
         chunk_lines: HashMap::new(),
         budget: MOVE_SCRIPT_BUDGET,
     };
-    tracing::info_span!("move_edits", moves = moves.len()).in_scope(|| {
-        for found in &mut moves {
+    tracing::info_span!("move_edits", moves = annotations.moves.len()).in_scope(|| {
+        for found in &mut annotations.moves {
+            super::check_cancelled(scope.cancelled)?;
             if found.kind == MoveKind::MovedWithEdits {
                 found.edits = move_edits(found, units, files, &mut sources);
             }
         }
-    });
-    (moves, copies)
+        Ok::<_, Error>(())
+    })?;
+    super::check_cancelled(scope.cancelled)?;
+    Ok(annotations)
 }
 
 /// Detects the moves among `units` and the copies into them, with the base tree's lines as the
 /// evidence against moves and for copies; without them, as when git fails to read the tree,
 /// neither shows and the code stays removed and added.
 fn moves_and_copies(
-    repo: &Repo,
-    base: &ObjectId,
-    blobs: &mut LazyBlobs<'_>,
+    scope: &copies::BaseScope<'_>,
+    blobs: &mut LazyBlobs,
     files: &[FileChange],
     units: &[Unit],
     regions: &HashMap<UnitIndex, usize>,
-) -> (Vec<Move>, Vec<Copied>) {
+) -> Result<Annotations, Error> {
+    super::check_cancelled(scope.cancelled)?;
     let revision = moves::Revision::of(units, regions);
-    match copies::BaseLines::scan(repo, base, blobs, files, units) {
-        Ok(base_lines) => {
-            let moves = revision.detect(|text| base_lines.witness(text));
-            let copies = base_lines.copies(units, &moves, |unit| revision.added_stays(unit));
-            (moves, copies)
-        }
+    let base_lines = match copies::BaseLines::scan(scope, blobs, files, units) {
+        Ok(base_lines) => base_lines,
+        Err(err @ Error::AnalysisCancelled) => return Err(err),
         Err(err) => {
             tracing::warn!("no moves or copies, as the base tree could not be read: {err}");
-            (Vec::new(), Vec::new())
+            return Ok(Annotations::default());
         }
-    }
+    };
+    super::check_cancelled(scope.cancelled)?;
+    let moves = revision.detect(|text| base_lines.witness(text));
+    super::check_cancelled(scope.cancelled)?;
+    let copies = base_lines.copies(
+        units,
+        &moves,
+        |unit| revision.added_stays(unit),
+        scope.cancelled,
+    )?;
+    Ok(Annotations { moves, copies })
 }
 
 fn display_path(change: &RawChange) -> &str {
@@ -332,14 +431,21 @@ fn display_path(change: &RawChange) -> &str {
 
 /// A lazily spawned [`BlobReader`], avoiding a `git cat-file` process when every file hits the
 /// cache and no move needs blob text.
-pub(super) struct LazyBlobs<'a> {
-    repo: &'a Repo,
+pub(super) struct LazyBlobs {
+    repo: Repo,
     reader: Option<BlobReader>,
 }
 
-impl<'a> LazyBlobs<'a> {
-    pub(super) fn new(repo: &'a Repo) -> Self {
-        Self { repo, reader: None }
+impl LazyBlobs {
+    pub(super) fn new(repo: &Repo) -> Self {
+        Self {
+            repo: repo.clone(),
+            reader: None,
+        }
+    }
+
+    pub(super) fn repo(&self) -> &Repo {
+        &self.repo
     }
 
     pub(super) fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
@@ -365,15 +471,15 @@ enum SideContent {
     Symlink(String),
 }
 
-struct Builder<'a> {
-    blobs: LazyBlobs<'a>,
+struct Builder {
+    blobs: LazyBlobs,
     files: Vec<FileChange>,
     units: Vec<Unit>,
     /// Each chunk unit's region in its file, see [`regions`].
     regions: HashMap<UnitIndex, usize>,
 }
 
-impl Builder<'_> {
+impl Builder {
     fn read_side(&mut self, side: &RawSide) -> Result<SideContent, Error> {
         match side.mode.entry_type() {
             EntryType::Submodule => return Ok(SideContent::Submodule),
@@ -679,21 +785,25 @@ struct CacheEntry {
 /// Maximum bytes of pre-move file-local evidence kept in memory across captures of a review.
 const FILE_EVIDENCE_CACHE_LIMIT: usize = 64 << 20;
 
-/// Bounded LRU cache of pre-move file-local evidence, shared across clones and captures of one
-/// review.
+/// Bounded file-local and base tree evidence shared across clones and captures of a review.
 ///
-/// The lock is held only for batch lookups and inserts of `Arc` handles, never across git calls,
-/// diffing or tree-sitter parsing.
+/// The file LRU is locked only for lookups and inserts, independently of the base index.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SharedEvidenceCache {
     inner: Arc<Mutex<FileEvidenceCache>>,
+    base: SharedBaseIndex,
 }
 
 impl SharedEvidenceCache {
+    pub(crate) fn base_index_bytes(&self) -> Option<usize> {
+        self.base.charged_bytes()
+    }
+
     #[cfg(test)]
     fn with_limit(limit: usize) -> Self {
         Self {
             inner: Arc::new(Mutex::new(FileEvidenceCache::with_limit(limit))),
+            ..Self::default()
         }
     }
 
@@ -852,7 +962,7 @@ fn move_is_formatting_only(
     found: &Move,
     units: &[Unit],
     files: &[FileChange],
-    proof: &mut MoveProof<'_, '_>,
+    proof: &mut MoveProof<'_>,
 ) -> bool {
     let side = |unit: UnitIndex| {
         let unit = units.get(unit.get())?;
@@ -943,18 +1053,22 @@ fn move_is_formatting_only(
 /// What the proofs of a revision's moves share: the blob reader, the texts already read, each
 /// read once however many moves it takes part in, and what is left of the parse budget, which
 /// bounds the texts kept too: a move past it ends the proofs and drops them.
-struct MoveProof<'a, 'repo> {
-    blobs: &'a mut LazyBlobs<'repo>,
+struct MoveProof<'a> {
+    blobs: &'a mut LazyBlobs,
+    cancelled: &'a dyn Fn() -> bool,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     budget: usize,
 }
 
-impl MoveProof<'_, '_> {
+impl MoveProof<'_> {
     /// The text of blob `oid`, read once; `None` for one that is not UTF-8 text or cannot be
     /// read.
     fn text(&mut self, oid: &ObjectId) -> Option<Rc<str>> {
         if let Some(text) = self.texts.get(oid) {
             return text.clone();
+        }
+        if (self.cancelled)() {
+            return None;
         }
         let text = match self.blobs.read(oid) {
             Ok(Blob::Content(bytes)) => String::from_utf8(bytes).ok().map(Rc::from),
@@ -974,8 +1088,9 @@ const MOVE_SCRIPT_BUDGET: usize = 64 << 20;
 /// What the edit scripts of a revision's moves share: the blob reader, the texts the proofs
 /// read, each file parsed once in a language while the parse budget lasts, and where the lines
 /// of each chunk side a move's end reads start.
-struct MoveSources<'a, 'repo> {
-    blobs: &'a mut LazyBlobs<'repo>,
+struct MoveSources<'a> {
+    blobs: &'a mut LazyBlobs,
+    cancelled: &'a dyn Fn() -> bool,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     parsed: HashMap<ParsedKey, Option<Rc<ParsedText>>>,
     /// By the chunk's unit, and whether the side is its removed lines.
@@ -997,7 +1112,7 @@ struct ParsedText {
     parsed: syntax::ParsedFile,
 }
 
-impl MoveSources<'_, '_> {
+impl MoveSources<'_> {
     /// Blob `oid` parsed as `language`, once; `None` for one that is not UTF-8 text, cannot be
     /// read or parsed, or does not fit what is left of the budget.
     fn parsed(&mut self, oid: &ObjectId, language: Language) -> Option<Rc<ParsedText>> {
@@ -1013,6 +1128,7 @@ impl MoveSources<'_, '_> {
         }
         let text = match self.texts.get(oid) {
             Some(text) => text.clone(),
+            None if (self.cancelled)() => return None,
             None => match self.blobs.read(oid) {
                 Ok(Blob::Content(bytes)) if bytes.len() <= self.budget => {
                     String::from_utf8(bytes).ok().map(Rc::from)
@@ -1158,7 +1274,7 @@ fn move_edits(
     found: &Move,
     units: &[Unit],
     files: &[FileChange],
-    sources: &mut MoveSources<'_, '_>,
+    sources: &mut MoveSources<'_>,
 ) -> Vec<Edit> {
     let (Some(source), Some(target)) = (
         ScriptEnd::of(found.source, true, units, files, &mut sources.chunk_lines),
@@ -1611,10 +1727,11 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Chunk, LazyBlobs, MoveSources, SharedEvidenceCache, Side, analyze_with_cache,
-        chunk_is_formatting_only, chunks, escape_bytes,
+        Chunk, LazyBlobs, MoveSources, SharedBaseIndex, SharedEvidenceCache, Side, analyze_diff,
+        analyze_with_cache, chunk_is_formatting_only, chunks, escape_bytes,
     };
     use crate::analysis::{Alignment, Analysis, EditKind, FileUnit, NoiseCategory};
+    use crate::error::Error;
     use crate::git::Repo;
     use crate::ids::{ObjectId, UnitIndex};
     use crate::syntax::{self, Language};
@@ -1656,6 +1773,244 @@ mod tests {
         let cold = analyze_with_cache(repo, base, head, Alignment::Code, None)?;
         assert_equivalent(&warm, &cold);
         Ok(warm)
+    }
+
+    const MOVED_CODE: &str = indoc! {"
+        let key = record(0);
+        let value = lookup(key);
+        store(key, value);
+    "};
+    const SOURCE_HEADER: &str = "source_context();\n";
+    const TARGET_HEADER: &str = "target_context();\n";
+    const COPIED_CODE: &str = indoc! {"
+        let name = normalize(item.name);
+        let title = make_title(name, item.kind);
+        register(title, item.metadata);
+    "};
+
+    fn move_fixture() -> eyre::Result<tempfile::TempDir> {
+        let fixture = testing::committed(&[("origin.txt", COPIED_CODE)])?;
+        std::fs::write(
+            fixture.path().join("source.txt"),
+            [SOURCE_HEADER, MOVED_CODE].concat(),
+        )?;
+        std::fs::write(fixture.path().join("target.txt"), TARGET_HEADER)?;
+        Ok(fixture)
+    }
+
+    struct SnapshotPair {
+        base: ObjectId,
+        head: ObjectId,
+    }
+
+    /// Commits the base as it stands, captures the move and copy, then puts back the base files
+    /// so the next capture can change its base independently of the move and copy.
+    fn capture_pair(repo: &Repo) -> eyre::Result<SnapshotPair> {
+        let root = repo
+            .work_tree()
+            .ok_or_else(|| eyre::eyre!("fixture is bare"))?;
+        let source = root.join("source.txt");
+        let target = root.join("target.txt");
+        let copy = root.join("copy.txt");
+        let base = commit_all(root, "base")?;
+        std::fs::write(&source, SOURCE_HEADER)?;
+        std::fs::write(&target, [TARGET_HEADER, MOVED_CODE].concat())?;
+        std::fs::write(&copy, COPIED_CODE)?;
+        let head = commit_all(root, "head")?;
+        std::fs::write(&source, [SOURCE_HEADER, MOVED_CODE].concat())?;
+        std::fs::write(&target, TARGET_HEADER)?;
+        std::fs::remove_file(copy)?;
+        Ok(SnapshotPair { base, head })
+    }
+
+    fn check_base_index(repo: &Repo, cache: &SharedEvidenceCache) -> eyre::Result<Analysis> {
+        let SnapshotPair { base, head } = capture_pair(repo)?;
+        let indexed = analyze_with_cache(repo, &base, &head, Alignment::Code, Some(cache))?;
+        let scanned = analyze_with_cache(repo, &base, &head, Alignment::Code, None)?;
+        assert_equivalent(&indexed, &scanned);
+        assert_eq!(serde_json::to_vec(&indexed)?, serde_json::to_vec(&scanned)?);
+        assert!(cache.base.is_indexed());
+        Ok(indexed)
+    }
+
+    #[test]
+    fn base_index_recounts_paths_on_base_changes() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let dir = fixture.path();
+        let repo = Repo::discover(dir)?;
+        let duplicate = dir.join("duplicate.txt");
+        let cache = SharedEvidenceCache::default();
+        std::fs::copy(dir.join("source.txt"), &duplicate)?;
+        let ambiguous = check_base_index(&repo, &cache)?;
+        assert_eq!(ambiguous.moves, []);
+        assert_eq!(ambiguous.copies.len(), 1);
+        assert_eq!(ambiguous.copies[0].origin.path, "origin.txt");
+
+        std::fs::remove_file(&duplicate)?;
+        let unique = check_base_index(&repo, &cache)?;
+        assert_eq!(unique.moves.len(), 1);
+        assert_eq!(unique.copies.len(), 1);
+
+        std::fs::rename(dir.join("origin.txt"), dir.join("renamed.txt"))?;
+        let renamed = check_base_index(&repo, &cache)?;
+        assert_eq!(renamed.moves.len(), 1);
+        assert_eq!(renamed.copies.len(), 1);
+        assert_eq!(renamed.copies[0].origin.path, "renamed.txt");
+
+        std::fs::copy(dir.join("source.txt"), &duplicate)?;
+        assert_eq!(check_base_index(&repo, &cache)?.moves, []);
+
+        let repeated = dir.join("repeated");
+        std::fs::create_dir(&repeated)?;
+        for index in 0..300 {
+            std::fs::copy(dir.join("source.txt"), repeated.join(index.to_string()))?;
+            std::fs::copy(
+                dir.join("renamed.txt"),
+                repeated.join(format!("copy-{index}")),
+            )?;
+        }
+        let saturated = check_base_index(&repo, &cache)?;
+        assert_eq!(saturated.moves, []);
+        assert_eq!(saturated.copies, []);
+
+        std::fs::remove_dir_all(repeated)?;
+        std::fs::remove_file(duplicate)?;
+        let unique_again = check_base_index(&repo, &cache)?;
+        assert_eq!(unique_again.moves.len(), 1);
+        assert_eq!(unique_again.copies.len(), 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn base_index_counts_unnamed_paths_and_decodes_lines_individually() -> eyre::Result<()> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let fixture = move_fixture()?;
+        let dir = fixture.path();
+        let repo = Repo::discover(dir)?;
+        let cache = SharedEvidenceCache::default();
+        let origin = dir.join("origin.txt");
+        std::fs::write(&origin, [b"\xff\n", COPIED_CODE.as_bytes()].concat())?;
+        let unique = check_base_index(&repo, &cache)?;
+        assert_eq!(unique.moves.len(), 1);
+        assert_eq!(unique.copies.len(), 1);
+        assert_eq!(unique.copies[0].origin.lines.start, 1);
+
+        std::fs::copy(&origin, dir.join(OsStr::from_bytes(b"copy-\xff")))?;
+        std::fs::copy(
+            dir.join("source.txt"),
+            dir.join(OsStr::from_bytes(b"move-\xff")),
+        )?;
+        let unnamed = check_base_index(&repo, &cache)?;
+        assert_eq!(unnamed.moves, []);
+        assert_eq!(unnamed.copies, []);
+        Ok(())
+    }
+
+    #[test]
+    fn base_index_budget_falls_back_to_the_complete_scan() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let cache = SharedEvidenceCache {
+            base: SharedBaseIndex::with_limit(1_024),
+            ..SharedEvidenceCache::default()
+        };
+        let fallback = check_cached(&repo, &base, &head, &cache)?;
+        assert!(!cache.base.is_indexed());
+        assert_eq!(fallback.moves.len(), 1);
+        assert_eq!(fallback.copies.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn base_index_reinterns_when_a_base_change_leaves_garbage() -> eyre::Result<()> {
+        use std::fmt::Write as _;
+
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let catalog = fixture.path().join("catalog.txt");
+        let text = |prefix, lines| {
+            let mut text = String::new();
+            for line in 0..lines {
+                writeln!(text, "{prefix} distinct base line {line:03}")?;
+            }
+            Ok::<_, std::fmt::Error>(text)
+        };
+        std::fs::write(&catalog, text("old", 256)?)?;
+        let SnapshotPair {
+            base: old_base,
+            head: old_head,
+        } = capture_pair(&repo)?;
+        std::fs::write(&catalog, text("new", 128)?)?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+
+        let fresh_old = SharedEvidenceCache::default();
+        check_cached(&repo, &old_base, &old_head, &fresh_old)?;
+        let old_bytes = fresh_old
+            .base_index_bytes()
+            .ok_or_else(|| eyre::eyre!("missing old index"))?;
+        let fresh = SharedEvidenceCache::default();
+        check_cached(&repo, &base, &head, &fresh)?;
+        let bytes = fresh
+            .base_index_bytes()
+            .ok_or_else(|| eyre::eyre!("missing index"))?;
+        for limit in [old_bytes.max(bytes), usize::MAX] {
+            let cache = SharedEvidenceCache {
+                base: SharedBaseIndex::with_limit(limit),
+                ..SharedEvidenceCache::default()
+            };
+            check_cached(&repo, &old_base, &old_head, &cache)?;
+            assert_eq!(cache.base_index_bytes(), Some(old_bytes));
+            check_cached(&repo, &base, &head, &cache)?;
+            assert_eq!(cache.base_index_bytes(), Some(bytes));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn completing_a_draft_only_annotates_its_units() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let cache = SharedEvidenceCache::default();
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
+        let files = draft.files().to_vec();
+        let units = draft.units().to_vec();
+        let mut complete = draft.complete(&|| false)?;
+        assert_eq!(complete.moves.len(), 1);
+        assert_eq!(complete.copies.len(), 1);
+        assert!(complete.units.iter().any(|unit| unit.moved));
+        assert_eq!(complete.files, files);
+        for unit in &mut complete.units {
+            unit.moved = false;
+        }
+        assert_eq!(complete.units, units);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_during_the_base_pass_discards_the_incomplete_index() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let cache = SharedEvidenceCache::default();
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
+        let stop_after = draft.units().len() + 6;
+        let checks = std::cell::Cell::new(0);
+        let cancelled = draft.complete(&|| {
+            checks.set(checks.get() + 1);
+            checks.get() == stop_after
+        });
+        assert!(matches!(cancelled, Err(Error::AnalysisCancelled)));
+        assert!(!cache.base.is_indexed());
+        let retried = check_cached(&repo, &base, &head, &cache)?;
+        assert!(cache.base.is_indexed());
+        assert_eq!(retried.moves.len(), 1);
+        assert_eq!(retried.copies.len(), 1);
+        Ok(())
     }
 
     /// Formatter pass: reformatted files (whole-file and mixed) and untouched cached files match
@@ -2861,6 +3216,7 @@ mod tests {
         let mut blobs = LazyBlobs::new(&repo);
         let mut sources = MoveSources {
             blobs: &mut blobs,
+            cancelled: &|| false,
             texts: std::collections::HashMap::new(),
             parsed: std::collections::HashMap::new(),
             chunk_lines: std::collections::HashMap::new(),

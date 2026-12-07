@@ -33,7 +33,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
-use crate::analysis::build::{analyze_prepared, analyze_with_cache, prepare_analysis};
+use crate::analysis::build::{
+    analyze_diff, analyze_prepared, analyze_with_cache, prepare_analysis,
+};
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
@@ -1185,6 +1187,33 @@ impl Review {
         if !path.exists() {
             cache::install(&self.dir, &path, analysis);
         }
+    }
+
+    /// Returns the bytes charged to this review's in-memory base index, when one is available.
+    #[must_use]
+    pub fn base_index_bytes(&self) -> Option<usize> {
+        self.memo.evidence_cache().base_index_bytes()
+    }
+
+    /// Computes the ordered diff of two snapshots in the review's archive.
+    ///
+    /// The draft can be shown before calling [`crate::analysis::AnalysisDraft::complete`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails or a snapshot object is missing.
+    pub fn analysis_draft(
+        &self,
+        base: &ObjectId,
+        head: &ObjectId,
+    ) -> Result<crate::analysis::AnalysisDraft, Error> {
+        analyze_diff(
+            self.archive.repo(),
+            base,
+            head,
+            self.alignment,
+            Some(self.memo.evidence_cache()),
+        )
     }
 
     /// Loads the analysis of `(base, head)` from the memo or the cache, or computes it,
