@@ -467,7 +467,8 @@ impl Model {
         }
     }
 
-    /// Shows the file and hunk holding the other end of a move, as `link` names it.
+    /// Shows the file and hunk holding the other end of a move, as `link` names it, with the
+    /// move's note there in view.
     pub(super) fn follow(&mut self, link: &crate::rows::Link) {
         let Some(path) = self.view().and_then(|view| {
             view.file(link.unit)
@@ -479,6 +480,18 @@ impl Model {
         self.show_file(&path);
         if let Some(hunk) = self.rows.hunk_of(link.unit, None) {
             self.select_hunk(hunk);
+        }
+        // The move's note at this end, which may stand far into a tall hunk.
+        let note = self.rows.rows.iter().position(|row| {
+            row.note()
+                .and_then(|note| note.link.as_ref())
+                .is_some_and(|other| other.id == link.id)
+        });
+        if let Some(row) = note
+            && let Some(target) =
+                self.stop_target(&self.rows.screen_rows(row), self.diff_scroll.target())
+        {
+            self.ease_diff_to(target);
         }
         let place = &link.place;
         self.set_status(format!(

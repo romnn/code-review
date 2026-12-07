@@ -2663,6 +2663,71 @@ fn enter_follows_two_moves_into_one_hunk_in_turn() {
     );
 }
 
+/// Two blocks leave one hunk and arrive at the two ends of one tall hunk: following the second
+/// move lands its note in view, not only the hunk's start.
+#[test]
+fn enter_brings_the_followed_move_into_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..6)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let between = (0..80)
+        .map(|index| format!("    let added_{index} = fresh_value({index}, &inputs);\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            (
+                "b.rs",
+                [
+                    "fn b() {}\n",
+                    &lines[3..6].concat(),
+                    &between,
+                    &lines[0..3].concat(),
+                ]
+                .concat(),
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.update(|model| model.select_hunk(0));
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert_eq!(model.shown_file(), Some("b.rs"));
+    // The note of the move followed, the first block's, which arrives last.
+    let row = model
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            row.note()
+                .and_then(|note| note.link.as_ref())
+                .is_some_and(|link| link.place.path == "a.rs" && link.place.line == 2)
+        })
+        .unwrap();
+    let screen = model.rows.screen_rows(row);
+    assert!(
+        crate::scroll::shows(
+            &screen,
+            model.diff_scroll.target(),
+            model.grid().viewports.diff
+        ),
+        "the followed move's note, on screen rows {screen:?}, is in view"
+    );
+}
+
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
 /// `occupancy_line` ends up in `mod worker`, each where it stands as a module's closing brace
 /// moves past it: re-indented in place, which is no move. Neither shows a move's note or color,
