@@ -483,9 +483,11 @@ impl Model {
         }
         // The move's note at this end, which may stand far into a tall hunk.
         let note = self.rows.rows.iter().position(|row| {
-            row.note()
-                .and_then(|note| note.link.as_ref())
-                .is_some_and(|other| other.id == link.id)
+            row.unit == link.unit
+                && row
+                    .note()
+                    .and_then(|note| note.link.as_ref())
+                    .is_some_and(|other| other.id == link.id)
         });
         if let Some(row) = note
             && let Some(target) =

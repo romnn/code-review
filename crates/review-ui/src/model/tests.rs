@@ -2728,6 +2728,58 @@ fn enter_brings_the_followed_move_into_view() {
     );
 }
 
+#[test]
+fn enter_brings_the_other_end_of_a_same_file_move_into_view() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let moved = indoc! {"
+        fn relocated(input: u64) -> u64 {
+            let scaled = input.wrapping_mul(123);
+            let shifted = scaled.rotate_left(7);
+            shifted ^ 456
+        }
+    "};
+    let mut between = String::new();
+    for index in 0..100 {
+        writeln!(between, "fn keep_{index}() -> u64 {{ {index} }}").unwrap();
+    }
+    let review = review_of(
+        dir.path(),
+        &[("a.rs", [moved, &between].concat())],
+        &[("a.rs", [&between, moved].concat())],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+
+    for (from, to) in [(0, 1), (1, 0)] {
+        host.update(|model| model.select_hunk(from));
+        host.dispatch(Action::Activate);
+        lay_out(&mut host);
+
+        let model = host.model();
+        let unit = model.rows.hunks[to].unit;
+        let row = model
+            .rows
+            .rows
+            .iter()
+            .position(|row| row.unit == unit && row.note().is_some_and(|note| note.link.is_some()))
+            .expect("the move note at the selected end");
+        let screen = model.rows.screen_rows(row);
+        assert!(
+            scroll::shows(
+                &screen,
+                model.diff_scroll.target(),
+                model.grid().viewports.diff
+            ),
+            "following hunk {from} shows the note at hunk {to} on screen rows {screen:?}"
+        );
+        assert_eq!(model.hunk, to);
+    }
+}
+
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
 /// `occupancy_line` ends up in `mod worker`, each where it stands as a module's closing brace
 /// moves past it: re-indented in place, which is no move. Neither shows a move's note or color,
