@@ -5,9 +5,10 @@
 - **Moves are chosen together, and never guessed.** A block moved with an entry inserted into
   it, or with a few lines edited, is one move with edits, the new lines shown once, instead of
   several moves; two short runs around an inserted line make one move. Moves are weighed against
-  each other as a whole rather than longest first, and a move shows only when nothing competes
-  with it: a block moved to two places, or whose code survives unchanged elsewhere, shows removed
-  and added in full. Added code copied from somewhere in the base, a file the change leaves alone
+  each other as a whole rather than longest first, and a move shows only when it pairs a line of
+  its own, one that occurs once before the change and once after it: a block moved to two
+  places, from two, or whose code a file the change leaves alone also holds, shows removed and
+  added in full. Added code copied from somewhere in the base, a file the change leaves alone
   included, notes where it came from, as "copied from src/a.rs:3–9", and stays code to review.
   Several moves out of or into one hunk each fold to their own line, and Enter on that hunk
   follows each in turn. Cached analyses are computed again.

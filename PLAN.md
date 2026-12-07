@@ -617,38 +617,35 @@ Moves are a presentation over review units, not units of their own:
   becomes a method there, changes a tree and keeps its edits. Whitespace-trimmed matching
   otherwise only *proposes* a moved with edits pairing, whose differences, including indentation,
   stay visible. The moves' proofs share a parse budget per revision.
+- Every move, plain or with edits, pairs a witness: a line of code whose trimmed text occurs
+  exactly once in the base tree and exactly once in the head tree (ADR 6). A block that pairs one
+  exists once in each tree, so it has no copy, surviving origin, second destination or second
+  source, whatever else detection found; its other lines ride with it. A block with no line of its
+  own is no move: code moved to two places or from two, or that a file the change leaves alone
+  also holds in any indentation, shows removed and added, with copy notes.
 - A candidate block is one span of removed lines and one of added lines with ordered runs of
-  trimmed-equal lines inside them (ADR 6). Runs of any length seed blocks: runs through a line of
-  code that occurs at most eight times on each side, and runs within 16 lines of a run found. A
-  block bridges runs across gaps of at most 16 lines on either side, so a list moved with an
-  entry inserted into it is one move with edits, the entry shown once as new; where two runs
-  overlap at their edges the later gives up its first lines. A block is one candidate per core,
-  its spans without brackets and blank lines at their ends: a bounded dynamic program finds the
-  qualifying chain that pairs the most code, and the score of the best one with that core that
-  pairs a line of code the first does not, its rival. Only a finished block must meet the
-  thresholds. A block whose core survives unchanged elsewhere in the base tree is no candidate.
-- Blocks are chosen together, not one at a time: every removed and added line costs one, each
-  pair of lines of code a block holds saves two, and the gap lines inside a block keep their
-  cost, so a weak bridge never beats a strong exact block. The selection is the set of whole
-  blocks, disjoint on both sides, that saves the most, fewer blocks winning a tie; how far code
-  moved does not count. Each conflict component is searched exactly, with at most 16 blocks and
-  a million search states per revision; a component past them keeps its code removed and added,
-  with no greedy fallback, and a revision whose candidates outgrow their bounds shows no moves.
-- A move shows only when it is unambiguous: every pair of lines of code behind it is credited by
-  every competing selection, one within one matched line of the best whose pairs no other
-  selection holds all of and more. A selection does not credit a block whose rival it could swap
-  in and stay within one matched line of the best. A selection another extends, such as a block's exact prefix beside the
-  block bridged across a line inserted near its end, competes with nothing. A block moved to two
-  places, two sources for one place, or a near-best selection that could add the missing pair
-  only by giving up one of its own shows the code removed and added in full.
+  trimmed-equal lines inside them. One maximal run is seeded through each witness, then every
+  run within 16 lines of a run found. A block bridges runs across gaps of at most 16 lines on
+  either side, so a list moved with an entry inserted into it is one move with edits, the entry
+  shown once as new; where two runs overlap at their edges the later gives up its first lines. A
+  block is one candidate per core, its spans without brackets and blank lines at their ends: a
+  bounded dynamic program finds the qualifying chain that pairs the most code. Only a finished
+  block must meet the thresholds, and one that pairs no witness is dropped.
+- Blocks are chosen together, not one at a time: the selection is the set of whole blocks with
+  disjoint cores that pairs the most lines of code, the gap lines inside a block pairing none,
+  so a weak bridge never beats a strong exact block; fewer blocks, then more paired lines, then
+  the first found win a tie, and how far code moved does not count. Each conflict component is
+  searched exactly, with at most 16 blocks and a million search states per revision; a component
+  past them keeps its code removed and added, with no greedy fallback, and a revision whose
+  candidates outgrow their bounds shows no moves. No fold rests on the search being complete.
 - The base tree is the evidence, read whole on every analysis that has a chunk side as long as
   a move: every blob within the 8 MiB cap on diffed blobs, by the sizes `git ls-tree -l` lists
   before any content is read, and of those every one without a NUL byte in its first 8000 bytes,
-  compared line by line byte for byte with line endings, never through the reviewed tree's
-  attributes. A file whose content changed without a chunk of text keeps none of its lines. If
-  git cannot read the tree, the revision shows no moves and no copies.
+  whatever its path, never through the reviewed tree's attributes. The lines that may be
+  witnesses are counted there, and in the head blob of every changed entry, by trimmed text,
+  decoded line by line. If git cannot read the tree, the revision shows no moves and no copies.
 - A run of added lines that no move brings in and that may not have stayed, of at least 3 lines
-  and 20 tokens, whose exact text the base tree holds once, notes "copied from `path:lines`"
+  and 20 tokens, whose exact text, line endings included, the base tree holds once, notes "copied from `path:lines`"
   above its lines in both front ends and in `cr show`. A copy carries no review state and has no
   ID; its lines stay code to review. A block moved to two places notes the same origin at both.
 - A move's ID is bound to its evidence (see "Concepts"), so an ID printed before an analysis is
