@@ -1,16 +1,18 @@
 //! Move detection.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
-use color_eyre::eyre;
+use color_eyre::eyre::{self, OptionExt as _};
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::analysis::{EditKind, MoveKind};
 use review_core::git::MAX_TEXT_BLOB_BYTES;
 use review_core::{MoveId, UnitState};
 
-use crate::common::{TestRepo, refresh, summaries};
+use crate::common::{GIT_ENV, TestRepo, refresh, summaries};
 
 const FUNCTION: &str = indoc! {"
     fn moved_function(input: u32) -> u32 {
@@ -1530,30 +1532,62 @@ fn numbered(name: &str, count: usize) -> String {
 
 /// Commits `base` on `main` and `head` on `feature`, each a list of paths and contents as bytes,
 /// an empty content deleting the file, and opens the review.
+///
+/// The commits are built in the index and never written to disk, so a path the host's file
+/// system refuses, such as one that is not UTF-8 on macOS, can still be committed.
 fn setup_bytes(
     base: &[(&Path, &[u8])],
     head: &[(&Path, &[u8])],
 ) -> eyre::Result<(TestRepo, review_core::Review)> {
     let repo = TestRepo::new()?;
-    let write = |files: &[(&Path, &[u8])]| -> eyre::Result<()> {
-        for &(path, bytes) in files {
-            let path = repo.path().join(path);
-            if bytes.is_empty() {
-                std::fs::remove_file(&path)?;
-            } else {
-                std::fs::write(&path, bytes)?;
-            }
-        }
-        Ok(())
-    };
-    write(base)?;
-    repo.commit("base")?;
-    repo.branch_at("feature", "main")?;
-    write(head)?;
-    repo.commit("change")?;
+    stage(&repo, base)?;
+    repo.commit_staged("base")?;
+    repo.git(&["branch", "feature"])?;
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/feature"])?;
+    stage(&repo, head)?;
+    repo.commit_staged("change")?;
     let review = repo.review()?;
     refresh(&review)?;
     Ok((repo, review))
+}
+
+/// Stages each file's bytes in the index without touching the working tree, an empty content
+/// removing the file.
+fn stage(repo: &TestRepo, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
+    let git = || {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(repo.path()).envs(GIT_ENV);
+        git
+    };
+    for &(path, bytes) in files {
+        let mut update = git();
+        if bytes.is_empty() {
+            update
+                .args(["update-index", "--force-remove", "--"])
+                .arg(path);
+        } else {
+            let mut hash = git()
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            hash.stdin
+                .take()
+                .ok_or_eyre("hash-object has no stdin")?
+                .write_all(bytes)?;
+            let output = hash.wait_with_output()?;
+            eyre::ensure!(output.status.success(), "git hash-object failed");
+            let oid = String::from_utf8(output.stdout)?;
+            update
+                .args(["update-index", "--add", "--cacheinfo", "100644", oid.trim()])
+                .arg(path);
+        }
+        eyre::ensure!(
+            update.status()?.success(),
+            "git update-index failed for {path:?}"
+        );
+    }
+    Ok(())
 }
 
 /// A function whose body ends in `Ok(())`, a line many files hold, still folds when it moves:
