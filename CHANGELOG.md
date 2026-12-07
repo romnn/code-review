@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Faster startup, live updates and scrolling on large working-tree reviews.** Unchanged files
+  reuse their pre-move evidence across captures while keeping full move detection and formatting
+  proofs, correspondences reuse unchanged-file links and cached pairs, continuous edits skip
+  superseded work while still publishing bounded checkpoints, startup combines archive imports
+  and keeps one validated provisional analysis slot, large diff layouts move off the UI thread,
+  background terminal updates coalesce to 16 ms frames, and background highlighting batches files
+  per blob reader.
 - **Moves are chosen together, and never guessed.** A block moved with an entry inserted into
   it, or with a few lines edited, is one move with edits, the new lines shown once, instead of
   several moves; two short runs around an inserted line make one move. Moves are weighed against

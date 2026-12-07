@@ -73,8 +73,8 @@ pub(super) enum AfterShowFile {
     /// `step_open_hunk` / `step_file` crossing files: select the first (`forward`) or last open
     /// hunk at once.
     SelectOpenHunk { forward: bool },
-    /// `follow`: select the hunk holding `unit` and reveal it.
-    FollowUnit(UnitId),
+    /// `follow`: land on the end of the move the link names, its note in view.
+    Follow(crate::rows::Link),
     /// `picker::open_changed`: jump to the hunk or buffer line matching the search hit.
     OpenChanged {
         path: String,
@@ -1197,11 +1197,7 @@ impl Model {
                 };
                 self.select_hunk_at_once(hunk.unwrap_or(0));
             }
-            AfterShowFile::FollowUnit(unit) => {
-                if let Some(hunk) = self.rows.hunk_of(unit, None) {
-                    self.select_hunk(hunk);
-                }
-            }
+            AfterShowFile::Follow(link) => self.land_on_link(&link),
             AfterShowFile::OpenChanged { path, line, column } => {
                 self.open_changed_after_layout(&path, line, column);
             }

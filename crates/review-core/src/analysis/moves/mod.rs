@@ -190,6 +190,11 @@ fn take_what_may_have_stayed(chunks: &mut [ChunkLines<'_>]) {
         }
         for lines in region.iter_mut() {
             let proven = lines.formatting_only;
+            // Nothing may have stayed in a one-sided region that is not proven formatting-only,
+            // and the marks start cleared.
+            if !two_sided && !proven {
+                continue;
+            }
             let stays = |line: &&str| {
                 let text = line.trim();
                 anchorable(text) && (proven || (removed.contains(text) && added.contains(text)))
