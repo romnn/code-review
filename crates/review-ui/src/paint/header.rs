@@ -517,9 +517,9 @@ fn empty_card(model: &Model, palette: &Palette) -> Option<StateCard> {
         .iter()
         .any(|node| node.kind == review_core::tree::NodeKind::File);
     if files {
-        // A selected file without rows waits for its changes or its text, which lay out once
-        // they land.
-        if model.selected.is_some() {
+        // A selected file or folder without rows waits for its changes, text or background
+        // layout, which show once they land.
+        if model.selected.is_some() || model.folder().is_some() {
             return None;
         }
         // The filters may leave no file to show.

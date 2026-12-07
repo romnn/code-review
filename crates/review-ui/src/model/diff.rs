@@ -237,7 +237,14 @@ impl Model {
             return;
         };
         self.show_file(&path);
-        self.select_hunk_at_once(if forward { 0 } else { usize::MAX });
+        let target_hunk = if forward { 0 } else { usize::MAX };
+        if self.layout_pending_initial() {
+            self.selected_layout.set_after_show_file(
+                super::selected::AfterShowFile::SelectHunkAtOnce(target_hunk),
+            );
+        } else {
+            self.select_hunk_at_once(target_hunk);
+        }
         self.set_status(format!("On to {path}."));
     }
 
@@ -307,12 +314,17 @@ impl Model {
             return;
         };
         self.show_file(&path);
-        let hunk = if forward {
-            self.open_hunk_after(None)
+        if self.layout_pending_initial() {
+            self.selected_layout
+                .set_after_show_file(super::selected::AfterShowFile::SelectOpenHunk { forward });
         } else {
-            self.open_hunk_before(usize::MAX)
-        };
-        self.select_hunk_at_once(hunk.unwrap_or(0));
+            let hunk = if forward {
+                self.open_hunk_after(None)
+            } else {
+                self.open_hunk_before(usize::MAX)
+            };
+            self.select_hunk_at_once(hunk.unwrap_or(0));
+        }
         self.set_status(format!("On to {path}, which needs review."));
     }
 
@@ -390,8 +402,7 @@ impl Model {
                 self.folds.units.insert(unit);
             }
         }
-        self.rebuild();
-        self.reveal_hunk();
+        self.build_selected_with(super::selected::LayoutLanding::KeepHunk { reveal: true });
     }
 
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
@@ -456,7 +467,10 @@ impl Model {
             return;
         };
         self.show_file(&path);
-        if let Some(hunk) = self.rows.hunk_of(unit, None) {
+        if self.layout_pending_initial() {
+            self.selected_layout
+                .set_after_show_file(super::selected::AfterShowFile::FollowUnit(unit));
+        } else if let Some(hunk) = self.rows.hunk_of(unit, None) {
             self.select_hunk(hunk);
         }
         self.set_status(format!("Followed the move to {path}."));
@@ -580,28 +594,16 @@ impl Model {
             .rows
             .row_on_screen(super::present::Anchor::at(target).row)
             .map(|row| super::present::RowKey::of(&self.rows, row));
-        self.rebuild();
-        // Only the very hunk anchors: one found in its place, such as the whole unit after its
-        // last change was approved, may start far from where the reviewer reads.
-        let same = selected.filter(|(_, hunk)| self.rows.hunks.get(self.hunk) == Some(hunk));
-        let offset = match same {
-            Some((start, _)) => self
-                .hunk_rows
-                .get(self.hunk)
-                .map(|rows| target + scroll::rows(rows.start) - scroll::rows(start)),
-            // A line no longer there, such as a removed one, keeps the offset rather than falling
-            // back to its unit's start.
-            None => key.and_then(|key| key.find_line(&self.rows)).map(|row| {
-                let top = super::present::Anchor { row, ..top };
-                let now_at =
-                    super::present::diff_offset(&self.rows, super::present::DiffAnchor::line(top));
-                target + now_at - top_at
-            }),
-        };
-        if let Some(offset) = offset.filter(|&offset| (offset - target).abs() > f64::EPSILON) {
-            self.diff_scroll.stop();
-            self.diff_scroll.jump(offset);
-        }
+        self.build_selected_with(super::selected::LayoutLanding::KeepInPlace(Box::new(
+            super::selected::InPlaceLanding {
+                target,
+                selected,
+                top,
+                top_at,
+                key,
+                select_first_entry: false,
+            },
+        )));
     }
 
     /// Whether the shown file still needs the reviewer.

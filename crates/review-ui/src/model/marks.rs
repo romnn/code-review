@@ -272,7 +272,12 @@ impl Model {
             return;
         }
         if let Some(after) = after {
-            self.after_approval(&after);
+            if self.selected_layout.has_active() {
+                self.selected_layout
+                    .set_landing(super::selected::LayoutLanding::AfterApproval { after });
+            } else {
+                self.after_approval(&after);
+            }
         }
         // What the data view leaves to the text is said too, so the file is not taken for done.
         let text_only = self
@@ -308,7 +313,10 @@ impl Model {
         self.folds.units.remove(&unit);
         self.folds.opened.insert(unit);
         self.rebuild();
-        if self.mode == Mode::Diff
+        if self.selected_layout.has_active() {
+            self.selected_layout
+                .set_landing(super::selected::LayoutLanding::SelectUnit(unit));
+        } else if self.mode == Mode::Diff
             && let Some(first) = self.rows.hunk_of(unit, None)
         {
             self.select_hunk(first);
@@ -513,7 +521,7 @@ impl Model {
     /// folder's diff; or, when it has nothing left to review, keeps the hunk and says what is
     /// next. It never leaves the diff by itself, so a held Space never approves code of a file
     /// the reviewer has not seen.
-    fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
+    pub(super) fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
         // Each unit's hunks, found as [`rows::Layout::hunk_of`] finds them, in one pass.
         let mut own: HashMap<UnitId, Vec<(Option<usize>, usize)>> = HashMap::new();
         for (index, hunk) in self.rows.hunks.iter().enumerate() {
@@ -900,6 +908,7 @@ impl Model {
         self.folds.gaps.clear();
         self.places.clear();
         self.set_buffer(None);
+        self.selected_layout.reset();
         self.rows = std::sync::Arc::new(rows::Layout::default());
         self.hunk_rows.clear();
         self.hunk = 0;

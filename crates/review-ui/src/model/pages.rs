@@ -383,9 +383,7 @@ impl Model {
         };
         self.pdfs.page = next;
         self.drop_list_selection();
-        self.rebuild();
-        self.diff_scroll.stop();
-        self.diff_scroll.jump(0.0);
+        self.build_selected_with(super::selected::LayoutLanding::StepPage);
     }
 }
 

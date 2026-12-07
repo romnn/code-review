@@ -52,10 +52,9 @@ use super::effects::{Because, Outcome, Subject};
 use super::engine::{Parts, Waiting};
 use super::guard::Aim;
 use super::pool::Lane;
-use super::present::{Anchor, DiffAnchor, RowKey, diff_anchor, diff_offset};
+use super::present::{Anchor, RowKey, diff_anchor};
 use super::sync::Tick;
 use super::{Effect, Mode, Model, Phase, Quitting};
-use crate::frame;
 use crate::rows::{FullText, Layout};
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
@@ -874,6 +873,7 @@ impl Model {
             self.show_opened(opened);
             return;
         }
+        self.publish_selected_layout();
         if self.live_waits() {
             return;
         }
@@ -916,7 +916,7 @@ impl Model {
                 .live
                 .as_ref()
                 .is_some_and(|live| live.waiting.is_some());
-        opened || (waiting && !self.live_waits())
+        opened || self.publishes_layout() || (waiting && !self.live_waits())
     }
 
     /// Whether the reviewer is in the middle of something a new snapshot, or what a job brought
@@ -1191,6 +1191,7 @@ impl Model {
         } else if let Some(buffer) = &mut self.buffer {
             buffer.previous = None;
         }
+        self.selected_layout.reset();
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
         self.refresh_tree();
@@ -1230,52 +1231,20 @@ impl Model {
         }
 
         self.hunk = 0;
-        self.build_selected();
-        let followed = was
+        let carried_hunk = was
             .hunk
             .as_ref()
-            .and_then(|hunk| carried(hunk, old, view, moved))
-            .and_then(|hunk| self.rows.hunk_like(&hunk));
-        self.hunk = followed.unwrap_or_else(|| self.nearest_hunk(was.hunk_line));
+            .and_then(|hunk| carried(hunk, old, view, moved));
+        let top_moved = was.top.clone().map(|key| {
+            let unit = moved.any(key.unit().index()).map(|index| view.id(index));
+            (key, unit)
+        });
         // A review key held on the old snapshot goes on acting on what it began on, there too.
         if let Some(press) = &mut self.press {
             press.target = press
                 .target
                 .take()
                 .and_then(|aim| carried_aim(aim, old, view, moved));
-        }
-
-        let top = was
-            .top
-            .clone()
-            .and_then(|key| {
-                let unit = moved.any(key.unit().index()).map(|index| view.id(index));
-                key.find_moved(unit, &self.rows)
-            })
-            .map_or(was.anchor, |row| Anchor { row, ..was.anchor });
-        let viewport = self.grid().viewports.diff;
-        self.diff_scroll.stop();
-        self.diff_scroll.jump(frame::clamp(
-            diff_offset(&self.rows, DiffAnchor::line(top)),
-            self.scroll_rows(frame::List::Diff),
-            viewport,
-        ));
-
-        if let Some(cursor) = was.buffer {
-            // The buffer opens on the hunk the keys acted on; the old row stays only while it
-            // is still on that hunk.
-            self.enter_buffer();
-            if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
-                self.set_buffer_cursor(cursor.row, cursor.col);
-                if was.hunk.is_some() && self.buffer_hunk() != Some(self.hunk) {
-                    self.set_buffer_cursor(start.row, start.col);
-                }
-            }
-        }
-        if self.selected.is_none() && self.folder.is_none() {
-            self.enter_mode(Mode::Tree);
-        } else if self.mode == Mode::Buffer && self.buffer.is_none() {
-            self.enter_mode(Mode::Diff);
         }
         // Outside the tree, its cursor stays on the file that shows, or on the folder whose
         // diff shows.
@@ -1285,9 +1254,28 @@ impl Model {
         {
             self.put_tree_cursor(review_core::tree::NodeKind::File, &path);
         }
-        // The folder under the cursor shows the files it has now, before anything reads what
-        // the keys act on.
-        self.sync_folder_preview();
+        // Keep the folder preview aligned with the updated tree before laying out once.
+        if self.mode != Mode::Buffer {
+            self.folder = self.wanted_preview();
+        }
+        self.build_selected_with(super::selected::LayoutLanding::KeepCapturePlace(Box::new(
+            super::selected::CaptureLanding {
+                carried_hunk,
+                hunk_line: was.hunk_line,
+                top: top_moved,
+                anchor: was.anchor,
+                buffer: was.buffer,
+                had_hunk: was.hunk.is_some(),
+            },
+        )));
+        if self.selected.is_none() && self.folder.is_none() {
+            self.enter_mode(Mode::Tree);
+        } else if self.mode == Mode::Buffer
+            && self.buffer.is_none()
+            && !self.layout_pending_initial()
+        {
+            self.enter_mode(Mode::Diff);
+        }
     }
 
     /// Puts the tree cursor on the visible node of `kind` at `path`, when there is one.
@@ -1319,7 +1307,7 @@ impl Model {
     }
 
     /// The hunk whose first row is nearest the head line `line`, or the first.
-    fn nearest_hunk(&self, line: Option<usize>) -> usize {
+    pub(super) fn nearest_hunk(&self, line: Option<usize>) -> usize {
         let Some(line) = line else {
             return 0;
         };

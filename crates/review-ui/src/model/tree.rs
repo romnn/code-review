@@ -313,58 +313,17 @@ impl Model {
         };
         let place = self.places.get(&path).cloned();
         self.hunk = 0;
-        self.build_selected();
-        // A data view shows from its first entry; its file's place is a place in its text.
-        if self.shows_data() {
-            self.diff_scroll.stop();
-            self.diff_scroll.jump(0.0);
-            return;
-        }
-        if let Some(hunk) = place
-            .as_ref()
-            .and_then(|place| self.rows.hunk_like(place.hunk.as_ref()?))
-        {
-            self.hunk = hunk;
-        }
-        // A file seen for the first time starts at its first hunk that needs the reviewer.
-        if place.is_none() {
-            self.select_first_open_hunk();
-        }
-        self.diff_scroll.stop();
-        // A place taken in the other view or layout names a row of other rows: it is found
-        // again by what it showed.
-        // A remembered place is its row alone: a wrapped line shows from its start.
-        let top = place
-            .as_ref()
-            .map_or_else(super::present::Anchor::default, |place| match &place.key {
-                Some(key)
-                    if place.view != self.presented.view
-                        || place.layout != self.presented.layout =>
-                {
-                    key.find(&self.rows)
-                        .map_or(place.top, |row| super::present::Anchor { row, ..place.top })
-                }
-                _ => place.top,
-            });
-        // A file seen for the first time shows from its first change that needs the reviewer,
-        // not from its first line.
-        let offset = match place {
-            Some(_) => {
-                super::present::diff_offset(&self.rows, super::present::DiffAnchor::line(top))
-            }
-            None => self.hunk_landing().unwrap_or(0.0),
-        };
-        self.diff_scroll.jump(offset);
-        // Another file starts at the left edge, whichever layout shows it.
-        self.text.reset();
-        self.unified_text.reset();
+        self.build_selected_with(super::selected::LayoutLanding::ShowFile {
+            place,
+            after: super::selected::AfterShowFile::Default,
+        });
     }
 
     /// Remembers the selected hunk and the row at the top of the shown file; a folder's diff
     /// is no file's place, and a data view keeps the place its text was left at, which `d`
     /// comes back to.
     pub(super) fn remember_place(&mut self) {
-        if self.folder.is_some() || self.shows_data() {
+        if self.folder.is_some() || self.shows_data() || self.layout_pending_initial() {
             return;
         }
         if let Some(path) = self.selected.clone() {

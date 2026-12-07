@@ -305,12 +305,6 @@ impl Model {
         }
     }
 
-    /// The room long lines of the diff wrap at now: `None` unless they wrap, as they always do
-    /// in a data view, and until the diff has been laid out.
-    pub(super) fn wrap_room(&self) -> Option<WrapRoom> {
-        self.wrap_room_for(self.shows_data())
-    }
-
     /// The room long lines wrap at in rows that show a data view when `data` says so, which
     /// always wrap, so a long value shows whole: `None` while they do not wrap.
     pub(super) fn wrap_room_for(&self, data: bool) -> Option<WrapRoom> {
@@ -332,13 +326,40 @@ impl Model {
     /// The rows themselves stay, and with them a selection, the find matches and the search's
     /// place, which all name text rather than screen rows.
     pub(super) fn follow_wrap(&mut self) {
-        let room = self.wrap_room();
+        let data = self.shows_data()
+            || (self.folder.is_none()
+                && self.selected.as_deref().is_some_and(|path| {
+                    self.data
+                        .layout_key(path)
+                        .is_some_and(|key| key.is_entries())
+                }));
+        let room = self.wrap_room_for(data);
+        match self.selected_layout.check_wrap_room(room) {
+            super::selected::ActiveWrap::Matches => return,
+            super::selected::ActiveWrap::Differs => {
+                if self.layout_pending_initial() {
+                    self.build_selected_with(super::selected::LayoutLanding::KeepHunk {
+                        reveal: false,
+                    });
+                    return;
+                }
+                let place = diff_anchor(&self.rows, self.diff_scroll.offset());
+                self.diff_scroll.stop();
+                self.build_selected_with(super::selected::LayoutLanding::FollowWrap { place });
+                return;
+            }
+            super::selected::ActiveWrap::Idle => {}
+        }
         if room == self.rows.wrapped {
             return;
         }
         let place = diff_anchor(&self.rows, self.diff_scroll.offset());
         // Motion aimed at the old screen rows stops.
         self.diff_scroll.stop();
+        if self.rows.rows.len() >= super::selected::ASYNC_LAYOUT_LINES {
+            self.build_selected_with(super::selected::LayoutLanding::FollowWrap { place });
+            return;
+        }
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
         let viewport = self.grid().viewports.diff;
