@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Faster startup, live updates and scrolling on large working-tree reviews.** Unchanged files
+  reuse their pre-move evidence across captures while keeping full move detection and formatting
+  proofs, correspondences reuse unchanged-file links and cached pairs, continuous edits skip
+  superseded work while still publishing bounded checkpoints, startup combines archive imports
+  and keeps one validated provisional analysis slot, large diff layouts move off the UI thread,
+  background terminal updates coalesce to 16 ms frames, and background highlighting batches files
+  per blob reader.
+
 ## v0.2.0
 
 - **A moved block shows its edits as a hunk does.** A block that moved, was re-indented and had
