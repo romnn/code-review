@@ -52,8 +52,9 @@ impl Review {
     /// taken of; `pull_requests` are what the caller last found for the branches it looked up
     /// (see [`Subject::pull_request`]).
     ///
-    /// Nothing is recorded: the log, the review's pinned snapshots and the caches stay as they
-    /// are, and the reviewed repository is only read.
+    /// Nothing is recorded: the log, the review's pinned snapshots and the correspondence cache
+    /// stay as they are, and the reviewed repository is only read; the most recent provisional
+    /// analysis is kept in a single overwritten cache slot under the shared cache budget.
     /// The capture's objects go into the review's archive, where they stay for as long as
     /// anything holds the review, such as a window that shows the capture or a job that reads
     /// it, although no revision records it: only an open that has the review to itself
@@ -521,6 +522,133 @@ mod tests {
             },
         )?;
         assert!(result.is_none());
+        Ok(())
+    }
+
+    /// A provisional analysis is persisted in one fixed cache slot, reused across fresh review
+    /// opens when the captured pair and effective Git inputs match, overwritten on subsequent
+    /// edits, evicted with the cache budget, and invalidated by format, alignment, attribute or
+    /// rename-config changes.
+    #[test]
+    fn provisional_analysis_cache_reuses_and_validates_inputs() -> eyre::Result<()> {
+        let checkout = Checkout::new()?;
+        checkout.write(&[1; VALUES])?;
+        let first = capture(&checkout.review)?;
+        let slot = checkout.review.dir.provisional_analysis();
+        assert!(slot.exists(), "provisional slot written on capture");
+
+        // Fresh review open with an empty memo hits the provisional slot and matches cold.
+        let before_mtime = std::fs::metadata(&slot)?.modified()?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let reopened = checkout.another()?;
+        let warm = capture(&reopened)?;
+        assert_eq!(warm, cold(&reopened, &warm)?);
+        assert_eq!(
+            warm.current_view()?.analysis().digest,
+            first.current_view()?.analysis().digest
+        );
+        assert!(
+            std::fs::metadata(&slot)?.modified()? >= before_mtime,
+            "cache hit touches slot mtime"
+        );
+
+        // Editing again overwrites the same single slot; no per-pair provisional files appear.
+        checkout.write(&[2; VALUES])?;
+        let second = capture(&checkout.review)?;
+        assert_ne!(
+            second.current_view()?.analysis().digest,
+            first.current_view()?.analysis().digest
+        );
+        let analysis_files: Vec<_> =
+            std::fs::read_dir(checkout.review.dir.root().join("analysis"))?
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name())
+                .collect();
+        assert_eq!(analysis_files, ["provisional.json"]);
+
+        // Format bump invalidates the cached provisional slot and recomputes cleanly.
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        raw["analysis"]["format"] = serde_json::json!(crate::analysis::ANALYSIS_FORMAT - 1);
+        std::fs::write(&slot, serde_json::to_vec(&raw)?)?;
+        let after_format = capture(&checkout.another()?)?;
+        assert_eq!(
+            after_format.current_view()?.analysis().digest,
+            second.current_view()?.analysis().digest
+        );
+        let refreshed: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        assert_eq!(
+            refreshed["analysis"]["format"],
+            serde_json::json!(crate::analysis::ANALYSIS_FORMAT)
+        );
+
+        // Attributes-only change in `.git/info/attributes` changes effective Git inputs and
+        // invalidates the cached provisional analysis even for the exact same `(base, head)` pair.
+        let info_attrs = checkout.repo.path().join(".git/info/attributes");
+        std::fs::write(&info_attrs, "a.rs linguist-generated=true\n")?;
+        let with_attr = capture(&checkout.another()?)?;
+        assert_eq!(
+            with_attr.current_view()?.analysis().files[0].noise,
+            Some(crate::analysis::NoiseCategory::Generated)
+        );
+        assert_eq!(with_attr, cold(&checkout.another()?, &with_attr)?);
+        std::fs::remove_file(&info_attrs)?;
+
+        // Alignment mismatch invalidates the cached provisional slot.
+        let mut aligned: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        aligned["analysis"]["alignment"] = serde_json::json!("lines");
+        std::fs::write(&slot, serde_json::to_vec(&aligned)?)?;
+        let after_alignment = capture(&checkout.another()?)?;
+        assert_eq!(
+            after_alignment.current_view()?.analysis().alignment,
+            crate::analysis::Alignment::Code
+        );
+
+        // The provisional slot participates in the shared cache budget eviction.
+        crate::review::cache::evict(checkout.data.path(), 0)?;
+        assert!(!slot.exists(), "provisional slot evicted under budget");
+
+        // Changing Git rename config (`diff.renameLimit`) changes `diff_tree`'s ordered
+        // `RawChange` list and invalidates the cached provisional analysis for the exact same
+        // `(base, head)` pair.
+        let rename_repo = testing::committed(&[
+            ("one.rs", &source(&[0; VALUES])?),
+            ("two.rs", &source(&[1; VALUES])?),
+        ])?;
+        let rename_data = tempfile::tempdir()?;
+        std::fs::remove_file(rename_repo.path().join("one.rs"))?;
+        std::fs::remove_file(rename_repo.path().join("two.rs"))?;
+        let mut one_edited = [0; VALUES];
+        one_edited[0] = 9;
+        let mut two_edited = [1; VALUES];
+        two_edited[0] = 8;
+        std::fs::write(
+            rename_repo.path().join("one_moved.rs"),
+            source(&one_edited)?,
+        )?;
+        std::fs::write(
+            rename_repo.path().join("two_moved.rs"),
+            source(&two_edited)?,
+        )?;
+
+        let with_renames_review =
+            Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
+        let with_renames = capture(&with_renames_review)?;
+        assert_eq!(
+            with_renames.current_view()?.analysis().files.len(),
+            2,
+            "default diff detects both inexact renames"
+        );
+
+        testing::git(rename_repo.path(), &["config", "diff.renameLimit", "1"])?;
+        let limited_review =
+            Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
+        let without_renames = capture(&limited_review)?;
+        assert_eq!(
+            without_renames.current_view()?.analysis().files.len(),
+            4,
+            "diff.renameLimit=1 must invalidate cached provisional analysis"
+        );
+        assert_eq!(without_renames, cold(&limited_review, &without_renames)?);
         Ok(())
     }
 

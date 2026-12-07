@@ -80,7 +80,7 @@ pub struct RawSide {
 }
 
 /// One changed entry between two trees.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct RawChange {
     /// The entry before, absent for an addition.
     pub old: Option<RawSide>,

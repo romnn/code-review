@@ -5,10 +5,13 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use serde::Serialize;
+
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EditKind, EntrySide, FileChange, FileUnit,
-    LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, hex_digest, moves, noise,
+    LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, hex_digest, json_digest,
+    moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -34,6 +37,41 @@ pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis
     analyze_with_cache(repo, base, head, Alignment::Code, None)
 }
 
+/// Prepared per-file inputs for analyzing `(base, head)` under `alignment`, plus a digest that
+/// identifies those effective Git inputs (format, pair, alignment, ordered raw changes, resolved
+/// generated attributes and effective languages) for validating a cached provisional analysis.
+pub(crate) struct PreparedAnalysis {
+    keys: Vec<FileEvidenceKey>,
+    inputs_digest: String,
+}
+
+impl PreparedAnalysis {
+    /// Returns the digest of the effective Git inputs prepared for this snapshot pair.
+    pub(crate) fn inputs_digest(&self) -> &str {
+        &self.inputs_digest
+    }
+}
+
+/// Computes the effective Git inputs (`diff_tree` and `generated_attributes`) and their digest
+/// for `(base, head)` under `alignment`.
+///
+/// # Errors
+///
+/// Returns an error when git fails or the inputs cannot be encoded.
+pub(crate) fn prepare_analysis(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+) -> Result<PreparedAnalysis, Error> {
+    let keys = file_evidence_keys(repo, base, head, alignment)?;
+    let inputs_digest = inputs_digest(base, head, alignment, &keys)?;
+    Ok(PreparedAnalysis {
+        keys,
+        inputs_digest,
+    })
+}
+
 /// Computes an analysis whose chunks `alignment` cuts, reusing pre-move file-local evidence
 /// from `cache` when available.
 ///
@@ -51,6 +89,34 @@ pub(crate) fn analyze_with_cache(
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
     let keys = file_evidence_keys(repo, base, head, alignment)?;
+    analyze_keys(repo, base, head, alignment, keys, cache)
+}
+
+/// Finishes an analysis from already-prepared Git inputs, avoiding duplicate `diff_tree` and
+/// attribute queries after a provisional cache miss.
+///
+/// # Errors
+///
+/// Returns the errors of [`analyze`].
+pub(crate) fn analyze_prepared(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    prepared: PreparedAnalysis,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<Analysis, Error> {
+    analyze_keys(repo, base, head, alignment, prepared.keys, cache)
+}
+
+fn analyze_keys(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    keys: Vec<FileEvidenceKey>,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<Analysis, Error> {
     let hits = match cache {
         Some(cache) => cache.lookup_batch(&keys),
         None => vec![None; keys.len()],
@@ -147,6 +213,35 @@ fn file_evidence_keys(
             }
         })
         .collect())
+}
+
+/// Computes the SHA-256 digest of the effective Git inputs for `(base, head)`.
+fn inputs_digest(
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    keys: &[FileEvidenceKey],
+) -> Result<String, Error> {
+    #[derive(Serialize)]
+    struct Inputs<'a> {
+        format: u32,
+        base: &'a ObjectId,
+        head: &'a ObjectId,
+        alignment: Alignment,
+        keys: &'a [FileEvidenceKey],
+    }
+
+    json_digest(&Inputs {
+        format: ANALYSIS_FORMAT,
+        base,
+        head,
+        alignment,
+        keys,
+    })
+    .map_err(|source| Error::Encode {
+        what: "analysis inputs",
+        source,
+    })
 }
 
 /// Runs global move detection, formatting proofs and move edit scripts over the assembled review
@@ -499,7 +594,7 @@ fn is_pdf_text(content: Option<&SideContent>) -> bool {
 
 /// Key for pre-move file-local evidence: the full raw change (both paths, modes, IDs and
 /// status), plus alignment, the freshly resolved generated-file flag and effective language.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 struct FileEvidenceKey {
     change: RawChange,
     alignment: Alignment,

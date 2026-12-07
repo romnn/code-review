@@ -91,7 +91,8 @@ fn walk(dir: &std::path::Path) -> eyre::Result<Vec<String>> {
 }
 
 /// An unchanged working tree gives the recorded history; an edit gives one more, provisional
-/// revision that records nothing: no event, no ref, no cache file.
+/// revision that records nothing: no event, no ref, and no correspondence or per-pair cache file
+/// beyond the single overwritten `provisional.json` slot.
 #[gtest]
 fn an_edit_shows_as_a_provisional_revision_that_records_nothing() -> eyre::Result<()> {
     let (repo, review) = worktree_review()?;
@@ -111,7 +112,10 @@ fn an_edit_shows_as_a_provisional_revision_that_records_nothing() -> eyre::Resul
     expect_that!(live.version(), eq(unchanged.version()));
 
     expect_that!(std::fs::read(review.dir().events())?, eq(&events));
-    expect_that!(cached(&repo)?, eq(&cache_before));
+    let mut expected_cache = cache_before;
+    expected_cache.push(review.dir().provisional_analysis().display().to_string());
+    expected_cache.sort();
+    expect_that!(cached(&repo)?, eq(&expected_cache));
     expect_that!(refs(&review)?, eq(&refs_before));
     expect_that!(review.history()?.revisions().len(), eq(1));
     Ok(())

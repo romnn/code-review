@@ -223,7 +223,12 @@ processes left behind.
   `[review] live = false` turns this off.
 - **A capture is provisional until it is marked.**
   It shows as the revision after the last recorded one, but is not recorded: no event, no
-  `refs/snap/` pin, nothing in the caches.
+  `refs/snap/` pin, and no correspondence on disk.
+  One recent provisional analysis is persisted in a single overwritten slot (`analysis/provisional.json`)
+  under the existing 256 MiB cache budget so warm startup skips recomputing an unchanged working
+  tree; it is read only after capturing the `(base, head)` pair and validated against analysis
+  format, alignment and the effective Git inputs (ordered raw changes and resolved attributes),
+  while history and links are always derived from the current log.
   Marking it, or noting on it, records it first, under the same `review.lock`, and only when the
   log still ends at the revision that was current when it was captured; otherwise the mark fails as on any
   revision that is no longer current.

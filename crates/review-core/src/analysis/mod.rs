@@ -609,7 +609,7 @@ impl std::io::Write for Sha256Writer {
 }
 
 /// Returns the lowercase hex SHA-256 of `value`'s JSON encoding.
-fn json_digest<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+pub(super) fn json_digest<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
     let mut writer = BufWriter::with_capacity(8192, Sha256Writer(Sha256::new()));
     serde_json::to_writer(&mut writer, value)?;
     let Sha256Writer(hasher) = writer
