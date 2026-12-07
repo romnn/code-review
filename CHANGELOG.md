@@ -2,13 +2,18 @@
 
 ## Unreleased
 
-- **Faster startup, live updates and scrolling on large working-tree reviews.** Unchanged files
-  reuse their pre-move evidence across captures while keeping full move detection and formatting
-  proofs, correspondences reuse unchanged-file links and cached pairs, continuous edits skip
-  superseded work while still publishing bounded checkpoints, startup combines archive imports
-  and keeps one validated provisional analysis slot, large diff layouts move off the UI thread,
-  background terminal updates coalesce to 16 ms frames, and background highlighting batches files
-  per blob reader.
+- **Moves are chosen together, and never guessed.** A block moved with an entry inserted into
+  it, or with a few lines edited, is one move with edits, the new lines shown once, instead of
+  several moves; two short runs around an inserted line make one move. Moves are weighed against
+  each other as a whole rather than longest first, and a move shows only when nothing competes
+  with it: a block moved to two places, or whose code survives unchanged elsewhere, shows removed
+  and added in full. Added code copied from somewhere in the base, a file the change leaves alone
+  included, notes where it came from, as "copied from src/a.rs:3–9", and stays code to review.
+  Several moves out of or into one hunk each fold to their own line. Cached analyses are computed
+  again.
+- **Breaking:** move IDs carry their evidence. `cr show` prints a move as `m3.4f9a2c1b7e0d`
+  rather than `m3-0002`, and `cr mark` refuses the old form, which may name another move after
+  an analysis is computed again. Run `cr show` again and pass the move ID it prints.
 
 ## v0.2.0
 

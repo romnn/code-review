@@ -78,9 +78,13 @@ in full rather than guessing.
   targets (escaped losslessly, with `\xNN` for bytes that are not UTF-8) and submodule commits.
   Every changed tree entry yields at least one review unit, so progress and walkthrough coverage
   cannot miss a change.
-- **Unit and move IDs**: `u<revision>-<index>` and `m<revision>-<index>`, such as `u3-0007` and
-  `m3-0002`, local to one revision. Indices are zero-based and written with at least four digits,
-  so the first unit and the first move of revision 1 are `u1-0000` and `m1-0000`.
+- **Unit and move IDs**: `u<revision>-<index>`, such as `u3-0007`, local to one revision, its
+  index zero-based and written with at least four digits, so the first unit of revision 1 is
+  `u1-0000`; and `m<revision>.<evidence>`, such as `m3.4f9a2c1b7e0d`, twelve hexadecimal digits
+  of the SHA-256 of the move's evidence: the snapshot pair, the full evidence of the units at its
+  two ends in that order, the lines it takes of each and its kind. A move ID names the one move
+  of its revision with that evidence, or none; the ordinal form earlier versions printed,
+  `m3-0002`, is refused with a word to run `cr show` again.
   `cr` qualifies them with the review's tag, the first eight hex digits of the SHA-256 of its key
   (`ReviewKey::tag`), as `u3-0007@3fa2b1c0`, and revisions as `3@3fa2b1c0`.
 - **Hunk**: the display unit. Units within a few lines of each other are shown together, like a
@@ -601,30 +605,54 @@ This keeps the overriding safety rule:
 
 Moves are a presentation over review units, not units of their own:
 
-- Across all files of a revision, removed and added line runs are matched by content, at least 3
-  lines and 20 tokens long. A plain move has exact text, or differs only in formatting by the
-  same proof as a formatting-only chunk: the source block written into the target file in place
-  of the target block leaves the target file's syntax tree unchanged, and the target block written
-  into the source file leaves that one's, both files in one language the proof supports. So a
+- Across all files of a revision, removed and added lines are matched by content in whole
+  blocks, at least 3 removed lines and 20 tokens, four in five lines equal. A plain move has
+  exact text, or differs only in formatting by the same proof as a formatting-only chunk: the
+  source block written into the target file in place of the target block leaves the target
+  file's syntax tree unchanged, and the target block written into the source file leaves that
+  one's, both files in one language the proof supports. So a
   block re-indented as it moves into or out of a module, or with lines a formatter wrapped anew
   at its new depth, is a plain move in Rust, while a Python function moved into a class, which
   becomes a method there, changes a tree and keeps its edits. Whitespace-trimmed matching
   otherwise only *proposes* a moved with edits pairing, whose differences, including indentation,
   stay visible. The moves' proofs share a parse budget per revision.
-- Assignments are one-to-one and non-overlapping: each removed run pairs with at most one added
-  run. A block copied to two places shows one move and one plain addition.
+- A candidate block is one span of removed lines and one of added lines with ordered runs of
+  trimmed-equal lines inside them (ADR 6). Runs of any length seed blocks: runs through a line of
+  code that occurs at most eight times on each side, and runs within 16 lines of a run found. A
+  block bridges runs across gaps of at most 16 lines on either side, so a list moved with an
+  entry inserted into it is one move with edits, the entry shown once as new; where two runs
+  overlap at their edges the later gives up its first lines. Only a finished block must meet the
+  thresholds.
+- Blocks are chosen together, not one at a time: every removed and added line costs one, each
+  pair of lines of code a block holds saves two, and the gap lines inside a block keep their
+  cost, so a weak bridge never beats a strong exact block. The selection is the set of whole
+  blocks, disjoint on both sides, that saves the most, fewer blocks winning a tie; how far code
+  moved does not count. Each conflict component is searched exactly, with at most 16 blocks and
+  a million search states per revision; a component past them keeps its code removed and added,
+  with no greedy fallback, and a revision whose candidates outgrow their bounds shows no moves.
+- A move shows only when it is unambiguous: every pair of lines of code behind it is in every
+  selection within one matched line of the best. A block moved to two places, two sources for
+  one place, or a near-best selection without the pairing shows the code removed and added in
+  full. So does a block whose removed or added lines survive unchanged elsewhere in the base
+  tree, which is read for that in path order within 32 MiB, files outside the change included.
+- A run of added lines that no move brings in, of at least 3 lines and 20 tokens, whose exact
+  text the base tree holds once, notes "copied from `path:lines`" above its lines in both front
+  ends and in `cr show`. A copy carries no review state and has no ID; its lines stay code to
+  review. A block moved to two places notes the same origin at both.
+- A move's ID is bound to its evidence (see "Concepts"), so an ID printed before an analysis is
+  computed again never marks another block.
 - Code that may have stayed where it was is never part of a move. A file's chunks fall into
   regions, separated by unchanged lines of code (a letter or digit) whose text occurs once in
   each version, so each marks one place; blank lines, brackets and repeated lines such as Ruby's
   `end` mark none. Within a region, a line of code whose trimmed text is both removed and added
   may be the same line, re-indented or rewrapped where it stands. Such lines are set aside
-  before matching: no move starts on one, runs through one or merges across one, and no copy
-  elsewhere claims one, however long. Fields re-indented by a call newly wrapped around them, or
-  a function that ends up inside or outside a module because only the module's closing brace
-  and blank lines moved past it, are edits shown where they stand. So is a chunk the syntax
-  proof shows only reformatted. Blank lines and brackets are never set aside, so setting lines
-  aside never splits a move; a blank line the line diff keeps as unchanged context still
-  separates two chunks, and a move lies within one chunk on each side.
+  before matching: no move starts on one, runs through one or bridges across one on either
+  side, and no copy elsewhere claims one, however long. Fields re-indented by a call newly
+  wrapped around them, or a function that ends up inside or outside a module because only the
+  module's closing brace and blank lines moved past it, are edits shown where they stand. So is
+  a chunk the syntax proof shows only reformatted. Blank lines and brackets are never set
+  aside, so setting lines aside never splits a move; a blank line the line diff keeps as
+  unchanged context still separates two chunks, and a move lies within one chunk on each side.
 - A unit folds as moved only when one plain move covers all of its changed lines, the same
   rule acknowledging a move marks it by.
 - **Moved**: both sides equal after normalization. Shown as one collapsed line, "moved from
