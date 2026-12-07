@@ -38,9 +38,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use review_core::correspond::{Link, LinkKind, correspond};
+use review_core::correspond::{Link, LinkKind};
 use review_core::{
     Busy, Capture, Commit, History, LiveCapture, ObjectId, ReviewInfo, ReviewTarget, RevisionView,
     ShownRun, UnitId, UnitIndex,
@@ -74,6 +75,15 @@ const REWALK: Duration = Duration::from_secs(300);
 /// How many times a capture is taken again at once when git moved while it was taken.
 const MOVED_ATTEMPTS: u32 = 3;
 
+/// A queued follow-up capture waiting for the one in flight to finish.
+#[derive(Debug, Clone, Copy, Default)]
+struct PendingCapture {
+    /// Whether the follow-up capture walks the watched tree again first.
+    rewalk: bool,
+    /// Whether the follow-up capture is a bounded checkpoint allowed to publish mid-burst.
+    checkpoint: bool,
+}
+
 /// Following the working tree.
 #[derive(Default)]
 pub(crate) struct Live {
@@ -82,9 +92,8 @@ pub(crate) struct Live {
     watched: bool,
     /// Whether a capture runs.
     capturing: bool,
-    /// Whether another capture follows the running one, and whether it walks the working
-    /// tree again first.
-    again: Option<bool>,
+    /// Whether another capture follows the running one, and how.
+    again: Option<PendingCapture>,
     /// The newest capture that waits for the reviewer.
     waiting: Option<Box<Captured>>,
     /// Whether the window said cr's data is full since the last capture that showed, so it
@@ -98,8 +107,11 @@ pub(crate) struct Live {
     /// burst and once it settled, and each change of the pull request; a capture taken at an
     /// older count never shows.
     observed: u64,
-    /// Whether a burst of changes the watch reported is still under way, so no capture shows
-    /// until it settles.
+    /// Shared sequence bumped whenever a newer capture supersedes the one in flight, so an
+    /// obsolete background job skips derivation and yields to its successor.
+    seq: Arc<AtomicU64>,
+    /// Whether a burst of changes the watch reported is still under way, so no ordinary capture
+    /// shows until it settles; bounded checkpoints may still publish with `updating` kept on.
     stirring: bool,
     /// Whether the view on screen may miss an observation, so it shows as updating until a
     /// capture of the newest one lands.
@@ -329,6 +341,9 @@ pub(super) struct Captured {
     from: u64,
     /// The observations counted when it was taken; see [`Live::observed`].
     observed: u64,
+    /// Whether this capture is a bounded checkpoint during continuous writes, allowed to show
+    /// while [`Live::stirring`] remains true so a long formatter never starves publication.
+    checkpoint: bool,
     /// What it was of; `None` for a review that does not observe one.
     subject: Option<review_core::Subject>,
     /// The paths it kept at their staged version.
@@ -355,6 +370,8 @@ pub(super) struct Captured {
 
 /// Why a capture shows nothing new.
 pub(super) enum Missed {
+    /// A newer capture became owed while this one ran, so derivation was skipped.
+    Superseded,
     /// Git is busy in the checkout.
     Busy(Busy),
     /// cr's data is full, so nothing was captured; the message says to drop reviews.
@@ -517,26 +534,40 @@ impl Model {
         self.wait_for_changes(waiting);
         match waited {
             Waited::Stirred => self.stirred(),
+            Waited::Checkpoint => self.checkpoint(),
             Waited::Changed | Waited::Closed => self.changed(),
         }
     }
 
-    /// Takes in the first change of a burst, as soon as the watch sees it: counts it, and
-    /// until the burst settles, no capture shows.
+    /// Takes in the first change of a burst, as soon as the watch sees it: counts it, supersedes
+    /// any ordinary in-flight capture, and until the burst settles, no ordinary capture shows.
     ///
     /// The view on screen, and a capture running, may have caught the change half-made, as
     /// when an editor saved one file of several, so the view shows as updating until the
-    /// capture of the settled burst lands.
+    /// capture of the settled burst lands (or a bounded checkpoint publishes mid-burst).
     pub(super) fn stirred(&mut self) {
         let Some(live) = &mut self.live else {
             return;
         };
         live.observed += 1;
+        live.seq.fetch_add(1, Ordering::Relaxed);
         live.stirring = true;
         live.updating = true;
     }
 
-    /// Takes in a change the watch saw, once its burst settled: counts it, and captures it.
+    /// Takes in a bounded checkpoint during continuous writes: starts one checkpoint capture if
+    /// none is already in flight, or queues it as the single pending capture, keeping
+    /// [`Live::stirring`] and [`Live::updating`] true.
+    pub(super) fn checkpoint(&mut self) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        live.updating = true;
+        self.start_capture(false, true);
+    }
+
+    /// Takes in a change the watch saw, once its burst settled: counts it, supersedes any
+    /// obsolete in-flight capture, and captures it.
     ///
     /// A capture already running may have missed the change, so the view on screen shows as
     /// updating until the capture of the change lands.
@@ -545,6 +576,7 @@ impl Model {
             return;
         };
         live.observed += 1;
+        live.seq.fetch_add(1, Ordering::Relaxed);
         live.stirring = false;
         if live.capturing {
             live.updating = true;
@@ -580,6 +612,12 @@ impl Model {
     /// One capture runs at a time, so captures show in the order they were taken; a capture
     /// asked for meanwhile follows it.
     pub(super) fn capture(&mut self, rewalk: bool) {
+        self.start_capture(rewalk, false);
+    }
+
+    /// Starts a capture (ordinary or bounded checkpoint), keeping at most one capture in flight
+    /// and one pending request.
+    fn start_capture(&mut self, rewalk: bool, checkpoint: bool) {
         let Some(snapshot) = self.snapshot.clone() else {
             return;
         };
@@ -595,11 +633,17 @@ impl Model {
             return;
         };
         if live.capturing {
-            live.again = Some(live.again.unwrap_or(false) || rewalk);
+            let previous = live.again.unwrap_or_default();
+            live.again = Some(PendingCapture {
+                rewalk: previous.rewalk || rewalk,
+                checkpoint: live.stirring && (checkpoint || previous.checkpoint),
+            });
             return;
         }
         live.capturing = true;
         let observed = live.observed;
+        let seq = Arc::clone(&live.seq);
+        let expected_seq = seq.load(Ordering::Relaxed);
         let pull_requests = self.pulls.pull_requests();
         let unknown = self.pulls.unknown();
         live.given = Some(pull_requests.clone());
@@ -609,9 +653,12 @@ impl Model {
                 parts,
                 &CaptureInput {
                     rewalk,
+                    checkpoint,
                     shown: &snapshot,
                     from,
                     observed,
+                    seq: &seq,
+                    expected_seq,
                     known: &known,
                     pull_requests: &pull_requests,
                     unknown,
@@ -628,6 +675,7 @@ impl Model {
             return;
         };
         live.observed += 1;
+        live.seq.fetch_add(1, Ordering::Relaxed);
         live.updating = true;
         self.capture(false);
     }
@@ -651,6 +699,9 @@ impl Model {
             return;
         };
         live.asked = true;
+        if live.capturing && !live.stirring {
+            live.seq.fetch_add(1, Ordering::Relaxed);
+        }
         self.capture(false);
         self.look_up_pull_request_now();
     }
@@ -740,15 +791,32 @@ impl Model {
                     return;
                 };
                 live.full = false;
-                if live.stirring {
-                    // The capture of the burst follows once it settles.
+                if captured.observed < live.observed {
                     live.updating = true;
-                } else if captured.observed < live.observed {
+                    if !live.stirring {
+                        let previous = again.unwrap_or_default();
+                        again = Some(PendingCapture {
+                            rewalk: previous.rewalk,
+                            checkpoint: false,
+                        });
+                    }
+                } else if live.stirring && !captured.checkpoint {
+                    // An ordinary capture taken mid-burst waits for quiet or a checkpoint.
                     live.updating = true;
-                    again = Some(again.unwrap_or(false));
                 } else {
                     live.busy = None;
                     self.offer(captured);
+                }
+            }
+            // A newer observation superseded this capture before derivation finished.
+            Err(Missed::Superseded) => {
+                live.updating = true;
+                if !live.stirring {
+                    let previous = again.unwrap_or_default();
+                    again = Some(PendingCapture {
+                        rewalk: previous.rewalk,
+                        checkpoint: false,
+                    });
                 }
             }
             // The overview says what git is doing; what shows stays, and takes marks.
@@ -770,8 +838,10 @@ impl Model {
                 self.sync_failed();
             }
         }
-        if let Some(rewalk) = again {
-            self.capture(rewalk);
+        if let Some(next) = again {
+            let checkpoint =
+                next.checkpoint && self.live.as_ref().is_some_and(|live| live.stirring);
+            self.start_capture(next.rewalk, checkpoint);
         }
     }
 
@@ -780,7 +850,7 @@ impl Model {
     /// before a mark was saved.
     fn offer(&mut self, captured: Box<Captured>) {
         if captured.from != self.shown || captured.history.version() < self.version {
-            self.capture(false);
+            self.start_capture(false, captured.checkpoint);
             return;
         }
         if let Some(live) = &mut self.live {
@@ -822,12 +892,12 @@ impl Model {
         let Some(waiting) = live.waiting.take() else {
             return;
         };
-        if waiting.observed < live.observed || live.stirring {
+        if waiting.observed < live.observed || (live.stirring && !waiting.checkpoint) {
             live.updating = true;
             return;
         }
         if waiting.from != self.shown || waiting.history.version() < self.version {
-            self.capture(false);
+            self.start_capture(false, waiting.checkpoint);
             return;
         }
         self.show_capture(*waiting);
@@ -1033,7 +1103,9 @@ impl Model {
             self.info = Some(ReviewInfo::Commits { commits });
         }
         let live = self.live.as_mut()?;
-        live.updating = false;
+        // A checkpoint published mid-burst keeps "updating…" visible until the final quiet
+        // capture lands.
+        live.updating = live.stirring;
         live.tree = tree;
         live.unknown = unknown;
         let filtered_news = (filtered.len() > live.filtered.len())
@@ -1355,9 +1427,14 @@ fn base_news(before: &review_core::Subject, now: &review_core::Subject) -> Optio
 struct CaptureInput<'a> {
     /// Whether the watched tree is walked again first.
     rewalk: bool,
+    /// Whether this is a bounded checkpoint during continuous writes.
+    checkpoint: bool,
     shown: &'a Snapshot,
     from: u64,
     observed: u64,
+    /// Shared successor sequence; mismatch means a newer capture is already owed.
+    seq: &'a AtomicU64,
+    expected_seq: u64,
     known: &'a HashSet<ObjectId>,
     /// What was last found for each branch.
     pull_requests: &'a [review_core::github::CheckoutPullRequest],
@@ -1371,6 +1448,7 @@ struct CaptureInput<'a> {
 fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Missed> {
     let review = &parts.review;
     let failed = |err: &dyn std::error::Error| Missed::Failed(causes(err));
+    let superseded = || input.seq.load(Ordering::Relaxed) != input.expected_seq;
     // Without a watch, or with one that could not watch every directory since it started,
     // nothing says a capture overlapped a change, so it looks twice.
     let watch = parts.watch.lock().started().cloned();
@@ -1381,12 +1459,18 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
         .map(|err| causes(&err));
     let confirm = watch.as_ref().is_none_or(|watch| !watch.covers_all());
     drop(watch);
-    let captured = live_capture(parts, input, confirm);
+    if superseded() {
+        return Err(Missed::Superseded);
+    }
+    let captured = live_capture(parts, input, confirm, &superseded);
     let LiveCapture {
         history,
         subject,
         filtered,
     } = captured?;
+    if superseded() {
+        return Err(Missed::Superseded);
+    }
     let missing = |what: &str| Missed::Failed(what.to_owned());
     let tip = history
         .current()
@@ -1403,10 +1487,15 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
             .view(tip)
             .map(|view| view.analysis())
             .map_err(|err| failed(&err))?;
-        correspond(review.snapshots(), shown, captured)
+        review
+            .correspond_analyses(shown, captured)
             .map_err(|err| failed(&err))?
             .links
+            .clone()
     };
+    if superseded() {
+        return Err(Missed::Superseded);
+    }
     let texts = read_new_texts(review, &history, tip, input.known);
     let tree = provisional_or_tip_tree(review, &history);
     let checkout = matches!(review.target(), ReviewTarget::Checkout { .. });
@@ -1423,6 +1512,7 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
     Ok(Box::new(Captured {
         from: input.from,
         observed: input.observed,
+        checkpoint: input.checkpoint,
         subject: checkout.then_some(subject),
         filtered,
         tree,
@@ -1442,15 +1532,16 @@ fn live_capture(
     parts: &Parts,
     input: &CaptureInput<'_>,
     confirm: bool,
+    superseded: &dyn Fn() -> bool,
 ) -> Result<LiveCapture, Missed> {
     let review = &parts.review;
     let mut attempts = 0;
     loop {
         attempts += 1;
         let captured = if confirm {
-            review.confirmed_live_history(input.pull_requests)
+            review.confirmed_live_history_unless(input.pull_requests, superseded)
         } else {
-            review.live_history(input.pull_requests)
+            review.live_history_unless(input.pull_requests, superseded)
         }
         .map_err(|err| {
             if let Some(replaced) = replaced(&err) {
@@ -1461,6 +1552,9 @@ fn live_capture(
                 Missed::Failed(causes(&err))
             }
         })?;
+        let Some(captured) = captured else {
+            return Err(Missed::Superseded);
+        };
         match captured {
             Capture::Captured(captured) => return Ok(*captured),
             Capture::Moved if attempts < MOVED_ATTEMPTS => {}

@@ -9770,6 +9770,80 @@ fn a_change_under_way_still_takes_marks_on_the_capture_it_overlapped() {
     assert!(!model.live.as_ref().unwrap().updating());
 }
 
+/// During continuous writes, a bounded checkpoint publishes its fully archived snapshot while
+/// keeping `updating…` visible until the final quiet capture lands.
+#[test]
+fn a_checkpoint_shows_progress_mid_burst_while_keeping_updating() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    host.settle();
+    let shown = host.model().shown;
+
+    std::fs::write(repo.join("a.rs"), two_hunks("mid", "2")).unwrap();
+    host.update(Model::stirred);
+    host.pass_loading();
+    assert!(host.model().live.as_ref().unwrap().updating());
+    assert!(bar(host.model()).contains("updating…"));
+
+    // A checkpoint runs and publishes while the burst is still active.
+    host.update(Model::checkpoint);
+    host.settle();
+    assert_eq!(host.model().shown, shown + 1, "checkpoint shows mid-burst");
+    assert!(selected_text(host.model()).contains("mid"));
+    assert!(
+        host.model().live.as_ref().unwrap().updating(),
+        "updating stays visible until quiet"
+    );
+    assert!(bar(host.model()).contains("updating…"));
+
+    // Once the burst goes quiet, the final capture lands and clears updating.
+    std::fs::write(repo.join("a.rs"), two_hunks("final", "2")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    assert_eq!(host.model().shown, shown + 2);
+    assert!(selected_text(host.model()).contains("final"));
+    assert!(!host.model().live.as_ref().unwrap().updating());
+    assert!(!bar(host.model()).contains("updating…"));
+}
+
+/// A capture superseded while in flight skips derivation and hands off to its successor once
+/// the working tree settles.
+#[test]
+fn a_superseded_capture_skips_derivation_and_starts_its_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    host.settle();
+    let shown = host.model().shown;
+
+    // Start one capture, then supersede it with a settled change before its job runs.
+    std::fs::write(repo.join("a.rs"), two_hunks("stale", "2")).unwrap();
+    host.update(Model::changed);
+    let stale_job = host.jobs.pop_back().expect("first capture job");
+
+    std::fs::write(repo.join("a.rs"), two_hunks("fresh", "2")).unwrap();
+    host.update(Model::changed);
+    assert!(
+        host.jobs.is_empty(),
+        "successor waits until the in-flight capture finishes"
+    );
+
+    let completion = stale_job.run();
+    assert!(matches!(
+        &*completion.outcome,
+        Outcome::Captured(Err(super::live::Missed::Superseded))
+    ));
+    host.complete(completion);
+    assert!(
+        !host.jobs.is_empty(),
+        "successor capture starts immediately after superseded completion"
+    );
+
+    host.settle();
+    assert_eq!(host.model().shown, shown + 1);
+    assert!(selected_text(host.model()).contains("fresh"));
+    assert!(!host.model().live.as_ref().unwrap().updating());
+}
+
 /// A capture resolves its base with the pull request found for the branch it sees checked out,
 /// whichever branch the lookups are about when it is taken, and the header shows the pull
 /// request that capture used.

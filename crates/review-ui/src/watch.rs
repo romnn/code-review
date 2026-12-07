@@ -40,9 +40,9 @@ use review_core::git::IgnoreRules;
 /// How long the working tree must stay quiet before a burst of changes counts as one.
 const QUIET: Duration = Duration::from_millis(150);
 
-/// The longest a burst of changes is gathered before it counts, so a tree that never goes
-/// quiet still updates.
-const GATHER_AT_MOST: Duration = Duration::from_secs(1);
+/// How long continuous writes run before emitting a bounded checkpoint, so a long-running
+/// formatter publishes progress without starving the view or thrashing discarded captures.
+const CHECKPOINT: Duration = Duration::from_secs(2);
 
 /// Whether this platform watches every directory on its own; see the module documentation.
 const PER_DIRECTORY: bool = !cfg!(any(target_os = "macos", windows));
@@ -75,11 +75,25 @@ pub enum WatchError {
 pub enum Waited {
     /// A burst of changes started with something a capture would record: a capture taken
     /// meanwhile may have caught it half-made. [`Self::Changed`] follows once the burst
-    /// settles.
+    /// settles, or [`Self::Checkpoint`] while continuous writes keep running.
     Stirred,
+    /// Continuous writes lasted past [`CHECKPOINT`] without going quiet, so a bounded checkpoint
+    /// capture may publish progress while the view stays marked updating.
+    Checkpoint,
     /// A burst of changes settled, having changed something a capture would record.
     Changed,
     /// The [`Watch`] was dropped, so nothing will change any more.
+    Closed,
+}
+
+/// How gathering the rest of an active burst ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurstEnd {
+    /// No event arrived for a full [`QUIET`] window.
+    Settled,
+    /// Continuous events reached [`CHECKPOINT`] without going quiet.
+    Checkpoint,
+    /// The [`Watch`] was dropped.
     Closed,
 }
 
@@ -210,9 +224,10 @@ impl Waiter {
     /// Blocks until something a capture would record may have changed, or until the [`Watch`]
     /// is dropped.
     ///
-    /// A burst of changes counts as one, and is reported twice: [`Waited::Stirred`] as soon as
-    /// its first change that counts arrives, and [`Waited::Changed`] from the next wait, once
-    /// the burst settles. Events are judged as they arrive, each batch already queued at once.
+    /// A burst of changes reports [`Waited::Stirred`] as soon as its first change that counts
+    /// arrives, [`Waited::Checkpoint`] periodically while writes keep going without going quiet,
+    /// and [`Waited::Changed`] once the burst settles.
+    /// Events are judged as they arrive, each batch already queued at once.
     pub fn wait(&mut self) -> Waited {
         self.wait_until(None).unwrap_or(Waited::Closed)
     }
@@ -233,11 +248,19 @@ impl Waiter {
         // made, such as directories, is watched.
         if let Some(started) = self.stirred.take() {
             let mut rest = Vec::new();
-            if !self.gather(started, &mut rest) {
+            let outcome = self.gather(started, &mut rest);
+            if outcome == BurstEnd::Closed {
                 return Some(Waited::Closed);
             }
             self.counts(rest);
-            return Some(Waited::Changed);
+            return Some(match outcome {
+                BurstEnd::Settled => Waited::Changed,
+                BurstEnd::Checkpoint => {
+                    self.stirred = Some(Instant::now());
+                    Waited::Checkpoint
+                }
+                BurstEnd::Closed => Waited::Closed,
+            });
         }
         loop {
             let first = match deadline {
@@ -275,25 +298,38 @@ impl Waiter {
         }
     }
 
-    /// Gathers the events of the burst that `started` into `events` until it settles: the
-    /// working tree quiet for [`QUIET`], or [`GATHER_AT_MOST`] since it started; returns
-    /// false once the watch is gone.
-    fn gather(&self, started: Instant, events: &mut Vec<notify::Result<Event>>) -> bool {
+    /// Gathers the events of the burst that `started` into `events` until the working tree stays
+    /// quiet for [`QUIET`], continuous writes reach [`CHECKPOINT`], or the watch closes.
+    fn gather(&self, started: Instant, events: &mut Vec<notify::Result<Event>>) -> BurstEnd {
         loop {
-            let before = events.len();
-            if !self.gather_one(started, events) {
-                return false;
+            let until_checkpoint = CHECKPOINT.saturating_sub(started.elapsed());
+            if until_checkpoint.is_zero() {
+                events.extend(self.events.try_iter());
+                return BurstEnd::Checkpoint;
             }
-            if events.len() == before {
-                return true;
+            let wait = until_checkpoint.min(QUIET);
+            match self.events.recv_timeout(wait) {
+                Ok(event) => {
+                    events.push(event);
+                    events.extend(self.events.try_iter());
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if wait == QUIET {
+                        return BurstEnd::Settled;
+                    }
+                    if started.elapsed() >= CHECKPOINT {
+                        return BurstEnd::Checkpoint;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return BurstEnd::Closed,
             }
         }
     }
 
-    /// Waits for the next event of the burst that `started`, adding it to `events`, and adds
-    /// nothing once the burst settled; returns false once the watch is gone.
+    /// Waits for the next event of an uncounted burst that `started`, adding it to `events`, and
+    /// adds nothing once the burst settled; returns false once the watch is gone.
     fn gather_one(&self, started: Instant, events: &mut Vec<notify::Result<Event>>) -> bool {
-        let left = GATHER_AT_MOST.saturating_sub(started.elapsed()).min(QUIET);
+        let left = CHECKPOINT.saturating_sub(started.elapsed()).min(QUIET);
         if left.is_zero() {
             return true;
         }
@@ -1063,5 +1099,44 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         drop(watch);
         assert_eq!(waiting.join().unwrap(), Waited::Closed);
+    }
+
+    /// Continuous writes lasting past [`CHECKPOINT`] emit [`Waited::Stirred`], then
+    /// [`Waited::Checkpoint`] while writes continue, and [`Waited::Changed`] once they go quiet.
+    #[test]
+    fn continuous_writes_emit_checkpoint_then_settled_change() {
+        let tree = Tree::new();
+        let (_watch, mut waiter) = tree.watch();
+        let stop = Arc::new(AtomicBool::new(false));
+        let path = tree.path("src/lib.rs");
+        let writer = std::thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                let mut round = 0_u32;
+                while !stop.load(Ordering::Relaxed) {
+                    round += 1;
+                    std::fs::write(&path, format!("fn main() {{ let _ = {round}; }}\n")).unwrap();
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            }
+        });
+        assert_eq!(waiter.wait_for(DELIVERED), Some(Waited::Stirred));
+        assert_eq!(waiter.wait_for(DELIVERED), Some(Waited::Checkpoint));
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        // Either another checkpoint slipped in right before stopping, or the settled change comes
+        // directly; eventually the burst settles into `Waited::Changed`.
+        let mut settled = false;
+        for _ in 0..3 {
+            match waiter.wait_for(DELIVERED) {
+                Some(Waited::Changed) => {
+                    settled = true;
+                    break;
+                }
+                Some(Waited::Checkpoint) => {}
+                other => panic!("unexpected waited state: {other:?}"),
+            }
+        }
+        assert!(settled, "burst never settled to Waited::Changed");
     }
 }
