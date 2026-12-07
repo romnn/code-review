@@ -2618,6 +2618,51 @@ fn enter_follows_each_move_of_a_hunk_in_turn() {
     assert_eq!(followed, ["b.rs", "d.rs", "b.rs"]);
 }
 
+/// Two blocks leave one hunk and arrive in one hunk in reverse order: their move rows lead to
+/// the same unit, yet Enter on the source hunk follows each move in turn, to its own lines.
+#[test]
+fn enter_follows_two_moves_into_one_hunk_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..6)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            (
+                "b.rs",
+                ["fn b() {}\n", &lines[3..6].concat(), &lines[0..3].concat()].concat(),
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    let mut followed = Vec::new();
+    for _ in 0..2 {
+        host.update(|model| model.show_file("a.rs"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        host.update(|model| model.select_hunk(0));
+        host.dispatch(Action::Activate);
+        followed.push(host.model().status.clone());
+    }
+    assert_eq!(
+        followed,
+        [
+            "Followed the move to b.rs:5–7. It is move 1 of 2; Enter on that hunk again follows \
+             the next.",
+            "Followed the move to b.rs:2–4. It is move 2 of 2; Enter on that hunk again follows \
+             the next.",
+        ]
+    );
+}
+
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
 /// `occupancy_line` ends up in `mod worker`, each where it stands as a module's closing brace
 /// moves past it: re-indented in place, which is no move. Neither shows a move's note or color,

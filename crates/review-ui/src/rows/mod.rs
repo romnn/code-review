@@ -296,6 +296,17 @@ impl Cell {
     }
 }
 
+/// Where a move's note leads: the move, and the unit and lines at its other end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// The move, which tells two moves into one unit apart.
+    pub id: review_core::MoveId,
+    /// The unit at the move's other end.
+    pub unit: UnitId,
+    /// The lines at the move's other end.
+    pub place: review_core::Location,
+}
+
 /// One of the tool's own lines: a header, a gap, a note, a move or a description.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
@@ -305,8 +316,8 @@ pub struct Note {
     pub text: String,
     /// For a header, the review state badge of its first unit.
     pub badge: Option<Badge>,
-    /// For a move, the unit at its other end.
-    pub link: Option<UnitId>,
+    /// For a move, the move and its other end.
+    pub link: Option<Link>,
     /// What toggling this row folds.
     pub fold: Option<Fold>,
     /// For a unit header, the named scopes around the unit, such as `impl Ledger › fn apply`.
@@ -1225,7 +1236,7 @@ impl Pusher<'_> {
                         description = format!("{description} · +{}", plural_lines(*blanks));
                     }
                     self.add_note(Note {
-                        link: Some(other_end(span.found, unit)),
+                        link: Some(link(span.found, unit)),
                         fold: Some(Fold::Expand(unit)),
                         ..Note::plain(RowKind::Moved, description)
                     });
@@ -1975,11 +1986,17 @@ fn move_text(found: &MoveView, source: bool) -> String {
 }
 
 /// The unit at the other end of `found` from `unit`.
-fn other_end(found: &MoveView, unit: UnitId) -> UnitId {
-    if found.target.unit == unit {
-        found.source.unit
+/// Where the note of `found` at `unit` leads: the move's other end.
+fn link(found: &MoveView, unit: UnitId) -> Link {
+    let other = if found.target.unit == unit {
+        &found.source
     } else {
-        found.target.unit
+        &found.target
+    };
+    Link {
+        id: found.id,
+        unit: other.unit,
+        place: other.location.clone(),
     }
 }
 
@@ -2025,7 +2042,7 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
         }
         Ok(Some(Collapse::Moved(found))) => {
             pusher.add_note(Note {
-                link: Some(other_end(&found, unit)),
+                link: Some(link(&found, unit)),
                 fold: Some(Fold::Expand(unit)),
                 ..Note::plain(RowKind::Moved, move_text(&found, found.target.unit != unit))
             });
@@ -2123,7 +2140,7 @@ fn move_notes(pusher: &mut Pusher<'_>, moves: &[MoveView], described: &[review_c
     let unit = pusher.unit;
     for found in moves.iter().filter(|found| !described.contains(&found.id)) {
         pusher.add_note(Note {
-            link: Some(other_end(found, unit)),
+            link: Some(link(found, unit)),
             ..Note::plain(RowKind::Moved, move_text(found, found.target.unit != unit))
         });
     }
@@ -2935,8 +2952,13 @@ mod tests {
             .iter()
             .find(|row| row.text().starts_with('↗'))
             .unwrap();
-        assert_eq!(target.note().unwrap().link, Some(source.unit));
-        assert_eq!(source.note().unwrap().link, Some(target.unit));
+        let linked = |row: &Row| {
+            row.note()
+                .and_then(|note| note.link.as_ref())
+                .map(|link| link.unit)
+        };
+        assert_eq!(linked(target), Some(source.unit));
+        assert_eq!(linked(source), Some(target.unit));
         assert!(
             !target.text().contains("m1-"),
             "the move's ID stays out of the text: {}",
