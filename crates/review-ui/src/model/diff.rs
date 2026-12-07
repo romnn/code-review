@@ -13,6 +13,7 @@ use crate::state::{self, Progress};
 impl Model {
     /// Selects hunk `hunk` of the shown file and scrolls it into view.
     pub(super) fn select_hunk(&mut self, hunk: usize) {
+        self.pending_nav.cancel_diff_navigation();
         let Some(last) = self.hunk_rows.len().checked_sub(1) else {
             return;
         };
@@ -26,6 +27,7 @@ impl Model {
     /// this one, so a glide from the file's remembered place to the hunk would only read as a
     /// second jump.
     pub(super) fn select_hunk_at_once(&mut self, hunk: usize) {
+        self.pending_nav.cancel_diff_navigation();
         let Some(last) = self.hunk_rows.len().checked_sub(1) else {
             return;
         };
@@ -105,6 +107,7 @@ impl Model {
 
     /// `z z`: the selected hunk in the middle of the diff once, as vim's `zz` centers a line.
     pub(super) fn center_hunk(&mut self) {
+        self.pending_nav.cancel_diff_navigation();
         if self.entry_keys() {
             self.center_entry();
             return;
@@ -129,6 +132,7 @@ impl Model {
     /// `j` and `k` in the diff: scrolls `lines` rows, down when positive, and the selected hunk
     /// follows the view.
     pub(super) fn scroll_diff_lines(&mut self, lines: f64) {
+        self.pending_nav.cancel_diff_navigation();
         let target = self.diff_scroll.target() + lines;
         self.ease_diff_to(target);
         self.follow_view();
@@ -200,6 +204,10 @@ impl Model {
     /// previous file in the tree's visible order, at its first or last hunk. In scroll mode
     /// they scroll the diff a line instead.
     pub(super) fn step_hunk(&mut self, forward: bool) {
+        if self.layout_pending_initial() {
+            self.set_view_status("The diff is still loading.");
+            return;
+        }
         if self.scroll_mode {
             self.scroll_diff_lines(if forward { 1.0 } else { -1.0 });
             return;
@@ -208,6 +216,7 @@ impl Model {
             self.step_entry(forward);
             return;
         }
+        self.pending_nav.cancel_diff_navigation();
         let count = self.hunk_rows.len();
         if forward && self.hunk + 1 < count {
             self.select_hunk(self.hunk + 1);
@@ -239,9 +248,10 @@ impl Model {
         self.show_file(&path);
         let target_hunk = if forward { 0 } else { usize::MAX };
         if self.layout_pending_initial() {
-            self.selected_layout.set_after_show_file(
-                super::selected::AfterShowFile::SelectHunkAtOnce(target_hunk),
-            );
+            self.pending_nav
+                .set_after_show_file(super::selected::AfterShowFile::SelectHunkAtOnce(
+                    target_hunk,
+                ));
         } else {
             self.select_hunk_at_once(target_hunk);
         }
@@ -252,6 +262,10 @@ impl Model {
     /// first one, with `[diff] cross_files`, the next or previous file that needs the reviewer,
     /// at its first or last such hunk, around the end of the tree.
     pub(super) fn step_open_hunk(&mut self, forward: bool) {
+        if self.layout_pending_initial() {
+            self.set_view_status("The diff is still loading.");
+            return;
+        }
         // A data view has no hunks to step through.
         if self.entry_keys() {
             self.set_status(
@@ -260,6 +274,7 @@ impl Model {
             );
             return;
         }
+        self.pending_nav.cancel_diff_navigation();
         let here = if forward {
             self.open_hunk_after(Some(self.hunk))
         } else {
@@ -315,7 +330,7 @@ impl Model {
         };
         self.show_file(&path);
         if self.layout_pending_initial() {
-            self.selected_layout
+            self.pending_nav
                 .set_after_show_file(super::selected::AfterShowFile::SelectOpenHunk { forward });
         } else {
             let hunk = if forward {
@@ -376,6 +391,7 @@ impl Model {
             });
             return;
         }
+        self.pending_nav.cancel_diff_navigation();
         let half = viewports.diff.unwrap_or(0.0) / 2.0;
         let target = self.diff_scroll.target() + if forward { half } else { -half };
         self.ease_diff_to(target);
@@ -385,6 +401,9 @@ impl Model {
     /// `za`: folds or unfolds the selected hunk. An approved hunk is folded by default, so
     /// unfolding it records that the reviewer opened it.
     pub(super) fn toggle_fold(&mut self) {
+        if self.installed_view().is_none() {
+            return;
+        }
         let units = self.hunk_units();
         let Some(laid) = self.laid_out() else {
             return;
@@ -402,13 +421,19 @@ impl Model {
                 self.folds.units.insert(unit);
             }
         }
-        self.build_selected_with(super::selected::LayoutLanding::KeepHunk { reveal: true });
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::RevealHunk);
+        self.request_layout();
     }
 
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
     /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
     pub(super) fn diff_activate(&mut self) {
+        if self.layout_pending_initial() {
+            self.set_view_status("The diff is still loading.");
+            return;
+        }
         if self.shows_data() {
             self.activate_entry();
             return;
@@ -468,7 +493,7 @@ impl Model {
         };
         self.show_file(&path);
         if self.layout_pending_initial() {
-            self.selected_layout
+            self.pending_nav
                 .set_after_show_file(super::selected::AfterShowFile::FollowUnit(unit));
         } else if let Some(hunk) = self.rows.hunk_of(unit, None) {
             self.select_hunk(hunk);
@@ -524,8 +549,15 @@ impl Model {
             return;
         };
         self.show_file(&path);
-        let hunk = self.open_hunk_after(None).unwrap_or(self.hunk);
-        self.select_hunk_at_once(hunk);
+        if self.layout_pending_initial() {
+            self.pending_nav
+                .set_after_show_file(super::selected::AfterShowFile::SelectOpenHunk {
+                    forward: true,
+                });
+        } else {
+            let hunk = self.open_hunk_after(None).unwrap_or(self.hunk);
+            self.select_hunk_at_once(hunk);
+        }
     }
 
     /// Selects the first hunk that still needs the reviewer, or keeps the selection.
@@ -580,30 +612,35 @@ impl Model {
     /// and is still there, or else the row at the top, wherever either went in the new rows;
     /// with neither, the offset stays.
     pub(super) fn rebuild_in_place(&mut self) {
-        let target = self.diff_scroll.target();
-        let viewport = self.grid().viewports.diff;
-        let selected = self
-            .hunk_rows
-            .get(self.hunk)
-            .filter(|rows| scroll::shows(rows, target, viewport))
-            .zip(self.rows.hunks.get(self.hunk))
-            .map(|(rows, hunk)| (rows.start, hunk.clone()));
-        let top = super::present::diff_anchor(&self.rows, target).top;
-        let top_at = super::present::diff_offset(&self.rows, super::present::DiffAnchor::line(top));
-        let key = self
-            .rows
-            .row_on_screen(super::present::Anchor::at(target).row)
-            .map(|row| super::present::RowKey::of(&self.rows, row));
-        self.build_selected_with(super::selected::LayoutLanding::KeepInPlace(Box::new(
-            super::selected::InPlaceLanding {
-                target,
-                selected,
-                top,
-                top_at,
-                key,
-                select_first_entry: false,
-            },
-        )));
+        if self.installed_view().is_some() {
+            let target = self.diff_scroll.target();
+            let viewport = self.grid().viewports.diff;
+            let selected = self
+                .hunk_rows
+                .get(self.hunk)
+                .filter(|rows| scroll::shows(rows, target, viewport))
+                .zip(self.rows.hunks.get(self.hunk))
+                .map(|(rows, hunk)| (rows.start, hunk.clone()));
+            let top = super::present::diff_anchor(&self.rows, target).top;
+            let top_at =
+                super::present::diff_offset(&self.rows, super::present::DiffAnchor::line(top));
+            let key = self
+                .rows
+                .row_on_screen(super::present::Anchor::at(target).row)
+                .map(|row| super::present::RowKey::of(&self.rows, row));
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::KeepInPlace(Box::new(
+                    super::selected::InPlaceLanding {
+                        target,
+                        selected,
+                        top,
+                        top_at,
+                        key,
+                        select_first_entry: false,
+                    },
+                )));
+        }
+        self.request_layout();
     }
 
     /// Whether the shown file still needs the reviewer.

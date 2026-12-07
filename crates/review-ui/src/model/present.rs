@@ -464,11 +464,13 @@ impl Model {
                 || self.policy() != policy
                 || self.presented.view != view
                 || self.presented.layout != layout;
-            self.build_selected_with(super::selected::LayoutLanding::Transition {
-                before,
-                diff,
-                remapped,
-            });
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::Transition {
+                    before,
+                    diff,
+                    remapped,
+                });
+            self.request_layout();
         } else {
             // Every list back at its row, within the new extent. Rows laid out with other folds
             // are other rows, so the diff's line is found again by what it showed.

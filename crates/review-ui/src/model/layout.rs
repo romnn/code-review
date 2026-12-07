@@ -211,6 +211,9 @@ impl Model {
     /// Scrolls `list` by `delta` rows at once, within its rows: the wheel, and a selection
     /// dragged past the list's edge.
     pub fn scroll_list_by(&mut self, list: List, delta: f64) {
+        if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
+        }
         let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
@@ -250,6 +253,7 @@ impl Model {
             }
         }
         if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
             self.follow_view();
         }
     }
@@ -266,6 +270,7 @@ impl Model {
             scroll.scroll_to(offset, count, viewport);
         }
         if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
             self.follow_view();
         }
     }
@@ -274,6 +279,9 @@ impl Model {
     pub fn page_list_toward(&mut self, list: List, toward: f64) {
         if !self.settings.mouse.scroll {
             return;
+        }
+        if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
         }
         let count = self.scroll_rows(list);
         let grid = self.grid();
@@ -326,26 +334,20 @@ impl Model {
     /// The rows themselves stay, and with them a selection, the find matches and the search's
     /// place, which all name text rather than screen rows.
     pub(super) fn follow_wrap(&mut self) {
-        let data = self.shows_data()
-            || (self.folder.is_none()
-                && self.selected.as_deref().is_some_and(|path| {
-                    self.data
-                        .layout_key(path)
-                        .is_some_and(|key| key.is_entries())
-                }));
+        let data = self.shows_data() || (self.folder.is_none() && self.data.shows_entries());
         let room = self.wrap_room_for(data);
         match self.selected_layout.check_wrap_room(room) {
             super::selected::ActiveWrap::Matches => return,
             super::selected::ActiveWrap::Differs => {
                 if self.layout_pending_initial() {
-                    self.build_selected_with(super::selected::LayoutLanding::KeepHunk {
-                        reveal: false,
-                    });
+                    self.request_layout();
                     return;
                 }
                 let place = diff_anchor(&self.rows, self.diff_scroll.offset());
                 self.diff_scroll.stop();
-                self.build_selected_with(super::selected::LayoutLanding::FollowWrap { place });
+                self.pending_nav
+                    .set_landing(super::selected::ViewLanding::FollowWrap { place });
+                self.request_layout();
                 return;
             }
             super::selected::ActiveWrap::Idle => {}
@@ -357,7 +359,9 @@ impl Model {
         // Motion aimed at the old screen rows stops.
         self.diff_scroll.stop();
         if self.rows.rows.len() >= super::selected::ASYNC_LAYOUT_LINES {
-            self.build_selected_with(super::selected::LayoutLanding::FollowWrap { place });
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::FollowWrap { place });
+            self.request_layout();
             return;
         }
         rows::project(Arc::make_mut(&mut self.rows), room);

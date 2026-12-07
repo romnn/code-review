@@ -177,7 +177,8 @@ impl Model {
         self.selected = None;
         self.drop_list_selection();
         self.hunk = 0;
-        self.build_selected();
+        self.pending_nav.reset();
+        self.request_layout();
     }
 
     /// `O`: shows only the files that still need review, or every file again with its folds;
@@ -313,10 +314,13 @@ impl Model {
         };
         let place = self.places.get(&path).cloned();
         self.hunk = 0;
-        self.build_selected_with(super::selected::LayoutLanding::ShowFile {
-            place,
-            after: super::selected::AfterShowFile::Default,
-        });
+        self.pending_nav.reset();
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::ShowFile {
+                place,
+                after: super::selected::AfterShowFile::Default,
+            });
+        self.request_layout();
     }
 
     /// Remembers the selected hunk and the row at the top of the shown file; a folder's diff

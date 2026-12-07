@@ -14,7 +14,7 @@ use std::sync::Arc;
 use review_core::tree::NodeKind;
 
 use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
-use super::selected::LayoutLanding;
+use super::selected::ViewLanding;
 use super::{Mode, Model};
 use crate::rows::Layout;
 use crate::scroll;
@@ -142,7 +142,9 @@ impl Model {
         self.diff_scroll.jump(0.0);
         self.text.reset();
         self.unified_text.reset();
-        self.build_selected_with(LayoutLanding::ShowFolder);
+        self.pending_nav.reset();
+        self.pending_nav.set_landing(ViewLanding::ShowFolder);
+        self.request_layout();
         self.pump_highlights();
     }
 
@@ -162,20 +164,25 @@ impl Model {
         self.drop_list_selection();
         self.wheel_momentum.stop();
         self.hunk = 0;
-        self.build_selected();
+        self.pending_nav.reset();
+        self.request_layout();
     }
 
     /// Lays the folder's rows out again, keeping the line at the top where it is: rows of
     /// files before it can grow or shrink as their text arrives or the view changes.
     pub(super) fn rebuild_folder(&mut self) {
-        let offset = self.diff_scroll.offset();
-        let top = Anchor::at(offset);
-        let old = Arc::clone(&self.rows);
-        let key = self
-            .rows
-            .row_on_screen(top.row)
-            .map(|row| RowKey::of(&old, row));
-        self.build_selected_with(LayoutLanding::KeepFolderTop { old, top, key });
+        if self.installed_view().is_some() {
+            let offset = self.diff_scroll.offset();
+            let top = Anchor::at(offset);
+            let old = Arc::clone(&self.rows);
+            let key = self
+                .rows
+                .row_on_screen(top.row)
+                .map(|row| RowKey::of(&old, row));
+            self.pending_nav
+                .set_landing_if_empty(ViewLanding::KeepFolderTop { old, top, key });
+        }
+        self.request_layout();
     }
 
     /// `=` and Enter in a folder's diff: opens the selected hunk's file in its own diff, the
@@ -183,6 +190,10 @@ impl Model {
     /// the whole file at it. A file whose text is still being read opens once its rows lay
     /// out; see [`Self::land_opening`].
     pub(super) fn open_from_folder(&mut self, buffer: bool) {
+        if self.layout_pending_initial() {
+            self.set_status("The folder's diff is still loading.");
+            return;
+        }
         let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {
             self.set_status("No hunk is selected.");
             return;

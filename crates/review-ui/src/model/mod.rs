@@ -557,8 +557,10 @@ pub struct Model {
     pub settings_panel: Option<settings::Panel>,
     /// The screen rows of each display hunk of [`Self::rows`].
     pub hunk_rows: Vec<Range<usize>>,
-    /// Tracks offloaded selected-diff layouts for large files and folders.
+    /// Tracks the installed view and offloaded selected-diff layouts for large files and folders.
     selected_layout: selected::SelectedLayout,
+    /// Model-owned navigation intent applied once the next requested layout installs.
+    pending_nav: selected::PendingNav,
     /// The selected hunk, by index into the layout's hunks.
     pub hunk: usize,
     /// What folds, and the text and highlights the rows are laid out from.
@@ -729,13 +731,9 @@ impl Model {
             settings_panel: None,
             hunk_rows: Vec::new(),
             selected_layout: selected::SelectedLayout::default(),
+            pending_nav: selected::PendingNav::default(),
             hunk: 0,
-            folds: Folds {
-                context: settings.context,
-                approved: settings.approved,
-                single_file: true,
-                ..Folds::default()
-            },
+            folds: initial_folds(&settings),
             places: HashMap::new(),
             diff_scroll: ListScroll::default(),
             wheel_momentum: crate::scroll::WheelMomentum::default(),
@@ -1196,6 +1194,10 @@ impl Model {
         // The page viewer belongs to the diff, so the files or the buffer close it.
         if mode != Mode::Diff {
             self.close_viewer();
+            self.pending_nav.cancel_after_approval();
+        }
+        if mode != Mode::Buffer {
+            self.pending_nav.cancel_buffer_restore();
         }
         // A file opened from a folder's diff opens only while the keys stay where it was
         // opened, so it never takes them back.
@@ -1236,7 +1238,7 @@ impl Model {
     /// Lays out the selected file's diff, its text asked for first, so it never lays out
     /// without its context before its text lands.
     fn build_selected(&mut self) {
-        self.build_selected_with(selected::LayoutLanding::KeepHunk { reveal: false });
+        self.request_layout();
     }
 
     /// The units of the selected hunk.
@@ -1965,6 +1967,16 @@ pub fn plural(count: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{count} {noun}s")
+    }
+}
+
+/// Initial fold configuration derived from `settings`.
+fn initial_folds(settings: &Settings) -> Folds {
+    Folds {
+        context: settings.context,
+        approved: settings.approved,
+        single_file: true,
+        ..Folds::default()
     }
 }
 

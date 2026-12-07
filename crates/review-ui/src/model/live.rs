@@ -55,7 +55,7 @@ use super::pool::Lane;
 use super::present::{Anchor, RowKey, diff_anchor};
 use super::sync::Tick;
 use super::{Effect, Mode, Model, Phase, Quitting};
-use crate::rows::{FullText, Layout};
+use crate::rows::FullText;
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
 
@@ -1191,9 +1191,7 @@ impl Model {
         } else if let Some(buffer) = &mut self.buffer {
             buffer.previous = None;
         }
-        self.selected_layout.reset();
-        self.rows = Arc::new(Layout::default());
-        self.hunk_rows.clear();
+        self.clear_selected_rows();
         self.refresh_tree();
         if let Some(spot) = &was.tree {
             self.put_tree_cursor(spot.kind, &spot.path);
@@ -1258,21 +1256,26 @@ impl Model {
         if self.mode != Mode::Buffer {
             self.folder = self.wanted_preview();
         }
-        self.build_selected_with(super::selected::LayoutLanding::KeepCapturePlace(Box::new(
-            super::selected::CaptureLanding {
-                carried_hunk,
-                hunk_line: was.hunk_line,
-                top: top_moved,
-                anchor: was.anchor,
-                buffer: was.buffer,
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::KeepCapturePlace(Box::new(
+                super::selected::CaptureLanding {
+                    carried_hunk,
+                    hunk_line: was.hunk_line,
+                    top: top_moved,
+                    anchor: was.anchor,
+                },
+            )));
+        self.pending_nav
+            .set_buffer_restore(was.buffer.map(|cursor| super::selected::BufferRestore {
+                cursor,
                 had_hunk: was.hunk.is_some(),
-            },
-        )));
+            }));
+        self.request_layout();
         if self.selected.is_none() && self.folder.is_none() {
             self.enter_mode(Mode::Tree);
         } else if self.mode == Mode::Buffer
             && self.buffer.is_none()
-            && !self.layout_pending_initial()
+            && !self.pending_nav.has_buffer_restore()
         {
             self.enter_mode(Mode::Diff);
         }

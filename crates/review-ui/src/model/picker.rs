@@ -571,7 +571,7 @@ impl Model {
             None => path.to_owned(),
         });
         if self.layout_pending_initial() {
-            self.selected_layout
+            self.pending_nav
                 .set_after_show_file(super::selected::AfterShowFile::OpenChanged {
                     path: path.to_owned(),
                     line,
