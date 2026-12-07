@@ -481,20 +481,23 @@ struct Bridge {
     trim: usize,
 }
 
-/// The best chain of runs from one start to a run, as bridging finds it.
-#[derive(Debug, Clone, Copy)]
+/// The best chains of runs from one start to a run, as bridging finds them: how many lines and
+/// lines of code they pair, and every bridge into the run that ends a chain that pairs as many.
+#[derive(Debug)]
 struct Reach {
     equal: usize,
     substantive: usize,
-    /// The bridge from the run before it in the chain, none at the chain's start.
-    bridge: Option<Bridge>,
+    /// The bridges from the runs before it in the best chains, none at the chains' start.
+    bridges: Vec<Bridge>,
 }
 
 /// Bridges the runs of each pair of chunks into every block they make that meets the
 /// thresholds: each run alone, and each chain of runs, one after another on both sides, with
 /// at most [`MAX_GAP`] lines between two runs on either side and no line that may have stayed in
 /// either span.
-/// Between two runs a block keeps the chain that pairs the most lines.
+/// Between two runs a block keeps every chain that pairs the most lines, so pairings as good as
+/// each other through different runs all compete in the selection.
+/// From each run, bridging follows only the bridges that reach on from it.
 fn blocks(
     seeds: &[Seed],
     prefixes: &Prefixes,
@@ -513,47 +516,75 @@ fn blocks(
     for group in order.chunk_by(|(_, left), (_, right)| {
         (left.source.chunk, left.target.chunk) == (right.source.chunk, right.target.chunk)
     }) {
-        let bridges = bridges(group, prefixes, budget)?;
-        for start in 0..group.len() {
-            let mut reach: Vec<Option<Reach>> = vec![None; group.len()];
-            if let (Some(slot), Some((_, seed))) = (reach.get_mut(start), group.get(start)) {
-                *slot = Some(Reach {
-                    equal: seed.len,
-                    substantive: prefixes.code(seed, 0),
-                    bridge: None,
-                });
+        let into = bridges(group, prefixes, budget)?;
+        let mut onward: Vec<Vec<usize>> = vec![Vec::new(); group.len()];
+        for (position, bridges) in into.iter().enumerate() {
+            for bridge in bridges {
+                if let Some(next) = onward.get_mut(bridge.from) {
+                    next.push(position);
+                }
             }
-            for (end, into) in bridges.iter().enumerate().skip(start + 1) {
-                budget.step()?;
+        }
+        for (start, (_, first)) in group.iter().enumerate() {
+            // The runs the start reaches, in group order, which bridges follow.
+            let mut reached = vec![start];
+            let mut stack = vec![start];
+            let mut visited = HashSet::from([start]);
+            while let Some(at) = stack.pop() {
+                for &next in onward.get(at).map(Vec::as_slice).unwrap_or_default() {
+                    budget.step()?;
+                    if visited.insert(next) {
+                        reached.push(next);
+                        stack.push(next);
+                    }
+                }
+            }
+            reached.sort_unstable();
+            let mut reach: HashMap<usize, Reach> = HashMap::new();
+            reach.insert(
+                start,
+                Reach {
+                    equal: first.len,
+                    substantive: prefixes.code(first, 0),
+                    bridges: Vec::new(),
+                },
+            );
+            for &end in reached.iter().skip(1) {
                 let Some((_, seed)) = group.get(end) else {
                     continue;
                 };
                 let mut best: Option<Reach> = None;
-                for &bridge in into {
+                for &bridge in into.get(end).map(Vec::as_slice).unwrap_or_default() {
                     budget.step()?;
-                    let Some(Some(chain)) = reach.get(bridge.from) else {
+                    let Some(chain) = reach.get(&bridge.from) else {
                         continue;
                     };
-                    let next = Reach {
-                        equal: chain.equal + seed.len - bridge.trim,
-                        substantive: chain.substantive + prefixes.code(seed, bridge.trim),
-                        bridge: Some(bridge),
-                    };
-                    let longer = best.is_none_or(|best| {
-                        (next.equal, next.substantive) > (best.equal, best.substantive)
-                    });
-                    if longer {
-                        best = Some(next);
+                    let score = (
+                        chain.equal + seed.len - bridge.trim,
+                        chain.substantive + prefixes.code(seed, bridge.trim),
+                    );
+                    match &mut best {
+                        Some(best) if score == (best.equal, best.substantive) => {
+                            best.bridges.push(bridge);
+                        }
+                        Some(best) if score < (best.equal, best.substantive) => {}
+                        _ => {
+                            best = Some(Reach {
+                                equal: score.0,
+                                substantive: score.1,
+                                bridges: vec![bridge],
+                            });
+                        }
                     }
                 }
-                if let Some(slot) = reach.get_mut(end) {
-                    *slot = best;
+                if let Some(best) = best {
+                    reach.insert(end, best);
                 }
             }
-            for end in start..group.len() {
-                if let Some(block) = block(group, &reach, start, end, prefixes) {
+            for &end in &reached {
+                for chain in chains(group, &reach, start, end, prefixes, budget)? {
                     budget.blocks = budget.blocks.checked_sub(1).ok_or(Overflow)?;
-                    blocks.push(block);
+                    blocks.push(chain);
                 }
             }
         }
@@ -619,18 +650,21 @@ fn bridges(
     Ok(bridges)
 }
 
-/// The block of the chain from run `start` to run `end` of `group`, by position in it, when the
-/// chain exists and the block meets the thresholds.
-fn block(
+/// The blocks of the best chains from run `start` to run `end` of `group`, by position in it,
+/// when they meet the thresholds: one for each chain, as they pair different lines.
+fn chains(
     group: &[(usize, &Seed)],
-    reach: &[Option<Reach>],
+    reach: &HashMap<usize, Reach>,
     start: usize,
     end: usize,
     prefixes: &Prefixes,
-) -> Option<Block> {
-    let chain = (*reach.get(end)?)?;
-    let (_, first) = group.get(start)?;
-    let (_, last) = group.get(end)?;
+    budget: &mut Budget,
+) -> Result<Vec<Block>, Overflow> {
+    let (Some(score), Some((_, first)), Some((_, last))) =
+        (reach.get(&end), group.get(start), group.get(end))
+    else {
+        return Ok(Vec::new());
+    };
     let source = Span {
         chunk: first.source.chunk,
         lines: first.source.line..last.source.line + last.len,
@@ -641,24 +675,54 @@ fn block(
     };
     let span = source.lines.len().max(target.lines.len());
     let meets = source.lines.len() >= MIN_LINES
-        && chain.substantive > 0
-        && equal_enough(chain.equal, span)
+        && score.substantive > 0
+        && equal_enough(score.equal, span)
         && prefixes.tokens(&source) >= MIN_TOKENS;
     if !meets {
-        return None;
+        return Ok(Vec::new());
     }
-    let mut segments = Vec::new();
-    let mut at = Some(end);
-    while let Some(position) = at {
-        let (seed, _) = group.get(position)?;
-        let bridge = (*reach.get(position)?)?.bridge;
-        segments.push(Segment {
-            seed: *seed,
-            from: bridge.map_or(0, |bridge| bridge.trim),
-        });
-        at = bridge.map(|bridge| bridge.from);
+    // Each chain's segments from its end back to its start, as the tied bridges branch.
+    let mut blocks = Vec::new();
+    let mut pending: Vec<(usize, Vec<Segment>)> = vec![(end, Vec::new())];
+    while let Some((at, mut segments)) = pending.pop() {
+        budget.step()?;
+        let (Some((seed, _)), Some(chain)) = (group.get(at), reach.get(&at)) else {
+            continue;
+        };
+        if at == start {
+            segments.push(Segment {
+                seed: *seed,
+                from: 0,
+            });
+            segments.reverse();
+            blocks.push(block(
+                &source, &target, segments, score, prefixes, first, last,
+            ));
+            continue;
+        }
+        for bridge in &chain.bridges {
+            let mut segments = segments.clone();
+            segments.push(Segment {
+                seed: *seed,
+                from: bridge.trim,
+            });
+            pending.push((bridge.from, segments));
+        }
     }
-    segments.reverse();
+    Ok(blocks)
+}
+
+/// The block of a chain whose `segments` run from `first` to `last` and span `source` and
+/// `target`.
+fn block(
+    source: &Span,
+    target: &Span,
+    segments: Vec<Segment>,
+    score: &Reach,
+    prefixes: &Prefixes,
+    first: &Seed,
+    last: &Seed,
+) -> Block {
     // The lines that are no code at each end of the first and the last run, unless that is all
     // the run holds.
     let last_from = segments.last().map_or(0, |segment| segment.from);
@@ -687,20 +751,60 @@ fn block(
             lines: target.lines.start + lead..target.lines.end - trail,
         },
     );
-    Some(Block {
-        source,
-        target,
+    Block {
+        source: source.clone(),
+        target: target.clone(),
         core,
         segments,
-        substantive: chain.substantive,
-        equal: chain.equal,
-    })
+        substantive: score.substantive,
+        equal: score.equal,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::generate;
     use crate::analysis::moves::tests::{chunk, line};
+
+    /// Two chains that pair as many lines through different runs are both candidates: whether
+    /// the entry `X` that left survived as the first or the second of its two copies is a
+    /// question the selection must see, not one generation settles.
+    #[test]
+    fn equally_good_chains_through_different_runs_are_both_kept() {
+        let block =
+            |indices: &[usize]| -> Vec<String> { indices.iter().map(|&i| line(i)).collect() };
+        let (a, x, z) = (
+            block(&[0, 1]),
+            block(&[50, 51]),
+            block(&(2..14).collect::<Vec<_>>()),
+        );
+        let removed = [a.clone(), block(&[100, 101]), x.clone(), z.clone()].concat();
+        let added = [a, x.clone(), block(&[200]), x, block(&[201]), z].concat();
+        let chunks = vec![chunk(0, &removed, &[]), chunk(1, &[], &added)];
+        let Ok(found) = generate(&chunks) else {
+            panic!("generation stays within its bounds");
+        };
+        let whole: Vec<Vec<(usize, usize)>> = found
+            .blocks
+            .iter()
+            .filter(|block| block.source.lines == (0..18) && block.target.lines == (0..20))
+            .map(|block| {
+                block
+                    .segments
+                    .iter()
+                    .map(|segment| {
+                        let seed = &found.seeds[segment.seed];
+                        (
+                            seed.source.line + segment.from,
+                            seed.target.line + segment.from,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(whole.len(), 2, "{whole:?}");
+        assert_ne!(whole[0], whole[1]);
+    }
 
     /// A line that may have stayed, among the removed lines or among the added ones, splits the
     /// block around it in two: no bridge crosses it, though the block across it would have six

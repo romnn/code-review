@@ -15,16 +15,19 @@
 //! added: nothing is chosen greedily instead.
 //!
 //! A block of the best selection shows only when every pair of lines of code behind it is in
-//! every selection that saves within one pair of the best.
-//! A competing source or destination, or a near-best selection without the pairing, leaves the
-//! code removed and added; the same pairing split into two blocks is no competition.
+//! every competing selection: one that saves within one pair of the best and whose pairs no
+//! other selection of the component holds all of and more.
+//! A selection another one extends is a weaker account of the same pairing, such as a block's
+//! exact prefix beside the block bridged across a line inserted near its end, and competes with
+//! nothing.
+//! A competing source or destination, or a near-best selection that could add the missing pair
+//! only by giving up one of its own, leaves the code removed and added; the same pairing split
+//! into two blocks is no competition.
 
 use std::cmp::Reverse;
 
 use super::candidates::{Block, Candidates};
 
-/// The most blocks a component may hold before the blocks that never beat another are dropped.
-const MAX_COMPONENT_BLOCKS: usize = 256;
 /// The most blocks a component's search may include and exclude.
 const MAX_SEARCHED_BLOCKS: usize = 16;
 /// How many states the searches of a revision's components may visit together.
@@ -143,26 +146,11 @@ impl Choice<'_> {
             .find(|segment| segment.seed == seed)
             .map(|segment| segment.from)
     }
-
-    /// Whether this block pairs every pair of lines of code that `other` pairs.
-    fn holds(&self, other: &Self, candidates: &Candidates) -> bool {
-        other.block.segments.iter().all(|segment| {
-            let Some(len) = candidates.seeds.get(segment.seed).map(|seed| seed.len) else {
-                return false;
-            };
-            let missed = match self.from(segment.seed) {
-                Some(from) if from <= segment.from => return true,
-                Some(from) => segment.from..from.min(len),
-                None => segment.from..len,
-            };
-            candidates.code_lines(segment.seed, missed) == 0
-        })
-    }
 }
 
 /// The blocks of `component` to show as moves, by index into the candidates' blocks.
 fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> Vec<usize> {
-    if component.len() > MAX_COMPONENT_BLOCKS {
+    if component.len() > MAX_SEARCHED_BLOCKS {
         return Vec::new();
     }
     let choices: Vec<Choice<'_>> = component
@@ -174,10 +162,6 @@ fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> V
             })
         })
         .collect();
-    let choices = undominated(choices, candidates);
-    if choices.len() > MAX_SEARCHED_BLOCKS {
-        return Vec::new();
-    }
     let mut search = Search::new(&choices, states);
     let Some(best) = search.best() else {
         return Vec::new();
@@ -193,70 +177,77 @@ fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> V
         .collect()
 }
 
-/// Drops every block another beats in every selection: one whose pairs it holds too, that
-/// competes with nothing the other does not compete with, and that holds more pairs, more
-/// lines, or comes first.
-///
-/// Swapping such a block for the one that beats it keeps any selection possible and saves no
-/// less, so the best selections never need it, and it competes with nothing: it is a weaker
-/// account of the same pairing, such as one run of a block bridged across an inserted line.
-fn undominated<'a>(choices: Vec<Choice<'a>>, candidates: &Candidates) -> Vec<Choice<'a>> {
-    let count = choices.len();
-    let conflicts: Vec<Vec<bool>> = choices
-        .iter()
-        .enumerate()
-        .map(|(left, choice)| {
-            choices
-                .iter()
-                .enumerate()
-                .map(|(right, other)| left != right && choice.conflicts(other))
-                .collect()
-        })
-        .collect();
-    let conflict = |left: usize, right: usize| {
-        conflicts
-            .get(left)
-            .and_then(|row| row.get(right))
-            .copied()
-            .unwrap_or(false)
-    };
-    let rank = |index: usize, choice: &Choice<'_>| {
-        (choice.block.substantive, choice.block.equal, Reverse(index))
-    };
-    let dominates = |winner: usize, loser: usize| {
-        let (Some(strong), Some(weak)) = (choices.get(winner), choices.get(loser)) else {
-            return false;
-        };
-        winner != loser
-            && rank(winner, strong) > rank(loser, weak)
-            && strong.holds(weak, candidates)
-            && (0..count).all(|other| {
-                other == winner
-                    || other == loser
-                    || !conflict(winner, other)
-                    || conflict(loser, other)
-            })
-    };
-    let beaten: Vec<bool> = (0..count)
-        .map(|loser| (0..count).any(|winner| dominates(winner, loser)))
-        .collect();
-    choices
-        .into_iter()
-        .zip(beaten)
-        .filter(|(_, beaten)| !beaten)
-        .map(|(choice, _)| choice)
-        .collect()
+/// A set of pairs of lines of code, as bits over a component's atoms: the stretches of runs
+/// within which the same blocks hold every pair.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Pairs(Vec<u64>);
+
+impl Pairs {
+    fn empty(atoms: usize) -> Self {
+        Self(vec![0; atoms.div_ceil(64)])
+    }
+
+    fn insert(&mut self, atom: usize) {
+        if let Some(word) = self.0.get_mut(atom / 64) {
+            *word |= 1 << (atom % 64);
+        }
+    }
+
+    fn union(&mut self, other: &Self) {
+        for (word, other) in self.0.iter_mut().zip(&other.0) {
+            *word |= other;
+        }
+    }
+
+    /// Whether every pair of `self` is one of `other`'s.
+    fn within(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(&other.0)
+            .all(|(word, other)| word & !other == 0)
+    }
 }
 
-/// A stretch of a run that a block of the best selection pairs, within which the same choices
-/// hold every pair.
-struct Stretch {
-    /// The choice of the best selection that holds it, by bit.
-    owner: usize,
-    /// The choices that hold it, as bits.
-    holders: u64,
-    /// Whether every selection near the best holds it.
-    robust: bool,
+/// Each choice's pairs of lines of code, over the atoms of the component.
+fn pairs_of(choices: &[Choice<'_>], candidates: &Candidates) -> Vec<Pairs> {
+    // Where some choice starts pairing a run, the choices that hold its pairs change.
+    let mut atoms: Vec<(usize, usize)> = Vec::new();
+    for choice in choices {
+        for segment in &choice.block.segments {
+            let Some(len) = candidates.seeds.get(segment.seed).map(|seed| seed.len) else {
+                continue;
+            };
+            let mut bounds: Vec<usize> = choices
+                .iter()
+                .filter_map(|other| other.from(segment.seed))
+                .chain([len])
+                .filter(|&from| segment.from <= from && from <= len)
+                .collect();
+            bounds.sort_unstable();
+            bounds.dedup();
+            for pair in bounds.windows(2) {
+                if let &[low, high] = pair
+                    && candidates.code_lines(segment.seed, low..high) > 0
+                {
+                    atoms.push((segment.seed, low));
+                }
+            }
+        }
+    }
+    atoms.sort_unstable();
+    atoms.dedup();
+    choices
+        .iter()
+        .map(|choice| {
+            let mut pairs = Pairs::empty(atoms.len());
+            for (atom, &(seed, low)) in atoms.iter().enumerate() {
+                if choice.from(seed).is_some_and(|from| from <= low) {
+                    pairs.insert(atom);
+                }
+            }
+            pairs
+        })
+        .collect()
 }
 
 /// The best selection of a component: its blocks as bits, by position among the choices.
@@ -399,85 +390,70 @@ impl<'a, 'b> Search<'a, 'b> {
     }
 
     /// Whether each choice is a block of `best` whose every pair of lines of code every
-    /// selection within one pair of it holds too, or `None` when the budget runs out first.
+    /// competing selection holds too, or `None` when the budget runs out first.
+    ///
+    /// A competing selection saves within one pair of the best, and no selection of the
+    /// component holds all of its pairs and more: any that did would save more, so it is among
+    /// the near-best selections too.
     fn robust(&mut self, best: &Best, candidates: &Candidates) -> Option<Vec<bool>> {
-        let mut stretches: Vec<Stretch> = Vec::new();
-        for (bit, choice) in self.choices.iter().enumerate() {
-            if best.chosen & (1 << bit) == 0 {
-                continue;
-            }
-            for segment in &choice.block.segments {
-                let Some(len) = candidates.seeds.get(segment.seed).map(|seed| seed.len) else {
-                    continue;
-                };
-                // Where other choices start pairing the run, the choices that hold a pair
-                // change.
-                let mut bounds: Vec<usize> = self
-                    .choices
-                    .iter()
-                    .filter_map(|other| other.from(segment.seed))
-                    .filter(|&from| segment.from < from && from < len)
-                    .chain([segment.from, len])
-                    .collect();
-                bounds.sort_unstable();
-                bounds.dedup();
-                for pair in bounds.windows(2) {
-                    let &[low, high] = pair else {
-                        continue;
-                    };
-                    if candidates.code_lines(segment.seed, low..high) == 0 {
-                        continue;
+        let pairs = pairs_of(self.choices, candidates);
+        let floor = best.saving.saturating_sub(PAIR_SAVING);
+        let mut near = Vec::new();
+        self.near_from(Self::START, floor, &mut near)?;
+        let mut held: Vec<Pairs> = near
+            .iter()
+            .map(|&chosen| {
+                let mut held = Pairs(vec![0; pairs.first().map_or(0, |pairs| pairs.0.len())]);
+                for (bit, pairs) in pairs.iter().enumerate() {
+                    if chosen & (1 << bit) != 0 {
+                        held.union(pairs);
                     }
-                    let holders = self
-                        .choices
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, other)| {
-                            other.from(segment.seed).is_some_and(|from| from <= low)
-                        })
-                        .fold(0, |bits, (holder, _)| bits | (1 << holder));
-                    stretches.push(Stretch {
-                        owner: bit,
-                        holders,
-                        robust: true,
-                    });
+                }
+                held
+            })
+            .collect();
+        held.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        held.dedup();
+        let mut competing = Vec::new();
+        for (index, selection) in held.iter().enumerate() {
+            let mut extended = false;
+            for (other, larger) in held.iter().enumerate() {
+                self.visit()?;
+                if other != index && selection.within(larger) {
+                    extended = true;
+                    break;
                 }
             }
+            if !extended {
+                competing.push(selection);
+            }
         }
-        let floor = best.saving.saturating_sub(PAIR_SAVING);
-        self.near_from(Self::START, floor, &mut stretches)?;
         Some(
-            (0..self.choices.len())
-                .map(|bit| {
+            pairs
+                .iter()
+                .enumerate()
+                .map(|(bit, pairs)| {
                     best.chosen & (1 << bit) != 0
-                        && stretches
-                            .iter()
-                            .filter(|stretch| stretch.owner == bit)
-                            .all(|stretch| stretch.robust)
+                        && competing.iter().all(|selection| pairs.within(selection))
                 })
                 .collect(),
         )
     }
 
-    /// Visits every selection from `state` on that saves at least `floor`, marking the
-    /// stretches it holds none of as not robust.
-    fn near_from(&mut self, state: State, floor: usize, stretches: &mut [Stretch]) -> Option<()> {
+    /// Collects every selection from `state` on that saves at least `floor`, as its chosen
+    /// blocks' bits.
+    fn near_from(&mut self, state: State, floor: usize, near: &mut Vec<u64>) -> Option<()> {
         self.visit()?;
-        let settled = stretches.iter().all(|stretch| !stretch.robust);
-        if state.saving + self.bound(&state) < floor || settled {
+        if state.saving + self.bound(&state) < floor {
             return Some(());
         }
         if state.at == self.choices.len() {
-            for stretch in stretches.iter_mut() {
-                if state.chosen & stretch.holders == 0 {
-                    stretch.robust = false;
-                }
-            }
+            near.push(state.chosen);
             return Some(());
         }
         for take in [true, false] {
             if let Some(next) = self.next(&state, take) {
-                self.near_from(next, floor, stretches)?;
+                self.near_from(next, floor, near)?;
             }
         }
         Some(())
