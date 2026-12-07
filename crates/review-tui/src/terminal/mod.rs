@@ -521,8 +521,11 @@ fn show(
         handle_terminal_batch(
             batch,
             &mut app,
+            #[cfg(unix)]
             &mut terminal,
+            #[cfg(unix)]
             !lost,
+            #[cfg(unix)]
             log,
             &ask_tmux,
             &mut cadence,
@@ -565,9 +568,9 @@ fn queue_copies(outgoing: &[Outgoing], copier: &worker::Sender<clipboard::Clip>)
 fn handle_terminal_batch(
     batch: Vec<Message>,
     app: &mut App,
-    terminal: &mut Terminal<CrosstermBackend<Output>>,
-    draws: bool,
-    log: &Log,
+    #[cfg(unix)] terminal: &mut Terminal<CrosstermBackend<Output>>,
+    #[cfg(unix)] draws: bool,
+    #[cfg(unix)] log: &Log,
     ask_tmux: &mpsc::Sender<()>,
     cadence: &mut FrameCadence,
 ) {
