@@ -112,7 +112,7 @@ impl<'a> Revision<'a> {
     }
 
     /// Detects the moves, in file order of their removed lines, among the candidate blocks
-    /// whose removed lines and added lines `eligible` takes.
+    /// whose core's removed lines and added lines `eligible` takes.
     ///
     /// Each move is [`MoveKind::Moved`] when its two spans are equal byte for byte and
     /// [`MoveKind::MovedWithEdits`] otherwise; the caller may still prove one with edits only
@@ -131,7 +131,10 @@ impl<'a> Revision<'a> {
                     side.get(span.lines.clone())
                 })
             };
-            match (lines(&block.source, true), lines(&block.target, false)) {
+            // The core, every line between its first and last line of code, is what a block
+            // stands for whichever blank or bracket at its edges it shows with.
+            let (source, target) = &block.core;
+            match (lines(source, true), lines(target, false)) {
                 (Some(source), Some(target)) => eligible(source, target),
                 _ => false,
             }

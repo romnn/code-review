@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre;
-use indoc::{indoc, writedoc};
+use indoc::{formatdoc, indoc, writedoc};
 use review_core::analysis::analyze;
 use review_core::{ObjectId, Repo};
 
@@ -267,6 +267,81 @@ fn analyzes_many_records_moved_in_reverse_quickly() -> eyre::Result<()> {
         "{} moves",
         analysis.moves.len()
     );
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// Two lines of record `index` of the duplicated-records fixture.
+fn duplicated_record(index: usize) -> String {
+    let mut text = String::new();
+    // Writing to a `String` cannot fail.
+    writedoc!(
+        text,
+        "
+            let entry{index}_key = registry.lookup({index}, \"key\").unwrap_or_default();
+            let entry{index}_value = registry.lookup({index}, \"value\").unwrap_or_default();
+        "
+    )
+    .ok();
+    text
+}
+
+/// Moves a block of 20 records, each followed by a line it loses, and a long exact tail into
+/// another file, where each record arrives twice with a new line after each copy: each record
+/// can pair with either copy, so a million chains pair as much, and generation must weigh them
+/// without walking them, within its bounds and time, so a record moved alone into a third file
+/// still shows.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn analyzes_a_move_with_many_duplicated_records_quickly() -> eyre::Result<()> {
+    let records: Vec<String> = (0..20).map(duplicated_record).collect();
+    let tail: String = (0..50).map(record).collect::<Vec<_>>().concat();
+    let removed: String = records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| format!("{record}dropped({index});\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let added: String = records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            formatdoc! {"
+                {record}inserted({index});
+                {record}"}
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let repo = TestRepo::new()?;
+    repo.write("src/old.rs", &[removed.as_str(), &tail].concat())?;
+    repo.write("src/new.rs", "fn first() {}\n")?;
+    repo.write("src/alone.rs", &record(1_000))?;
+    repo.write("src/other.rs", "fn other() {}\n")?;
+    let base = repo.commit("base")?;
+    repo.write("src/old.rs", "")?;
+    repo.write("src/new.rs", &["fn first() {}\n", &added, &tail].concat())?;
+    repo.write("src/alone.rs", "")?;
+    repo.write(
+        "src/other.rs",
+        &["fn other() {}\n", &record(1_000)].concat(),
+    )?;
+    let head = repo.commit("head")?;
+    let git = Repo::discover(repo.path())?;
+    let (base, head) = (ObjectId::parse(&base)?, ObjectId::parse(&head)?);
+
+    let started = Instant::now();
+    let analysis = analyze(&git, &base, &head)?;
+    let elapsed = started.elapsed();
+
+    println!(
+        "analyzed 20 duplicated records with {} moves in {elapsed:?}",
+        analysis.moves.len()
+    );
+    eyre::ensure!(analysis.moves.len() == 1, "{} moves", analysis.moves.len());
     if cfg!(not(debug_assertions)) {
         eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }

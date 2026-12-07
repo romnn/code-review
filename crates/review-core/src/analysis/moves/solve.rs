@@ -14,9 +14,15 @@
 //! A component too large to search, or one the budget runs out on, keeps its code removed and
 //! added: nothing is chosen greedily instead.
 //!
-//! A block of the best selection shows only when every pair of lines of code behind it is in
-//! every competing selection: one that saves within one pair of the best and whose pairs no
-//! other selection of the component holds all of and more.
+//! A block of the best selection shows only when every pair of lines of code behind it is
+//! credited by every competing selection: one that saves within one pair of the best and whose
+//! pairs no other selection of the component holds all of and more. Only a selection one pair
+//! below the best can be extended so, and only by one of the best.
+//! A selection credits the pairs of its blocks but those whose rival chain
+//! ([`super::candidates::Block::alternative`]) it could swap in and still save within one pair of
+//! the best: which lines such a block pairs is a guess. This withholds a block whenever its rival
+//! is that close, even where another selection would extend every rival; that loss is accepted
+//! rather than walking the rivals.
 //! A selection another one extends is a weaker account of the same pairing, such as a block's
 //! exact prefix beside the block bridged across a line inserted near its end, and competes with
 //! nothing.
@@ -390,42 +396,64 @@ impl<'a, 'b> Search<'a, 'b> {
     }
 
     /// Whether each choice is a block of `best` whose every pair of lines of code every
-    /// competing selection holds too, or `None` when the budget runs out first.
+    /// competing selection credits, or `None` when the budget runs out first.
     ///
     /// A competing selection saves within one pair of the best, and no selection of the
-    /// component holds all of its pairs and more: any that did would save more, so it is among
-    /// the near-best selections too.
+    /// component holds all of its pairs and more: any that did would save more, so only a
+    /// selection one pair below the best can be extended, and only by a best one. A selection
+    /// credits the pairs of its blocks but those whose rival chain ([`Block::alternative`])
+    /// would keep the selection within one pair of the best.
     fn robust(&mut self, best: &Best, candidates: &Candidates) -> Option<Vec<bool>> {
         let pairs = pairs_of(self.choices, candidates);
+        let words = pairs.first().map_or(0, |pairs| pairs.0.len());
         let floor = best.saving.saturating_sub(PAIR_SAVING);
         let mut near = Vec::new();
         self.near_from(Self::START, floor, &mut near)?;
-        let mut held: Vec<Pairs> = near
+        // Each near-best selection: whether it saves the most, the pairs it holds and those it
+        // credits.
+        let mut held: Vec<(bool, Pairs, Pairs)> = near
             .iter()
-            .map(|&chosen| {
-                let mut held = Pairs(vec![0; pairs.first().map_or(0, |pairs| pairs.0.len())]);
-                for (bit, pairs) in pairs.iter().enumerate() {
-                    if chosen & (1 << bit) != 0 {
-                        held.union(pairs);
+            .map(|&(chosen, saving)| {
+                let (mut all, mut credited) = (Pairs(vec![0; words]), Pairs(vec![0; words]));
+                for (bit, (pairs, choice)) in pairs.iter().zip(self.choices).enumerate() {
+                    if chosen & (1 << bit) == 0 {
+                        continue;
+                    }
+                    all.union(pairs);
+                    let rivalled = choice.block.alternative.is_some_and(|alternative| {
+                        (saving + alternative * PAIR_SAVING).saturating_sub(choice.saving())
+                            >= floor
+                    });
+                    if !rivalled {
+                        credited.union(pairs);
                     }
                 }
-                held
+                (saving == best.saving, all, credited)
             })
             .collect();
-        held.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        held.sort_unstable_by(|left, right| {
+            (left.0, &left.1.0, &left.2.0).cmp(&(right.0, &right.1.0, &right.2.0))
+        });
         held.dedup();
+        let tops: Vec<&Pairs> = held
+            .iter()
+            .filter(|(top, _, _)| *top)
+            .map(|(_, all, _)| all)
+            .collect();
         let mut competing = Vec::new();
-        for (index, selection) in held.iter().enumerate() {
+        for (top, all, credited) in &held {
             let mut extended = false;
-            for (other, larger) in held.iter().enumerate() {
-                self.visit()?;
-                if other != index && selection.within(larger) {
-                    extended = true;
-                    break;
+            if !*top {
+                for larger in &tops {
+                    self.visit()?;
+                    if all.within(larger) && all != *larger {
+                        extended = true;
+                        break;
+                    }
                 }
             }
             if !extended {
-                competing.push(selection);
+                competing.push(credited);
             }
         }
         Some(
@@ -434,21 +462,26 @@ impl<'a, 'b> Search<'a, 'b> {
                 .enumerate()
                 .map(|(bit, pairs)| {
                     best.chosen & (1 << bit) != 0
-                        && competing.iter().all(|selection| pairs.within(selection))
+                        && competing.iter().all(|credited| pairs.within(credited))
                 })
                 .collect(),
         )
     }
 
     /// Collects every selection from `state` on that saves at least `floor`, as its chosen
-    /// blocks' bits.
-    fn near_from(&mut self, state: State, floor: usize, near: &mut Vec<u64>) -> Option<()> {
+    /// blocks' bits and what it saves.
+    fn near_from(
+        &mut self,
+        state: State,
+        floor: usize,
+        near: &mut Vec<(u64, usize)>,
+    ) -> Option<()> {
         self.visit()?;
         if state.saving + self.bound(&state) < floor {
             return Some(());
         }
         if state.at == self.choices.len() {
-            near.push(state.chosen);
+            near.push((state.chosen, state.saving));
             return Some(());
         }
         for take in [true, false] {

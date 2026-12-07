@@ -1504,6 +1504,79 @@ fn code_that_survives_elsewhere_is_no_candidate_for_the_selection() -> eyre::Res
     Ok(())
 }
 
+/// `count` lines of code of `name`, distinct from every other name's.
+fn numbered(name: &str, count: usize) -> String {
+    (0..count).fold(String::new(), |mut text, index| {
+        // Writing to a `String` cannot fail.
+        writeln!(
+            text,
+            "let {name}_{index} = compute_{name}({index}, &inputs);"
+        )
+        .ok();
+        text
+    })
+}
+
+/// A block moved with an entry `X` that arrives twice, a new line after each copy, where the
+/// move through the first copy also pairs a line of punctuation: both moves pair as much code,
+/// so which copy is the entry that moved is a guess, and nothing moves.
+#[test]
+fn a_move_through_either_copy_of_an_entry_abstains_whatever_punctuation_pairs() -> eyre::Result<()>
+{
+    let (a, x, z) = (numbered("a", 2), numbered("x", 2), numbered("z", 16));
+    let (dropped, first, second) = (
+        numbered("dropped", 2),
+        numbered("new", 1),
+        numbered("more", 1),
+    );
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &[a.as_str(), &dropped, &x, ";\n", &z].concat()),
+            ("b.rs", "fn b() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            (
+                "b.rs",
+                &["fn b() {}\n", &a, &x, ";\n", &first, &x, &second, &z].concat(),
+            ),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(endpoints(&view), is_empty());
+    Ok(())
+}
+
+/// Two blocks leave one hunk with a blank line between them, each arriving with that blank line
+/// at its edge, while a file the change leaves alone holds the second block without it: the
+/// survival check reads the block's code without its blank edges, so the second block is no
+/// move however its edges fall, and the first still moves.
+#[test]
+fn a_block_that_survives_without_its_blank_edge_is_no_move() -> eyre::Result<()> {
+    let (first, second) = (six_lines("first"), six_lines("second"));
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &[first.as_str(), "\n", &second].concat()),
+            ("kept.rs", &second),
+            ("b.rs", "fn b() {}\n"),
+            ("c.rs", "fn c() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            ("b.rs", &["fn b() {}\n", &first, "\n"].concat()),
+            ("c.rs", &["fn c() {}\n", "\n", &second].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved a.rs:1–7 → b.rs:2–8")]
+    );
+    Ok(())
+}
+
 /// The whole base tree is the evidence, however much of it there is: a copy of a moved block in
 /// a file the change leaves alone, listed after 35 MiB of other text, still shows that the
 /// block may be a copy of that file's code, so no move shows.
