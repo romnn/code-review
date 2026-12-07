@@ -1,6 +1,7 @@
 //! Move detection.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use color_eyre::eyre;
 use googletest::prelude::*;
@@ -1527,16 +1528,15 @@ fn numbered(name: &str, count: usize) -> String {
 }
 
 /// Commits `base` on `main` and `head` on `feature`, each a list of paths and contents as bytes,
-/// paths as bytes too, an empty content deleting the file, and opens the review.
+/// an empty content deleting the file, and opens the review.
 fn setup_bytes(
-    base: &[(&[u8], &[u8])],
-    head: &[(&[u8], &[u8])],
+    base: &[(&Path, &[u8])],
+    head: &[(&Path, &[u8])],
 ) -> eyre::Result<(TestRepo, review_core::Review)> {
-    use std::os::unix::ffi::OsStrExt as _;
     let repo = TestRepo::new()?;
-    let write = |files: &[(&[u8], &[u8])]| -> eyre::Result<()> {
+    let write = |files: &[(&Path, &[u8])]| -> eyre::Result<()> {
         for &(path, bytes) in files {
-            let path = repo.path().join(std::ffi::OsStr::from_bytes(path));
+            let path = repo.path().join(path);
             if bytes.is_empty() {
                 std::fs::remove_file(&path)?;
             } else {
@@ -1613,38 +1613,51 @@ fn a_block_from_two_places_is_no_move() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Moves `FUNCTION` between two files while a file at `path`, which the change leaves alone,
+/// holds `survivor`, and returns the moves.
+fn moves_beside(path: &Path, survivor: &[u8]) -> eyre::Result<Vec<String>> {
+    let moved = [b"fn keep() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
+    let arrived = [b"fn b() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
+    let (_repo, review) = setup_bytes(
+        &[
+            (Path::new("a.rs"), &moved),
+            (Path::new("b.rs"), b"fn b() {}\n"),
+            (path, survivor),
+        ],
+        &[
+            (Path::new("a.rs"), b"fn keep() {}\n"),
+            (Path::new("b.rs"), &arrived),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    Ok(endpoints(&view))
+}
+
 /// A block a file the change leaves alone also holds, however it holds it, has a second source,
-/// so moving it is no move: indented there, there followed by a line that is not UTF-8, or in a
-/// file whose path is not UTF-8.
+/// so moving it is no move: indented there, or there followed by a line that is not UTF-8.
 #[test]
 fn a_block_that_survives_in_any_form_is_no_move() -> eyre::Result<()> {
     let indented = indent(FUNCTION, "    ");
     let with_latin1 = [FUNCTION.as_bytes(), b"na\xefve\n"].concat();
-    let survivors: [(&[u8], &[u8]); 3] = [
-        (b"kept.rs", indented.as_bytes()),
-        (b"kept.txt", &with_latin1),
-        (b"kept\xff.rs", FUNCTION.as_bytes()),
-    ];
-    for (path, survivor) in survivors {
-        let moved = [b"fn keep() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
-        let arrived = [b"fn b() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
-        let (_repo, review) = setup_bytes(
-            &[
-                (b"a.rs", &moved),
-                (b"b.rs", b"fn b() {}\n"),
-                (path, survivor),
-            ],
-            &[(b"a.rs", b"fn keep() {}\n"), (b"b.rs", &arrived)],
-        )?;
-        let history = review.history()?;
-        let view = history.current_view()?;
+    for (path, survivor) in [("kept.rs", indented.as_bytes()), ("kept.txt", &with_latin1)] {
         assert_that!(
-            endpoints(&view),
+            moves_beside(Path::new(path), survivor)?,
             is_empty(),
-            "survivor at {}",
-            String::from_utf8_lossy(path)
+            "{path}"
         );
     }
+    Ok(())
+}
+
+/// A block a file whose path is not UTF-8 also holds has a second source too, though no copy
+/// note could name that file.
+#[cfg(unix)]
+#[test]
+fn a_block_a_file_with_a_path_not_utf8_holds_is_no_move() -> eyre::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"kept\xff.rs"));
+    assert_that!(moves_beside(path, FUNCTION.as_bytes())?, is_empty());
     Ok(())
 }
 
