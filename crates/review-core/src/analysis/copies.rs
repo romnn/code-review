@@ -26,6 +26,7 @@ use std::ops::Range;
 
 use super::{Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind};
 use crate::error::Error;
+use super::build::LazyBlobs;
 use crate::git::{Blob, BlobReader, EntryType, MAX_TEXT_BLOB_BYTES, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::text::{anchorable, generic_tokens, split_lines};
@@ -127,7 +128,7 @@ impl BaseLines {
     pub(super) fn scan(
         repo: &Repo,
         base: &ObjectId,
-        blobs: &mut BlobReader,
+        blobs: &mut LazyBlobs<'_>,
         files: &[FileChange],
         units: &[Unit],
     ) -> Result<Self, Error> {
@@ -174,10 +175,13 @@ impl BaseLines {
             interned,
             files: Vec::new(),
         };
-        if evidence.counts.is_empty() && evidence.interned.is_empty() {
+        // Only an anchorable added line can find a copy; blank and bracket lines cannot.
+        if evidence.counts.is_empty() && evidence.occurrences.iter().all(Option::is_none) {
             return Ok(evidence);
         }
-        scan_scope(repo, base, blobs, |path, bytes| evidence.add(path, bytes))?;
+        scan_scope(repo, base, blobs.reader()?, |path, bytes| {
+            evidence.add(path, bytes);
+        })?;
         evidence.keep_origins();
         evidence.counts.retain(|_, (base, _)| *base == 1);
         if evidence.counts.is_empty() {
@@ -467,7 +471,7 @@ mod tests {
     use color_eyre::eyre;
     use indoc::indoc;
 
-    use super::{BaseLines, MAX_ANCHOR_OCCURRENCES, Repo, bump};
+    use super::{BaseLines, LazyBlobs, MAX_ANCHOR_OCCURRENCES, Repo, bump};
     use crate::analysis::{Chunk, EntrySide, FileChange, Unit, UnitKind};
     use crate::git::ChangeStatus;
     use crate::ids::ObjectId;
@@ -496,9 +500,21 @@ mod tests {
         let dir = committed(&[("original.txt", CODE)])?;
         let repo = Repo::discover(dir.path())?;
         let missing = ObjectId::parse(&"1".repeat(40))?;
-        let mut blobs = repo.blob_reader()?;
+        let mut blobs = LazyBlobs::new(&repo);
 
         BaseLines::scan(&repo, &missing, &mut blobs, &[], &units(CODE, ""))?;
+        Ok(())
+    }
+
+    /// Added lines that can anchor nothing, such as blank ones, leave the base tree unread.
+    #[test]
+    fn blank_additions_skip_the_base_tree() -> eyre::Result<()> {
+        let dir = committed(&[("original.txt", CODE)])?;
+        let repo = Repo::discover(dir.path())?;
+        let missing = ObjectId::parse(&"1".repeat(40))?;
+        let mut blobs = LazyBlobs::new(&repo);
+
+        BaseLines::scan(&repo, &missing, &mut blobs, &[], &units("", "\n\n\n"))?;
         Ok(())
     }
 
@@ -521,7 +537,7 @@ mod tests {
             formatting_only: false,
             units: Vec::new(),
         }];
-        let mut blobs = repo.blob_reader()?;
+        let mut blobs = LazyBlobs::new(&repo);
         let units = units("", CODE);
 
         let evidence = BaseLines::scan(&repo, &base, &mut blobs, &files, &units)?;

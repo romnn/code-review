@@ -34,7 +34,7 @@ use crate::syntax::Language;
 /// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]). Version 19 requires
 /// a witness line for each move. Version 20 selects chains that pair a witness and counts
 /// every eligible path when checking whether a copy has one origin.
-pub const ANALYSIS_FORMAT: u32 = 20;
+pub const ANALYSIS_FORMAT: u32 = 21;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
