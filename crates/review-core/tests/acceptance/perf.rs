@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre;
-use indoc::writedoc;
+use indoc::{indoc, writedoc};
 use review_core::analysis::analyze;
 use review_core::{ObjectId, Repo};
 
@@ -198,6 +198,72 @@ fn analyzes_many_repeated_moved_blocks_quickly() -> eyre::Result<()> {
     // giving up on the revision.
     eyre::ensure!(
         analysis.moves.len() == 1_000,
+        "{} moves",
+        analysis.moves.len()
+    );
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// Four distinct lines of record `index`.
+fn record(index: usize) -> String {
+    let mut text = String::new();
+    // Writing to a `String` cannot fail.
+    writedoc!(
+        text,
+        "
+            let record{index}_name = lookup(table, {index}, \"name\").unwrap_or_default();
+            let record{index}_size = lookup(table, {index}, \"size\").unwrap_or_default();
+            let record{index}_kind = lookup(table, {index}, \"kind\").unwrap_or_default();
+            entries.push(Record::new(record{index}_name, record{index}_size, record{index}_kind));
+        "
+    )
+    .ok();
+    text
+}
+
+/// Moves 4,100 distinct records of four lines into another file in reverse order: no record
+/// bridges to another, so each is a move of its own, and finding the bridges visits only the
+/// runs they reach rather than every later run of the file pair for every run.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn analyzes_many_records_moved_in_reverse_quickly() -> eyre::Result<()> {
+    const RECORDS: usize = 4_100;
+    let records: Vec<String> = (0..RECORDS).map(record).collect();
+    let repo = TestRepo::new()?;
+    repo.write("src/old.rs", &records.concat())?;
+    repo.write(
+        "src/new.rs",
+        indoc! {"
+            fn first() {}
+            fn last() {}
+        "},
+    )?;
+    let base = repo.commit("base")?;
+    repo.write("src/old.rs", "")?;
+    let reversed: String = records.iter().rev().map(String::as_str).collect();
+    repo.write(
+        "src/new.rs",
+        &["fn first() {}\n", &reversed, "fn last() {}\n"].concat(),
+    )?;
+    let head = repo.commit("head")?;
+    let git = Repo::discover(repo.path())?;
+    let (base, head) = (ObjectId::parse(&base)?, ObjectId::parse(&head)?);
+
+    let started = Instant::now();
+    let analysis = analyze(&git, &base, &head)?;
+    let elapsed = started.elapsed();
+
+    println!(
+        "analyzed {RECORDS} records moved in reverse with {} moves in {elapsed:?}",
+        analysis.moves.len()
+    );
+    eyre::ensure!(
+        analysis.moves.len() == RECORDS,
         "{} moves",
         analysis.moves.len()
     );

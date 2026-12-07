@@ -9,7 +9,7 @@ mod edits;
 mod moves;
 mod noise;
 
-use std::io::BufWriter;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -566,62 +566,13 @@ impl Analysis {
     ///
     /// Returns [`Error::Encode`] when the analysis cannot be encoded.
     pub fn sealed(mut self) -> Result<Self, Error> {
-        self.digest = self.compute_digest()?;
-        Ok(self)
-    }
-
-    /// Returns whether [`Self::digest`] is non-empty and matches the canonical encoding of every
-    /// other field in `self`.
-    #[must_use]
-    pub(crate) fn has_valid_digest(&self) -> bool {
-        !self.digest.is_empty()
-            && self
-                .compute_digest()
-                .is_ok_and(|digest| digest == self.digest)
-    }
-
-    /// Computes the canonical SHA-256 digest of every field of `self` except [`Self::digest`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Encode`] when the analysis cannot be encoded.
-    fn compute_digest(&self) -> Result<String, Error> {
-        #[derive(Serialize)]
-        struct Unsealed<'a> {
-            format: u32,
-            base: &'a ObjectId,
-            head: &'a ObjectId,
-            alignment: Alignment,
-            files: &'a [FileChange],
-            units: &'a [Unit],
-            moves: &'a [Move],
-            digest: &'a str,
-        }
-
-        let Self {
-            format,
-            base,
-            head,
-            alignment,
-            files,
-            units,
-            moves,
-            digest: _,
-        } = self;
-        json_digest(&Unsealed {
-            format: *format,
-            base,
-            head,
-            alignment: *alignment,
-            files,
-            units,
-            moves,
-            digest: "",
-        })
-        .map_err(|source| Error::Encode {
+        self.digest = String::new();
+        let bytes = serde_json::to_vec(&self).map_err(|source| Error::Encode {
             what: "analysis",
             source,
-        })
+        })?;
+        self.digest = hex_digest(&bytes);
+        Ok(self)
     }
 
     /// Returns the unit at `index`, if it exists.
@@ -658,20 +609,31 @@ impl Analysis {
             new: file.new.as_ref(),
             change,
         };
-        json_digest(&evidence).ok()
+        let bytes = serde_json::to_vec(&evidence).ok()?;
+        Some(hex_digest(&bytes))
     }
 
     /// Returns the digest of the evidence of `found`, a move of this analysis, which its ID
     /// carries: see [`Move::evidence`].
+    ///
+    /// `digests` holds the evidence digests of units computed before, so a unit that many moves
+    /// share is digested once.
     #[must_use]
-    pub(crate) fn move_evidence(&self, found: &Move) -> Option<String> {
+    pub(crate) fn move_evidence(
+        &self,
+        found: &Move,
+        digests: &mut HashMap<UnitIndex, Option<String>>,
+    ) -> Option<String> {
+        let mut digest = |unit: UnitIndex| {
+            digests
+                .entry(unit)
+                .or_insert_with(|| self.evidence_digest(unit))
+                .clone()
+        };
         let evidence = MoveEvidence {
             base: &self.base,
             head: &self.head,
-            units: [
-                self.evidence_digest(found.source.unit)?,
-                self.evidence_digest(found.target.unit)?,
-            ],
+            units: [digest(found.source.unit)?, digest(found.target.unit)?],
             source: found.source.into(),
             target: found.target.into(),
             kind: found.kind,
@@ -722,40 +684,12 @@ impl Analysis {
     }
 }
 
-/// Writes bytes directly into a SHA-256 hasher without buffering the whole payload in memory.
-struct Sha256Writer(Sha256);
-
-impl std::io::Write for Sha256Writer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Returns the lowercase hex SHA-256 of `value`'s JSON encoding.
-pub(super) fn json_digest<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    let mut writer = BufWriter::with_capacity(8192, Sha256Writer(Sha256::new()));
-    serde_json::to_writer(&mut writer, value)?;
-    let Sha256Writer(hasher) = writer
-        .into_inner()
-        .map_err(|err| serde_json::Error::io(err.into_error()))?;
-    Ok(format_digest(&hasher.finalize()))
-}
-
 /// Returns the lowercase hex SHA-256 of `bytes`.
 pub(crate) fn hex_digest(bytes: &[u8]) -> String {
-    format_digest(&Sha256::digest(bytes))
-}
-
-/// Formats raw SHA-256 digest bytes as lowercase hex.
-fn format_digest(digest: &[u8]) -> String {
     use std::fmt::Write as _;
 
-    let mut hex = String::with_capacity(digest.len() * 2);
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
     for byte in digest {
         // Writing to a `String` cannot fail.
         write!(hex, "{byte:02x}").ok();

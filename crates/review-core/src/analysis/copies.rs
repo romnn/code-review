@@ -1,19 +1,22 @@
 //! Copies: added code whose exact text the base tree holds once, and the evidence against a move
 //! that a copy of its code surviving elsewhere gives.
 //!
-//! The base tree is read in path order, the files outside the changed entries too, under a
-//! deterministic budget of bytes.
-//! Only the lines that could matter are indexed: the added lines of the chunks, and the removed
-//! lines of the moves.
+//! The evidence is every text blob of the pinned base tree, read in one pass ([`scan_scope`]):
+//! every blob no larger than [`MAX_TEXT_BLOB_BYTES`], by the size `git ls-tree -l` lists before
+//! any content is read, so a larger one is never streamed, and of those every one without a NUL
+//! byte in its first 8000 bytes, as git tells binary content. The domain depends on the tree
+//! alone, never on the order of reading or on the reviewed tree's attributes. Its lines are
+//! indexed for the lines of the chunks, removed and added, byte for byte with their line
+//! endings.
 //!
-//! - A move whose removed or added lines the base also holds, byte for byte, where they survive
-//!   unchanged, may as well be a copy of that code: the move is ambiguous, so it does not show.
-//! - A run of added lines that no move brings in, at least as large as a move and with code in
-//!   it, is copied from the base when the base holds its exact lines once.
+//! - A candidate block whose removed or added lines the base also holds where they survive
+//!   unchanged may as well be a copy of that code: it is no move, and the selection never sees
+//!   it.
+//! - A run of added lines that no move brings in and that may not have stayed, at least as large
+//!   as a move and with code in it, is copied from the base when the base holds its exact lines
+//!   once.
 //!   A copy is a note at its destination and nothing more: it carries no review state, and
 //!   its lines stay code to review.
-//!   When the budget runs out before the whole tree is read, no occurrence is known to be the
-//!   only one, so no copy is noted.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -21,12 +24,10 @@ use std::ops::Range;
 
 use super::{Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind};
 use crate::error::Error;
-use crate::git::{Blob, BlobReader, Repo};
+use crate::git::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::text::{anchorable, generic_tokens, split_lines};
 
-/// How many bytes of the base tree a revision's search for copies may read.
-const SCAN_BUDGET: usize = 32 << 20;
 /// The minimum number of lines in a copy.
 const MIN_LINES: usize = 3;
 /// The minimum number of tokens in a copy.
@@ -36,6 +37,36 @@ const MIN_TOKENS: usize = 20;
 const MAX_ANCHOR_OCCURRENCES: usize = 64;
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
+
+/// Reads the text blobs of the base tree `base` that are the evidence for copies and against
+/// moves, in path order, handing each to `visit` with its path: see the module's description.
+///
+/// # Errors
+///
+/// Returns an error when git cannot list the tree or read a blob of it.
+fn scan_scope(
+    repo: &Repo,
+    base: &ObjectId,
+    blobs: &mut BlobReader,
+    mut visit: impl FnMut(String, &str),
+) -> Result<(), Error> {
+    for entry in repo.tree_files_sized(base)? {
+        if entry.size.is_none_or(|size| size > MAX_TEXT_BLOB_BYTES) {
+            continue;
+        }
+        let Blob::Content(bytes) = blobs.read(&entry.oid)? else {
+            continue;
+        };
+        let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
+        if probe.contains(&0) {
+            continue;
+        }
+        if let Ok(text) = String::from_utf8(bytes) {
+            visit(entry.path, &text);
+        }
+    }
+    Ok(())
+}
 
 /// A line of a file of the base tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,40 +80,60 @@ struct BaseFile {
     path: String,
     /// Each line's interned text, `None` for a line of no interest.
     lines: Vec<Option<u32>>,
-    /// The ranges of lines the change removes from the file.
-    removed: Vec<Range<usize>>,
+    /// The ranges of lines the change takes from the file.
+    lost: Vec<Range<usize>>,
 }
 
 impl BaseFile {
     /// Whether every one of `lines` survives into the head unchanged.
     fn survives(&self, lines: &Range<usize>) -> bool {
-        self.removed
+        self.lost
             .iter()
-            .all(|removed| removed.end <= lines.start || lines.end <= removed.start)
+            .all(|lost| lost.end <= lines.start || lines.end <= lost.start)
     }
 }
 
 /// The lines of interest of the base tree, where each occurs.
 #[derive(Default)]
 pub(super) struct BaseLines {
-    /// Each line of interest's text, by its interned number.
+    /// Each line of interest's text, line ending included, by its interned number.
     interned: HashMap<String, u32>,
     files: Vec<BaseFile>,
     /// Where each interned line occurs in the base, by its number.
     occurrences: Vec<Vec<BaseLine>>,
-    /// Whether the whole base tree was read.
-    complete: bool,
 }
 
-/// A line's text without its line ending, as copies compare it.
-fn content(line: &str) -> &str {
-    line.strip_suffix('\n')
-        .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line))
+/// The lines each changed file of the base loses, by its base path: those its chunks remove,
+/// or all of them when its content changed without a chunk of text, as a file replaced by
+/// binary content does.
+fn lost_lines<'a>(files: &'a [FileChange], units: &[Unit]) -> HashMap<&'a str, Vec<Range<usize>>> {
+    let mut lost: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
+    for file in files {
+        let Some(old) = &file.old else {
+            continue;
+        };
+        if file.new.as_ref().is_some_and(|new| new.oid == old.oid) {
+            continue;
+        }
+        let chunks: Vec<Range<usize>> = file
+            .units
+            .iter()
+            .filter_map(|unit| units.get(unit.get())?.chunk())
+            .map(|chunk| chunk.old.range())
+            .collect();
+        let entry = lost.entry(old.path.as_str()).or_default();
+        if chunks.is_empty() {
+            entry.push(0..usize::MAX);
+        } else {
+            entry.extend(chunks);
+        }
+    }
+    lost
 }
 
 impl BaseLines {
-    /// Reads the base tree of `base` for the added lines of `units` and the removed lines of
-    /// `moves`, or reads nothing when no move and no run of added lines could need it.
+    /// Reads the base tree of `base` for the lines of the chunks of `units`, or reads nothing
+    /// when no chunk has a side as long as a move or a copy.
     ///
     /// # Errors
     ///
@@ -93,91 +144,48 @@ impl BaseLines {
         blobs: &mut BlobReader,
         files: &[FileChange],
         units: &[Unit],
-        moves: &[Move],
     ) -> Result<Self, Error> {
         let mut interned: HashMap<String, u32> = HashMap::new();
-        let mut intern = |line: &str| {
-            let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
-            interned.entry(content(line).to_owned()).or_insert(next);
-        };
-        let mut wanted = !moves.is_empty();
+        let mut wanted = false;
         for unit in units.iter().filter(|unit| !unit.formatting_only) {
-            if let UnitKind::Chunk(chunk) = &unit.kind {
-                let lines = split_lines(&chunk.added);
+            let Some(chunk) = unit.chunk() else {
+                continue;
+            };
+            for text in [&chunk.removed, &chunk.added] {
+                let lines = split_lines(text);
                 wanted |= lines.len() >= MIN_LINES;
-                lines.into_iter().for_each(&mut intern);
+                for line in lines {
+                    let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
+                    interned.entry(line.to_owned()).or_insert(next);
+                }
             }
-        }
-        for found in moves {
-            let removed = units
-                .get(found.source.unit.get())
-                .and_then(Unit::chunk)
-                .map(|chunk| split_lines(&chunk.removed))
-                .unwrap_or_default();
-            let lines = found.source.offset..found.source.offset + found.source.len;
-            removed
-                .get(lines)
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .for_each(&mut intern);
         }
         if !wanted {
             return Ok(Self::default());
         }
-        // The lines each changed file of the base loses, by its base path.
-        let mut removed: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
-        for unit in units {
-            let (Some(chunk), Some(file)) = (unit.chunk(), files.get(unit.file)) else {
-                continue;
-            };
-            if let Some(old) = &file.old {
-                removed
-                    .entry(old.path.as_str())
-                    .or_default()
-                    .push(chunk.old.range());
-            }
-        }
+        let mut lost = lost_lines(files, units);
         let mut lines = Self {
             occurrences: vec![Vec::new(); interned.len()],
             interned,
             files: Vec::new(),
-            complete: true,
         };
-        let mut budget = SCAN_BUDGET;
-        for entry in repo.tree_files(base)? {
-            let bytes = match blobs.read(&entry.oid)? {
-                Blob::Content(bytes) => bytes,
-                Blob::Oversized { .. } => continue,
-            };
-            let Some(left) = budget.checked_sub(bytes.len()) else {
-                lines.complete = false;
-                break;
-            };
-            budget = left;
-            let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
-            if probe.contains(&0) {
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else {
-                continue;
-            };
-            let removed = removed.remove(entry.path.as_str()).unwrap_or_default();
-            lines.add(entry.path, &text, removed);
-        }
+        scan_scope(repo, base, blobs, |path, text| {
+            let lost = lost.remove(path.as_str()).unwrap_or_default();
+            lines.add(path, text, lost);
+        })?;
         Ok(lines)
     }
 
-    /// Indexes the lines of interest of the base file at `path`, which the change takes
-    /// `removed` lines of.
-    fn add(&mut self, path: String, text: &str, removed: Vec<Range<usize>>) {
+    /// Indexes the lines of interest of the base file at `path`, which the change takes `lost`
+    /// lines of.
+    fn add(&mut self, path: String, text: &str, lost: Vec<Range<usize>>) {
         let file = self.files.len();
         let mut any = false;
         let lines: Vec<Option<u32>> = split_lines(text)
             .into_iter()
             .enumerate()
             .map(|(line, text)| {
-                let id = self.interned.get(content(text)).copied()?;
+                let id = self.interned.get(text).copied()?;
                 if let Some(occurrences) = usize::try_from(id)
                     .ok()
                     .and_then(|id| self.occurrences.get_mut(id))
@@ -189,11 +197,7 @@ impl BaseLines {
             })
             .collect();
         if any {
-            self.files.push(BaseFile {
-                path,
-                lines,
-                removed,
-            });
+            self.files.push(BaseFile { path, lines, lost });
         }
     }
 
@@ -201,7 +205,7 @@ impl BaseLines {
     fn ids(&self, lines: &[&str]) -> Option<Vec<u32>> {
         lines
             .iter()
-            .map(|line| self.interned.get(content(line)).copied())
+            .map(|&line| self.interned.get(line).copied())
             .collect()
     }
 
@@ -237,33 +241,27 @@ impl BaseLines {
             .collect()
     }
 
-    /// Whether the base holds the removed or the added lines of `found` byte for byte where
-    /// they survive unchanged, so the move may as well be a copy of that code.
-    pub(super) fn survives_elsewhere(&self, found: &Move, units: &[Unit]) -> bool {
-        let side = |side: MoveSide, source: bool| -> Option<Vec<u32>> {
-            let chunk = units.get(side.unit.get())?.chunk()?;
-            let text = if source { &chunk.removed } else { &chunk.added };
-            let lines = split_lines(text);
-            self.ids(lines.get(side.offset..side.offset + side.len)?)
+    /// Whether the base holds `lines` byte for byte where they survive unchanged, so a block of
+    /// them may as well be a copy of that code.
+    pub(super) fn survive(&self, lines: &[&str]) -> bool {
+        let Some(ids) = self.ids(lines) else {
+            return false;
         };
-        [side(found.source, true), side(found.target, false)]
-            .into_iter()
-            .flatten()
-            .any(|ids| {
-                self.occurrences_of(&ids).into_iter().any(|start| {
-                    self.files
-                        .get(start.file)
-                        .is_some_and(|file| file.survives(&(start.line..start.line + ids.len())))
-                })
-            })
+        self.occurrences_of(&ids).into_iter().any(|start| {
+            self.files
+                .get(start.file)
+                .is_some_and(|file| file.survives(&(start.line..start.line + ids.len())))
+        })
     }
 
-    /// The copies among the added lines of `units` that no move of `moves` brings in, in unit
-    /// and line order.
-    pub(super) fn copies(&self, units: &[Unit], moves: &[Move]) -> Vec<Copied> {
-        if !self.complete {
-            return Vec::new();
-        }
+    /// The copies among the added lines of `units` that no move of `moves` brings in and that
+    /// `stays` does not say may have stayed, in unit and line order.
+    pub(super) fn copies(
+        &self,
+        units: &[Unit],
+        moves: &[Move],
+        stays: impl Fn(UnitIndex) -> Vec<bool>,
+    ) -> Vec<Copied> {
         let mut copies = Vec::new();
         for (index, unit) in units.iter().enumerate() {
             let (UnitKind::Chunk(chunk), false) = (&unit.kind, unit.formatting_only) else {
@@ -271,18 +269,15 @@ impl BaseLines {
             };
             let unit_index = UnitIndex::new(index);
             let lines = split_lines(&chunk.added);
-            let mut free = vec![true; lines.len()];
+            let mut free: Vec<bool> = stays(unit_index).iter().map(|stays| !stays).collect();
+            free.resize(lines.len(), true);
             for found in moves.iter().filter(|found| found.target.unit == unit_index) {
                 let taken = found.target.offset..found.target.offset + found.target.len;
                 if let Some(taken) = free.get_mut(taken) {
                     taken.fill(false);
                 }
             }
-            let Some(ids) = lines
-                .iter()
-                .map(|line| self.interned.get(content(line)).copied())
-                .collect::<Option<Vec<u32>>>()
-            else {
+            let Some(ids) = self.ids(&lines) else {
                 continue;
             };
             let mut runs = self.runs(&ids, &lines, &free);

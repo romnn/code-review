@@ -4,15 +4,18 @@
 //! move shows only where that evidence is unambiguous:
 //!
 //! - Code that may have stayed is never part of a move. Within one region of a file (see
-//!   [`detect`]), a line of code whose trimmed text is both removed and added may be the same
+//!   [`Revision::of`]), a line of code whose trimmed text is both removed and added may be the same
 //!   line, re-indented or rewrapped where it stands, as fields are when a call is wrapped around
 //!   them. Such lines are set aside first, so no move starts on one, runs through one or bridges
 //!   across one, and no copy elsewhere can claim it.
 //! - A candidate is a whole block: one span of removed lines and one of added lines, with ordered
 //!   runs of trimmed-equal lines inside them, bridged across short gaps ([`candidates`]).
+//! - A candidate whose code survives unchanged elsewhere in the base tree is none: the caller's
+//!   evidence drops it before the selection ([`Revision::detect`]).
 //! - The selection is the set of whole candidates, disjoint on both sides, that leaves the fewest
 //!   lines removed and added, and a block of it shows only when every pairing of lines behind it
-//!   is in every selection within one matched line of the best ([`solve`]).
+//!   is in every competing selection: one within one matched line of the best that no other
+//!   selection extends ([`solve`]).
 //!
 //! A block is a plain move when every line is byte-for-byte equal, or when the caller proves
 //! that the two spans differ only in formatting, as a re-indented block or one whose lines a
@@ -62,57 +65,96 @@ struct Position {
     line: usize,
 }
 
-/// Detects the moves among the chunk units of a revision, in file order of their removed lines.
-///
-/// `regions` holds each chunk unit's region in its file: chunks of one file share a region when
-/// no unchanged line of code that identifies its place separates them, so code going from one to
-/// the other went nowhere.
-/// Each move is [`MoveKind::Moved`] when its two spans are equal byte for byte and
-/// [`MoveKind::MovedWithEdits`] otherwise; the caller may still prove one with edits only
-/// reformatted.
-pub(super) fn detect(units: &[Unit], regions: &HashMap<UnitIndex, usize>) -> Vec<Move> {
-    let mut chunks: Vec<ChunkLines<'_>> = Vec::new();
-    for (index, unit) in units.iter().enumerate() {
-        let UnitKind::Chunk(chunk) = &unit.kind else {
-            continue;
-        };
-        let unit_index = UnitIndex::new(index);
-        let (removed, added) = (split_lines(&chunk.removed), split_lines(&chunk.added));
-        chunks.push(ChunkLines {
-            unit: unit_index,
-            file: unit.file,
-            region: regions.get(&unit_index).copied().unwrap_or_default(),
-            formatting_only: unit.formatting_only,
-            removed_stays: vec![false; removed.len()],
-            added_stays: vec![false; added.len()],
-            removed,
-            added,
-        });
+/// The chunk units of a revision as move detection reads them, with the lines that may have
+/// stayed set aside.
+pub(super) struct Revision<'a> {
+    /// The chunks, in unit order.
+    chunks: Vec<ChunkLines<'a>>,
+}
+
+impl<'a> Revision<'a> {
+    /// Reads the chunk units of `units`.
+    ///
+    /// `regions` holds each chunk unit's region in its file: chunks of one file share a region
+    /// when no unchanged line of code that identifies its place separates them, so code going
+    /// from one to the other went nowhere.
+    pub(super) fn of(units: &'a [Unit], regions: &HashMap<UnitIndex, usize>) -> Self {
+        let mut chunks: Vec<ChunkLines<'a>> = Vec::new();
+        for (index, unit) in units.iter().enumerate() {
+            let UnitKind::Chunk(chunk) = &unit.kind else {
+                continue;
+            };
+            let unit_index = UnitIndex::new(index);
+            let (removed, added) = (split_lines(&chunk.removed), split_lines(&chunk.added));
+            chunks.push(ChunkLines {
+                unit: unit_index,
+                file: unit.file,
+                region: regions.get(&unit_index).copied().unwrap_or_default(),
+                formatting_only: unit.formatting_only,
+                removed_stays: vec![false; removed.len()],
+                added_stays: vec![false; added.len()],
+                removed,
+                added,
+            });
+        }
+        take_what_may_have_stayed(&mut chunks);
+        Self { chunks }
     }
-    take_what_may_have_stayed(&mut chunks);
-    // Candidates that stop short of the whole revision cannot say what competes with what, so
-    // no move shows.
-    let Ok(found) = candidates::generate(&chunks) else {
-        return Vec::new();
-    };
-    let selected: Vec<&candidates::Block> = solve::select(&found)
-        .into_iter()
-        .filter_map(|block| found.blocks.get(block))
-        .collect();
-    let mut moves: Vec<Move> = selected
-        .iter()
-        .zip(grown(&selected))
-        .filter_map(|(block, spans)| finish(&chunks, block, &spans))
-        .collect();
-    moves.sort_by_key(|found| {
-        (
-            found.source.unit,
-            found.source.offset,
-            found.target.unit,
-            found.target.offset,
-        )
-    });
-    moves
+
+    /// Which added lines of chunk unit `unit` may have stayed, which no move or copy takes.
+    pub(super) fn added_stays(&self, unit: UnitIndex) -> Vec<bool> {
+        self.chunks
+            .binary_search_by_key(&unit, |lines| lines.unit)
+            .ok()
+            .and_then(|at| self.chunks.get(at))
+            .map(|lines| lines.added_stays.clone())
+            .unwrap_or_default()
+    }
+
+    /// Detects the moves, in file order of their removed lines, among the candidate blocks
+    /// whose removed lines and added lines `eligible` takes.
+    ///
+    /// Each move is [`MoveKind::Moved`] when its two spans are equal byte for byte and
+    /// [`MoveKind::MovedWithEdits`] otherwise; the caller may still prove one with edits only
+    /// reformatted.
+    pub(super) fn detect(&self, eligible: impl Fn(&[&str], &[&str]) -> bool) -> Vec<Move> {
+        let chunks = &self.chunks;
+        // Candidates that stop short of the whole revision cannot say what competes with what,
+        // so no move shows.
+        let Ok(mut found) = candidates::generate(chunks) else {
+            return Vec::new();
+        };
+        found.blocks.retain(|block| {
+            let lines = |span: &Span, source: bool| {
+                chunks.get(span.chunk).and_then(|lines| {
+                    let side = if source { &lines.removed } else { &lines.added };
+                    side.get(span.lines.clone())
+                })
+            };
+            match (lines(&block.source, true), lines(&block.target, false)) {
+                (Some(source), Some(target)) => eligible(source, target),
+                _ => false,
+            }
+        });
+        let selected: Vec<&candidates::Block> = solve::select(&found)
+            .into_iter()
+            .filter_map(|block| found.blocks.get(block))
+            .collect();
+        let mut moves: Vec<Move> = selected
+            .iter()
+            .zip(grown(&selected))
+            .filter_map(|(block, spans)| finish(chunks, block, &spans))
+            .collect();
+        moves.sort_by_key(|found| {
+            (
+                found.source.unit,
+                found.source.offset,
+                found.target.unit,
+                found.target.offset,
+            )
+        });
+        moves
+    }
 }
 
 /// Sets [`Unit::moved`] on every unit that one plain move of `moves` covers completely.

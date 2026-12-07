@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
-    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EntrySide, FileChange, FileUnit, LineRange,
-    Move, MoveKind, MoveSide, Unit, UnitKind, copies, hex_digest, moves, noise,
+    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EntrySide, FileChange, FileUnit,
+    LineRange, Move, MoveKind, MoveSide, Unit, UnitKind, copies, hex_digest, moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -84,9 +84,7 @@ pub(crate) fn analyze_with_cache(
         regions,
         ..
     } = builder;
-    let mut moves = moves::detect(&units, &regions);
-    let base_lines = copies::BaseLines::scan(repo, base, &mut blobs, &files, &units, &moves)?;
-    moves.retain(|found| !base_lines.survives_elsewhere(found, &units));
+    let (mut moves, copies) = moves_and_copies(repo, base, &mut blobs, &files, &units, &regions);
     let mut proof = MoveProof {
         blobs: &mut blobs,
         texts: HashMap::new(),
@@ -113,7 +111,6 @@ pub(crate) fn analyze_with_cache(
             found.edits = move_edits(found, &units, &files, &mut sources);
         }
     }
-    let copies = base_lines.copies(&units, &moves);
     let mut analysis = Analysis {
         format: ANALYSIS_FORMAT,
         base: base.clone(),
@@ -125,15 +122,47 @@ pub(crate) fn analyze_with_cache(
         copies,
         digest: String::new(),
     };
+    let mut digests = HashMap::new();
     let evidence: Vec<String> = analysis
         .moves
         .iter()
-        .map(|found| analysis.move_evidence(found).unwrap_or_default())
+        .map(|found| {
+            analysis
+                .move_evidence(found, &mut digests)
+                .unwrap_or_default()
+        })
         .collect();
     for (found, evidence) in analysis.moves.iter_mut().zip(evidence) {
         found.evidence = evidence;
     }
     analysis.sealed()
+}
+
+/// Detects the moves among `units` and the copies into them, with the base tree's lines as the
+/// evidence against moves and for copies; without them, as when git fails to read the tree,
+/// neither shows and the code stays removed and added.
+fn moves_and_copies(
+    repo: &Repo,
+    base: &ObjectId,
+    blobs: &mut BlobReader,
+    files: &[FileChange],
+    units: &[Unit],
+    regions: &HashMap<UnitIndex, usize>,
+) -> (Vec<Move>, Vec<Copied>) {
+    let revision = moves::Revision::of(units, regions);
+    match copies::BaseLines::scan(repo, base, blobs, files, units) {
+        Ok(base_lines) => {
+            let moves = revision.detect(|source, target| {
+                !base_lines.survive(source) && !base_lines.survive(target)
+            });
+            let copies = base_lines.copies(units, &moves, |unit| revision.added_stays(unit));
+            (moves, copies)
+        }
+        Err(err) => {
+            tracing::warn!("no moves or copies, as the base tree could not be read: {err}");
+            (Vec::new(), Vec::new())
+        }
+    }
 }
 
 fn display_path(change: &RawChange) -> &str {

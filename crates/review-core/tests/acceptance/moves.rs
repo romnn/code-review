@@ -1,5 +1,7 @@
 //! Move detection.
 
+use std::fmt::Write as _;
+
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
@@ -1455,6 +1457,134 @@ fn a_copy_surviving_elsewhere_is_evidence_against_a_move() -> eyre::Result<()> {
     for unit in view.unit_ids() {
         assert_that!(view.copies_into(unit), is_empty());
     }
+    Ok(())
+}
+
+/// Six lines of code of `name`, distinct from every other name's.
+fn six_lines(name: &str) -> String {
+    (0..6).fold(String::new(), |mut text, index| {
+        // Writing to a `String` cannot fail.
+        writeln!(
+            text,
+            "let {name}_{index} = compute_{name}({index}, &inputs, &mut state);"
+        )
+        .ok();
+        text
+    })
+}
+
+/// Two adjacent blocks leave one file for two others, while a third takes the end of the first
+/// and the start of the second, and a file the change leaves alone holds the first block too:
+/// the first block may be a copy of that file's code, so it is no candidate, and without it the
+/// second block and the third destination pair as many lines, so neither shows.
+#[test]
+fn code_that_survives_elsewhere_is_no_candidate_for_the_selection() -> eyre::Result<()> {
+    let (first, second) = (six_lines("first"), six_lines("second"));
+    let first_lines: Vec<&str> = first.split_inclusive('\n').collect();
+    let second_lines: Vec<&str> = second.split_inclusive('\n').collect();
+    let straddling = [&first_lines[4..], &second_lines[..4]].concat().concat();
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &[first.as_str(), &second].concat()),
+            ("kept.rs", &first),
+            ("b.rs", "fn b() {}\n"),
+            ("c.rs", "fn c() {}\n"),
+            ("d.rs", "fn d() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            ("b.rs", &["fn b() {}\n", &first].concat()),
+            ("c.rs", &["fn c() {}\n", &second].concat()),
+            ("d.rs", &["fn d() {}\n", &straddling].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(endpoints(&view), is_empty());
+    Ok(())
+}
+
+/// The whole base tree is the evidence, however much of it there is: a copy of a moved block in
+/// a file the change leaves alone, listed after 35 MiB of other text, still shows that the
+/// block may be a copy of that file's code, so no move shows.
+#[test]
+fn a_copy_behind_much_unchanged_text_is_still_evidence() -> eyre::Result<()> {
+    let line = format!("{}\n", "unchanged text ".repeat(60));
+    let filler = line.repeat((7 << 20) / line.len());
+    let mut base: Vec<(String, String)> = (0..5)
+        .map(|index| (format!("a/filler{index}.txt"), filler.clone()))
+        .collect();
+    base.extend([
+        (
+            "m.rs".to_owned(),
+            ["fn keep() {}\n", FUNCTION, "fn tail() {}\n"].concat(),
+        ),
+        ("n.rs".to_owned(), "fn n() {}\n".to_owned()),
+        ("z/kept.rs".to_owned(), FUNCTION.to_owned()),
+    ]);
+    let base: Vec<(&str, &str)> = base
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let (_repo, review) = setup(
+        &base,
+        &[
+            ("m.rs", &["fn keep() {}\n", "fn tail() {}\n"].concat()),
+            ("n.rs", &["fn n() {}\n", FUNCTION].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(endpoints(&view), is_empty());
+    Ok(())
+}
+
+/// A block of text whose line endings turn from CRLF to LF where it stands is no copy of
+/// itself: copies compare lines byte for byte, line endings included.
+#[test]
+fn code_whose_line_endings_change_in_place_is_no_copy() -> eyre::Result<()> {
+    let lines = [
+        "The first line of the note names the reader and the date it was written.",
+        "The second line says what changed in the release and why it matters now.",
+        "The third line thanks everyone who reported the problem and tested the fix.",
+    ];
+    let (_repo, review) = setup(
+        &[("notes.txt", &format!("{}\r\n", lines.join("\r\n")))],
+        &[("notes.txt", &format!("{}\n", lines.join("\n")))],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    for unit in view.unit_ids() {
+        assert_that!(view.copies_into(unit), is_empty());
+    }
+    Ok(())
+}
+
+/// A file replaced by binary content keeps none of its text, so a block it held is no evidence
+/// against moving the same block between two other files.
+#[test]
+fn a_file_replaced_by_binary_content_keeps_none_of_its_text() -> eyre::Result<()> {
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.rs",
+                &["fn keep() {}\n", FUNCTION, "fn tail() {}\n"].concat(),
+            ),
+            ("b.rs", "fn b() {}\n"),
+            ("c.txt", FUNCTION),
+        ],
+        &[
+            ("a.rs", &["fn keep() {}\n", "fn tail() {}\n"].concat()),
+            ("b.rs", &["fn b() {}\n", FUNCTION].concat()),
+            ("c.txt", "binary\0content"),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved a.rs:2–8 → b.rs:2–8")]
+    );
     Ok(())
 }
 
