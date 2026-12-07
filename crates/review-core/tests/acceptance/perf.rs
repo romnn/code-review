@@ -347,3 +347,78 @@ fn analyzes_a_move_with_many_duplicated_records_quickly() -> eyre::Result<()> {
     }
     Ok(())
 }
+
+/// Lines `lines` of record `index` of the edited-records fixtures, all distinct, and a last line
+/// that ends it as `ending` says.
+fn edited_record(index: usize, lines: usize, ending: &str) -> String {
+    let mut text = String::new();
+    for line in 0..lines {
+        // Writing to a `String` cannot fail.
+        writeln!(text, "let r{index}_{line} = t({index}, {line});").ok();
+    }
+    writeln!(text, "end({index}, {ending});").ok();
+    text
+}
+
+/// Moves `records` records of `lines` lines into another file after `blank` blank lines, the
+/// last line of each record edited, and returns how many moves the analysis found and how long
+/// it took.
+fn analyze_edited_records(
+    records: usize,
+    lines: usize,
+    blank: usize,
+) -> eyre::Result<(usize, Duration)> {
+    let blanks = "\n".repeat(blank);
+    let (old, new): (String, String) = (0..records)
+        .map(|index| {
+            (
+                edited_record(index, lines, "old"),
+                edited_record(index, lines, "new"),
+            )
+        })
+        .unzip();
+    let repo = TestRepo::new()?;
+    repo.write("src/old.rs", &[blanks.as_str(), &old].concat())?;
+    repo.write("src/new.rs", "fn first() {}\n")?;
+    let base = repo.commit("base")?;
+    repo.write("src/old.rs", "")?;
+    repo.write("src/new.rs", &["fn first() {}\n", &blanks, &new].concat())?;
+    let head = repo.commit("head")?;
+    let git = Repo::discover(repo.path())?;
+    let (base, head) = (ObjectId::parse(&base)?, ObjectId::parse(&head)?);
+    let started = Instant::now();
+    let analysis = analyze(&git, &base, &head)?;
+    Ok((analysis.moves.len(), started.elapsed()))
+}
+
+/// Moves 8,000 records of twenty lines into another file, the last line of each edited, so
+/// every record bridges to the next: the endpoints a start reaches cost no search each, and
+/// generation gives up within its bounds, as so long a chain outgrows them, rather than late.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn analyzes_eight_thousand_edited_records_quickly() -> eyre::Result<()> {
+    let (moves, elapsed) = analyze_edited_records(8_000, 19, 0)?;
+    println!("analyzed 8000 edited records with {moves} moves in {elapsed:?}");
+    // Most of the time goes to diffing 160,000 lines, which move detection does not own.
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// Moves 1,000 edited records after a million blank lines, which the first run takes too: the
+/// edges of each block's code are found without rescanning those lines for every endpoint.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn analyzes_records_after_a_million_blank_lines_quickly() -> eyre::Result<()> {
+    let (moves, elapsed) = analyze_edited_records(1_000, 3, 1_000_000)?;
+    println!("analyzed 1000 records after a million blank lines with {moves} moves in {elapsed:?}");
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+    }
+    Ok(())
+}

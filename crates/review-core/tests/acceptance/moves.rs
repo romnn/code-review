@@ -1475,10 +1475,11 @@ fn six_lines(name: &str) -> String {
 
 /// Two adjacent blocks leave one file for two others, while a third takes the end of the first
 /// and the start of the second, and a file the change leaves alone holds the first block too:
-/// the first block may be a copy of that file's code, so it is no candidate, and without it the
-/// second block and the third destination pair as many lines, so neither shows.
+/// the first block has no line of its own, so it is no move; the second has two lines no other
+/// place holds, so it folds; the straddling destination pairs no line of its own and stays
+/// added code to review.
 #[test]
-fn code_that_survives_elsewhere_is_no_candidate_for_the_selection() -> eyre::Result<()> {
+fn only_the_block_with_lines_of_its_own_folds() -> eyre::Result<()> {
     let (first, second) = (six_lines("first"), six_lines("second"));
     let first_lines: Vec<&str> = first.split_inclusive('\n').collect();
     let second_lines: Vec<&str> = second.split_inclusive('\n').collect();
@@ -1500,7 +1501,15 @@ fn code_that_survives_elsewhere_is_no_candidate_for_the_selection() -> eyre::Res
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    assert_that!(endpoints(&view), is_empty());
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved a.rs:7–12 → c.rs:2–7")]
+    );
+    for path in ["b.rs", "d.rs"] {
+        for unit in view.units_of_file(path) {
+            assert_that!(view.collapse(unit)?, none());
+        }
+    }
     Ok(())
 }
 
@@ -1517,29 +1526,85 @@ fn numbered(name: &str, count: usize) -> String {
     })
 }
 
-/// A block moved with an entry `X` that arrives twice, a new line after each copy, where the
-/// move through the first copy also pairs a line of punctuation: both moves pair as much code,
-/// so which copy is the entry that moved is a guess, and nothing moves.
+/// Commits `base` on `main` and `head` on `feature`, each a list of paths and contents as bytes,
+/// paths as bytes too, an empty content deleting the file, and opens the review.
+fn setup_bytes(
+    base: &[(&[u8], &[u8])],
+    head: &[(&[u8], &[u8])],
+) -> eyre::Result<(TestRepo, review_core::Review)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let repo = TestRepo::new()?;
+    let write = |files: &[(&[u8], &[u8])]| -> eyre::Result<()> {
+        for &(path, bytes) in files {
+            let path = repo.path().join(std::ffi::OsStr::from_bytes(path));
+            if bytes.is_empty() {
+                std::fs::remove_file(&path)?;
+            } else {
+                std::fs::write(&path, bytes)?;
+            }
+        }
+        Ok(())
+    };
+    write(base)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    write(head)?;
+    repo.commit("change")?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    Ok((repo, review))
+}
+
+/// A function whose body ends in `Ok(())`, a line many files hold, still folds when it moves:
+/// its other lines are its own, and the common line rides with them.
 #[test]
-fn a_move_through_either_copy_of_an_entry_abstains_whatever_punctuation_pairs() -> eyre::Result<()>
-{
-    let (a, x, z) = (numbered("a", 2), numbered("x", 2), numbered("z", 16));
-    let (dropped, first, second) = (
-        numbered("dropped", 2),
-        numbered("new", 1),
-        numbered("more", 1),
-    );
+fn a_function_with_a_common_line_still_folds() -> eyre::Result<()> {
+    let function = indoc! {"
+        fn load_settings(path: &Path) -> Result<(), Error> {
+            let text = std::fs::read_to_string(path)?;
+            apply_settings(toml::from_str(&text)?);
+            Ok(())
+        }
+    "};
+    let elsewhere = indoc! {"
+        fn other() -> Result<(), Error> {
+            Ok(())
+        }
+    "};
     let (_repo, review) = setup(
         &[
-            ("a.rs", &[a.as_str(), &dropped, &x, ";\n", &z].concat()),
+            ("a.rs", &["fn keep() {}\n", function].concat()),
             ("b.rs", "fn b() {}\n"),
+            ("other.rs", elsewhere),
+        ],
+        &[
+            ("a.rs", "fn keep() {}\n"),
+            ("b.rs", &["fn b() {}\n", function].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved a.rs:2–6 → b.rs:2–6")]
+    );
+    Ok(())
+}
+
+/// A block removed from two files and added to one has two sources: no line of it is its own,
+/// so it is no move, and the code shows removed twice and added once.
+#[test]
+fn a_block_from_two_places_is_no_move() -> eyre::Result<()> {
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &["fn a() {}\n", FUNCTION].concat()),
+            ("b.rs", &["fn b() {}\n", FUNCTION].concat()),
+            ("c.rs", "fn c() {}\n"),
         ],
         &[
             ("a.rs", "fn a() {}\n"),
-            (
-                "b.rs",
-                &["fn b() {}\n", &a, &x, ";\n", &first, &x, &second, &z].concat(),
-            ),
+            ("b.rs", "fn b() {}\n"),
+            ("c.rs", &["fn c() {}\n", FUNCTION].concat()),
         ],
     )?;
     let history = review.history()?;
@@ -1548,10 +1613,237 @@ fn a_move_through_either_copy_of_an_entry_abstains_whatever_punctuation_pairs() 
     Ok(())
 }
 
+/// A block a file the change leaves alone also holds, however it holds it, has a second source,
+/// so moving it is no move: indented there, there followed by a line that is not UTF-8, or in a
+/// file whose path is not UTF-8.
+#[test]
+fn a_block_that_survives_in_any_form_is_no_move() -> eyre::Result<()> {
+    let indented = indent(FUNCTION, "    ");
+    let with_latin1 = [FUNCTION.as_bytes(), b"na\xefve\n"].concat();
+    let survivors: [(&[u8], &[u8]); 3] = [
+        (b"kept.rs", indented.as_bytes()),
+        (b"kept.txt", &with_latin1),
+        (b"kept\xff.rs", FUNCTION.as_bytes()),
+    ];
+    for (path, survivor) in survivors {
+        let moved = [b"fn keep() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
+        let arrived = [b"fn b() {}\n".as_slice(), FUNCTION.as_bytes()].concat();
+        let (_repo, review) = setup_bytes(
+            &[
+                (b"a.rs", &moved),
+                (b"b.rs", b"fn b() {}\n"),
+                (path, survivor),
+            ],
+            &[(b"a.rs", b"fn keep() {}\n"), (b"b.rs", &arrived)],
+        )?;
+        let history = review.history()?;
+        let view = history.current_view()?;
+        assert_that!(
+            endpoints(&view),
+            is_empty(),
+            "survivor at {}",
+            String::from_utf8_lossy(path)
+        );
+    }
+    Ok(())
+}
+
+/// A block a file holds after the change, as text where it was binary before, has a second
+/// destination, so moving it is no move.
+#[test]
+fn a_block_a_binary_file_turns_into_is_no_move() -> eyre::Result<()> {
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &["fn keep() {}\n", FUNCTION].concat()),
+            ("b.rs", "fn b() {}\n"),
+            ("c.dat", "binary\0content"),
+        ],
+        &[
+            ("a.rs", "fn keep() {}\n"),
+            ("b.rs", &["fn b() {}\n", FUNCTION].concat()),
+            ("c.dat", FUNCTION),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(endpoints(&view), is_empty());
+    Ok(())
+}
+
+/// A block whose last run gives up its first line and adds only a line of punctuation, while a
+/// file the change leaves alone holds the block without it: its lines are not its own, so it
+/// is no move.
+#[test]
+fn a_block_with_a_punctuation_tail_that_survives_is_no_move() -> eyre::Result<()> {
+    let block = numbered("held", 4);
+    let last = block.lines().last().unwrap_or_default();
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &[block.as_str(), ";\n"].concat()),
+            ("b.rs", "fn b() {}\n"),
+            ("kept.rs", &block),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            ("b.rs", &["fn b() {}\n", &block, last, "\n;\n"].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(endpoints(&view), is_empty());
+    Ok(())
+}
+
+/// Astra's first fixture: a block moves with an entry `X` that arrives twice, while a
+/// parenthesized statement `P` from its middle moves on its own. `P` has a line of its own and
+/// folds; the block's two parts around it move apart, the first with `X` as a move with edits,
+/// which marks nothing, and the second copy of `X` shows as added.
+#[test]
+fn a_block_with_a_twice_arrived_entry_and_a_statement_moved_alone() -> eyre::Result<()> {
+    let (head, entry, tail) = (numbered("a", 6), numbered("x", 1), numbered("z", 9));
+    let statement = indoc! {"
+        (
+        let parenthesized = compute(first, second, third, fourth, fifth, sixth, &mut state);
+        )
+    "};
+    let (dropped, first, second) = (numbered("u", 1), numbered("q", 1), numbered("r", 1));
+    let (_repo, review) = setup(
+        &[
+            (
+                "a.rs",
+                &[head.as_str(), &dropped, &entry, statement, &tail].concat(),
+            ),
+            ("b.rs", "fn b() {}\n"),
+            ("c.rs", "fn c() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            (
+                "b.rs",
+                &["fn b() {}\n", &head, &entry, &first, &entry, &second, &tail].concat(),
+            ),
+            ("c.rs", &["fn c() {}\n", statement].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![
+            eq("MovedWithEdits a.rs:1–8 → b.rs:2–8"),
+            eq("Moved a.rs:9–11 → c.rs:2–4"),
+            eq("Moved a.rs:12–20 → b.rs:12–20")
+        ]
+    );
+    Ok(())
+}
+
+/// Astra's second fixture: an entry `X` that arrives twice in a block moved whole: one move with
+/// edits, which acknowledging cannot mark, and both copies of `X` stay code to review.
+#[test]
+fn a_block_with_a_duplicated_entry_marks_nothing() -> eyre::Result<()> {
+    let (abc, x, def) = (numbered("abc", 3), numbered("x", 1), numbered("def", 3));
+    let (_repo, review) = setup(
+        &[
+            ("a.rs", &[abc.as_str(), &x, &def].concat()),
+            ("b.rs", "fn b() {}\n"),
+        ],
+        &[
+            ("a.rs", "fn a() {}\n"),
+            ("b.rs", &["fn b() {}\n", &abc, &x, &x, &def].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let moves = view.moves();
+    assert_that!(moves.len(), eq(1));
+    assert_that!(moves[0].kind, eq(MoveKind::MovedWithEdits));
+    assert!(matches!(
+        view.units_covered_by_move(moves[0].id),
+        Err(review_core::Error::MoveHasEdits(_))
+    ));
+    for unit in view.unit_ids() {
+        assert_that!(view.collapse(unit)?, none());
+    }
+    Ok(())
+}
+
+/// Astra's third fixture: two blocks that meet at a shared line `X` arrive as one. The left
+/// block's lines are its own, so it folds with `X` riding along; the right block loses `X` to it
+/// and shows in full.
+#[test]
+fn two_blocks_meeting_at_a_shared_line_fold_one() -> eyre::Result<()> {
+    let (left, x, right) = (numbered("left", 5), numbered("x", 1), numbered("right", 3));
+    let (_repo, review) = setup(
+        &[
+            ("left.rs", &["fn l() {}\n", &left, &x].concat()),
+            ("right.rs", &["fn r() {}\n", &x, &right].concat()),
+            ("out.rs", "fn o() {}\n"),
+        ],
+        &[
+            ("left.rs", "fn l() {}\n"),
+            ("right.rs", "fn r() {}\n"),
+            ("out.rs", &["fn o() {}\n", &left, &x, &right].concat()),
+        ],
+    )?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved left.rs:2–7 → out.rs:2–7")]
+    );
+    for unit in view.units_of_file("right.rs") {
+        assert_that!(view.collapse(unit)?, none());
+    }
+    Ok(())
+}
+
+/// Astra's fourth fixture: a block whose first line is its own moves to one file, and the rest of
+/// it is also added to eight others: the block folds, and the eight additions show with notes of
+/// where the base held them.
+#[test]
+fn a_block_with_a_line_of_its_own_folds_beside_copies_of_the_rest() -> eyre::Result<()> {
+    let (u, abc) = (numbered("u", 1), numbered("abc", 3));
+    let others: Vec<String> = (0..8).map(|index| format!("other{index}.rs")).collect();
+    let mut base = vec![
+        ("old.rs".to_owned(), [u.as_str(), &abc].concat()),
+        ("first.rs".to_owned(), "fn first() {}\n".to_owned()),
+    ];
+    let mut head = vec![
+        ("old.rs".to_owned(), "fn old() {}\n".to_owned()),
+        (
+            "first.rs".to_owned(),
+            ["fn first() {}\n", &u, &abc].concat(),
+        ),
+    ];
+    for path in &others {
+        base.push((path.clone(), "fn other() {}\n".to_owned()));
+        head.push((path.clone(), ["fn other() {}\n", &abc].concat()));
+    }
+    let borrow = |files: &[(String, String)]| -> Vec<(String, String)> { files.to_vec() };
+    let (base, head) = (borrow(&base), borrow(&head));
+    let base: Vec<(&str, &str)> = base.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let head: Vec<(&str, &str)> = head.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let (_repo, review) = setup(&base, &head)?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    assert_that!(
+        endpoints(&view),
+        elements_are![eq("Moved old.rs:1–4 → first.rs:2–5")]
+    );
+    for path in &others {
+        for unit in view.units_of_file(path) {
+            assert_that!(view.collapse(unit)?, none());
+            assert_that!(view.copies_into(unit).len(), eq(1));
+        }
+    }
+    Ok(())
+}
+
 /// Two blocks leave one hunk with a blank line between them, each arriving with that blank line
 /// at its edge, while a file the change leaves alone holds the second block without it: the
-/// survival check reads the block's code without its blank edges, so the second block is no
-/// move however its edges fall, and the first still moves.
+/// second block's lines are not its own, so it is no move however its edges fall, and the first
+/// still moves.
 #[test]
 fn a_block_that_survives_without_its_blank_edge_is_no_move() -> eyre::Result<()> {
     let (first, second) = (six_lines("first"), six_lines("second"));
@@ -1633,10 +1925,10 @@ fn code_whose_line_endings_change_in_place_is_no_copy() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A file replaced by binary content keeps none of its text, so a block it held is no evidence
-/// against moving the same block between two other files.
+/// A block that a file replaced by binary content also held has two sources in the base, so
+/// no line of it is its own and moving it between two other files is no move.
 #[test]
-fn a_file_replaced_by_binary_content_keeps_none_of_its_text() -> eyre::Result<()> {
+fn a_block_a_file_replaced_by_binary_also_held_is_no_move() -> eyre::Result<()> {
     let (_repo, review) = setup(
         &[
             (
@@ -1654,10 +1946,7 @@ fn a_file_replaced_by_binary_content_keeps_none_of_its_text() -> eyre::Result<()
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    assert_that!(
-        endpoints(&view),
-        elements_are![eq("Moved a.rs:2–8 → b.rs:2–8")]
-    );
+    assert_that!(endpoints(&view), is_empty());
     Ok(())
 }
 

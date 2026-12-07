@@ -29,9 +29,10 @@ use crate::syntax::Language;
 /// recomputed.
 ///
 /// Version 16 records the [`Alignment`] that cut the chunks, version 17 the edit script of each
-/// move with edits ([`Move::edits`]), and version 18 the moves chosen together, with the digest
-/// of their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]).
-pub const ANALYSIS_FORMAT: u32 = 18;
+/// move with edits ([`Move::edits`]), version 18 the moves chosen together, with the digest of
+/// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]), and version 19
+/// only the moves that pair a witness line.
+pub const ANALYSIS_FORMAT: u32 = 19;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///

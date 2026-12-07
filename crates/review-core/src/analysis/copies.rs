@@ -1,22 +1,24 @@
-//! Copies: added code whose exact text the base tree holds once, and the evidence against a move
-//! that a copy of its code surviving elsewhere gives.
+//! The evidence of moves and copies, read from the base tree in one pass.
 //!
-//! The evidence is every text blob of the pinned base tree, read in one pass ([`scan_scope`]):
-//! every blob no larger than [`MAX_TEXT_BLOB_BYTES`], by the size `git ls-tree -l` lists before
-//! any content is read, so a larger one is never streamed, and of those every one without a NUL
-//! byte in its first 8000 bytes, as git tells binary content. The domain depends on the tree
-//! alone, never on the order of reading or on the reviewed tree's attributes. Its lines are
-//! indexed for the lines of the chunks, removed and added, byte for byte with their line
-//! endings.
+//! - **Witnesses.** A witness is a line of code whose trimmed text occurs exactly once in the base
+//!   tree and exactly once in the head tree; every move pairs one (see the moves module). The
+//!   lines that may be witnesses are those removed once and added once across the revision's
+//!   chunks. Each is counted, with saturating counters and no positions, in every blob of the
+//!   domain below and in the head blob of every changed entry under the same rule. A base count of
+//!   one then means no unchanged file holds the line, so the head counts of the changed entries
+//!   are its head tree's.
+//! - **Copies.** A run of added lines that no move brings in and that may not have stayed, at
+//!   least as large as a move and with code in it, is copied from the base when the base holds
+//!   its exact lines, line endings included, once. A copy is a note at its destination and
+//!   nothing more: it carries no review state, and its lines stay code to review.
 //!
-//! - A candidate block whose removed or added lines the base also holds where they survive
-//!   unchanged may as well be a copy of that code: it is no move, and the selection never sees
-//!   it.
-//! - A run of added lines that no move brings in and that may not have stayed, at least as large
-//!   as a move and with code in it, is copied from the base when the base holds its exact lines
-//!   once.
-//!   A copy is a note at its destination and nothing more: it carries no review state, and
-//!   its lines stay code to review.
+//! The domain is every blob of the pinned base tree no larger than [`MAX_TEXT_BLOB_BYTES`], by
+//! the size `git ls-tree -l` lists before any content is read, so a larger one is never streamed,
+//! and of those every one without a NUL byte in its first 8000 bytes, as git tells binary
+//! content. It depends on the tree alone, never on the order of reading or on the reviewed tree's
+//! attributes. Each line is decoded on its own, so a line that is not UTF-8, which no chunk line
+//! can equal, leaves the rest of its blob counted; a blob whose path is not UTF-8 is counted
+//! too, though no copy can name it.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -24,7 +26,7 @@ use std::ops::Range;
 
 use super::{Copied, FileChange, LineRange, Move, MoveSide, Origin, Unit, UnitKind};
 use crate::error::Error;
-use crate::git::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES, Repo};
+use crate::git::{Blob, BlobReader, EntryType, MAX_TEXT_BLOB_BYTES, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::text::{anchorable, generic_tokens, split_lines};
 
@@ -35,11 +37,30 @@ const MIN_TOKENS: usize = 20;
 /// Lines occurring more often than this in the base are no anchors for a copy; a copy still
 /// extends through them.
 const MAX_ANCHOR_OCCURRENCES: usize = 64;
+/// How many places of a line the index keeps: one more than an anchor may have, so a line past
+/// the limit is known to be one.
+const MAX_POSITIONS: usize = MAX_ANCHOR_OCCURRENCES + 1;
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
 
-/// Reads the text blobs of the base tree `base` that are the evidence for copies and against
-/// moves, in path order, handing each to `visit` with its path: see the module's description.
+/// Whether `bytes` is text by git's rule: no NUL byte in its first 8000 bytes.
+fn text(bytes: &[u8]) -> bool {
+    !bytes
+        .get(..BINARY_PROBE_BYTES)
+        .unwrap_or(bytes)
+        .contains(&0)
+}
+
+/// The lines of `bytes`, each with its line ending, decoded on its own; `None` for a line that
+/// is not UTF-8.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = Option<&str>> {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .map(|line| std::str::from_utf8(line).ok())
+}
+
+/// Reads the text blobs of the base tree `base`, the domain of the evidence, in path order,
+/// handing each to `visit` with its path when that is UTF-8: see the module's description.
 ///
 /// # Errors
 ///
@@ -48,21 +69,16 @@ fn scan_scope(
     repo: &Repo,
     base: &ObjectId,
     blobs: &mut BlobReader,
-    mut visit: impl FnMut(String, &str),
+    mut visit: impl FnMut(Option<String>, &[u8]),
 ) -> Result<(), Error> {
-    for entry in repo.tree_files_sized(base)? {
-        if entry.size.is_none_or(|size| size > MAX_TEXT_BLOB_BYTES) {
+    for entry in repo.tree_blobs(base)? {
+        if entry.size > MAX_TEXT_BLOB_BYTES {
             continue;
         }
-        let Blob::Content(bytes) = blobs.read(&entry.oid)? else {
-            continue;
-        };
-        let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
-        if probe.contains(&0) {
-            continue;
-        }
-        if let Ok(text) = String::from_utf8(bytes) {
-            visit(entry.path, &text);
+        if let Blob::Content(bytes) = blobs.read(&entry.oid)?
+            && text(&bytes)
+        {
+            visit(entry.path, &bytes);
         }
     }
     Ok(())
@@ -75,69 +91,39 @@ struct BaseLine {
     line: usize,
 }
 
-/// A file of the base tree that holds a line of interest.
+/// A file of the base tree that holds an added line.
 struct BaseFile {
     path: String,
-    /// Each line's interned text, `None` for a line of no interest.
+    /// Each line's interned text, `None` for a line no chunk adds.
     lines: Vec<Option<u32>>,
-    /// The ranges of lines the change takes from the file.
-    lost: Vec<Range<usize>>,
 }
 
-impl BaseFile {
-    /// Whether every one of `lines` survives into the head unchanged.
-    fn survives(&self, lines: &Range<usize>) -> bool {
-        self.lost
-            .iter()
-            .all(|lost| lost.end <= lines.start || lines.end <= lost.start)
-    }
+/// One saturating count of a line's occurrences.
+fn bump(count: &mut u8) {
+    *count = count.saturating_add(1);
 }
 
-/// The lines of interest of the base tree, where each occurs.
+/// The evidence the base tree and the head blobs of the changed entries give: the witnesses,
+/// and where the base holds the added lines.
 #[derive(Default)]
 pub(super) struct BaseLines {
-    /// Each line of interest's text, line ending included, by its interned number.
+    /// Each line that may be a witness, trimmed, with how often the base tree holds it and how
+    /// often the head blobs of the changed entries do.
+    counts: HashMap<String, (u8, u8)>,
+    /// Each added line's text, line ending included, by its interned number.
     interned: HashMap<String, u32>,
     files: Vec<BaseFile>,
-    /// Where each interned line occurs in the base, by its number.
+    /// Where the base holds each interned line, by its number, at most [`MAX_POSITIONS`] places.
     occurrences: Vec<Vec<BaseLine>>,
 }
 
-/// The lines each changed file of the base loses, by its base path: those its chunks remove,
-/// or all of them when its content changed without a chunk of text, as a file replaced by
-/// binary content does.
-fn lost_lines<'a>(files: &'a [FileChange], units: &[Unit]) -> HashMap<&'a str, Vec<Range<usize>>> {
-    let mut lost: HashMap<&str, Vec<Range<usize>>> = HashMap::new();
-    for file in files {
-        let Some(old) = &file.old else {
-            continue;
-        };
-        if file.new.as_ref().is_some_and(|new| new.oid == old.oid) {
-            continue;
-        }
-        let chunks: Vec<Range<usize>> = file
-            .units
-            .iter()
-            .filter_map(|unit| units.get(unit.get())?.chunk())
-            .map(|chunk| chunk.old.range())
-            .collect();
-        let entry = lost.entry(old.path.as_str()).or_default();
-        if chunks.is_empty() {
-            entry.push(0..usize::MAX);
-        } else {
-            entry.extend(chunks);
-        }
-    }
-    lost
-}
-
 impl BaseLines {
-    /// Reads the base tree of `base` for the lines of the chunks of `units`, or reads nothing
-    /// when no chunk has a side as long as a move or a copy.
+    /// Reads the evidence for the chunks of `units`, the changes `files` make to `base`, or
+    /// reads nothing when no chunk has a side as long as a move or a copy.
     ///
     /// # Errors
     ///
-    /// Returns an error when git cannot list the tree or read a blob of it.
+    /// Returns an error when git cannot list the tree or read a blob.
     pub(super) fn scan(
         repo: &Repo,
         base: &ObjectId,
@@ -145,16 +131,27 @@ impl BaseLines {
         files: &[FileChange],
         units: &[Unit],
     ) -> Result<Self, Error> {
+        let mut sides: HashMap<&str, (usize, usize)> = HashMap::new();
         let mut interned: HashMap<String, u32> = HashMap::new();
         let mut wanted = false;
-        for unit in units.iter().filter(|unit| !unit.formatting_only) {
+        for unit in units {
             let Some(chunk) = unit.chunk() else {
                 continue;
             };
-            for text in [&chunk.removed, &chunk.added] {
-                let lines = split_lines(text);
-                wanted |= lines.len() >= MIN_LINES;
-                for line in lines {
+            let (removed, added) = (split_lines(&chunk.removed), split_lines(&chunk.added));
+            wanted |= removed.len() >= MIN_LINES || added.len() >= MIN_LINES;
+            for (lines, side) in [(&removed, 0), (&added, 1)] {
+                for line in lines
+                    .iter()
+                    .map(|line| line.trim())
+                    .filter(|line| anchorable(line))
+                {
+                    let (removed, added) = sides.entry(line).or_default();
+                    *if side == 0 { removed } else { added } += 1;
+                }
+            }
+            if !unit.formatting_only {
+                for line in added {
                     let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
                     interned.entry(line.to_owned()).or_insert(next);
                 }
@@ -163,42 +160,77 @@ impl BaseLines {
         if !wanted {
             return Ok(Self::default());
         }
-        let mut lost = lost_lines(files, units);
-        let mut lines = Self {
+        let mut evidence = Self {
+            counts: sides
+                .into_iter()
+                .filter(|&(_, sides)| sides == (1, 1))
+                .map(|(line, _)| (line.to_owned(), (0, 0)))
+                .collect(),
             occurrences: vec![Vec::new(); interned.len()],
             interned,
             files: Vec::new(),
         };
-        scan_scope(repo, base, blobs, |path, text| {
-            let lost = lost.remove(path.as_str()).unwrap_or_default();
-            lines.add(path, text, lost);
-        })?;
-        Ok(lines)
+        scan_scope(repo, base, blobs, |path, bytes| evidence.add(path, bytes))?;
+        for file in files {
+            let Some(new) = &file.new else {
+                continue;
+            };
+            if matches!(new.mode.entry_type(), EntryType::Submodule) {
+                continue;
+            }
+            if let Blob::Content(bytes) = blobs.read(&new.oid)?
+                && text(&bytes)
+            {
+                for line in lines(&bytes).flatten() {
+                    if let Some((_, head)) = evidence.counts.get_mut(line.trim()) {
+                        bump(head);
+                    }
+                }
+            }
+        }
+        Ok(evidence)
     }
 
-    /// Indexes the lines of interest of the base file at `path`, which the change takes `lost`
-    /// lines of.
-    fn add(&mut self, path: String, text: &str, lost: Vec<Range<usize>>) {
+    /// Counts the lines of the base blob `bytes` that may be witnesses, and indexes its added
+    /// lines when its `path` can name them.
+    fn add(&mut self, path: Option<String>, bytes: &[u8]) {
         let file = self.files.len();
+        let mut indexed = Vec::new();
         let mut any = false;
-        let lines: Vec<Option<u32>> = split_lines(text)
-            .into_iter()
-            .enumerate()
-            .map(|(line, text)| {
-                let id = self.interned.get(text).copied()?;
-                if let Some(occurrences) = usize::try_from(id)
+        for (line, text) in lines(bytes).enumerate() {
+            let Some(text) = text else {
+                indexed.push(None);
+                continue;
+            };
+            if let Some((base, _)) = self.counts.get_mut(text.trim()) {
+                bump(base);
+            }
+            let id = self.interned.get(text).copied();
+            if let Some(id) = id
+                && path.is_some()
+                && let Some(occurrences) = usize::try_from(id)
                     .ok()
                     .and_then(|id| self.occurrences.get_mut(id))
-                {
+            {
+                if occurrences.len() < MAX_POSITIONS {
                     occurrences.push(BaseLine { file, line });
-                    any = true;
                 }
-                Some(id)
-            })
-            .collect();
-        if any {
-            self.files.push(BaseFile { path, lines, lost });
+                any = true;
+            }
+            indexed.push(id);
         }
+        if let (true, Some(path)) = (any, path) {
+            self.files.push(BaseFile {
+                path,
+                lines: indexed,
+            });
+        }
+    }
+
+    /// Whether the trimmed line of code `text` is a witness: it occurs exactly once in the base
+    /// tree and exactly once in the head tree.
+    pub(super) fn witness(&self, text: &str) -> bool {
+        self.counts.get(text) == Some(&(1, 1))
     }
 
     /// The interned text of each of `lines`, or `None` when one is of no interest.
@@ -209,7 +241,8 @@ impl BaseLines {
             .collect()
     }
 
-    /// The lines where each occurrence of `ids` starts in the base.
+    /// The lines where each occurrence of `ids` starts in the base, as far as the index keeps
+    /// the places of its rarest line.
     fn occurrences_of(&self, ids: &[u32]) -> Vec<BaseLine> {
         // Every occurrence holds the block's rarest line at the same offset.
         let Some((offset, rarest)) = ids
@@ -240,20 +273,6 @@ impl BaseLines {
             })
             .collect()
     }
-
-    /// Whether the base holds `lines` byte for byte where they survive unchanged, so a block of
-    /// them may as well be a copy of that code.
-    pub(super) fn survive(&self, lines: &[&str]) -> bool {
-        let Some(ids) = self.ids(lines) else {
-            return false;
-        };
-        self.occurrences_of(&ids).into_iter().any(|start| {
-            self.files
-                .get(start.file)
-                .is_some_and(|file| file.survives(&(start.line..start.line + ids.len())))
-        })
-    }
-
     /// The copies among the added lines of `units` that no move of `moves` brings in and that
     /// `stays` does not say may have stayed, in unit and line order.
     pub(super) fn copies(
@@ -410,4 +429,20 @@ struct Run {
     target: Range<usize>,
     /// Where the base holds them.
     origin: BaseLine,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bump;
+
+    /// A count of a line's occurrences stops at its largest value rather than wrapping, so a
+    /// line held more often than it can count is never taken for one held once.
+    #[test]
+    fn counts_saturate() {
+        let mut count = 0;
+        for _ in 0..300 {
+            bump(&mut count);
+        }
+        assert_eq!(count, u8::MAX);
+    }
 }

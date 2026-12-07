@@ -1017,11 +1017,11 @@ fn a_line_inserted_next_to_an_end_of_a_move_is_its_edit() {
     }
 }
 
-/// A block moved with an entry `X` that arrives twice, a new line after each copy: the move
-/// through the first copy and the move through the second pair as many lines, so which copy
-/// is the entry that moved is a guess, and the block shows removed and added in full.
+/// A block moved with an entry `X` that arrives twice, a new line after each copy: which copy is
+/// the entry that moved is a guess, but the block's other lines are its own, so it is one move
+/// with edits, which marks nothing reviewed, and both copies of `X` show where it arrives.
 #[test]
-fn a_move_through_either_of_two_copies_of_an_entry_abstains() {
+fn a_move_through_either_copy_of_an_entry_shows_both() {
     let numbered = |name: &str, count: usize| -> String {
         (0..count).fold(String::new(), |mut text, index| {
             // Writing to a `String` cannot fail.
@@ -1060,12 +1060,29 @@ fn a_move_through_either_of_two_copies_of_an_entry_abstains() {
             "u1-0001 b.rs -2,0 +2,20 shown",
         ]
     );
-    assert_eq!(moves(&view), [] as [&str; 0]);
-    let added = [a.as_str(), &x, &first, &x, &second, &z].concat();
-    let expected: Vec<String> = ["↙ lines 10–21 copied from a.rs:7–18".to_owned()]
-        .into_iter()
-        .chain(added.lines().map(|line| format!("+ {line}")))
-        .collect();
+    assert_eq!(
+        moves(&view),
+        ["MovedWithEdits a.rs:1–18 → b.rs:2–21, has edits"]
+    );
+    let z: Vec<String> = z.lines().skip(1).map(|line| format!("= {line}")).collect();
+    let expected: Vec<String> = [
+        "↙ moved with edits from a.rs:1–18",
+        "= let a_0 = compute_a(0, &inputs);",
+        "= let a_1 = compute_a(1, &inputs);",
+        "> let [dropped_0] = [compute_dropped](0, &inputs);",
+        "> let [dropped_1] = [compute_dropped](1, &inputs);",
+        "< let [x_0] = [compute_x](0, &inputs);",
+        "< let [x_1] = [compute_x](1, &inputs);",
+        "= let [new_0 = compute_new(0, &inputs);]",
+        "= [let ]x_0 = compute_x(0, &inputs);",
+        "= let x_1 = compute_x(1, &inputs);",
+        "= let [more_0 = compute_more(0, &inputs);]",
+        "= [let ]z_0 = compute_z(0, &inputs);",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(z)
+    .collect();
     assert_eq!(rows(view, "b.rs", DiffLayout::Unified), expected);
 }
 

@@ -1,8 +1,14 @@
 //! Move detection across all files of a revision.
 //!
 //! A move is code that left its place and arrived elsewhere, so it needs evidence of both, and a
-//! move shows only where that evidence is unambiguous:
+//! move shows only where that evidence is its own:
 //!
+//! - Every move pairs at least one witness line: a line of code whose trimmed text occurs exactly
+//!   once in the base tree and exactly once in the head tree, as the caller's evidence counts.
+//!   A block that pairs one exists once in the base and once in the head, since a second
+//!   occurrence would repeat the witness: it has no copy, surviving origin, second destination
+//!   or second source, whichever other blocks were found. Its other lines carry no identity of
+//!   their own and ride with it. A block without a witness, though unique as a whole, is no move.
 //! - Code that may have stayed is never part of a move. Within one region of a file (see
 //!   [`Revision::of`]), a line of code whose trimmed text is both removed and added may be the same
 //!   line, re-indented or rewrapped where it stands, as fields are when a call is wrapped around
@@ -10,17 +16,13 @@
 //!   across one, and no copy elsewhere can claim it.
 //! - A candidate is a whole block: one span of removed lines and one of added lines, with ordered
 //!   runs of trimmed-equal lines inside them, bridged across short gaps ([`candidates`]).
-//! - A candidate whose code survives unchanged elsewhere in the base tree is none: the caller's
-//!   evidence drops it before the selection ([`Revision::detect`]).
-//! - The selection is the set of whole candidates, disjoint on both sides, that leaves the fewest
-//!   lines removed and added, and a block of it shows only when every pairing of lines behind it
-//!   is in every competing selection: one within one matched line of the best that no other
-//!   selection extends ([`solve`]).
+//! - The selection is the set of whole blocks with witnesses, disjoint on both sides, that leaves
+//!   the fewest lines removed and added ([`solve`]).
 //!
-//! A block is a plain move when every line is byte-for-byte equal, or when the caller proves
+//! A block is a plain move when it is one run equal byte for byte, or when the caller proves
 //! that the two spans differ only in formatting, as a re-indented block or one whose lines a
 //! formatter wrapped anew does; anything else is at most a move with edits, whose differences
-//! stay visible.
+//! stay visible and which marks nothing reviewed.
 
 mod candidates;
 mod solve;
@@ -36,11 +38,6 @@ use candidates::Span;
 const MIN_LINES: usize = 3;
 /// The minimum number of tokens in a move's removed lines.
 const MIN_TOKENS: usize = 20;
-/// Whether `equal` lines are enough of a block whose longer side has `span` lines: at least
-/// four in five.
-fn equal_enough(equal: usize, span: usize) -> bool {
-    equal.saturating_mul(5) >= span.saturating_mul(4)
-}
 
 /// The removed and added lines of one chunk unit.
 struct ChunkLines<'a> {
@@ -111,37 +108,23 @@ impl<'a> Revision<'a> {
             .unwrap_or_default()
     }
 
-    /// Detects the moves, in file order of their removed lines, among the candidate blocks
-    /// whose core's removed lines and added lines `eligible` takes.
+    /// Detects the moves, in file order of their removed lines; `witness` says whether a
+    /// trimmed line of code is a witness.
     ///
     /// Each move is [`MoveKind::Moved`] when its two spans are equal byte for byte and
     /// [`MoveKind::MovedWithEdits`] otherwise; the caller may still prove one with edits only
     /// reformatted.
-    pub(super) fn detect(&self, eligible: impl Fn(&[&str], &[&str]) -> bool) -> Vec<Move> {
+    pub(super) fn detect(&self, witness: impl Fn(&str) -> bool) -> Vec<Move> {
         let chunks = &self.chunks;
         // Candidates that stop short of the whole revision cannot say what competes with what,
         // so no move shows.
-        let Ok(mut found) = candidates::generate(chunks) else {
+        let Ok(mut found) = candidates::generate(chunks, witness) else {
             return Vec::new();
         };
-        found.blocks.retain(|block| {
-            let lines = |span: &Span, source: bool| {
-                chunks.get(span.chunk).and_then(|lines| {
-                    let side = if source { &lines.removed } else { &lines.added };
-                    side.get(span.lines.clone())
-                })
-            };
-            // The core, every line between its first and last line of code, is what a block
-            // stands for whichever blank or bracket at its edges it shows with.
-            let (source, target) = &block.core;
-            match (lines(source, true), lines(target, false)) {
-                (Some(source), Some(target)) => eligible(source, target),
-                _ => false,
-            }
-        });
+        found.retain(|block| block.witnesses > 0);
         let selected: Vec<&candidates::Block> = solve::select(&found)
             .into_iter()
-            .filter_map(|block| found.blocks.get(block))
+            .filter_map(|block| found.get(block))
             .collect();
         let mut moves: Vec<Move> = selected
             .iter()
@@ -281,7 +264,7 @@ fn finish(
     let target_chunk = chunks.get(target.chunk)?;
     let source_lines = source_chunk.removed.get(source.lines.clone())?;
     let target_lines = target_chunk.added.get(target.lines.clone())?;
-    let one_run = block.segments.len() == 1;
+    let one_run = block.runs == 1;
     let exact = one_run && source_lines == target_lines;
     Some(Move {
         kind: if exact {
@@ -331,6 +314,21 @@ pub(super) mod tests {
             removed_stays: vec![false; removed.len()],
             added_stays: vec![false; added.len()],
         }
+    }
+
+    /// A block moves only when it pairs a witness: the same block, with no line of its own,
+    /// is dropped before the selection.
+    #[test]
+    fn a_block_without_a_witness_is_no_move() {
+        let lines: Vec<String> = (0..5).map(line).collect();
+        let mut chunks = vec![chunk(0, &lines, &[]), chunk(1, &[], &lines)];
+        take_what_may_have_stayed(&mut chunks);
+        let revision = super::Revision { chunks };
+        assert_eq!(revision.detect(|_| true).len(), 1);
+        assert_eq!(revision.detect(|_| false).len(), 0);
+        let witness = line(2);
+        let one = revision.detect(|text| text == witness.trim());
+        assert_eq!(one.len(), 1);
     }
 
     /// A line removed and added in one region of a file may be the same line, re-indented

@@ -1,12 +1,11 @@
-//! Choosing a revision's moves among its candidate blocks: the set of whole blocks, disjoint on
-//! both sides, that leaves the least removed and added, kept only where it is unambiguous.
+//! Choosing a revision's moves among its candidate blocks, every one of which pairs a witness
+//! line: the set of whole blocks, disjoint on both sides, that leaves the least removed and
+//! added.
 //!
-//! Every removed and every added line costs one.
-//! A block saves two for each pair of lines of code its runs hold, while the lines between its
-//! runs keep their cost, so a weak bridge never beats a strong exact block.
-//! Leaving everything removed and added saves nothing.
-//! Among selections that save as much, fewer blocks win, then more paired lines; how far code
-//! moved counts for nothing.
+//! A block saves one for each pair of lines of code its runs hold, while the lines between its
+//! runs save nothing, so a weak bridge never beats a strong exact block.
+//! Among selections that save as much, fewer blocks win, then more paired lines, then the first
+//! found; how far code moved counts for nothing.
 //!
 //! Blocks compete only within a conflict component, the blocks linked by sharing a line on
 //! either side, so each component is searched on its own, every block included and excluded in
@@ -14,44 +13,28 @@
 //! A component too large to search, or one the budget runs out on, keeps its code removed and
 //! added: nothing is chosen greedily instead.
 //!
-//! A block of the best selection shows only when every pair of lines of code behind it is
-//! credited by every competing selection: one that saves within one pair of the best and whose
-//! pairs no other selection of the component holds all of and more. Only a selection one pair
-//! below the best can be extended so, and only by one of the best.
-//! A selection credits the pairs of its blocks but those whose rival chain
-//! ([`super::candidates::Block::alternative`]) it could swap in and still save within one pair of
-//! the best: which lines such a block pairs is a guess. This withholds a block whenever its rival
-//! is that close, even where another selection would extend every rival; that loss is accepted
-//! rather than walking the rivals.
-//! A selection another one extends is a weaker account of the same pairing, such as a block's
-//! exact prefix beside the block bridged across a line inserted near its end, and competes with
-//! nothing.
-//! A competing source or destination, or a near-best selection that could add the missing pair
-//! only by giving up one of its own, leaves the code removed and added; the same pairing split
-//! into two blocks is no competition.
+//! No fold rests on the search: a witness line occurs once in the base and once in the head,
+//! so a block that pairs one has no other source or destination, whatever else was searched.
 
 use std::cmp::Reverse;
 
-use super::candidates::{Block, Candidates};
+use super::candidates::Block;
 
 /// The most blocks a component's search may include and exclude.
 const MAX_SEARCHED_BLOCKS: usize = 16;
 /// How many states the searches of a revision's components may visit together.
 const MAX_SEARCH_STATES: usize = 1_000_000;
-/// What one pair of matched lines saves: a selection saving this much less than the best is
-/// near it.
-const PAIR_SAVING: usize = 2;
 
-/// Chooses the blocks to show as moves, by index into the candidates' blocks, in order.
-pub(super) fn select(candidates: &Candidates) -> Vec<usize> {
-    select_within(candidates, MAX_SEARCH_STATES)
+/// Chooses the blocks to show as moves, by index into `blocks`, in order.
+pub(super) fn select(blocks: &[Block]) -> Vec<usize> {
+    select_within(blocks, MAX_SEARCH_STATES)
 }
 
 /// Chooses the blocks to show as moves, as [`select`] does, with `states` to search.
-fn select_within(candidates: &Candidates, mut states: usize) -> Vec<usize> {
+fn select_within(blocks: &[Block], mut states: usize) -> Vec<usize> {
     let mut selected = Vec::new();
-    for component in components(&candidates.blocks) {
-        selected.extend(choose(candidates, &component, &mut states));
+    for component in components(blocks) {
+        selected.extend(choose(blocks, &component, &mut states));
     }
     selected.sort_unstable();
     selected
@@ -135,7 +118,7 @@ struct Choice<'a> {
 
 impl Choice<'_> {
     fn saving(&self) -> usize {
-        self.block.substantive * PAIR_SAVING
+        self.block.substantive
     }
 
     fn conflicts(&self, other: &Self) -> bool {
@@ -143,19 +126,10 @@ impl Choice<'_> {
             (&self.block.core, &other.block.core);
         source.overlaps(other_source) || target.overlaps(other_target)
     }
-
-    /// The first line of run `seed` this block pairs, if it pairs any of it.
-    fn from(&self, seed: usize) -> Option<usize> {
-        self.block
-            .segments
-            .iter()
-            .find(|segment| segment.seed == seed)
-            .map(|segment| segment.from)
-    }
 }
 
-/// The blocks of `component` to show as moves, by index into the candidates' blocks.
-fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> Vec<usize> {
+/// The blocks of `component` to show as moves, by index into `blocks`.
+fn choose(blocks: &[Block], component: &[usize], states: &mut usize) -> Vec<usize> {
     if component.len() > MAX_SEARCHED_BLOCKS {
         return Vec::new();
     }
@@ -164,7 +138,7 @@ fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> V
         .filter_map(|&index| {
             Some(Choice {
                 index,
-                block: candidates.blocks.get(index)?,
+                block: blocks.get(index)?,
             })
         })
         .collect();
@@ -172,87 +146,11 @@ fn choose(candidates: &Candidates, component: &[usize], states: &mut usize) -> V
     let Some(best) = search.best() else {
         return Vec::new();
     };
-    let Some(robust) = search.robust(&best, candidates) else {
-        return Vec::new();
-    };
     choices
         .iter()
-        .zip(robust)
-        .filter(|(_, robust)| *robust)
-        .map(|(choice, _)| choice.index)
-        .collect()
-}
-
-/// A set of pairs of lines of code, as bits over a component's atoms: the stretches of runs
-/// within which the same blocks hold every pair.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Pairs(Vec<u64>);
-
-impl Pairs {
-    fn empty(atoms: usize) -> Self {
-        Self(vec![0; atoms.div_ceil(64)])
-    }
-
-    fn insert(&mut self, atom: usize) {
-        if let Some(word) = self.0.get_mut(atom / 64) {
-            *word |= 1 << (atom % 64);
-        }
-    }
-
-    fn union(&mut self, other: &Self) {
-        for (word, other) in self.0.iter_mut().zip(&other.0) {
-            *word |= other;
-        }
-    }
-
-    /// Whether every pair of `self` is one of `other`'s.
-    fn within(&self, other: &Self) -> bool {
-        self.0
-            .iter()
-            .zip(&other.0)
-            .all(|(word, other)| word & !other == 0)
-    }
-}
-
-/// Each choice's pairs of lines of code, over the atoms of the component.
-fn pairs_of(choices: &[Choice<'_>], candidates: &Candidates) -> Vec<Pairs> {
-    // Where some choice starts pairing a run, the choices that hold its pairs change.
-    let mut atoms: Vec<(usize, usize)> = Vec::new();
-    for choice in choices {
-        for segment in &choice.block.segments {
-            let Some(len) = candidates.seeds.get(segment.seed).map(|seed| seed.len) else {
-                continue;
-            };
-            let mut bounds: Vec<usize> = choices
-                .iter()
-                .filter_map(|other| other.from(segment.seed))
-                .chain([len])
-                .filter(|&from| segment.from <= from && from <= len)
-                .collect();
-            bounds.sort_unstable();
-            bounds.dedup();
-            for pair in bounds.windows(2) {
-                if let &[low, high] = pair
-                    && candidates.code_lines(segment.seed, low..high) > 0
-                {
-                    atoms.push((segment.seed, low));
-                }
-            }
-        }
-    }
-    atoms.sort_unstable();
-    atoms.dedup();
-    choices
-        .iter()
-        .map(|choice| {
-            let mut pairs = Pairs::empty(atoms.len());
-            for (atom, &(seed, low)) in atoms.iter().enumerate() {
-                if choice.from(seed).is_some_and(|from| from <= low) {
-                    pairs.insert(atom);
-                }
-            }
-            pairs
-        })
+        .enumerate()
+        .filter(|&(bit, _)| best.chosen & (1 << bit) != 0)
+        .map(|(_, choice)| choice.index)
         .collect()
 }
 
@@ -394,152 +292,64 @@ impl<'a, 'b> Search<'a, 'b> {
         }
         Some(())
     }
-
-    /// Whether each choice is a block of `best` whose every pair of lines of code every
-    /// competing selection credits, or `None` when the budget runs out first.
-    ///
-    /// A competing selection saves within one pair of the best, and no selection of the
-    /// component holds all of its pairs and more: any that did would save more, so only a
-    /// selection one pair below the best can be extended, and only by a best one. A selection
-    /// credits the pairs of its blocks but those whose rival chain ([`Block::alternative`])
-    /// would keep the selection within one pair of the best.
-    fn robust(&mut self, best: &Best, candidates: &Candidates) -> Option<Vec<bool>> {
-        let pairs = pairs_of(self.choices, candidates);
-        let words = pairs.first().map_or(0, |pairs| pairs.0.len());
-        let floor = best.saving.saturating_sub(PAIR_SAVING);
-        let mut near = Vec::new();
-        self.near_from(Self::START, floor, &mut near)?;
-        // Each near-best selection: whether it saves the most, the pairs it holds and those it
-        // credits.
-        let mut held: Vec<(bool, Pairs, Pairs)> = near
-            .iter()
-            .map(|&(chosen, saving)| {
-                let (mut all, mut credited) = (Pairs(vec![0; words]), Pairs(vec![0; words]));
-                for (bit, (pairs, choice)) in pairs.iter().zip(self.choices).enumerate() {
-                    if chosen & (1 << bit) == 0 {
-                        continue;
-                    }
-                    all.union(pairs);
-                    let rivalled = choice.block.alternative.is_some_and(|alternative| {
-                        (saving + alternative * PAIR_SAVING).saturating_sub(choice.saving())
-                            >= floor
-                    });
-                    if !rivalled {
-                        credited.union(pairs);
-                    }
-                }
-                (saving == best.saving, all, credited)
-            })
-            .collect();
-        held.sort_unstable_by(|left, right| {
-            (left.0, &left.1.0, &left.2.0).cmp(&(right.0, &right.1.0, &right.2.0))
-        });
-        held.dedup();
-        let tops: Vec<&Pairs> = held
-            .iter()
-            .filter(|(top, _, _)| *top)
-            .map(|(_, all, _)| all)
-            .collect();
-        let mut competing = Vec::new();
-        for (top, all, credited) in &held {
-            let mut extended = false;
-            if !*top {
-                for larger in &tops {
-                    self.visit()?;
-                    if all.within(larger) && all != *larger {
-                        extended = true;
-                        break;
-                    }
-                }
-            }
-            if !extended {
-                competing.push(credited);
-            }
-        }
-        Some(
-            pairs
-                .iter()
-                .enumerate()
-                .map(|(bit, pairs)| {
-                    best.chosen & (1 << bit) != 0
-                        && competing.iter().all(|credited| pairs.within(credited))
-                })
-                .collect(),
-        )
-    }
-
-    /// Collects every selection from `state` on that saves at least `floor`, as its chosen
-    /// blocks' bits and what it saves.
-    fn near_from(
-        &mut self,
-        state: State,
-        floor: usize,
-        near: &mut Vec<(u64, usize)>,
-    ) -> Option<()> {
-        self.visit()?;
-        if state.saving + self.bound(&state) < floor {
-            return Some(());
-        }
-        if state.at == self.choices.len() {
-            near.push((state.chosen, state.saving));
-            return Some(());
-        }
-        for take in [true, false] {
-            if let Some(next) = self.next(&state, take) {
-                self.near_from(next, floor, near)?;
-            }
-        }
-        Some(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MAX_SEARCHED_BLOCKS, select, select_within};
-    use crate::analysis::moves::tests::{chunk, line};
-    use crate::analysis::moves::{candidates, take_what_may_have_stayed};
+    use crate::analysis::moves::candidates::{Block, Span};
 
-    /// One block of twenty lines moved whole, and `rivals` short blocks that each take three of
-    /// its lines to a file of their own: the long block saves far more than any set of rivals.
-    fn contest(rivals: usize) -> Vec<usize> {
-        let lines: Vec<String> = (0..20).map(line).collect();
-        let mut chunks = vec![chunk(0, &lines, &[]), chunk(1, &[], &lines)];
-        for rival in 0..rivals {
-            chunks.push(chunk(2 + rival, &[], &lines[rival..rival + 3]));
+    /// A block from lines `source` of removed chunk `from` to lines `target` of added chunk
+    /// `to`, one run of lines of code.
+    fn block(
+        from: usize,
+        source: std::ops::Range<usize>,
+        to: usize,
+        target: std::ops::Range<usize>,
+    ) -> Block {
+        let (source, target) = (
+            Span {
+                chunk: from,
+                lines: source,
+            },
+            Span {
+                chunk: to,
+                lines: target,
+            },
+        );
+        let len = source.lines.len();
+        Block {
+            core: (source.clone(), target.clone()),
+            source,
+            target,
+            runs: 1,
+            substantive: len,
+            equal: len,
+            witnesses: 1,
         }
-        take_what_may_have_stayed(&mut chunks);
-        let Ok(found) = candidates::generate(&chunks) else {
-            panic!("generation stays within its bounds");
-        };
-        select(&found)
-            .into_iter()
-            .filter_map(|block| found.blocks.get(block))
-            .map(|block| block.target.chunk)
-            .collect()
+    }
+
+    /// One block of twenty lines moved whole, and `rivals` blocks that each take three of its
+    /// lines to a chunk of their own: the long block saves more than any set of rivals.
+    fn contest(rivals: usize) -> Vec<Block> {
+        let mut blocks = vec![block(0, 0..20, 1, 0..20)];
+        blocks.extend((0..rivals).map(|rival| block(0, rival..rival + 3, 2 + rival, 0..3)));
+        blocks
     }
 
     /// A component the search can take whole shows its best block; one block more, and the
     /// whole component stays removed and added rather than chosen greedily.
     #[test]
     fn a_component_past_the_search_cap_stays_removed_and_added() {
-        assert_eq!(contest(MAX_SEARCHED_BLOCKS - 1), [1]);
-        assert_eq!(contest(MAX_SEARCHED_BLOCKS), [] as [usize; 0]);
+        assert_eq!(select(&contest(MAX_SEARCHED_BLOCKS - 1)), [0]);
+        assert_eq!(select(&contest(MAX_SEARCHED_BLOCKS)), [] as [usize; 0]);
     }
 
     /// A search that runs out of states before it settles shows nothing of its component.
     #[test]
     fn a_search_past_its_budget_shows_nothing() {
-        let lines: Vec<String> = (0..20).map(line).collect();
-        let mut chunks = vec![
-            chunk(0, &lines, &[]),
-            chunk(1, &[], &lines),
-            chunk(2, &[], &lines[3..6]),
-        ];
-        take_what_may_have_stayed(&mut chunks);
-        let Ok(found) = candidates::generate(&chunks) else {
-            panic!("generation stays within its bounds");
-        };
-        assert_ne!(select_within(&found, 1_000), [] as [usize; 0]);
-        assert_eq!(select_within(&found, 3), [] as [usize; 0]);
+        let blocks = contest(1);
+        assert_eq!(select_within(&blocks, 1_000), [0]);
+        assert_eq!(select_within(&blocks, 3), [] as [usize; 0]);
     }
 }

@@ -2,8 +2,11 @@
 //! chunk's removed lines and another's added lines, and the blocks they make, alone or bridged
 //! across short gaps.
 //!
-//! Runs of every length seed blocks, so two runs of two lines around one inserted line make a
-//! block of four equal lines in five.
+//! Runs are seeded only through witness lines, code whose trimmed text occurs once in the base
+//! tree and once in the head tree (see the caller's evidence), one maximal run through each, and
+//! then every run beside a run found, within [`MAX_GAP`] lines on both sides, whatever its lines
+//! hold. So two runs of two lines around one inserted line make a block of four equal lines in
+//! five, and finding the runs is linear in the witnesses.
 //! Bridges follow every run within reach, whatever share of equal lines a block has on the way,
 //! and only a finished block must meet the thresholds: three removed lines, twenty tokens and
 //! four in five lines equal.
@@ -16,26 +19,15 @@
 //! Chains are never walked one by one. For each start, a dynamic program over the runs it reaches
 //! keeps, for each run, the lines given up entering it and the count of paired lines, capped at
 //! what the density test needs, the chain that pairs the most lines of code. A block is one
-//! candidate for each pair of spans it competes for, its core, which the last bridge fixes: the
-//! qualifying chain that pairs the most code stands for it, and the same program, with one bit
-//! more, scores the best qualifying chain with that core that pairs a line of code the first
-//! does not. That score is the block's [`Block::alternative`]: when the selection could swap it
-//! in and stay within one pair of the best, which lines the block pairs is a guess.
-//! A chain that pairs fewer lines of code than the representative and none it does not is a weaker
-//! account of the same block, and one that differs only in which punctuation it pairs is no rival.
+//! candidate for each pair of spans it competes for, its core, which the last bridge fixes, and
+//! the qualifying chain that pairs the most code stands for it, with how many witnesses it pairs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
-use super::{ChunkLines, MIN_LINES, MIN_TOKENS, Position, equal_enough};
+use super::{ChunkLines, MIN_LINES, MIN_TOKENS, Position};
 use crate::text::{anchorable, generic_tokens};
 
-/// Lines occurring more often than this among the removed or the added lines are no anchors for
-/// runs: each pairing of such a line has many rivals, so it is no evidence of where code went,
-/// and its runs would only bind blocks that cannot be told apart into one large conflict.
-/// A run still extends through such lines, and the runs beside a run are found whatever they
-/// hold.
-const MAX_ANCHOR_OCCURRENCES: usize = 8;
 /// The longest gap, in lines on either side, a block bridges between two runs: an entry
 /// inserted into a moved list, such as a changelog entry of twelve lines, fits.
 const MAX_GAP: usize = 16;
@@ -74,17 +66,8 @@ impl Span {
     }
 }
 
-/// The part of a run a block pairs lines with: the run from one of its lines to its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Segment {
-    /// The run, by index into [`Candidates::seeds`].
-    pub seed: usize,
-    /// The run's first line the block pairs.
-    pub from: usize,
-}
-
-/// A candidate block: a span of removed lines, a span of added lines, and the parts of runs
-/// that pair lines of the two, in order.
+/// A candidate block: a span of removed lines, a span of added lines, and the chain of runs
+/// that pairs lines of the two, in order.
 #[derive(Debug)]
 pub(super) struct Block {
     pub source: Span,
@@ -93,34 +76,14 @@ pub(super) struct Block {
     /// the blank line two blocks beside each other can both pair: the lines a block competes
     /// for.
     pub core: (Span, Span),
-    pub segments: Vec<Segment>,
-    /// How many pairs of lines of code the segments hold.
+    /// How many runs the chain joins.
+    pub runs: usize,
+    /// How many pairs of lines of code the chain holds.
     pub substantive: usize,
-    /// How many pairs of lines the segments hold.
+    /// How many pairs of lines the chain holds.
     pub equal: usize,
-    /// How many pairs of lines of code the best other chain with the same core holds that pairs
-    /// a line of code this one does not, if any: a rival account of the same block.
-    pub alternative: Option<usize>,
-}
-
-/// Every run and every candidate block of a revision.
-#[derive(Debug, Default)]
-pub(super) struct Candidates {
-    pub seeds: Vec<Seed>,
-    pub blocks: Vec<Block>,
-    /// How many lines of code each chunk's removed lines hold before each line.
-    code: Vec<Vec<usize>>,
-}
-
-impl Candidates {
-    /// How many of the lines `offsets` of run `seed` are code, whose pairing counts.
-    pub(super) fn code_lines(&self, seed: usize, offsets: Range<usize>) -> usize {
-        let Some(seed) = self.seeds.get(seed) else {
-            return 0;
-        };
-        let lines = seed.source.line + offsets.start..seed.source.line + offsets.end;
-        Prefixes::sum(&self.code, seed.source.chunk, &lines).unwrap_or_default()
-    }
+    /// How many witness lines the chain pairs.
+    pub witnesses: usize,
 }
 
 /// Generation ran past one of its bounds, so the candidates are incomplete.
@@ -149,65 +112,51 @@ impl Budget {
     }
 }
 
-/// Finds every run and every block of the chunks' lines that may move.
+/// Finds every run through a witness and beside one, and every block of them, among the chunks'
+/// lines that may move; `witness` says whether a trimmed line of code is a witness.
 ///
 /// # Errors
 ///
 /// Returns [`Overflow`] when the runs, the steps to find and bridge them, or the blocks exceed
 /// the revision's bounds.
-pub(super) fn generate(chunks: &[ChunkLines<'_>]) -> Result<Candidates, Overflow> {
+pub(super) fn generate(
+    chunks: &[ChunkLines<'_>],
+    witness: impl Fn(&str) -> bool,
+) -> Result<Vec<Block>, Overflow> {
     let mut budget = Budget {
         seeds: MAX_SEEDS,
         steps: MAX_STEPS,
         expansion: MAX_EXPANSION,
         blocks: MAX_BLOCKS,
     };
-    let lines = Lines::of(chunks);
+    let lines = Lines::of(chunks, witness);
     let seeds = seeds(&lines, &mut budget)?;
-    let prefixes = Prefixes::of(chunks, &seeds);
-    let blocks = blocks(&seeds, &prefixes, &mut budget)?;
-    Ok(Candidates {
-        seeds,
-        blocks,
-        code: prefixes.removed_code,
-    })
+    let prefixes = Prefixes::of(chunks, &seeds, &lines);
+    blocks(&seeds, &prefixes, &mut budget)
 }
 
 /// Each chunk's lines as the runs compare them: the trimmed text of each line interned, and
 /// `None` for a line that may have stayed, which no run takes; and for each text, whether it is
-/// code and how often it is removed and added.
+/// a witness.
 struct Lines {
     removed: Vec<Vec<Option<u32>>>,
     added: Vec<Vec<Option<u32>>>,
     /// Whether each removed line is code: a line with a letter or digit.
     code: Vec<Vec<bool>>,
-    /// Each text's occurrences among the removed and the added lines, whether they may move or
-    /// not, counted for lines of code only.
-    occurrences: Vec<(usize, usize)>,
+    /// Whether each text is a witness.
+    witnesses: Vec<bool>,
 }
 
 impl Lines {
-    fn of<'a>(chunks: &[ChunkLines<'a>]) -> Self {
+    fn of<'a>(chunks: &[ChunkLines<'a>], witness: impl Fn(&str) -> bool) -> Self {
         let mut interned: HashMap<&'a str, u32> = HashMap::new();
-        let mut occurrences: Vec<(usize, usize)> = Vec::new();
-        let mut side = |lines: &[&'a str], stays: &[bool], removed: bool| -> Vec<Option<u32>> {
+        let mut side = |lines: &[&'a str], stays: &[bool]| -> Vec<Option<u32>> {
             lines
                 .iter()
                 .zip(stays)
                 .map(|(line, &stays)| {
-                    let text = line.trim();
                     let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
-                    let id = *interned.entry(text).or_insert_with(|| {
-                        occurrences.push((0, 0));
-                        next
-                    });
-                    if anchorable(text)
-                        && let Some((removed_count, added_count)) = usize::try_from(id)
-                            .ok()
-                            .and_then(|id| occurrences.get_mut(id))
-                    {
-                        *if removed { removed_count } else { added_count } += 1;
-                    }
+                    let id = *interned.entry(line.trim()).or_insert(next);
                     (!stays).then_some(id)
                 })
                 .collect()
@@ -216,28 +165,39 @@ impl Lines {
         let mut added = Vec::with_capacity(chunks.len());
         let mut code = Vec::with_capacity(chunks.len());
         for chunk in chunks {
-            removed.push(side(&chunk.removed, &chunk.removed_stays, true));
-            added.push(side(&chunk.added, &chunk.added_stays, false));
+            removed.push(side(&chunk.removed, &chunk.removed_stays));
+            added.push(side(&chunk.added, &chunk.added_stays));
             code.push(chunk.removed.iter().map(|line| anchorable(line)).collect());
+        }
+        let mut witnesses = vec![false; interned.len()];
+        for (text, id) in interned {
+            if let Some(slot) = usize::try_from(id)
+                .ok()
+                .and_then(|id| witnesses.get_mut(id))
+            {
+                *slot = anchorable(text) && witness(text);
+            }
         }
         Self {
             removed,
             added,
             code,
-            occurrences,
+            witnesses,
         }
     }
 
-    /// Whether the text `id` anchors runs: a line of code occurring at most
-    /// [`MAX_ANCHOR_OCCURRENCES`] times on each side.
-    fn anchor(&self, id: u32) -> bool {
+    /// Whether the text `id` is a witness.
+    fn witness(&self, id: u32) -> bool {
         usize::try_from(id)
             .ok()
-            .and_then(|id| self.occurrences.get(id))
-            .is_some_and(|&(removed, added)| {
-                (1..=MAX_ANCHOR_OCCURRENCES).contains(&removed)
-                    && (1..=MAX_ANCHOR_OCCURRENCES).contains(&added)
-            })
+            .and_then(|id| self.witnesses.get(id))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether removed line `line` of chunk `chunk` is a witness that may move.
+    fn removed_witness(&self, chunk: usize, line: usize) -> bool {
+        self.removed(chunk, line).is_some_and(|id| self.witness(id))
     }
 
     /// Whether removed line `source` is code.
@@ -332,30 +292,27 @@ impl Found {
 }
 
 /// Finds the runs of trimmed-equal lines between a removed and an added side, among the lines
-/// that may move: every maximal run through an anchor, a line of code occurring at most
-/// [`MAX_ANCHOR_OCCURRENCES`] times on each side, and every maximal run through a line of code
-/// within [`MAX_GAP`] lines of a run found, on both sides, so a block bridges to the runs beside
-/// it however common their lines are.
+/// that may move: the maximal run through each witness, which is removed once and added once,
+/// and every maximal run through a line of code within [`MAX_GAP`] lines of a run found, on both
+/// sides, so a block bridges to the runs beside it however common their lines are.
 fn seeds(lines: &Lines, budget: &mut Budget) -> Result<Vec<Seed>, Overflow> {
-    // Where each anchor is added, among the lines that may move.
-    let mut index: HashMap<u32, Vec<Position>> = HashMap::new();
+    // Where each witness is added, among the lines that may move.
+    let mut index: HashMap<u32, Position> = HashMap::new();
     for (chunk, side) in lines.added.iter().enumerate() {
         for (line, &id) in side.iter().enumerate() {
-            if let Some(id) = id.filter(|&id| lines.anchor(id)) {
-                index.entry(id).or_default().push(Position { chunk, line });
+            if let Some(id) = id.filter(|&id| lines.witness(id)) {
+                index.insert(id, Position { chunk, line });
             }
         }
     }
     let mut found = Found::default();
     for (chunk, side) in lines.removed.iter().enumerate() {
         for (line, &id) in side.iter().enumerate() {
-            let Some(targets) = id.and_then(|id| index.get(&id)) else {
+            let Some(&target) = id.and_then(|id| index.get(&id)) else {
                 continue;
             };
-            for &target in targets {
-                budget.step()?;
-                found.run_through(lines, Position { chunk, line }, target, budget)?;
-            }
+            budget.step()?;
+            found.run_through(lines, Position { chunk, line }, target, budget)?;
         }
     }
     // The runs beside each run found, before it and after it.
@@ -406,12 +363,13 @@ struct Prefixes {
     added_stays: Vec<Vec<usize>>,
     removed_tokens: Vec<Vec<usize>>,
     removed_code: Vec<Vec<usize>>,
+    removed_witnesses: Vec<Vec<usize>>,
 }
 
 impl Prefixes {
     /// The sums of the chunks that `seeds` take lines of, on the side they take them of, and
     /// none of the others, which no block reads.
-    fn of(chunks: &[ChunkLines<'_>], seeds: &[Seed]) -> Self {
+    fn of(chunks: &[ChunkLines<'_>], seeds: &[Seed], lines: &Lines) -> Self {
         fn sums(values: impl Iterator<Item = usize>) -> Vec<usize> {
             let mut sums = vec![0];
             let mut total = 0;
@@ -455,6 +413,21 @@ impl Prefixes {
                         .map(|line| usize::from(anchorable(line))),
                 )
             }),
+            removed_witnesses: chunks
+                .iter()
+                .zip(&sources)
+                .enumerate()
+                .map(|(chunk, (side, &wanted))| {
+                    if wanted {
+                        sums(
+                            (0..side.removed.len())
+                                .map(|line| usize::from(lines.removed_witness(chunk, line))),
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -484,6 +457,27 @@ impl Prefixes {
         let lines = seed.source.line + from..seed.source.line + seed.len;
         Self::sum(&self.removed_code, seed.source.chunk, &lines).unwrap_or_default()
     }
+
+    /// How many witnesses the removed lines of `seed` from its line `from` on hold.
+    fn witnesses(&self, seed: &Seed, from: usize) -> usize {
+        let lines = seed.source.line + from..seed.source.line + seed.len;
+        Self::sum(&self.removed_witnesses, seed.source.chunk, &lines).unwrap_or_default()
+    }
+
+    /// The offsets of the first and the last line of code of `seed`, if it holds any.
+    fn code_ends(&self, seed: &Seed) -> Option<(usize, usize)> {
+        let sums = self.removed_code.get(seed.source.chunk)?;
+        let (start, end) = (seed.source.line, seed.source.line + seed.len);
+        let (before, through) = (*sums.get(start)?, *sums.get(end)?);
+        if through == before {
+            return None;
+        }
+        let lines = sums.get(start..=end)?;
+        // The first line after which the count rises, and the last before it reaches its end.
+        let first = lines.partition_point(|&sum| sum == before).checked_sub(1)?;
+        let last = lines.partition_point(|&sum| sum < through).checked_sub(1)?;
+        Some((first, last))
+    }
 }
 
 /// A bridge to a run from one before it in its group.
@@ -496,14 +490,13 @@ struct Bridge {
 }
 
 /// A state of the chains from one start: the run a chain ends at, how many of that run's first
-/// lines it gave up entering it, how many lines it pairs, capped at what the density test of
-/// any block from that start needs, and whether it pairs a line of code outside a given chain.
+/// lines it gave up entering it, and how many lines it pairs, capped at what the density test of
+/// any block from that start needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct State {
     run: usize,
     trim: usize,
     equal: usize,
-    outside: bool,
 }
 
 /// The chain that pairs the most lines of code into a state, and the state before it.
@@ -518,6 +511,8 @@ struct Group<'a, 'b> {
     runs: &'a [(usize, &'b Seed)],
     /// The bridges into each run, by position in the group.
     into: Vec<Vec<Bridge>>,
+    /// The offsets of the first and the last line of code of each run, if it holds any.
+    code_ends: Vec<Option<(usize, usize)>>,
     prefixes: &'a Prefixes,
 }
 
@@ -526,8 +521,7 @@ struct Group<'a, 'b> {
 /// side and no line that may have stayed in either span.
 ///
 /// A block is one candidate for each pair of spans it competes for, its core: the chain that
-/// pairs the most lines of code among those that meet the thresholds, with the score of the
-/// best chain in the same core that pairs a line of code it does not, if any.
+/// pairs the most lines of code among those that meet the thresholds.
 /// From each run, bridging follows only the bridges that reach on from it.
 fn blocks(
     seeds: &[Seed],
@@ -550,6 +544,10 @@ fn blocks(
         let group = Group {
             runs,
             into: bridges(runs, prefixes, budget)?,
+            code_ends: runs
+                .iter()
+                .map(|(_, seed)| prefixes.code_ends(seed))
+                .collect(),
             prefixes,
         };
         let mut onward: Vec<Vec<usize>> = vec![Vec::new(); runs.len()];
@@ -607,29 +605,27 @@ impl Group<'_, '_> {
         let (source, target) = self.spans(start, end)?;
         let span = source.lines.len().max(target.lines.len());
         let enough = source.lines.len() >= MIN_LINES && self.prefixes.tokens(&source) >= MIN_TOKENS;
-        enough.then(|| (0..=span).find(|&equal| equal_enough(equal, span)))?
+        // Four in five lines of the longer side, rounded up: the fewest `equal` with
+        // `5 * equal >= 4 * span`, without a product that could overflow.
+        enough.then_some(span - span / 5)
     }
 
     /// The core of the blocks from run `start` whose chain enters run `end` giving up `trim`
     /// lines: their spans without the lines that are no code at their two ends, such as the
     /// brace or the blank line two blocks beside each other can both pair.
     fn core(&self, start: usize, end: usize, trim: usize) -> Option<(Span, Span)> {
-        let (first, last) = (self.run(start)?, self.run(end)?);
+        let last = self.run(end)?;
         let (source, target) = self.spans(start, end)?;
-        let is_code = |seed: &Seed, offset: usize| {
-            self.prefixes.code(seed, offset) > self.prefixes.code(seed, offset + 1)
-        };
         // The lines that are no code at each end of the first and the last run, unless that is
         // all the run holds.
-        let lead = (0..first.len)
-            .take_while(|&offset| !is_code(first, offset))
-            .count();
-        let lead = if lead == first.len { 0 } else { lead };
-        let trail = (trim..last.len)
-            .rev()
-            .take_while(|&offset| !is_code(last, offset))
-            .count();
-        let trail = if trail == last.len - trim { 0 } else { trail };
+        let lead = self
+            .code_ends
+            .get(start)?
+            .map_or(0, |(first_code, _)| first_code);
+        let trail = match *self.code_ends.get(end)? {
+            Some((_, last_code)) if last_code >= trim => last.len - 1 - last_code,
+            _ => 0,
+        };
         Some((
             Span {
                 chunk: source.chunk,
@@ -643,15 +639,12 @@ impl Group<'_, '_> {
     }
 
     /// The best chain from `start` into every state over the runs `reached`, in group order,
-    /// with each chain's count of paired lines capped at `cap`; `outside`, given a run and the
-    /// first line of it a chain pairs, says whether that pairs a line of code outside a chain
-    /// of interest.
+    /// with each chain's count of paired lines capped at `cap`.
     fn states(
         &self,
         start: usize,
         reached: &[usize],
         cap: usize,
-        outside: &dyn Fn(usize, usize) -> bool,
         budget: &mut Budget,
     ) -> Result<BTreeMap<State, Best>, Overflow> {
         let mut states: BTreeMap<State, Best> = BTreeMap::new();
@@ -663,7 +656,6 @@ impl Group<'_, '_> {
                 run: start,
                 trim: 0,
                 equal: first.len.min(cap),
-                outside: outside(start, 0),
             },
             Best {
                 substantive: self.prefixes.code(first, 0),
@@ -683,7 +675,6 @@ impl Group<'_, '_> {
                     run: bridge.from,
                     trim: 0,
                     equal: 0,
-                    outside: false,
                 };
                 let before: Vec<(State, Best)> = states
                     .range(from..)
@@ -696,7 +687,6 @@ impl Group<'_, '_> {
                         run: end,
                         trim: bridge.trim,
                         equal: (state.equal + seed.len - bridge.trim).min(cap),
-                        outside: state.outside || outside(end, bridge.trim),
                     };
                     let substantive = best.substantive + self.prefixes.code(seed, bridge.trim);
                     let better = states
@@ -717,32 +707,28 @@ impl Group<'_, '_> {
         Ok(states)
     }
 
-    /// The segments of the chain into `state`, from its start, and how many lines they pair.
+    /// How many runs the chain into `state` joins, and how many lines and witnesses it pairs.
     fn chain(
         &self,
         states: &BTreeMap<State, Best>,
         mut state: State,
         budget: &mut Budget,
-    ) -> Result<(Vec<Segment>, usize), Overflow> {
-        let (mut segments, mut equal) = (Vec::new(), 0);
+    ) -> Result<(usize, usize, usize), Overflow> {
+        let (mut runs, mut equal, mut witnesses) = (0, 0, 0);
         loop {
             budget.step()?;
-            let Some((&(seed, run), best)) = self.runs.get(state.run).zip(states.get(&state))
-            else {
+            let (Some(run), Some(best)) = (self.run(state.run), states.get(&state)) else {
                 break;
             };
-            segments.push(Segment {
-                seed,
-                from: state.trim,
-            });
+            runs += 1;
             equal += run.len - state.trim;
+            witnesses += self.prefixes.witnesses(run, state.trim);
             match best.back {
                 Some(back) => state = back,
                 None => break,
             }
         }
-        segments.reverse();
-        Ok((segments, equal))
+        Ok((runs, equal, witnesses))
     }
 
     /// Pushes onto `blocks` the blocks from run `start` to each of the runs `reached`.
@@ -753,26 +739,27 @@ impl Group<'_, '_> {
         budget: &mut Budget,
         blocks: &mut Vec<Block>,
     ) -> Result<(), Overflow> {
-        let needs: Vec<(usize, usize)> = reached
-            .iter()
-            .filter_map(|&end| Some((end, self.needs(start, end)?)))
-            .collect();
+        let mut needs: Vec<(usize, usize)> = Vec::new();
+        for &end in reached {
+            budget.step()?;
+            if let Some(need) = self.needs(start, end) {
+                needs.push((end, need));
+            }
+        }
         let Some(cap) = needs.iter().map(|&(_, need)| need).max() else {
             return Ok(());
         };
-        let states = self.states(start, reached, cap, &|_, _| false, budget)?;
+        let states = self.states(start, reached, cap, budget)?;
         for &(end, need) in &needs {
             // The representative of each core: the qualifying chain that pairs the most code.
             let mut cores: Vec<((Span, Span), State, usize)> = Vec::new();
+            let first = State {
+                run: end,
+                trim: 0,
+                equal: 0,
+            };
             for (&state, best) in states
-                .range(
-                    State {
-                        run: end,
-                        trim: 0,
-                        equal: 0,
-                        outside: false,
-                    }..,
-                )
+                .range(first..)
                 .take_while(|(state, _)| state.run == end)
             {
                 budget.step()?;
@@ -793,9 +780,7 @@ impl Group<'_, '_> {
             }
             for (core, state, substantive) in cores {
                 budget.blocks = budget.blocks.checked_sub(1).ok_or(Overflow)?;
-                let (segments, equal) = self.chain(&states, state, budget)?;
-                let alternative =
-                    self.alternative(start, end, reached, need, &core, &segments, budget)?;
+                let (runs, equal, witnesses) = self.chain(&states, state, budget)?;
                 let Some((source, target)) = self.spans(start, end) else {
                     continue;
                 };
@@ -803,60 +788,14 @@ impl Group<'_, '_> {
                     source,
                     target,
                     core,
-                    segments,
+                    runs,
                     substantive,
                     equal,
-                    alternative,
+                    witnesses,
                 });
             }
         }
         Ok(())
-    }
-
-    /// The most lines of code a qualifying chain from `start` to `end` with core `core` pairs
-    /// while pairing a line of code the chain of `segments` does not, if any chain does.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the chain's endpoints, reach, need and core are one question"
-    )]
-    fn alternative(
-        &self,
-        start: usize,
-        end: usize,
-        reached: &[usize],
-        need: usize,
-        core: &(Span, Span),
-        segments: &[Segment],
-        budget: &mut Budget,
-    ) -> Result<Option<usize>, Overflow> {
-        let outside = |run: usize, from: usize| {
-            let Some(&(seed, found)) = self.runs.get(run) else {
-                return false;
-            };
-            let held = segments
-                .iter()
-                .find(|segment| segment.seed == seed)
-                .map_or(found.len, |segment| segment.from);
-            from < held && self.prefixes.code(found, from) > self.prefixes.code(found, held)
-        };
-        let before: Vec<usize> = reached
-            .iter()
-            .copied()
-            .take_while(|&run| run <= end)
-            .collect();
-        let states = self.states(start, &before, need, &outside, budget)?;
-        let mut alternative: Option<usize> = None;
-        for (&state, best) in &states {
-            budget.step()?;
-            let fits = state.run == end
-                && state.outside
-                && state.equal >= need
-                && self.core(start, end, state.trim).as_ref() == Some(core);
-            if fits && alternative.is_none_or(|known| best.substantive > known) {
-                alternative = Some(best.substantive);
-            }
-        }
-        Ok(alternative)
     }
 }
 
@@ -923,34 +862,6 @@ mod tests {
     use super::generate;
     use crate::analysis::moves::tests::{chunk, line};
 
-    /// Two chains that pair as many lines through different runs make one candidate, which
-    /// carries the rival's score: whether the entry `X` that left survived as the first or the
-    /// second of its two copies is a question the selection must see, not one generation
-    /// settles.
-    #[test]
-    fn a_rival_chain_through_other_runs_is_the_candidates_alternative() {
-        let block =
-            |indices: &[usize]| -> Vec<String> { indices.iter().map(|&i| line(i)).collect() };
-        let (a, x, z) = (
-            block(&[0, 1]),
-            block(&[50, 51]),
-            block(&(2..14).collect::<Vec<_>>()),
-        );
-        let removed = [a.clone(), block(&[100, 101]), x.clone(), z.clone()].concat();
-        let added = [a, x.clone(), block(&[200]), x, block(&[201]), z].concat();
-        let chunks = vec![chunk(0, &removed, &[]), chunk(1, &[], &added)];
-        let Ok(found) = generate(&chunks) else {
-            panic!("generation stays within its bounds");
-        };
-        let whole: Vec<(usize, Option<usize>)> = found
-            .blocks
-            .iter()
-            .filter(|block| block.source.lines == (0..18) && block.target.lines == (0..20))
-            .map(|block| (block.substantive, block.alternative))
-            .collect();
-        assert_eq!(whole, [(16, Some(16))]);
-    }
-
     /// A line that may have stayed, among the removed lines or among the added ones, splits the
     /// block around it in two: no bridge crosses it, though the block across it would have six
     /// equal lines in seven.
@@ -965,11 +876,10 @@ mod tests {
                 &mut chunks[1].added_stays
             };
             stays[3] = true;
-            let Ok(found) = generate(&chunks) else {
+            let Ok(found) = generate(&chunks, |_| true) else {
                 panic!("generation stays within its bounds");
             };
             let spans: Vec<_> = found
-                .blocks
                 .iter()
                 .map(|block| (block.source.lines.clone(), block.target.lines.clone()))
                 .collect();

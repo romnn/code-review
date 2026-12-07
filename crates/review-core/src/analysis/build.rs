@@ -152,9 +152,7 @@ fn moves_and_copies(
     let revision = moves::Revision::of(units, regions);
     match copies::BaseLines::scan(repo, base, blobs, files, units) {
         Ok(base_lines) => {
-            let moves = revision.detect(|source, target| {
-                !base_lines.survive(source) && !base_lines.survive(target)
-            });
+            let moves = revision.detect(|text| base_lines.witness(text));
             let copies = base_lines.copies(units, &moves, |unit| revision.added_stays(unit));
             (moves, copies)
         }

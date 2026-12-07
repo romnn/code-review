@@ -152,8 +152,17 @@ pub struct TreeFile {
     pub path: String,
     /// Its blob.
     pub oid: ObjectId,
-    /// Its size in bytes, when the listing asked for sizes ([`Repo::tree_files_sized`]).
-    pub size: Option<u64>,
+}
+
+/// A blob of a tree, as [`Repo::tree_blobs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeBlob {
+    /// Its path from the root of the tree, `None` when it is not valid UTF-8.
+    pub path: Option<String>,
+    /// Its blob.
+    pub oid: ObjectId,
+    /// Its size in bytes.
+    pub size: u64,
 }
 
 /// A line that `git grep` found.
@@ -912,20 +921,29 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_files(&self, commit: &ObjectId) -> Result<Vec<TreeFile>, Error> {
-        self.list_tree(commit, false)
+        Ok(self
+            .list_tree(commit, false)?
+            .into_iter()
+            .filter_map(|blob| {
+                Some(TreeFile {
+                    path: blob.path?,
+                    oid: blob.oid,
+                })
+            })
+            .collect())
     }
 
-    /// Lists every blob of the tree of `commit` as [`Repo::tree_files`] does, each with its
-    /// size, which git reads from the object's header without its content.
+    /// Lists every blob of the tree of `commit`, each with its size, which git reads from the
+    /// object's header without its content, and its path when that is valid UTF-8.
     ///
     /// # Errors
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
-    pub fn tree_files_sized(&self, commit: &ObjectId) -> Result<Vec<TreeFile>, Error> {
+    pub fn tree_blobs(&self, commit: &ObjectId) -> Result<Vec<TreeBlob>, Error> {
         self.list_tree(commit, true)
     }
 
-    fn list_tree(&self, commit: &ObjectId, sized: bool) -> Result<Vec<TreeFile>, Error> {
+    fn list_tree(&self, commit: &ObjectId, sized: bool) -> Result<Vec<TreeBlob>, Error> {
         let mut args = vec!["ls-tree", "-r", "-z", "--full-tree"];
         if sized {
             args.push("-l");
@@ -950,9 +968,7 @@ impl Repo {
                 .ok_or_else(|| unexpected(&String::from_utf8_lossy(entry)))?;
             let (meta, path) = entry.split_at(tab);
             let meta = std::str::from_utf8(meta).map_err(|err| unexpected(&err.to_string()))?;
-            let Ok(path) = std::str::from_utf8(path.get(1..).unwrap_or_default()) else {
-                continue;
-            };
+            let path = std::str::from_utf8(path.get(1..).unwrap_or_default()).ok();
             // With `-l`, the size follows the object, padded with spaces.
             let mut fields = meta.split_whitespace();
             let (Some(_mode), Some(kind), Some(oid)) =
@@ -965,12 +981,12 @@ impl Repo {
             }
             let size = if sized {
                 let size = fields.next().ok_or_else(|| unexpected(meta))?;
-                Some(size.parse().map_err(|_| unexpected(meta))?)
+                size.parse().map_err(|_| unexpected(meta))?
             } else {
-                None
+                0
             };
-            files.push(TreeFile {
-                path: path.to_owned(),
+            files.push(TreeBlob {
+                path: path.map(str::to_owned),
                 oid: ObjectId::parse(oid).map_err(|err| unexpected(&err.to_string()))?,
                 size,
             });
