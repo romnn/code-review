@@ -18610,6 +18610,22 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
         "stale action targets clear with rows"
     );
     assert!(host.model().busy());
+    let palette = crate::paint::Palette::of(host.model());
+    let room = crate::paint::Room {
+        budget: 120.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    assert_eq!(
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        None,
+        "an offloaded file stays blank in the header until its rows land"
+    );
+    assert_eq!(
+        crate::paint::header::no_file(host.model()),
+        "",
+        "waiting for an offloaded file never says no file is selected"
+    );
     let layout_job = host
         .jobs
         .iter()
@@ -18640,6 +18656,12 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().folder(), Some("many"));
     assert_eq!(host.model().rows.rows.len(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
+    assert_eq!(
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        None,
+        "an offloaded folder never reports zero files before its rows land"
+    );
+    assert_eq!(crate::paint::header::no_file(host.model()), "");
     let laid_out = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
     host.complete(laid_out);
     assert!(host.model().publishes());
@@ -18648,6 +18670,9 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0)
+        .expect("folder header shows once laid out");
+    assert_eq!(header.details.text, "16 files");
 }
 
 /// A background layout completion is rejected if ANY dimension of its full request key changed
