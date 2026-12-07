@@ -124,6 +124,8 @@ pub enum RowKind {
     Info,
     /// A move: where the code went or came from.
     Moved,
+    /// Where added code was copied from in the base: a note that carries no review state.
+    Copied,
     /// A collapsed formatting-only or noise unit.
     Collapsed,
     /// A note.
@@ -1179,8 +1181,9 @@ impl Pusher<'_> {
 
     /// Pushes the lines of one chunk side, with their highlights and line-ending markers;
     /// added lines carry their head-file position.
-    /// Lines inside `moved` show as one linked move row instead, unless the move is expanded.
-    fn side(&mut self, side: &ChunkSide<'_>, moved: Option<&MovedSpan<'_>>) {
+    /// Lines inside each of `moved`, which do not overlap, show as one linked move row instead,
+    /// unless the move is expanded.
+    fn side(&mut self, side: &ChunkSide<'_>, moved: &[MovedSpan<'_>]) {
         let ChunkSide {
             text,
             highlights,
@@ -1189,25 +1192,32 @@ impl Pusher<'_> {
             base,
             slots,
         } = *side;
-        // Blank lines right beside a moved block fold into it rather than standing alone.
+        // Blank lines right beside a moved block fold into it rather than standing alone, unless
+        // another moved block takes them first.
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         let blank = |index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
-        let moved_lines = moved.map(|span| {
+        let mut order: Vec<&MovedSpan<'_>> = moved.iter().collect();
+        order.sort_by_key(|span| span.lines.start);
+        let mut folded: Vec<(&MovedSpan<'_>, Range<usize>, usize)> = Vec::new();
+        for (at, span) in order.iter().enumerate() {
+            let floor = folded.last().map_or(0, |(_, range, _)| range.end);
+            let ceiling = order
+                .get(at + 1)
+                .map_or(lines.len(), |next| next.lines.start);
             let (mut start, mut end) = (span.lines.start, span.lines.end);
-            while start > 0 && blank(start - 1) {
+            while start > floor && blank(start - 1) {
                 start -= 1;
             }
-            while end < lines.len() && blank(end) {
+            while end < ceiling && blank(end) {
                 end += 1;
             }
-            (
-                start..end,
-                (span.lines.start - start) + (end - span.lines.end),
-            )
-        });
+            let blanks = (span.lines.start - start) + (end - span.lines.end);
+            folded.push((span, start..end, blanks));
+        }
         let mut offset = 0;
         for (index, line) in lines.iter().copied().enumerate() {
-            if let (Some(span), Some((range, blanks))) = (moved, &moved_lines) {
+            let within = folded.iter().find(|(_, range, _)| range.contains(&index));
+            if let Some((span, range, blanks)) = within {
                 if index == range.start {
                     let unit = self.unit;
                     let mut description = move_text(span.found, span.source);
@@ -1238,7 +1248,7 @@ impl Pusher<'_> {
                     }
                 }
                 let shows_inner = !span.source && span.found.script.is_some();
-                if range.contains(&index) && (!span.expanded || shows_inner) {
+                if !span.expanded || shows_inner {
                     offset += line.len();
                     continue;
                 }
@@ -1261,15 +1271,12 @@ impl Pusher<'_> {
                 path: head.path.clone(),
                 line: head.line + index,
             });
-            let moved = moved_lines
-                .as_ref()
-                .is_some_and(|(range, _)| range.contains(&index));
             self.add_cell(Cell {
                 content_len: split.content.len(),
                 highlights: line_highlights,
                 head: position,
                 base: base.map(|start| start + index),
-                moved,
+                moved: within.is_some(),
                 slot: slots.get(index).map(|&row| Slot {
                     row,
                     old: kind == RowKind::Removed,
@@ -1502,17 +1509,17 @@ impl Pusher<'_> {
     }
 
     fn chunk(&mut self, chunk: &Chunk, head_path: Option<&str>) {
-        self.chunk_with_moves(chunk, head_path, None, None);
+        self.chunk_with_moves(chunk, head_path, &[], &[]);
     }
 
     fn chunk_with_moves(
         &mut self,
         chunk: &Chunk,
         head_path: Option<&str>,
-        removed: Option<&MovedSpan<'_>>,
-        added: Option<&MovedSpan<'_>>,
+        removed: &[MovedSpan<'_>],
+        added: &[MovedSpan<'_>],
     ) {
-        if removed.is_none() && added.is_none() && !self.moved {
+        if removed.is_empty() && added.is_empty() && !self.moved {
             if !self.quiet {
                 self.edited_chunk(chunk, head_path, &OldLines::Base);
                 return;
@@ -1860,6 +1867,50 @@ struct MovedSpan<'a> {
     expanded: bool,
 }
 
+/// The lines of `chunk`, unit `unit`'s, that each of `moves` takes away at its `source` end or
+/// brings in at its target, and whether each shows open.
+fn moved_spans<'a>(
+    view: &Source<'_>,
+    unit: UnitId,
+    chunk: &Chunk,
+    moves: &'a [MoveView],
+    source: bool,
+    folds: &Folds,
+) -> Vec<MovedSpan<'a>> {
+    let expanded = folds.expanded.contains(&unit);
+    moves
+        .iter()
+        .filter_map(|found| {
+            let ours = if source {
+                found.source.unit
+            } else {
+                found.target.unit
+            };
+            (ours == unit).then_some(())?;
+            // A move with edits shows its edits where the code arrives unless the reviewer
+            // folds them: they are changes to review like any other. The file view shows every
+            // line, so there the moved lines show too, under their note.
+            let edits = !source && found.script.is_some();
+            let open = edits || folds.view == DiffView::File;
+            let from = view
+                .file(found.source.unit)
+                .ok()
+                .and_then(|file| file.old.as_ref())
+                .map(|side| crate::state::SideKey {
+                    oid: side.oid.clone(),
+                    path: side.path.clone(),
+                });
+            Some(MovedSpan {
+                found,
+                from,
+                source,
+                lines: moved_lines(found, source, chunk)?,
+                expanded: expanded != open,
+            })
+        })
+        .collect()
+}
+
 /// The lines of `chunk` that `found` covers at its `source` end or its target, as indices within
 /// that side.
 fn moved_lines(found: &MoveView, source: bool, chunk: &Chunk) -> Option<Range<usize>> {
@@ -1949,6 +2000,7 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
     if let (Some(_), Some(chunk)) = (since, record.chunk()) {
         // What changed since the review is no reformatting, even where the whole change is.
         pusher.quiet = false;
+        copy_notes(pusher, view, unit, chunk);
         pusher.chunk(chunk, head_path);
         move_notes(pusher, &view.moves_touching(unit), &[]);
         return;
@@ -1993,43 +2045,14 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
     let mut described = Vec::new();
     match &record.kind {
         UnitKind::Chunk(chunk) => {
-            // Moved lines fold into one linked row on each side, in place.
-            let span = |source: bool| {
-                moves.iter().find_map(|found| {
-                    let ours = if source {
-                        found.source.unit
-                    } else {
-                        found.target.unit
-                    };
-                    (ours == unit).then_some(())?;
-                    // A move with edits shows its edits where the code arrives unless the
-                    // reviewer folds them: they are changes to review like any other. The file
-                    // view shows every line, so there the moved lines show too, under their
-                    // note.
-                    let edits = !source && found.script.is_some();
-                    let open = edits || folds.view == DiffView::File;
-                    let from = view
-                        .file(found.source.unit)
-                        .ok()
-                        .and_then(|file| file.old.as_ref())
-                        .map(|side| crate::state::SideKey {
-                            oid: side.oid.clone(),
-                            path: side.path.clone(),
-                        });
-                    Some(MovedSpan {
-                        found,
-                        from,
-                        source,
-                        lines: moved_lines(found, source, chunk)?,
-                        expanded: expanded != open,
-                    })
-                })
-            };
-            let (removed, added) = (span(true), span(false));
-            for shown in [&removed, &added].into_iter().flatten() {
+            // Moved lines fold into one linked row for each move on each side, in place.
+            let spans = |source: bool| moved_spans(view, unit, chunk, &moves, source, folds);
+            let (removed, added) = (spans(true), spans(false));
+            for shown in removed.iter().chain(&added) {
                 described.push(shown.found.id);
             }
-            pusher.chunk_with_moves(chunk, head_path, removed.as_ref(), added.as_ref());
+            copy_notes(pusher, view, unit, chunk);
+            pusher.chunk_with_moves(chunk, head_path, &removed, &added);
         }
         // A change without lines shows its evidence in full: the entries before and after,
         // with every value, such as a symlink's target.
@@ -2068,6 +2091,30 @@ fn pdf_page(pusher: &mut Pusher<'_>, navigator: &str, rows: &PageRows) {
                 pusher.moved = false;
             }
         }
+    }
+}
+
+/// Pushes a note for each copy whose lines `unit`, chunk `chunk`, adds: where the base holds
+/// them, such as "↙ copied from src/a.rs:3–9", and which of the chunk's lines they are when they
+/// are not all of them.
+fn copy_notes(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, chunk: &Chunk) {
+    for copied in view.copies_into(unit) {
+        let lines = &copied.location;
+        let whole = lines.line == chunk.new.start + 1 && lines.end_line == chunk.new.end();
+        let which = if whole {
+            String::new()
+        } else if lines.line == lines.end_line {
+            format!("line {} ", lines.line)
+        } else {
+            format!("lines {}–{} ", lines.line, lines.end_line)
+        };
+        let origin = &copied.origin;
+        let place = if origin.line == origin.end_line {
+            format!("{}:{}", origin.path, origin.line)
+        } else {
+            format!("{}:{}–{}", origin.path, origin.line, origin.end_line)
+        };
+        pusher.push(RowKind::Copied, format!("↙ {which}copied from {place}"));
     }
 }
 
@@ -2637,7 +2684,7 @@ mod tests {
             },
         };
         let found = |target: &str| MoveView {
-            id: "m1-0001".parse().unwrap(),
+            id: "m1.4f9a2c1b7e0d".parse().unwrap(),
             kind: review_core::analysis::MoveKind::MovedWithEdits,
             source: end("u1-0001", "a.rs", 10, 12),
             target: end("u1-0002", target, 40, 48),
