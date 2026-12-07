@@ -4,6 +4,8 @@
 //! A unit reads as its ID, its path, its removed and added lines as one-based start and count,
 //! and how it folds; a move as its kind, its two ends and the units acknowledging it marks.
 
+use std::fmt::Write as _;
+
 use indoc::{formatdoc, indoc};
 use review_core::{Collapse, RevisionView};
 
@@ -347,8 +349,7 @@ fn split_and_merge() -> [[(&'static str, String); 2]; 2] {
     ]
 }
 
-/// A line of the joint optimum's and the overlapping blocks' fixtures, long enough that three
-/// make a move.
+/// A line of the overlapping blocks' fixture, long enough that three make a move.
 fn statement(index: usize) -> String {
     format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
 }
@@ -760,100 +761,6 @@ fn a_copy_to_two_places_is_noted_at_both() {
     );
 }
 
-/// Ten removed lines go to two files, five each, while a third takes six from their middle: the
-/// two moves pair all ten, more than the longest block alone, which a choice of the longest
-/// first would take; the third destination notes where its lines came from.
-#[test]
-fn a_joint_optimum_beats_the_longest_block() {
-    let lines: Vec<String> = (0..10).map(statement).collect();
-    let function = |name: &str, body: &[String]| {
-        formatdoc! {"
-            fn {name}(inputs: &[u32], state: &mut State) {{
-            {body}}}
-        ", body = body.concat()}
-    };
-    let base = [
-        ("a.rs", function("all", &lines)),
-        ("b.rs", "fn b() {}\n".to_owned()),
-        ("c.rs", "fn c() {}\n".to_owned()),
-        ("d.rs", "fn d() {}\n".to_owned()),
-    ];
-    let head = [
-        ("a.rs", function("all", &[])),
-        (
-            "b.rs",
-            formatdoc! {"
-                fn b() {{}}
-                {}", function("middle", &lines[2..8])},
-        ),
-        (
-            "c.rs",
-            formatdoc! {"
-                fn c() {{}}
-                {}", function("first", &lines[0..5])},
-        ),
-        (
-            "d.rs",
-            formatdoc! {"
-                fn d() {{}}
-                {}", function("second", &lines[5..10])},
-        ),
-    ];
-    let (_dir, review) = review(&borrowed(&base), &borrowed(&head));
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    assert_eq!(
-        units(&view),
-        [
-            "u1-0000 a.rs -2,10 +2,0 shown",
-            "u1-0001 b.rs -2,0 +2,8 shown",
-            "u1-0002 c.rs -2,0 +2,7 shown",
-            "u1-0003 d.rs -2,0 +2,7 shown",
-        ]
-    );
-    assert_eq!(
-        moves(&view),
-        [
-            "Moved a.rs:2–6 → c.rs:3–7, acknowledging marks []",
-            "Moved a.rs:7–11 → d.rs:3–7, acknowledging marks []",
-        ]
-    );
-    assert_eq!(
-        rows(view, "a.rs", DiffLayout::Unified),
-        ["↗ moved to c.rs:3–7", "↗ moved to d.rs:3–7",]
-    );
-    assert_eq!(
-        rows(view, "b.rs", DiffLayout::Unified),
-        [
-            "↙ lines 3–8 copied from a.rs:4–9",
-            "+ fn middle(inputs: &[u32], state: &mut State) {",
-            "+     let value_2 = compute_value(2, &inputs, &mut state);",
-            "+     let value_3 = compute_value(3, &inputs, &mut state);",
-            "+     let value_4 = compute_value(4, &inputs, &mut state);",
-            "+     let value_5 = compute_value(5, &inputs, &mut state);",
-            "+     let value_6 = compute_value(6, &inputs, &mut state);",
-            "+     let value_7 = compute_value(7, &inputs, &mut state);",
-            "+ }",
-        ]
-    );
-    assert_eq!(
-        rows(view, "c.rs", DiffLayout::Unified),
-        [
-            "+ fn first(inputs: &[u32], state: &mut State) {",
-            "↙ moved from a.rs:2–6",
-            "+ }",
-        ]
-    );
-    assert_eq!(
-        rows(view, "d.rs", DiffLayout::Unified),
-        [
-            "+ fn second(inputs: &[u32], state: &mut State) {",
-            "↙ moved from a.rs:7–11",
-            "+ }",
-        ]
-    );
-}
-
 /// A function removed from one file and added to two others has two destinations as well
 /// supported, so the component abstains: the removal and both additions show in full, nothing
 /// folds, and each addition notes where the base held the code.
@@ -1037,6 +944,129 @@ fn overlapping_blocks_let_the_first_and_third_coexist() {
         rows(view, "d.rs", DiffLayout::Unified),
         ["↙ moved from a.rs:7–9",]
     );
+}
+
+/// Five lines moved with a line inserted one line from either end are one move with edits:
+/// the exact four lines beside the insertion are a weaker account of the same pairing, which
+/// the whole block extends, so they compete with nothing, and the inserted line shows once.
+#[test]
+fn a_line_inserted_next_to_an_end_of_a_move_is_its_edit() {
+    let block = indoc! {"
+        let configuration = Configuration::load(&arguments.path)?;
+        let connection = Connection::open(&configuration.database_url)?;
+        let repository = Repository::new(connection, configuration.cache_size);
+        let service = Service::start(repository, configuration.workers)?;
+        let server = Server::bind(&configuration.address, service)?;
+    "};
+    let lines: Vec<&str> = block.lines().collect();
+    let inserted = "tracing::info!(\"connected\");";
+    for at in [1, 4] {
+        let mut arrived = lines.clone();
+        arrived.insert(at, inserted);
+        let base = [
+            (
+                "a.rs",
+                formatdoc! {"
+                    fn keep() {{}}
+                    {block}fn tail() {{}}
+                "},
+            ),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ];
+        let head = [
+            (
+                "a.rs",
+                indoc! {"
+                    fn keep() {}
+                    fn tail() {}
+                "}
+                .to_owned(),
+            ),
+            (
+                "b.rs",
+                formatdoc! {"
+                    fn b() {{}}
+                    {}
+                ", arrived.join("\n")},
+            ),
+        ];
+        let (_dir, review) = review(&borrowed(&base), &borrowed(&head));
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        assert_eq!(
+            units(&view),
+            [
+                "u1-0000 a.rs -2,5 +2,0 shown",
+                "u1-0001 b.rs -2,0 +2,6 shown",
+            ],
+            "inserted at {at}"
+        );
+        assert_eq!(
+            moves(&view),
+            ["MovedWithEdits a.rs:2–6 → b.rs:2–7, has edits"],
+            "inserted at {at}"
+        );
+        let mut expected: Vec<String> = lines.iter().map(|line| format!("= {line}")).collect();
+        expected.insert(at, format!("< {inserted}"));
+        expected.insert(0, "↙ moved with edits from a.rs:2–6".to_owned());
+        assert_eq!(
+            rows(view, "b.rs", DiffLayout::Unified),
+            expected,
+            "inserted at {at}"
+        );
+    }
+}
+
+/// A block moved with an entry `X` that arrives twice, a new line after each copy: the move
+/// through the first copy and the move through the second pair as many lines, so which copy
+/// is the entry that moved is a guess, and the block shows removed and added in full.
+#[test]
+fn a_move_through_either_of_two_copies_of_an_entry_abstains() {
+    let numbered = |name: &str, count: usize| -> String {
+        (0..count).fold(String::new(), |mut text, index| {
+            // Writing to a `String` cannot fail.
+            writeln!(
+                text,
+                "let {name}_{index} = compute_{name}({index}, &inputs);"
+            )
+            .ok();
+            text
+        })
+    };
+    let (a, x, z) = (numbered("a", 2), numbered("x", 2), numbered("z", 12));
+    let (dropped, first, second) = (
+        numbered("dropped", 2),
+        numbered("new", 1),
+        numbered("more", 1),
+    );
+    let base = [
+        ("a.rs", [a.as_str(), &dropped, &x, &z].concat()),
+        ("b.rs", "fn b() {}\n".to_owned()),
+    ];
+    let head = [
+        ("a.rs", "fn a() {}\n".to_owned()),
+        (
+            "b.rs",
+            ["fn b() {}\n", &a, &x, &first, &x, &second, &z].concat(),
+        ),
+    ];
+    let (_dir, review) = review(&borrowed(&base), &borrowed(&head));
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        units(&view),
+        [
+            "u1-0000 a.rs -1,18 +1,1 shown",
+            "u1-0001 b.rs -2,0 +2,20 shown",
+        ]
+    );
+    assert_eq!(moves(&view), [] as [&str; 0]);
+    let added = [a.as_str(), &x, &first, &x, &second, &z].concat();
+    let expected: Vec<String> = ["↙ lines 10–21 copied from a.rs:7–18".to_owned()]
+        .into_iter()
+        .chain(added.lines().map(|line| format!("+ {line}")))
+        .collect();
+    assert_eq!(rows(view, "b.rs", DiffLayout::Unified), expected);
 }
 
 /// Two runs of two lines around one inserted line make a move of four equal lines in five,

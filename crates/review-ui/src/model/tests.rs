@@ -2582,6 +2582,42 @@ fn moved_code_shows_in_the_move_color() {
     );
 }
 
+/// Enter on a hunk with two moves follows the first, and on that hunk again the second: every
+/// move row's `⏎ follow` leads to its own move.
+#[test]
+fn enter_follows_each_move_of_a_hunk_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..8)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+            ("d.rs", "fn d() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            ("b.rs", ["fn b() {}\n", &lines[0..3].concat()].concat()),
+            ("d.rs", ["fn d() {}\n", &lines[5..8].concat()].concat()),
+        ],
+    );
+    let mut host = Host::open(review);
+    let mut followed = Vec::new();
+    for _ in 0..3 {
+        host.update(|model| model.show_file("a.rs"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        host.update(|model| model.select_hunk(0));
+        host.dispatch(Action::Activate);
+        followed.push(host.model().shown_file().unwrap_or_default().to_owned());
+    }
+    assert_eq!(followed, ["b.rs", "d.rs", "b.rs"]);
+}
+
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
 /// `occupancy_line` ends up in `mod worker`, each where it stands as a module's closing brace
 /// moves past it: re-indented in place, which is no move. Neither shows a move's note or color,

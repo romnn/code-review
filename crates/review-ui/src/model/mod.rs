@@ -70,7 +70,6 @@ mod quit;
 mod remember;
 mod search;
 mod select;
-mod selected;
 pub mod settings;
 pub mod sync;
 #[cfg(test)]
@@ -557,12 +556,11 @@ pub struct Model {
     pub settings_panel: Option<settings::Panel>,
     /// The screen rows of each display hunk of [`Self::rows`].
     pub hunk_rows: Vec<Range<usize>>,
-    /// Tracks the installed view and offloaded selected-diff layouts for large files and folders.
-    selected_layout: selected::SelectedLayout,
-    /// Model-owned navigation intent applied once the next requested layout installs.
-    pending_nav: selected::PendingNav,
     /// The selected hunk, by index into the layout's hunks.
     pub hunk: usize,
+    /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
+    /// Enter there again follows the next.
+    followed: Option<(review_core::UnitId, usize)>,
     /// What folds, and the text and highlights the rows are laid out from.
     pub folds: Folds,
     places: HashMap<String, Place>,
@@ -730,10 +728,14 @@ impl Model {
             buffer_column_waits: false,
             settings_panel: None,
             hunk_rows: Vec::new(),
-            selected_layout: selected::SelectedLayout::default(),
-            pending_nav: selected::PendingNav::default(),
             hunk: 0,
-            folds: initial_folds(&settings),
+            followed: None,
+            folds: Folds {
+                context: settings.context,
+                approved: settings.approved,
+                single_file: true,
+                ..Folds::default()
+            },
             places: HashMap::new(),
             diff_scroll: ListScroll::default(),
             wheel_momentum: crate::scroll::WheelMomentum::default(),
@@ -897,7 +899,6 @@ impl Model {
     #[must_use]
     pub fn busy(&self) -> bool {
         self.publishes()
-            || self.selected_layout.busy()
             || self.saving
             || !self.saves.is_empty()
             || self.trust.deciding()
@@ -1194,10 +1195,6 @@ impl Model {
         // The page viewer belongs to the diff, so the files or the buffer close it.
         if mode != Mode::Diff {
             self.close_viewer();
-            self.pending_nav.cancel_after_approval();
-        }
-        if mode != Mode::Buffer {
-            self.pending_nav.cancel_buffer_restore();
         }
         // A file opened from a folder's diff opens only while the keys stay where it was
         // opened, so it never takes them back.
@@ -1237,8 +1234,87 @@ impl Model {
 
     /// Lays out the selected file's diff, its text asked for first, so it never lays out
     /// without its context before its text lands.
+    #[tracing::instrument(skip_all)]
     fn build_selected(&mut self) {
-        self.request_layout();
+        self.follow_text();
+        let Some(laid) = self.laid_out() else {
+            self.rows = Arc::new(Layout::default());
+            self.hunk_rows.clear();
+            return;
+        };
+        let Some(view) = laid.source() else {
+            return;
+        };
+        self.follow_comparison(&view);
+        self.follow_data(&view);
+        // The selection is the selected hunk; its index follows it into the new rows.
+        let selected = self.rows.hunks.get(self.hunk).cloned();
+        let layout = match self.folder.as_ref().map(|folder| folder.path.clone()) {
+            Some(folder) => self.lay_out_folder(&view, &folder),
+            None => self.selected.clone().map(|path| self.lay_out(&view, &path)),
+        };
+        let Some(layout) = layout else {
+            self.rows = Arc::new(Layout::default());
+            self.hunk_rows.clear();
+            return;
+        };
+        let mut layout = layout;
+        let room = self.wrap_room_for(layout.data.is_some());
+        rows::project(&mut layout, room);
+        self.rows = Arc::new(layout);
+        self.hunk_rows = hunk_rows(&self.rows);
+        if let Some(found) = selected.and_then(|hunk| self.rows.hunk_like(&hunk)) {
+            self.hunk = found;
+        }
+        self.hunk = self.hunk.min(self.hunk_rows.len().saturating_sub(1));
+        self.remark_buffer();
+        self.refresh_find(Mode::Diff);
+    }
+
+    /// Builds the layout of `path`'s diff, with its text and highlights from the caches.
+    #[tracing::instrument(skip_all, fields(%path))]
+    fn lay_out(&mut self, view: &rows::Source<'_>, path: &str) -> Layout {
+        let path = path.to_owned();
+        let units = view.units_of_file(&path);
+        let file = units.first().and_then(|&unit| view.file(unit).ok());
+        // Text and highlights come from the caches by the blobs of this revision's file, so
+        // they always belong to what the units describe.
+        self.folds.texts.clear();
+        self.folds.syntax.clear();
+        self.folds.view = self.presented.view;
+        self.folds.layout = self.presented.layout;
+        self.folds.single_file = true;
+        self.folds.pending.clone_from(&self.pending);
+        if let Some(file) = file {
+            // A file whose text is still being read, or landed since the last frame, lays out
+            // nothing yet, rather than its changes alone and then again with their context.
+            if self.text_waits
+                || file
+                    .new
+                    .as_ref()
+                    .is_some_and(|side| self.urgent_text.wants(&side.oid))
+            {
+                return Layout::default();
+            }
+            if let Some(text) = file
+                .new
+                .as_ref()
+                .and_then(|side| self.blobs.texts.get(&side.oid))
+            {
+                self.folds.texts.insert(path.clone(), Arc::clone(text));
+            }
+            let syntax = self.blobs.file_syntax(view, file);
+            self.folds.syntax.insert(path.clone(), Arc::new(syntax));
+        }
+        // The PDF's page rows belong to this layout alone, of the pair read for this view: no
+        // other layout, such as a folder's, keeps them.
+        self.folds.pdf = self.pdf_rows(&path);
+        // Likewise the data view's rows, of the pair read for this view.
+        self.folds.data = self.data_view(view, &path);
+        let layout = rows::build(view, &units, &self.folds);
+        self.folds.pdf = None;
+        self.folds.data = None;
+        rows::present(layout, self.presented)
     }
 
     /// The units of the selected hunk.
@@ -1522,10 +1598,9 @@ impl Model {
         // The selected file, blank while its text was read, lays out with the next frame, so
         // no key acts on rows no frame showed.
         let waited = self.rows.rows.is_empty()
-            && self.folder.is_none()
             && self
                 .selected_head()
-                .is_some_and(|head| !self.blobs.holds(&head) && read.asked.contains(&head));
+                .is_some_and(|head| read.asked.contains(&head));
         let textless = read
             .asked
             .iter()
@@ -1538,36 +1613,12 @@ impl Model {
         }
         if waited {
             self.text_waits = true;
-        } else if self.selected_text_affected(&read.asked) {
+        } else {
             self.rebuild();
         }
         self.refresh_buffer_syntax();
         self.follow_text();
         self.request_texts();
-    }
-
-    /// Whether any blob in `asked` is the head text of a file currently shown in the diff.
-    fn selected_text_affected(&self, asked: &[ObjectId]) -> bool {
-        if asked.is_empty() {
-            return false;
-        }
-        let Some(laid) = self.laid_out() else {
-            return false;
-        };
-        let Some(view) = laid.source() else {
-            return false;
-        };
-        let has_blob = |path: &str| {
-            view.units_of_file(path)
-                .first()
-                .and_then(|&unit| view.file(unit).ok())
-                .and_then(|file| file.new.as_ref())
-                .is_some_and(|head| is_regular(head) && asked.contains(&head.oid))
-        };
-        match &self.folder {
-            Some(folder) => folder.files.iter().any(|path| has_blob(path)),
-            None => self.selected.as_deref().is_some_and(has_blob),
-        }
     }
 
     /// The blob of the selected file's head, in what the diff lays out, when it is a regular
@@ -1967,16 +2018,6 @@ pub fn plural(count: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{count} {noun}s")
-    }
-}
-
-/// Initial fold configuration derived from `settings`.
-fn initial_folds(settings: &Settings) -> Folds {
-    Folds {
-        context: settings.context,
-        approved: settings.approved,
-        single_file: true,
-        ..Folds::default()
     }
 }
 

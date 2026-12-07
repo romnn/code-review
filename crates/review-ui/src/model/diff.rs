@@ -429,6 +429,9 @@ impl Model {
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
     /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
+    ///
+    /// A hunk with several moves follows them in the order its rows show them: the first, and
+    /// on each Enter on that hunk again, the next.
     pub(super) fn diff_activate(&mut self) {
         if self.layout_pending_initial() {
             self.set_view_status("The diff is still loading.");
@@ -449,15 +452,33 @@ impl Model {
             }
             return;
         };
-        let link = self
-            .rows
-            .rows
-            .get(rows.clone())
-            .unwrap_or_default()
-            .iter()
-            .find_map(|row| row.note()?.link);
-        if let Some(target) = link {
-            self.follow(target);
+        let mut links: Vec<review_core::UnitId> = Vec::new();
+        for row in self.rows.rows.get(rows.clone()).unwrap_or_default() {
+            if let Some(link) = row.note().and_then(|note| note.link)
+                && !links.contains(&link)
+            {
+                links.push(link);
+            }
+        }
+        if !links.is_empty() {
+            let hunk = self.rows.hunks.get(self.hunk).map(|hunk| hunk.unit);
+            let next = match self.followed {
+                Some((followed, at)) if Some(followed) == hunk => (at + 1) % links.len(),
+                _ => 0,
+            };
+            self.followed = hunk.map(|hunk| (hunk, next));
+            if let Some(&target) = links.get(next) {
+                self.follow(target);
+                if links.len() > 1 {
+                    let status = format!(
+                        "{} It is move {} of {}; Enter on that hunk again follows the next.",
+                        self.status,
+                        next + 1,
+                        links.len()
+                    );
+                    self.set_status(status);
+                }
+            }
             return;
         }
         let expand = self
