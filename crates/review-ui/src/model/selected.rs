@@ -1,0 +1,1210 @@
+//! Single-owner installed diff view, unified layout execution and model-owned navigation intent.
+//!
+//! [`InstalledView`] owns what the diff pane currently shows (its target file or folder, snapshot
+//! generation and review units) alongside `Model::rows` and `Model::hunk_rows`. Marks, folder
+//! approval, hunk navigation and next-unreviewed advance act only on what is installed, so nothing
+//! can act on a pane that is blank or stale while an offloaded layout runs.
+//!
+//! Both synchronous and offloaded layouts build one immutable [`LayoutRequest`] in a single pass
+//! and execute the same [`compute_layout`] function. Small views run synchronously without
+//! constructing any staleness stamp; large views (`>= ASYNC_LAYOUT_LINES` estimated lines or
+//! `>= ASYNC_LAYOUT_FILES` folder files) run on `Lane::Selected`, stage in `waiting`, and install
+//! atomically in [`Model::publish`] only when their O(1) [`RequestStamp`] and fold state still
+//! match the model.
+//!
+//! Navigation intent ([`PendingNav`]: landing places, deferred advance after approval and
+//! capture-time buffer restoration) lives in `Model`, not on worker jobs, so later user input
+//! replaces or clears it and a late layout completion can never override newer input.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use review_core::{MarkVerdict, ReviewPolicy, RevisionNumber, UnitId};
+
+use super::data::DataLayoutKey;
+use super::effects::{Because, Outcome, Subject};
+use super::pending::Laid;
+use super::pool::Lane;
+use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
+use super::preview::FolderPreview;
+use super::{Mode, Model, Place, hunk_rows};
+use crate::config::{Approved, DiffView};
+use crate::frame::{self, List};
+use crate::rows::{self, DataShows, Folds, Hunk, Layout, PdfRows, Presentation, WrapRoom};
+use crate::scroll;
+use crate::text::TextPos;
+
+/// How many estimated lines a file or folder diff must reach before its layout runs on
+/// `Lane::Selected` instead of synchronously on the UI thread.
+pub(super) const ASYNC_LAYOUT_LINES: usize = 1_500;
+
+/// How many files a folder preview must hold before its layout runs on `Lane::Selected` even
+/// when each file has few lines.
+pub(super) const ASYNC_LAYOUT_FILES: usize = 16;
+
+/// What the diff pane shows or is laying out: one file, or a folder's visible files in tree order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InstalledTarget {
+    File(String),
+    Folder(FolderPreview),
+}
+
+/// The diff view currently installed in `Model::rows` and `Model::hunk_rows`: the one owner of
+/// both painted rows and actionable review targets.
+#[derive(Debug, Clone)]
+pub(super) struct InstalledView {
+    /// Which file or folder's diff the installed rows belong to.
+    pub(super) target: InstalledTarget,
+    /// Snapshot generation (`Model::shown`) the installed rows belong to.
+    pub(super) shown: u64,
+    /// The units belonging to the installed file or folder, in tree/file order.
+    pub(super) units: Vec<UnitId>,
+}
+
+/// Extra follow-up action run once a newly selected file's rows install.
+#[derive(Debug, Clone)]
+pub(super) enum AfterShowFile {
+    /// Standard `show_selected` landing (remembered place, or first open hunk).
+    Default,
+    /// `step_hunk` crossing files: select `hunk` at once (clamped to the last hunk).
+    SelectHunkAtOnce(usize),
+    /// `step_open_hunk` / `step_file` crossing files: select the first (`forward`) or last open
+    /// hunk at once.
+    SelectOpenHunk { forward: bool },
+    /// `follow`: select the hunk holding `unit` and reveal it.
+    FollowUnit(UnitId),
+    /// `picker::open_changed`: jump to the hunk or buffer line matching the search hit.
+    OpenChanged {
+        path: String,
+        line: Option<usize>,
+        column: usize,
+    },
+}
+
+/// Scroll and hunk state captured before an in-place rebuild.
+#[derive(Debug, Clone)]
+pub(super) struct InPlaceLanding {
+    pub(super) target: f64,
+    pub(super) selected: Option<(usize, Hunk)>,
+    pub(super) top: Anchor,
+    pub(super) top_at: f64,
+    pub(super) key: Option<RowKey>,
+    pub(super) select_first_entry: bool,
+}
+
+/// Place carried across a live capture onto the new snapshot (diff scroll and hunk only; buffer
+/// restoration lives separately in [`PendingNav`] so leaving buffer mode cancels it).
+#[derive(Debug, Clone)]
+pub(super) struct CaptureLanding {
+    pub(super) carried_hunk: Option<Hunk>,
+    pub(super) hunk_line: Option<usize>,
+    pub(super) top: Option<(RowKey, Option<UnitId>)>,
+    pub(super) anchor: Anchor,
+}
+
+/// Buffer cursor to restore once a live capture's new rows install, unless the reviewer left
+/// buffer mode in the meantime.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BufferRestore {
+    pub(super) cursor: TextPos,
+    pub(super) had_hunk: bool,
+}
+
+/// How the next installed view should position hunk selection and diff scroll.
+#[derive(Debug, Clone)]
+pub(super) enum ViewLanding {
+    /// Reveal the currently selected hunk after folding/unfolding.
+    RevealHunk,
+    /// Open a file at its remembered place or first open hunk, with an optional follow-up.
+    ShowFile {
+        place: Option<Place>,
+        after: AfterShowFile,
+    },
+    /// Open a new folder preview from its top.
+    ShowFolder,
+    /// Rebuild the current folder preview, keeping the top line anchored.
+    KeepFolderTop {
+        old: Arc<Layout>,
+        top: Anchor,
+        key: Option<RowKey>,
+    },
+    /// Rebuild in place, keeping the selected hunk on screen or the top line anchored.
+    KeepInPlace(Box<InPlaceLanding>),
+    /// Land a live capture where the reviewer was before the snapshot changed.
+    KeepCapturePlace(Box<CaptureLanding>),
+    /// Restore the diff's top line after a presentation, fold or policy transition.
+    Transition {
+        before: Arc<Layout>,
+        diff: Anchor,
+        remapped: bool,
+    },
+    /// Restore the diff's top line after wrap width changed.
+    FollowWrap { place: DiffAnchor },
+    /// Select the first hunk of `unit` in diff mode (after unfolding its changes).
+    SelectUnit(UnitId),
+    /// Jump to the top of a newly shown data view, optionally revealing the selected entry.
+    DataTop { reveal: bool },
+    /// Show a data file's text at the hunk of `unit` starting at `line`.
+    ShowTextAt { unit: UnitId, line: Option<usize> },
+    /// Jump to the top of a newly selected PDF page pair.
+    StepPage,
+}
+
+/// Model-owned navigation intent applied when the next requested layout installs.
+///
+/// Worker jobs carry no navigation intent: later user input replaces or clears this state so a
+/// late layout completion can never override newer input.
+#[derive(Debug, Default)]
+pub(super) struct PendingNav {
+    landing: Option<ViewLanding>,
+    after_approval: Option<ApprovalAdvance>,
+    buffer_restore: Option<BufferRestore>,
+}
+
+#[derive(Debug)]
+pub(super) struct ApprovalAdvance {
+    pub(super) approved: Vec<UnitId>,
+    pub(super) after: Vec<(UnitId, Option<usize>)>,
+}
+
+impl PendingNav {
+    /// Clears every pending navigation intent (used when changing target or snapshot).
+    pub(super) fn reset(&mut self) {
+        self.landing = None;
+        self.after_approval = None;
+        self.buffer_restore = None;
+    }
+
+    /// Sets the landing to apply when the next layout installs.
+    pub(super) fn set_landing(&mut self, landing: ViewLanding) {
+        self.landing = Some(landing);
+    }
+
+    /// Sets `landing` only when no earlier landing is already waiting to apply.
+    pub(super) fn set_landing_if_empty(&mut self, landing: ViewLanding) {
+        if self.landing.is_none() {
+            self.landing = Some(landing);
+        }
+    }
+
+    /// Attaches a follow-up action onto a pending `ShowFile` landing.
+    pub(super) fn set_after_show_file(&mut self, after: AfterShowFile) {
+        if let Some(ViewLanding::ShowFile { after: slot, .. }) = &mut self.landing {
+            *slot = after;
+        }
+    }
+
+    /// Schedules an advance to the next unreviewed hunk once the next layout installs.
+    pub(super) fn set_after_approval(&mut self, advance: ApprovalAdvance) {
+        self.after_approval = Some(advance);
+    }
+
+    /// Cancels an advance if a later verdict replaces any of the approval's units.
+    pub(super) fn supersede_approval(&mut self, units: &[UnitId]) {
+        if self
+            .after_approval
+            .as_ref()
+            .is_some_and(|advance| units.iter().any(|unit| advance.approved.contains(unit)))
+        {
+            self.after_approval = None;
+        }
+    }
+
+    /// Cancels any deferred approval advance (e.g. when leaving diff mode).
+    pub(super) fn cancel_after_approval(&mut self) {
+        self.after_approval = None;
+    }
+
+    /// Schedules restoration of the review buffer across a live capture.
+    pub(super) fn set_buffer_restore(&mut self, restore: Option<BufferRestore>) {
+        self.buffer_restore = restore;
+    }
+
+    /// Whether a capture-time review buffer restoration is waiting for the new layout.
+    pub(super) fn has_buffer_restore(&self) -> bool {
+        self.buffer_restore.is_some()
+    }
+
+    /// Cancels any pending buffer restoration when the reviewer leaves buffer mode or opens a
+    /// buffer explicitly.
+    pub(super) fn cancel_buffer_restore(&mut self) {
+        self.buffer_restore = None;
+    }
+
+    /// Cancels deferred approval advance and scroll-restoring landings when the reviewer
+    /// explicitly navigates or scrolls the diff.
+    pub(super) fn cancel_diff_navigation(&mut self) {
+        self.after_approval = None;
+        if matches!(
+            self.landing,
+            Some(
+                ViewLanding::KeepInPlace(_)
+                    | ViewLanding::KeepFolderTop { .. }
+                    | ViewLanding::Transition { .. }
+                    | ViewLanding::FollowWrap { .. }
+                    | ViewLanding::RevealHunk
+            )
+        ) {
+            self.landing = None;
+        }
+    }
+
+    /// Marks a pending `KeepInPlace` landing to also select the first data-view entry.
+    pub(super) fn mark_select_first_entry(&mut self) {
+        if let Some(ViewLanding::KeepInPlace(in_place)) = &mut self.landing {
+            in_place.select_first_entry = true;
+        }
+    }
+
+    /// Takes all pending navigation intents up front before applying them so internal selection
+    /// helpers cannot accidentally cancel sibling intents for the same install.
+    fn take_all(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
+/// Compact O(1) stamp capturing the scalar and single-file inputs of an offloaded request.
+///
+/// Constructed only for offloaded requests (never for synchronous layouts) and verified on
+/// completion and publication without walking files or cloning fold maps.
+#[derive(Debug, Clone, PartialEq)]
+struct RequestStamp {
+    id: u64,
+    shown: u64,
+    version: u64,
+    revision: Option<RevisionNumber>,
+    policy: ReviewPolicy,
+    presentation: Presentation,
+    wrap_room: Option<WrapRoom>,
+    context: usize,
+    approved: Approved,
+    pdf: Option<PdfRows>,
+    data: Option<DataLayoutKey>,
+}
+
+/// One immutable layout request built once on the UI thread and executed identically on both the
+/// synchronous and offloaded paths.
+struct LayoutRequest {
+    target: InstalledTarget,
+    shown: u64,
+    laid: Laid,
+    units: Vec<UnitId>,
+    folds: Arc<Folds>,
+    presentation: Presentation,
+    wrap_room: Option<WrapRoom>,
+    offload: bool,
+}
+
+/// The rows, hunk ranges, fold caches and installed-view identity computed for one request.
+pub(super) struct BuiltLayout {
+    view: InstalledView,
+    layout: Arc<Layout>,
+    hunk_rows: Vec<Range<usize>>,
+    folds: Arc<Folds>,
+}
+
+struct PreparedLayout {
+    stamp: RequestStamp,
+    request: LayoutRequest,
+}
+
+struct RunningLayout {
+    stamp: RequestStamp,
+    target: InstalledTarget,
+    folds: Arc<Folds>,
+}
+
+enum QueuedLayout {
+    Prepared(Box<PreparedLayout>),
+    /// A large folder whose file walk can wait until the worker is free.
+    Folder {
+        wrap_room: Option<WrapRoom>,
+    },
+}
+
+impl QueuedLayout {
+    fn wrap_room(&self) -> Option<WrapRoom> {
+        match self {
+            Self::Prepared(prepared) => prepared.stamp.wrap_room,
+            Self::Folder { wrap_room } => *wrap_room,
+        }
+    }
+}
+
+/// Outcome of a background selected-layout job on `Lane::Selected`.
+pub(super) struct LaidOut {
+    stamp: RequestStamp,
+    built: Option<BuiltLayout>,
+}
+
+/// A finished offloaded layout staged for publication on the next frame.
+struct WaitingLayout {
+    stamp: RequestStamp,
+    built: BuiltLayout,
+}
+
+/// Tracks the installed view, active offloaded worker occupancy and publication-ready layout.
+#[derive(Default)]
+pub(super) struct SelectedLayout {
+    /// Monotonic request ID shared with the active worker for early bailout when superseded.
+    seq: Arc<AtomicU64>,
+    /// The one worker occupying the lane, even after it has been superseded.
+    in_flight: Option<RunningLayout>,
+    /// The latest request to start when the lane frees up.
+    queued: Option<QueuedLayout>,
+    /// A finished layout waiting for `Model::publish`.
+    waiting: Option<WaitingLayout>,
+    /// The currently installed view in `Model::rows` and `Model::hunk_rows`.
+    installed: Option<InstalledView>,
+    /// Count of offloaded stamp builds in tests to verify synchronous layouts build none.
+    #[cfg(test)]
+    pub(super) key_builds: std::cell::Cell<usize>,
+}
+
+/// Whether an active background layout already targets the requested wrap width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveWrap {
+    /// No asynchronous layout is active.
+    Idle,
+    /// An active layout already targets the requested wrap width.
+    Matches,
+    /// An active layout targets a different wrap width and must restart.
+    Differs,
+}
+
+impl SelectedLayout {
+    /// Current monotonic request ID.
+    fn current_seq(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed)
+    }
+
+    /// Bumps the monotonic request ID and returns the new value.
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether a non-superseded background layout job is running or queued.
+    pub(super) fn busy(&self) -> bool {
+        self.queued.is_some() || self.running().is_some()
+    }
+
+    fn running(&self) -> Option<&RunningLayout> {
+        self.in_flight
+            .as_ref()
+            .filter(|running| running.stamp.id == self.current_seq())
+    }
+
+    /// Whether a finished layout is staged for publication on the next frame.
+    pub(super) fn has_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Whether any non-superseded asynchronous layout is running, queued or waiting to publish.
+    pub(super) fn has_active(&self) -> bool {
+        self.busy() || self.waiting.is_some()
+    }
+
+    /// Compares `room` against the wrap room of the most recent active layout request.
+    pub(super) fn check_wrap_room(&self, room: Option<WrapRoom>) -> ActiveWrap {
+        let current = self
+            .queued
+            .as_ref()
+            .map(QueuedLayout::wrap_room)
+            .or_else(|| self.running().map(|running| running.stamp.wrap_room))
+            .or_else(|| self.waiting.as_ref().map(|waiting| waiting.stamp.wrap_room));
+        match current {
+            None => ActiveWrap::Idle,
+            Some(active) if active == room => ActiveWrap::Matches,
+            Some(_) => ActiveWrap::Differs,
+        }
+    }
+
+    /// Clears staged/queued requests, drops the installed view and bumps `seq` so any in-flight
+    /// worker stops early.
+    pub(super) fn reset(&mut self) {
+        self.next_seq();
+        self.waiting = None;
+        self.queued = None;
+        self.installed = None;
+    }
+}
+
+fn same_fold_state(
+    request: &Folds,
+    current: &Folds,
+    pending: &HashMap<UnitId, MarkVerdict>,
+) -> bool {
+    request.gaps == current.gaps
+        && request.files == current.files
+        && request.units == current.units
+        && request.opened == current.opened
+        && request.expanded == current.expanded
+        && request.pending == *pending
+}
+
+/// Computes rows, hunk ranges and fold caches for one immutable [`LayoutRequest`].
+///
+/// Shared by both the synchronous and offloaded paths so every layout goes through one pipeline.
+#[tracing::instrument(skip_all, fields(units = request.units.len()))]
+fn compute_layout(request: LayoutRequest, cancelled: &impl Fn() -> bool) -> Option<BuiltLayout> {
+    if cancelled() {
+        return None;
+    }
+    let view = request.laid.source()?;
+    let layout = rows::build_until(&view, &request.units, &request.folds, cancelled)?;
+    if cancelled() {
+        return None;
+    }
+    let mut layout = rows::present(layout, request.presentation);
+    if cancelled() {
+        return None;
+    }
+    rows::project(&mut layout, request.wrap_room);
+    if cancelled() {
+        return None;
+    }
+    let ranges = hunk_rows(&layout);
+    Some(BuiltLayout {
+        view: InstalledView {
+            target: request.target,
+            shown: request.shown,
+            units: request.units,
+        },
+        layout: Arc::new(layout),
+        hunk_rows: ranges,
+        folds: request.folds,
+    })
+}
+
+impl Model {
+    /// The diff view currently installed in `self.rows` and `self.hunk_rows` for the current
+    /// snapshot generation, or `None` while the diff pane is blank or loading.
+    pub(super) fn installed_view(&self) -> Option<&InstalledView> {
+        self.selected_layout
+            .installed
+            .as_ref()
+            .filter(|installed| installed.shown == self.shown)
+    }
+
+    /// Whether the selected view is waiting for its initial asynchronous layout to install
+    /// (so `self.rows` is blank and no review target is installed yet).
+    pub(super) fn layout_pending_initial(&self) -> bool {
+        self.installed_view().is_none() && self.selected_layout.has_active()
+    }
+
+    /// Whether the diff pane is covered by an overlay or picker where publishing new rows could
+    /// let a close key and a mark key handled together act on rows no frame showed.
+    pub(super) fn layout_waits(&self) -> bool {
+        self.quitting.over()
+            || !matches!(self.phase, super::Phase::Ready)
+            || self.picker.is_some()
+            || matches!(
+                self.overlay,
+                Some(super::Overlay::Help | super::Overlay::Overview | super::Overlay::Trust)
+            )
+    }
+
+    /// Whether a finished selected-diff layout waits to publish on the next frame.
+    pub(super) fn publishes_layout(&self) -> bool {
+        self.selected_layout.has_waiting() && !self.layout_waits()
+    }
+
+    /// Publishes a staged selected-diff layout if its [`RequestStamp`] and fold state still match
+    /// the model; drops stale layouts and re-requests if needed.
+    pub(super) fn publish_selected_layout(&mut self) {
+        if self.layout_waits() {
+            return;
+        }
+        let Some(waiting) = self.selected_layout.waiting.take() else {
+            return;
+        };
+        if self.matches_request(
+            &waiting.stamp,
+            &waiting.built.view.target,
+            &waiting.built.folds,
+        ) {
+            self.install_selected_layout(waiting.built);
+            return;
+        }
+        if !self.selected_layout.busy() {
+            self.request_layout();
+        }
+    }
+
+    /// Lays out the current selected file or folder: synchronously for small views, or offloaded
+    /// to `Lane::Selected` with one immutable [`LayoutRequest`] for large views.
+    ///
+    /// Navigation intent is read from `self.pending_nav` when the resulting layout installs.
+    #[tracing::instrument(skip_all)]
+    pub(super) fn request_layout(&mut self) {
+        self.follow_text();
+        let Some(laid) = self.laid_out() else {
+            self.clear_selected_rows();
+            return;
+        };
+        let Some(view) = laid.source() else {
+            return;
+        };
+        self.follow_comparison(&view);
+        self.follow_data(&view);
+
+        let Some(target) = self.resolve_layout_target(&view) else {
+            self.clear_installed_view_only();
+            return;
+        };
+        let same_view = self
+            .installed_view()
+            .is_some_and(|installed| installed.target == target);
+        if !same_view {
+            self.clear_installed_rows();
+        }
+
+        // Fast path: when a large folder is requested while a worker is already running, avoid
+        // walking its files on the UI thread until the worker finishes and requests the latest.
+        if let InstalledTarget::Folder(folder) = &target
+            && folder.files.len() >= ASYNC_LAYOUT_FILES
+            && self.selected_layout.in_flight.is_some()
+        {
+            self.selected_layout.next_seq();
+            self.selected_layout.waiting = None;
+            self.selected_layout.queued = Some(QueuedLayout::Folder {
+                wrap_room: self.wrap_room_for(false),
+            });
+            return;
+        }
+
+        let request = self.prepare_request(laid.clone(), &view, target);
+        if !request.offload {
+            self.selected_layout.next_seq();
+            self.selected_layout.waiting = None;
+            self.selected_layout.queued = None;
+            if let Some(built) = compute_layout(request, &|| false) {
+                self.install_selected_layout(built);
+            }
+            return;
+        }
+
+        self.queue_offloaded_request(request);
+    }
+
+    /// Resolves the current file or folder target, returning `None` when nothing can lay out now
+    /// (no selection, missing folder, or a single file waiting for its head text).
+    fn resolve_layout_target(&mut self, view: &rows::Source<'_>) -> Option<InstalledTarget> {
+        let target = if let Some(path) = self.folder.as_ref().map(|folder| folder.path.clone()) {
+            let files = self.folder_members(&path)?;
+            if let Some(folder) = &mut self.folder {
+                folder.files.clone_from(&files);
+            }
+            InstalledTarget::Folder(FolderPreview { path, files })
+        } else {
+            InstalledTarget::File(self.selected.clone()?)
+        };
+        if let InstalledTarget::File(path) = &target
+            && self.file_waits_for_text(view, path)
+        {
+            return None;
+        }
+        Some(target)
+    }
+
+    /// Builds one immutable [`LayoutRequest`] in a single pass over the target file or folder,
+    /// computing its inputs, wrap room and offload decision together.
+    fn prepare_request(
+        &self,
+        laid: Laid,
+        view: &rows::Source<'_>,
+        target: InstalledTarget,
+    ) -> LayoutRequest {
+        let folds = Folds {
+            context: self.folds.context,
+            texts: HashMap::new(),
+            gaps: self.folds.gaps.clone(),
+            files: self.folds.files.clone(),
+            units: self.folds.units.clone(),
+            opened: self.folds.opened.clone(),
+            approved: self.folds.approved,
+            view: self.presented.view,
+            layout: self.presented.layout,
+            single_file: true,
+            pending: self.pending.clone(),
+            expanded: self.folds.expanded.clone(),
+            syntax: HashMap::new(),
+            pdf: None,
+            data: None,
+        };
+        match target {
+            InstalledTarget::File(path) => self.prepare_file_request(laid, view, path, folds),
+            InstalledTarget::Folder(folder) => self.prepare_folder_request(laid, view, folder, folds),
+        }
+    }
+
+    /// Estimates the line count of `units` for the offload threshold.
+    fn estimated_unit_lines(&self, view: &rows::Source<'_>, units: &[UnitId]) -> usize {
+        units
+            .iter()
+            .filter_map(|&unit| view.unit(unit).ok())
+            .filter_map(|record| record.chunk())
+            .map(|chunk| chunk.old.len + chunk.new.len + self.folds.context * 2)
+            .sum()
+    }
+
+    /// Builds a single-file [`LayoutRequest`] in one pass, invoking [`Self::data_view`] at most
+    /// once.
+    fn prepare_file_request(
+        &self,
+        laid: Laid,
+        view: &rows::Source<'_>,
+        path: String,
+        mut folds: Folds,
+    ) -> LayoutRequest {
+        let units = view.units_of_file(&path);
+        let mut est_lines = self.estimated_unit_lines(view, &units);
+        if let Some(file) = units.first().and_then(|&unit| view.file(unit).ok()) {
+            if let Some(text) = file
+                .new
+                .as_ref()
+                .and_then(|side| self.blobs.texts.get(&side.oid))
+            {
+                if self.presented.view == DiffView::File {
+                    est_lines = est_lines.max(text.lines.len());
+                }
+                folds.texts.insert(path.clone(), Arc::clone(text));
+            }
+            let syntax = self.blobs.file_syntax(view, file);
+            folds.syntax.insert(path.clone(), Arc::new(syntax));
+        }
+        folds.pdf = self.pdf_rows(&path);
+        let data = self.data_view(view, &path);
+        let data_entries = data.as_ref().and_then(|data| match &data.shows {
+            DataShows::Entries { entries, .. } => Some(entries.len()),
+            DataShows::Fallback(_) => None,
+        });
+        let wrap_room = self.wrap_room_for(data_entries.is_some());
+        let offload = est_lines >= ASYNC_LAYOUT_LINES
+            || data_entries.is_some_and(|count| count >= ASYNC_LAYOUT_LINES);
+        folds.data = data;
+        LayoutRequest {
+            target: InstalledTarget::File(path),
+            shown: self.shown,
+            laid,
+            units,
+            folds: Arc::new(folds),
+            presentation: self.presented,
+            wrap_room,
+            offload,
+        }
+    }
+
+    /// Builds a folder [`LayoutRequest`] in one single pass over the analysis files.
+    fn prepare_folder_request(
+        &self,
+        laid: Laid,
+        view: &rows::Source<'_>,
+        folder: FolderPreview,
+        mut folds: Folds,
+    ) -> LayoutRequest {
+        folds.view = DiffView::Hunks;
+        let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
+        let mut by_file: HashMap<&str, Vec<UnitId>> = HashMap::new();
+        let mut est_lines = 0usize;
+        for file in &view.analysis().files {
+            let shown = file.display_path();
+            let Some(&shown) = wanted.get(shown) else {
+                continue;
+            };
+            let file_units: Vec<UnitId> =
+                file.units.iter().map(|&index| view.id(index)).collect();
+            if est_lines < ASYNC_LAYOUT_LINES {
+                est_lines += self.estimated_unit_lines(view, &file_units);
+            }
+            by_file.entry(shown).or_default().extend(file_units);
+            if let Some(text) = file
+                .new
+                .as_ref()
+                .and_then(|side| self.blobs.texts.get(&side.oid))
+            {
+                folds.texts.insert(shown.to_owned(), Arc::clone(text));
+            }
+            let syntax = self.blobs.file_syntax(view, file);
+            folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
+        }
+        folds.single_file = by_file.len() == 1;
+        let offload =
+            folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
+        let units: Vec<UnitId> = folder
+            .files
+            .iter()
+            .filter_map(|path| by_file.remove(path.as_str()))
+            .flatten()
+            .collect();
+        LayoutRequest {
+            target: InstalledTarget::Folder(folder),
+            shown: self.shown,
+            laid,
+            units,
+            folds: Arc::new(folds),
+            presentation: Presentation {
+                view: DiffView::Hunks,
+                ..self.presented
+            },
+            wrap_room: self.wrap_room_for(false),
+            offload,
+        }
+    }
+
+    /// Spawns or coalesces an offloaded [`LayoutRequest`] on `Lane::Selected`.
+    fn queue_offloaded_request(&mut self, request: LayoutRequest) {
+        let mut stamp = self.request_stamp(self.selected_layout.current_seq(), &request);
+        if let Some(running) = self.selected_layout.running()
+            && running.stamp == stamp
+            && running.target == request.target
+            && same_fold_state(&running.folds, &request.folds, &request.folds.pending)
+            && running.folds.texts.len() == request.folds.texts.len()
+            && running.folds.texts.iter().all(|(path, text)| {
+                request
+                    .folds
+                    .texts
+                    .get(path)
+                    .is_some_and(|wanted| Arc::ptr_eq(text, wanted))
+            })
+            && running.folds.syntax == request.folds.syntax
+        {
+            return;
+        }
+
+        self.selected_layout.waiting = None;
+        stamp.id = self.selected_layout.next_seq();
+        let prepared = PreparedLayout { stamp, request };
+        if self.selected_layout.in_flight.is_some() {
+            self.selected_layout.queued = Some(QueuedLayout::Prepared(Box::new(prepared)));
+        } else {
+            self.start_offloaded_request(prepared);
+        }
+    }
+
+    fn start_offloaded_request(&mut self, prepared: PreparedLayout) {
+        let PreparedLayout { stamp, request } = prepared;
+        let id = stamp.id;
+        let seq = Arc::clone(&self.selected_layout.seq);
+        self.selected_layout.in_flight = Some(RunningLayout {
+            stamp: stamp.clone(),
+            target: request.target.clone(),
+            folds: Arc::clone(&request.folds),
+        });
+        self.spawn(
+            Lane::Selected,
+            Subject::Always(Because::Layout),
+            move || {
+                let cancelled = || seq.load(Ordering::Relaxed) != id;
+                let built = compute_layout(request, &cancelled);
+                Outcome::LaidOut(Box::new(LaidOut { stamp, built }))
+            },
+        );
+    }
+
+    /// Builds the O(1) [`RequestStamp`] for an offloaded [`LayoutRequest`].
+    fn request_stamp(&self, id: u64, request: &LayoutRequest) -> RequestStamp {
+        #[cfg(test)]
+        self.selected_layout
+            .key_builds
+            .set(self.selected_layout.key_builds.get() + 1);
+        let (pdf, data) = match &request.target {
+            InstalledTarget::File(path) => (request.folds.pdf.clone(), self.data.layout_key(path)),
+            InstalledTarget::Folder(_) => (None, None),
+        };
+        RequestStamp {
+            id,
+            shown: request.shown,
+            version: self.version,
+            revision: self.snapshot.as_ref().map(|snapshot| snapshot.revision),
+            policy: self.policy(),
+            presentation: request.presentation,
+            wrap_room: request.wrap_room,
+            context: request.folds.context,
+            approved: request.folds.approved,
+            pdf,
+            data,
+        }
+    }
+
+    /// Verifies in O(1) file walks (zero walks over analysis files) that an offloaded layout's
+    /// [`RequestStamp`], target, folds and pending marks still match the model's current state.
+    fn matches_request(
+        &self,
+        stamp: &RequestStamp,
+        target: &InstalledTarget,
+        folds: &Folds,
+    ) -> bool {
+        if stamp.id != self.selected_layout.current_seq()
+            || stamp.shown != self.shown
+            || stamp.version != self.version
+            || stamp.revision != self.snapshot.as_ref().map(|snapshot| snapshot.revision)
+            || stamp.policy != self.policy()
+            || stamp.context != self.folds.context
+            || stamp.approved != self.folds.approved
+        {
+            return false;
+        }
+        match (target, &self.folder, &self.selected) {
+            (InstalledTarget::Folder(expected), Some(current), _) => {
+                if expected != current
+                    || stamp.presentation
+                        != (Presentation {
+                            view: DiffView::Hunks,
+                            ..self.presented
+                        })
+                    || stamp.wrap_room != self.wrap_room_for(false)
+                {
+                    return false;
+                }
+            }
+            (InstalledTarget::File(expected), None, Some(current)) => {
+                let data_key = self.data.layout_key(expected);
+                let wrap_room =
+                    self.wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
+                if expected != current
+                    || stamp.presentation != self.presented
+                    || stamp.wrap_room != wrap_room
+                    || stamp.pdf != self.pdf_rows(expected)
+                    || stamp.data != data_key
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        same_fold_state(folds, &self.folds, &self.pending)
+    }
+
+    /// Takes in the result of a background selected-layout job: stages it for publication when
+    /// its stamp and fold state still match, or drops it and starts the queued request.
+    pub(super) fn laid_out_selected(&mut self, laid_out: LaidOut) {
+        let LaidOut { stamp, built } = laid_out;
+        if self
+            .selected_layout
+            .in_flight
+            .take_if(|running| running.stamp.id == stamp.id)
+            .is_none()
+        {
+            return;
+        }
+
+        if let Some(queued) = self.selected_layout.queued.take() {
+            match queued {
+                QueuedLayout::Prepared(prepared)
+                    if self.matches_request(
+                        &prepared.stamp,
+                        &prepared.request.target,
+                        &prepared.request.folds,
+                    ) =>
+                {
+                    self.start_offloaded_request(*prepared);
+                }
+                _ => self.request_layout(),
+            }
+        } else if let Some(built) = built
+            && self.matches_request(&stamp, &built.view.target, &built.folds)
+        {
+            self.selected_layout.waiting = Some(WaitingLayout { stamp, built });
+        }
+    }
+
+    /// Clears the installed rows and hunk ranges without resetting active async layout tracking.
+    fn clear_installed_rows(&mut self) {
+        self.rows = Arc::new(Layout::default());
+        self.hunk_rows.clear();
+        self.selected_layout.installed = None;
+    }
+
+    /// Clears installed rows and async layout tracking while preserving pending navigation intent
+    /// (for example while a newly selected file waits for its head text to land).
+    fn clear_installed_view_only(&mut self) {
+        self.selected_layout.reset();
+        self.clear_installed_rows();
+    }
+
+    /// Clears installed rows, active layout tracking and pending navigation intent.
+    pub(super) fn clear_selected_rows(&mut self) {
+        self.selected_layout.reset();
+        self.pending_nav.reset();
+        self.clear_installed_rows();
+    }
+
+    /// Whether `path` is currently waiting for its head text to land before laying out.
+    fn file_waits_for_text(&self, view: &rows::Source<'_>, path: &str) -> bool {
+        if self.text_waits {
+            return true;
+        }
+        let units = view.units_of_file(path);
+        let file = units.first().and_then(|&unit| view.file(unit).ok());
+        file.and_then(|file| file.new.as_ref())
+            .is_some_and(|side| self.urgent_text.wants(&side.oid))
+    }
+
+    /// Installs `built`'s rows, review targets and fold caches atomically, then applies any
+    /// pending model-owned navigation intent.
+    fn install_selected_layout(&mut self, built: BuiltLayout) {
+        let selected_hunk = self.rows.hunks.get(self.hunk).cloned();
+        self.rows = built.layout;
+        self.hunk_rows = built.hunk_rows;
+        let folds = Arc::unwrap_or_clone(built.folds);
+        self.folds.texts = folds.texts;
+        self.folds.syntax = folds.syntax;
+        self.folds.view = folds.view;
+        self.folds.layout = folds.layout;
+        self.folds.single_file = folds.single_file;
+        self.folds.pending = folds.pending;
+        self.selected_layout.installed = Some(built.view);
+
+        if let Some(found) = selected_hunk.and_then(|hunk| self.rows.hunk_like(&hunk)) {
+            self.hunk = found;
+        }
+        self.hunk = self.hunk.min(self.hunk_rows.len().saturating_sub(1));
+        self.remark_buffer();
+        self.refresh_find(Mode::Diff);
+
+        let PendingNav {
+            landing,
+            after_approval,
+            buffer_restore,
+        } = self.pending_nav.take_all();
+        if let Some(landing) = landing {
+            self.apply_landing(landing);
+        }
+        if let Some(ApprovalAdvance { after, .. }) = after_approval
+            && self.mode == Mode::Diff
+            && !self.shows_data()
+        {
+            self.after_approval(&after);
+        }
+        if let Some(restore) = buffer_restore
+            && self.mode == Mode::Buffer
+        {
+            self.apply_buffer_restore(restore);
+        }
+        self.land_opening();
+    }
+
+    /// Positions hunk selection and diff scroll according to `landing` after rows install.
+    fn apply_landing(&mut self, landing: ViewLanding) {
+        match landing {
+            ViewLanding::RevealHunk => self.reveal_hunk(),
+            ViewLanding::ShowFile { place, after } => {
+                self.apply_show_file_landing(place.as_ref(), after);
+            }
+            ViewLanding::ShowFolder => {
+                self.hunk = 0;
+                self.diff_scroll.stop();
+                self.diff_scroll.jump(0.0);
+                self.text.reset();
+                self.unified_text.reset();
+            }
+            ViewLanding::KeepFolderTop { old, top, key } => {
+                if let Some(row) = key.and_then(|key| key.find(&self.rows)) {
+                    let top = DiffAnchor {
+                        top: Anchor { row, ..top },
+                        start: same_start(&old, top.row, &self.rows, row),
+                    };
+                    self.diff_scroll.jump(diff_offset(&self.rows, top));
+                }
+            }
+            ViewLanding::KeepInPlace(in_place) => self.apply_in_place_landing(&in_place),
+            ViewLanding::KeepCapturePlace(capture) => self.apply_capture_landing(*capture),
+            ViewLanding::Transition {
+                before,
+                diff,
+                remapped,
+            } => self.apply_transition_landing(&before, diff, remapped),
+            ViewLanding::FollowWrap { place } => {
+                self.diff_scroll.stop();
+                let viewport = self.grid().viewports.diff;
+                self.diff_scroll.jump(frame::clamp(
+                    diff_offset(&self.rows, place),
+                    self.scroll_rows(List::Diff),
+                    viewport,
+                ));
+            }
+            ViewLanding::SelectUnit(unit) => {
+                if self.mode == Mode::Diff
+                    && let Some(first) = self.rows.hunk_of(unit, None)
+                {
+                    self.select_hunk(first);
+                }
+            }
+            ViewLanding::DataTop { reveal } => {
+                if self.shows_data() {
+                    self.diff_scroll.stop();
+                    self.diff_scroll.jump(0.0);
+                    if reveal {
+                        self.reveal_entry();
+                    }
+                }
+            }
+            ViewLanding::ShowTextAt { unit, line } => {
+                if let Some(hunk) = self.rows.hunk_of(unit, line) {
+                    self.select_hunk_at_once(hunk);
+                }
+            }
+            ViewLanding::StepPage => {
+                self.diff_scroll.stop();
+                self.diff_scroll.jump(0.0);
+            }
+        }
+    }
+
+    /// Applies [`ViewLanding::KeepInPlace`] after rows install.
+    fn apply_in_place_landing(&mut self, in_place: &InPlaceLanding) {
+        let InPlaceLanding {
+            target,
+            selected,
+            top,
+            top_at,
+            key,
+            select_first_entry,
+        } = in_place;
+        let same = selected
+            .as_ref()
+            .filter(|(_, hunk)| self.rows.hunks.get(self.hunk) == Some(hunk));
+        let offset = match same {
+            Some(&(start, _)) => self
+                .hunk_rows
+                .get(self.hunk)
+                .map(|rows| *target + scroll::rows(rows.start) - scroll::rows(start)),
+            None => key
+                .as_ref()
+                .and_then(|key| key.find_line(&self.rows))
+                .map(|row| {
+                    let top = Anchor { row, ..*top };
+                    let now_at = diff_offset(&self.rows, DiffAnchor::line(top));
+                    *target + now_at - *top_at
+                }),
+        };
+        if let Some(offset) = offset.filter(|&offset| (offset - *target).abs() > f64::EPSILON) {
+            self.diff_scroll.stop();
+            self.diff_scroll.jump(offset);
+        }
+        if *select_first_entry {
+            self.data.select_first_entry(&self.rows);
+        }
+    }
+
+    /// Applies [`ViewLanding::KeepCapturePlace`] after a live capture's rows install.
+    fn apply_capture_landing(&mut self, capture: CaptureLanding) {
+        let CaptureLanding {
+            carried_hunk,
+            hunk_line,
+            top,
+            anchor,
+        } = capture;
+        let followed = carried_hunk
+            .as_ref()
+            .and_then(|hunk| self.rows.hunk_like(hunk));
+        self.hunk = followed.unwrap_or_else(|| self.nearest_hunk(hunk_line));
+        let top_anchor = top
+            .and_then(|(key, unit)| key.find_moved(unit, &self.rows))
+            .map_or(anchor, |row| Anchor { row, ..anchor });
+        let viewport = self.grid().viewports.diff;
+        self.diff_scroll.stop();
+        self.diff_scroll.jump(frame::clamp(
+            diff_offset(&self.rows, DiffAnchor::line(top_anchor)),
+            self.scroll_rows(List::Diff),
+            viewport,
+        ));
+    }
+
+    /// Reopens the review buffer at the cursor saved before a live capture, while the reviewer is
+    /// still in buffer mode.
+    fn apply_buffer_restore(&mut self, restore: BufferRestore) {
+        let BufferRestore { cursor, had_hunk } = restore;
+        self.enter_buffer();
+        if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
+            self.set_buffer_cursor(cursor.row, cursor.col);
+            if had_hunk && self.buffer_hunk() != Some(self.hunk) {
+                self.set_buffer_cursor(start.row, start.col);
+            }
+        }
+        if self.mode == Mode::Buffer && self.buffer.is_none() {
+            self.enter_mode(Mode::Diff);
+        }
+    }
+
+    /// Applies [`ViewLanding::Transition`] after rows install.
+    fn apply_transition_landing(&mut self, before: &Layout, diff: Anchor, remapped: bool) {
+        let top = before.row_on_screen(diff.row);
+        let source = match top.map(|row| RowKey::of(before, row)) {
+            Some(key) if remapped => key.find(&self.rows).or(top.map(|row| row.source)),
+            _ => top.map(|row| row.source),
+        };
+        let anchor = source.map_or_else(DiffAnchor::default, |source| DiffAnchor {
+            top: Anchor {
+                row: source,
+                ..diff
+            },
+            start: same_start(before, diff.row, &self.rows, source),
+        });
+        let viewport = self.grid().viewports.diff;
+        let rows = self.scroll_rows(List::Diff);
+        self.diff_scroll.jump(frame::clamp(
+            diff_offset(&self.rows, anchor),
+            rows,
+            viewport,
+        ));
+    }
+
+    /// Applies [`ViewLanding::ShowFile`] after a file's rows and review targets are installed.
+    fn apply_show_file_landing(&mut self, place: Option<&Place>, after: AfterShowFile) {
+        self.hunk = 0;
+        if self.shows_data() {
+            self.diff_scroll.stop();
+            self.diff_scroll.jump(0.0);
+        } else {
+            if let Some(hunk) = place.and_then(|place| self.rows.hunk_like(place.hunk.as_ref()?)) {
+                self.hunk = hunk;
+            }
+            if place.is_none() {
+                self.select_first_open_hunk();
+            }
+            self.diff_scroll.stop();
+            let top = place.map_or_else(Anchor::default, |place| match &place.key {
+                Some(key)
+                    if place.view != self.presented.view
+                        || place.layout != self.presented.layout =>
+                {
+                    key.find(&self.rows)
+                        .map_or(place.top, |row| Anchor { row, ..place.top })
+                }
+                _ => place.top,
+            });
+            let offset = match place {
+                Some(_) => diff_offset(&self.rows, DiffAnchor::line(top)),
+                None => self.hunk_landing().unwrap_or(0.0),
+            };
+            self.diff_scroll.jump(offset);
+            self.text.reset();
+            self.unified_text.reset();
+        }
+
+        match after {
+            AfterShowFile::Default => {}
+            AfterShowFile::SelectHunkAtOnce(hunk) => self.select_hunk_at_once(hunk),
+            AfterShowFile::SelectOpenHunk { forward } => {
+                let hunk = if forward {
+                    self.open_hunk_after(None)
+                } else {
+                    self.open_hunk_before(usize::MAX)
+                };
+                self.select_hunk_at_once(hunk.unwrap_or(0));
+            }
+            AfterShowFile::FollowUnit(unit) => {
+                if let Some(hunk) = self.rows.hunk_of(unit, None) {
+                    self.select_hunk(hunk);
+                }
+            }
+            AfterShowFile::OpenChanged { path, line, column } => {
+                self.open_changed_after_layout(&path, line, column);
+            }
+        }
+    }
+}

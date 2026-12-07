@@ -453,52 +453,61 @@ impl Model {
         // density.
         let grid = self.grid();
         let presentation = self.presentation_in(&grid);
-        if presentation != self.presented
+        let rebuilt = presentation != self.presented
             || self.folds.approved != approved_before
-            || self.policy() != policy_before
-        {
+            || self.policy() != policy_before;
+        if rebuilt {
             self.presented = presentation;
             // The diff's rows are new, so row and column of a selection in it mean other text.
             self.drop_selection(|selection| selection.pane == Pane::Diff);
-            self.rebuild();
+            let remapped = self.folds.approved != approved
+                || self.policy() != policy
+                || self.presented.view != view
+                || self.presented.layout != layout;
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::Transition {
+                    before,
+                    diff,
+                    remapped,
+                });
+            self.request_layout();
+        } else {
+            // Every list back at its row, within the new extent. Rows laid out with other folds
+            // are other rows, so the diff's line is found again by what it showed.
+            let top = before.row_on_screen(diff.row);
+            let source = match top.map(|row| RowKey::of(&before, row)) {
+                Some(key)
+                    if self.folds.approved != approved
+                        || self.policy() != policy
+                        || self.presented.view != view
+                        || self.presented.layout != layout =>
+                {
+                    key.find(&self.rows).or(top.map(|row| row.source))
+                }
+                _ => top.map(|row| row.source),
+            };
+            let diff = source.map_or_else(DiffAnchor::default, |source| DiffAnchor {
+                top: Anchor {
+                    row: source,
+                    ..diff
+                },
+                start: same_start(&before, diff.row, &self.rows, source),
+            });
+            // Done with the rows the place was taken on, so rewrapping below changes the rows in
+            // place rather than copying them.
+            drop(before);
+            let rows = self.scroll_rows(frame::List::Diff);
+            self.diff_scroll.jump(frame::clamp(
+                diff_offset(&self.rows, diff),
+                rows,
+                grid.viewports.diff,
+            ));
         }
-
-        // Every list back at its row, within the new extent. Rows laid out with other folds
-        // are other rows, so the diff's line is found again by what it showed.
-        let top = before.row_on_screen(diff.row);
-        let source = match top.map(|row| RowKey::of(&before, row)) {
-            Some(key)
-                if self.folds.approved != approved
-                    || self.policy() != policy
-                    || self.presented.view != view
-                    || self.presented.layout != layout =>
-            {
-                key.find(&self.rows).or(top.map(|row| row.source))
-            }
-            _ => top.map(|row| row.source),
-        };
-        let diff = source.map_or_else(DiffAnchor::default, |source| DiffAnchor {
-            top: Anchor {
-                row: source,
-                ..diff
-            },
-            start: same_start(&before, diff.row, &self.rows, source),
-        });
-        // Done with the rows the place was taken on, so rewrapping below changes the rows in
-        // place rather than copying them.
-        drop(before);
         let Viewports {
-            diff: diff_viewport,
             buffer: buffer_viewport,
             tree: tree_viewport,
             ..
         } = grid.viewports;
-        let rows = self.scroll_rows(frame::List::Diff);
-        self.diff_scroll.jump(frame::clamp(
-            diff_offset(&self.rows, diff),
-            rows,
-            diff_viewport,
-        ));
         let rows = self.visible_tree().len();
         self.tree_scroll
             .jump(frame::clamp(tree.offset(tree.row), rows, tree_viewport));

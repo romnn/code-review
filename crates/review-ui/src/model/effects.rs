@@ -150,6 +150,9 @@ pub(super) enum Because {
     Refresh,
     /// It fills caches keyed by blob, whose content an object ID never lets go stale.
     Content,
+    /// It lays out the selected diff's rows off the UI thread, checking its full request key
+    /// before landing and at publication.
+    Layout,
     /// It only marks the passing of time, for what shows how long ago something happened or
     /// that something runs.
     Clock,
@@ -180,6 +183,8 @@ pub(super) enum Outcome {
     TextsRead(TextsRead),
     /// One file's highlights, made in the background.
     Highlighted(Highlighted),
+    /// A large selected file or folder diff laid out in the background.
+    LaidOut(Box<super::selected::LaidOut>),
     /// A changed file's versions, compared as images, or nothing once the selected file
     /// showed another pair before the job ended.
     Compared(Option<Box<super::compare::Compared>>),
@@ -502,6 +507,7 @@ impl Model {
             | Outcome::Replayed(_)
             | Outcome::Verified(..)
             | Outcome::Highlighted(_)
+            | Outcome::LaidOut(_)
             | Outcome::TrustRead(_)
             | Outcome::Revoked
             | Outcome::Guarded(_)
@@ -560,6 +566,7 @@ impl Model {
             Outcome::Verified(verified, request) => self.verified(verified, request),
             Outcome::TextsRead(read) => self.texts_read(read),
             Outcome::Highlighted(highlighted) => self.highlighted(highlighted),
+            Outcome::LaidOut(laid_out) => self.laid_out_selected(*laid_out),
             Outcome::Compared(compared) => self.compared(compared.map(|compared| *compared)),
             Outcome::PdfRead(read) => self.pdf_read(read.map(|read| *read)),
             Outcome::DataRead(read) => self.data_read(read.map(|read| *read)),

@@ -15,6 +15,7 @@ use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
+use super::selected::ApprovalAdvance;
 use super::trust::Decision;
 use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, overview, plural};
 use crate::rows;
@@ -52,96 +53,76 @@ impl Model {
     /// buffer must be that file's.
     /// Only a verified review has units to mark: the pending view has none.
     pub(super) fn review_target(&self) -> Result<(Vec<UnitId>, String), String> {
+        use super::selected::InstalledTarget;
+
         let nothing = || "Nothing here to review.".to_owned();
-        let Some(view) = self.view() else {
+        if self.view().is_none() {
             return Err(self
                 .checking
                 .as_ref()
                 .map_or_else(nothing, super::pending::Pending::refusal));
-        };
-        let shown = self.rows.files.first().map(|section| section.path.as_str());
+        }
+        let installed = self.installed_view();
         let selected = self.selected.as_deref();
         match self.mode {
-            Mode::Tree => {
-                let index = self.tree_index().ok_or_else(nothing)?;
-                let node = self.tree.get(index).ok_or_else(nothing)?;
-                if node.kind == review_core::tree::NodeKind::Directory {
-                    // A filtered folder shows only some of its files; marking it would mark
-                    // the hidden ones.
-                    if self.needs_review {
-                        return Err("The tree hides approved files: mark files one by one, \
-                                    or press O to show them and mark the whole folder."
-                            .to_owned());
-                    }
-                    if self.filter_query().is_some() {
-                        return Err("The filter hides some of this folder's files: mark files \
-                                    one by one, or clear the filter with Esc to mark the whole \
-                                    folder."
-                            .to_owned());
-                    }
-                    // A folder acts on the files it shows, which its diff shows too.
-                    let files = state::folder_files(&self.tree, index);
-                    let previewed = self.folder.as_ref().is_some_and(|folder| {
-                        folder.path == node.path && folder.files.iter().eq(files.iter())
-                    });
-                    if !previewed {
-                        return Err("The folder's diff is not the one shown; move the cursor \
-                                    to show it first."
-                            .to_owned());
-                    }
-                    let units = files
-                        .into_iter()
-                        .flat_map(|path| view.units_of_file(path))
-                        .collect();
-                    return Ok((units, node.path.clone()));
-                }
-                if self.folder.is_some()
-                    || selected != Some(node.path.as_str())
-                    || shown != selected
-                {
-                    return Err("The file under the cursor is not the one shown; move the \
-                                cursor to show it first."
-                        .to_owned());
-                }
-                if self.shows_data() {
-                    return self.data_marks();
-                }
-                Ok((view.units_of_file(&node.path), node.path.clone()))
-            }
+            Mode::Tree => self.tree_review_target(installed, selected),
             Mode::Diff if self.folder.is_some() => {
+                let Some(InstalledTarget::Folder(folder)) = installed.map(|view| &view.target)
+                else {
+                    if self.selected_layout.has_active() {
+                        return Err("The folder's diff is still loading; wait for it to show \
+                                    before marking it."
+                            .to_owned());
+                    }
+                    return Err(nothing());
+                };
                 let file = self.hunk_section().ok_or_else(nothing)?;
-                let members = self
-                    .folder()
-                    .and_then(|folder| self.folder_members(folder))
-                    .unwrap_or_default();
-                if !members.contains(&file.path) {
+                if !folder.files.contains(&file.path) {
                     return Err(nothing());
                 }
-                Ok((
-                    self.hunk_units(),
-                    format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
-                ))
-            }
-            Mode::Diff | Mode::Buffer
-                if self.folder.is_some() || shown.is_none() || shown != selected =>
-            {
-                Err(nothing())
-            }
-            Mode::Diff if self.shows_data() => self.data_marks(),
-            Mode::Diff => {
                 let units = self.hunk_units();
                 if units.is_empty() {
                     return Err(nothing());
                 }
-                // A PDF's one unit is the whole PDF, whatever page shows.
-                let what = if self.approves_pdf() {
-                    "the PDF".to_owned()
-                } else {
-                    format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len())
-                };
-                Ok((units, what))
+                Ok((
+                    units,
+                    format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
+                ))
             }
-            Mode::Buffer => {
+            Mode::Diff | Mode::Buffer => {
+                let matches_installed = self.folder.is_none()
+                    && selected.is_some()
+                    && matches!(
+                        installed.map(|view| &view.target),
+                        Some(InstalledTarget::File(path)) if selected == Some(path.as_str())
+                    );
+                if !matches_installed {
+                    if self.folder.is_none()
+                        && selected.is_some()
+                        && self.selected_layout.has_active()
+                    {
+                        return Err("The file's diff is still loading; wait for it to show before \
+                                    marking it."
+                            .to_owned());
+                    }
+                    return Err(nothing());
+                }
+                if self.mode == Mode::Diff && self.shows_data() {
+                    return self.data_marks();
+                }
+                if self.mode == Mode::Diff {
+                    let units = self.hunk_units();
+                    if units.is_empty() {
+                        return Err(nothing());
+                    }
+                    // A PDF's one unit is the whole PDF, whatever page shows.
+                    let what = if self.approves_pdf() {
+                        "the PDF".to_owned()
+                    } else {
+                        format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len())
+                    };
+                    return Ok((units, what));
+                }
                 let hunk = self.buffer_hunk().ok_or_else(nothing)?;
                 let units = vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit];
                 Ok((
@@ -150,6 +131,78 @@ impl Model {
                 ))
             }
         }
+    }
+
+    /// Resolves the tree cursor's review target strictly from `installed`, never from a blank or
+    /// still-loading preview.
+    fn tree_review_target(
+        &self,
+        installed: Option<&super::selected::InstalledView>,
+        selected: Option<&str>,
+    ) -> Result<(Vec<UnitId>, String), String> {
+        use super::selected::InstalledTarget;
+
+        let nothing = || "Nothing here to review.".to_owned();
+        let index = self.tree_index().ok_or_else(nothing)?;
+        let node = self.tree.get(index).ok_or_else(nothing)?;
+        if node.kind == review_core::tree::NodeKind::Directory {
+            // A filtered folder shows only some of its files; marking it would mark the hidden
+            // ones.
+            if self.needs_review {
+                return Err("The tree hides approved files: mark files one by one, \
+                            or press O to show them and mark the whole folder."
+                    .to_owned());
+            }
+            if self.filter_query().is_some() {
+                return Err("The filter hides some of this folder's files: mark files \
+                            one by one, or clear the filter with Esc to mark the whole \
+                            folder."
+                    .to_owned());
+            }
+            // A folder acts only on what the installed folder view actually shows.
+            let files = state::folder_files(&self.tree, index);
+            if let Some(view) = installed
+                && let InstalledTarget::Folder(folder) = &view.target
+                && folder.path == node.path
+                && folder.files.iter().eq(files.iter())
+            {
+                return Ok((view.units.clone(), node.path.clone()));
+            }
+            if self.folder.as_ref().is_some_and(|folder| {
+                folder.path == node.path && folder.files.iter().eq(files.iter())
+            }) {
+                return Err("The folder's diff is still loading; wait for it to show \
+                            before marking it."
+                    .to_owned());
+            }
+            return Err("The folder's diff is not the one shown; move the cursor to \
+                        show it first."
+                .to_owned());
+        }
+        if let Some(view) = installed
+            && self.folder.is_none()
+            && selected == Some(node.path.as_str())
+            && let InstalledTarget::File(path) = &view.target
+            && path == &node.path
+        {
+            if self.shows_data() {
+                return self.data_marks();
+            }
+            return Ok((view.units.clone(), node.path.clone()));
+        }
+        if self.folder.is_none()
+            && selected == Some(node.path.as_str())
+            && self.selected_layout.has_active()
+        {
+            return Err("The file's diff is still loading; wait for it to show before \
+                        marking it."
+                .to_owned());
+        }
+        Err(
+            "The file under the cursor is not the one shown; move the cursor to show it \
+             first."
+                .to_owned(),
+        )
     }
 
     /// The units a review key acts on in a data view, those it shows whole, or why there are
@@ -266,13 +319,20 @@ impl Model {
             state::toggled(&badges, toward)
         };
         let data = self.shows_data();
-        let after = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
-            .then(|| self.hunks_after());
+        let advance = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
+            .then(|| ApprovalAdvance {
+                approved: units.clone(),
+                after: self.hunks_after(),
+            });
         if !self.queue_mark(units, verdict, &what) {
             return;
         }
-        if let Some(after) = after {
-            self.after_approval(&after);
+        if let Some(advance) = advance {
+            if self.selected_layout.has_active() {
+                self.pending_nav.set_after_approval(advance);
+            } else {
+                self.after_approval(&advance.after);
+            }
         }
         // What the data view leaves to the text is said too, so the file is not taken for done.
         let text_only = self
@@ -307,12 +367,9 @@ impl Model {
         self.revealed();
         self.folds.units.remove(&unit);
         self.folds.opened.insert(unit);
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::SelectUnit(unit));
         self.rebuild();
-        if self.mode == Mode::Diff
-            && let Some(first) = self.rows.hunk_of(unit, None)
-        {
-            self.select_hunk(first);
-        }
         self.set_status("Unfolded: press Space to approve this change.");
     }
 
@@ -513,7 +570,7 @@ impl Model {
     /// folder's diff; or, when it has nothing left to review, keeps the hunk and says what is
     /// next. It never leaves the diff by itself, so a held Space never approves code of a file
     /// the reviewer has not seen.
-    fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
+    pub(super) fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
         // Each unit's hunks, found as [`rows::Layout::hunk_of`] finds them, in one pass.
         let mut own: HashMap<UnitId, Vec<(Option<usize>, usize)>> = HashMap::new();
         for (index, hunk) in self.rows.hunks.iter().enumerate() {
@@ -576,6 +633,9 @@ impl Model {
                 "Revision {newer} is available; press R to switch to it before reviewing."
             ));
             return false;
+        }
+        if verdict != MarkVerdict::Accepted {
+            self.pending_nav.supersede_approval(&units);
         }
         for &unit in &units {
             self.pending.insert(unit, verdict);
@@ -900,8 +960,7 @@ impl Model {
         self.folds.gaps.clear();
         self.places.clear();
         self.set_buffer(None);
-        self.rows = std::sync::Arc::new(rows::Layout::default());
-        self.hunk_rows.clear();
+        self.clear_selected_rows();
         self.hunk = 0;
         self.selected = None;
         self.folder = None;

@@ -52,8 +52,9 @@ impl Review {
     /// taken of; `pull_requests` are what the caller last found for the branches it looked up
     /// (see [`Subject::pull_request`]).
     ///
-    /// Nothing is recorded: the log, the review's pinned snapshots and the caches stay as they
-    /// are, and the reviewed repository is only read.
+    /// Nothing is recorded: the log, the review's pinned snapshots and the correspondence cache
+    /// stay as they are, and the reviewed repository is only read; the most recent provisional
+    /// analysis is kept in a single overwritten cache slot under the shared cache budget.
     /// The capture's objects go into the review's archive, where they stay for as long as
     /// anything holds the review, such as a window that shows the capture or a job that reads
     /// it, although no revision records it: only an open that has the review to itself
@@ -79,7 +80,22 @@ impl Review {
     /// more than its limit, so nothing is captured, and an error when the capture, git or the
     /// log fails.
     pub fn live_history(&self, pull_requests: &[CheckoutPullRequest]) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Once, &mut || Ok(()))
+        self.live_history_with(pull_requests, Looks::Once, &|| false, &mut || Ok(()))?
+            .ok_or(Error::Raced("superseded"))
+    }
+
+    /// Does what [`Self::live_history`] does, returning `Ok(None)` without deriving history or
+    /// analysis when `superseded` already reports that a newer capture is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::live_history`].
+    pub fn live_history_unless(
+        &self,
+        pull_requests: &[CheckoutPullRequest],
+        superseded: &dyn Fn() -> bool,
+    ) -> Result<Option<Capture>, Error> {
+        self.live_history_with(pull_requests, Looks::Once, superseded, &mut || Ok(()))
     }
 
     /// Does what [`Self::live_history`] does, capturing the working tree twice and keeping the
@@ -92,18 +108,34 @@ impl Review {
         &self,
         pull_requests: &[CheckoutPullRequest],
     ) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Twice, &mut || Ok(()))
+        self.live_history_with(pull_requests, Looks::Twice, &|| false, &mut || Ok(()))?
+            .ok_or(Error::Raced("superseded"))
+    }
+
+    /// Does what [`Self::confirmed_live_history`] does, returning `Ok(None)` without deriving
+    /// history or analysis when `superseded` already reports that a newer capture is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::confirmed_live_history`].
+    pub fn confirmed_live_history_unless(
+        &self,
+        pull_requests: &[CheckoutPullRequest],
+        superseded: &dyn Fn() -> bool,
+    ) -> Result<Option<Capture>, Error> {
+        self.live_history_with(pull_requests, Looks::Twice, superseded, &mut || Ok(()))
     }
 
     /// See [`Self::live_history`]; `captured` runs as [`Self::capture`] says, where a test makes
-    /// something happen meanwhile.
+    /// something happen meanwhile, and `superseded` skips derivation when a successor is owed.
     #[tracing::instrument(name = "live_history", skip_all, fields(?looks))]
     fn live_history_with(
         &self,
         pull_requests: &[CheckoutPullRequest],
         looks: Looks,
+        superseded: &dyn Fn() -> bool,
         captured: &mut dyn FnMut() -> Result<(), Error>,
-    ) -> Result<Capture, Error> {
+    ) -> Result<Option<Capture>, Error> {
         if !matches!(
             self.meta.target,
             ReviewTarget::Worktree { .. } | ReviewTarget::Checkout { .. }
@@ -111,6 +143,9 @@ impl Review {
             return Err(Error::InvalidTarget(
                 "only a review of a working tree follows it".to_owned(),
             ));
+        }
+        if superseded() {
+            return Ok(None);
         }
         // The revision the capture follows is the last one recorded before it was taken, read
         // without deriving anything, so the capture waits on nothing the history needs.
@@ -121,13 +156,16 @@ impl Review {
             filtered,
         } = match self.capture(pull_requests, looks, captured)? {
             Observed::Captured(captured) => *captured,
-            Observed::Busy(busy) => return Ok(Capture::Busy(busy)),
-            Observed::Moved => return Ok(Capture::Moved),
-            Observed::Replaced => return Ok(Capture::Replaced),
+            Observed::Busy(busy) => return Ok(Some(Capture::Busy(busy))),
+            Observed::Moved => return Ok(Some(Capture::Moved)),
+            Observed::Replaced => return Ok(Some(Capture::Replaced)),
         };
+        if superseded() {
+            return Ok(None);
+        }
         let recorded = self.history()?;
         if recorded.current() != expected {
-            return Ok(Capture::Moved);
+            return Ok(Some(Capture::Moved));
         }
         let last = recorded.revisions().last().copied();
         let history = if last.is_some_and(|last| {
@@ -157,11 +195,11 @@ impl Review {
             };
             self.live_on(&recorded, live)?
         };
-        Ok(Capture::Captured(Box::new(LiveCapture {
+        Ok(Some(Capture::Captured(Box::new(LiveCapture {
             history,
             subject,
             filtered,
-        })))
+        }))))
     }
 
     /// Returns `recorded`, a history of the recorded revisions, with the provisional revision
@@ -422,9 +460,10 @@ mod tests {
         let (_repo, _data, review) = edited_checkout()?;
         // An earlier capture leaves its history in the memo, which the next one starts from.
         capture(&review)?;
-        let captured =
-            review.live_history_with(&[], Looks::Once, &mut || review.refresh().map(drop))?;
-        assert!(matches!(captured, Capture::Moved));
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
+            review.refresh().map(drop)
+        })?;
+        assert!(matches!(captured, Some(Capture::Moved)));
         Ok(())
     }
 
@@ -432,11 +471,281 @@ mod tests {
     #[test]
     fn a_capture_is_discarded_when_the_clone_is_replaced_meanwhile() -> eyre::Result<()> {
         let (_repo, _data, review) = edited_checkout()?;
-        let captured = review.live_history_with(&[], Looks::Once, &mut || {
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
             let clones = review.dir.data_dir().join("clones");
             std::fs::remove_dir_all(&clones).map_err(|err| Error::io("remove", clones, err))
         })?;
-        assert!(matches!(captured, Capture::Replaced));
+        assert!(matches!(captured, Some(Capture::Replaced)));
+        Ok(())
+    }
+
+    /// Repeating the current capture's analysis digests reuses the single memoized correspondence
+    /// without retaining an LRU of older pairs.
+    #[test]
+    fn correspond_analyses_reuses_same_digests() -> eyre::Result<()> {
+        let checkout = Checkout::recorded_twice()?;
+        let review = &checkout.review;
+        let history = review.history()?;
+        let first = history.view(RevisionNumber::FIRST)?.analysis().clone();
+        let second = history.current_view()?.analysis().clone();
+
+        let once = review.correspond_analyses(&first, &second)?;
+        let again = review.correspond_analyses(&first, &second)?;
+        assert!(
+            Arc::ptr_eq(&once, &again),
+            "same analysis digests reuse current correspondence slot"
+        );
+
+        checkout.write(&[3; VALUES])?;
+        let live = capture(review)?;
+        let third = live.current_view()?.analysis().clone();
+        let other = review.correspond_analyses(&first, &third)?;
+        assert!(!Arc::ptr_eq(&once, &other));
+        assert_eq!(other.newer, third.digest);
+
+        let reloaded = review.correspond_analyses(&first, &second)?;
+        assert!(
+            !Arc::ptr_eq(&once, &reloaded),
+            "a newer correspondence replaces the single slot instead of retaining an LRU"
+        );
+        Ok(())
+    }
+
+    /// A capture superseded while looking at the working tree skips derivation and returns `None`.
+    #[test]
+    fn a_superseded_capture_skips_derivation() -> eyre::Result<()> {
+        let checkout = Checkout::recorded_twice()?;
+        let review = &checkout.review;
+        checkout.write(&[3; VALUES])?;
+        let superseded = std::sync::atomic::AtomicBool::new(false);
+        let result = review.live_history_with(
+            &[],
+            Looks::Once,
+            &|| superseded.load(std::sync::atomic::Ordering::Relaxed),
+            &mut || {
+                superseded.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            },
+        )?;
+        assert!(result.is_none());
+        Ok(())
+    }
+
+    /// A provisional analysis is persisted in one fixed cache slot, reused across fresh review
+    /// opens when the captured pair and effective Git inputs match, overwritten on subsequent
+    /// edits, evicted with the cache budget, and invalidated by format, alignment, attribute or
+    /// rename-config changes.
+    #[test]
+    fn provisional_analysis_cache_reuses_and_validates_inputs() -> eyre::Result<()> {
+        let checkout = Checkout::new()?;
+        checkout.write(&[1; VALUES])?;
+        let first = capture(&checkout.review)?;
+        let slot = checkout.review.dir.provisional_analysis();
+        assert!(slot.exists(), "provisional slot written on capture");
+
+        // Fresh review open with an empty memo hits the provisional slot without recomputing, and
+        // matches a direct analysis that completely bypasses the on-disk slot.
+        let reopened = checkout.another()?;
+        let record = first
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record")
+            .clone();
+        let direct = crate::analysis::build::analyze_with_cache(
+            reopened.archive.repo(),
+            &record.base,
+            &record.head,
+            reopened.alignment,
+            None,
+        )?;
+        let mut steps = Vec::new();
+        let hit = reopened.analysis(
+            &record.base,
+            &record.head,
+            crate::review::Publish::Provisional,
+            &mut |step| steps.push(step),
+        )?;
+        assert!(
+            steps.is_empty(),
+            "provisional cache hit must not recompute: {steps:?}"
+        );
+        assert_eq!(hit.as_ref(), &direct);
+
+        let warm = capture(&checkout.another()?)?;
+        assert_eq!(warm.current_view()?.analysis(), &direct);
+
+        // Editing again overwrites the same single slot; no per-pair provisional files appear.
+        checkout.write(&[2; VALUES])?;
+        let second = capture(&checkout.review)?;
+        assert_ne!(
+            second.current_view()?.analysis().digest,
+            first.current_view()?.analysis().digest
+        );
+        let analysis_files: Vec<_> =
+            std::fs::read_dir(checkout.review.dir.root().join("analysis"))?
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name())
+                .collect();
+        assert_eq!(analysis_files, ["provisional.json"]);
+
+        // Format bump invalidates the cached provisional slot and recomputes cleanly.
+        let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        raw["analysis"]["format"] = serde_json::json!(crate::analysis::ANALYSIS_FORMAT - 1);
+        std::fs::write(&slot, serde_json::to_vec(&raw)?)?;
+        let after_format = capture(&checkout.another()?)?;
+        assert_eq!(
+            after_format.current_view()?.analysis().digest,
+            second.current_view()?.analysis().digest
+        );
+        let refreshed: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        assert_eq!(
+            refreshed["analysis"]["format"],
+            serde_json::json!(crate::analysis::ANALYSIS_FORMAT)
+        );
+
+        // Attributes-only change in `.git/info/attributes` changes effective Git inputs and
+        // invalidates the cached provisional analysis even for the exact same `(base, head)` pair.
+        let info_attrs = checkout.repo.path().join(".git/info/attributes");
+        std::fs::write(&info_attrs, "a.rs linguist-generated=true\n")?;
+        let with_attr = capture(&checkout.another()?)?;
+        assert_eq!(
+            with_attr.current_view()?.analysis().files[0].noise,
+            Some(crate::analysis::NoiseCategory::Generated)
+        );
+        let with_attr_record = with_attr
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record");
+        let with_attr_direct = crate::analysis::build::analyze_with_cache(
+            checkout.review.archive.repo(),
+            &with_attr_record.base,
+            &with_attr_record.head,
+            checkout.review.alignment,
+            None,
+        )?;
+        assert_eq!(with_attr.current_view()?.analysis(), &with_attr_direct);
+        std::fs::remove_file(&info_attrs)?;
+
+        // Alignment mismatch invalidates the cached provisional slot.
+        let mut aligned: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        aligned["analysis"]["alignment"] = serde_json::json!("lines");
+        std::fs::write(&slot, serde_json::to_vec(&aligned)?)?;
+        let after_alignment = capture(&checkout.another()?)?;
+        assert_eq!(
+            after_alignment.current_view()?.analysis().alignment,
+            crate::analysis::Alignment::Code
+        );
+
+        // The provisional slot participates in the shared cache budget eviction.
+        crate::review::cache::evict(checkout.data.path(), 0)?;
+        assert!(!slot.exists(), "provisional slot evicted under budget");
+        Ok(())
+    }
+
+    /// Tampering with a line-range digit in the persisted provisional payload while leaving
+    /// `inputs_digest` and `analysis.digest` untouched fails digest verification and recomputes.
+    #[test]
+    fn provisional_analysis_cache_rejects_damaged_payload() -> eyre::Result<()> {
+        let checkout = Checkout::new()?;
+        checkout.write(&[1; VALUES])?;
+        let first = capture(&checkout.review)?;
+        let slot = checkout.review.dir.provisional_analysis();
+        let record = first
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record")
+            .clone();
+        let direct = crate::analysis::build::analyze_with_cache(
+            checkout.review.archive.repo(),
+            &record.base,
+            &record.head,
+            checkout.review.alignment,
+            None,
+        )?;
+
+        let mut damaged: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        let original_start = damaged["analysis"]["units"][0]["kind"]["new"]["start"]
+            .as_u64()
+            .expect("chunk start line");
+        damaged["analysis"]["units"][0]["kind"]["new"]["start"] =
+            serde_json::json!(original_start + 1);
+        std::fs::write(&slot, serde_json::to_vec(&damaged)?)?;
+
+        let mut steps = Vec::new();
+        let verified = checkout.another()?.analysis(
+            &record.base,
+            &record.head,
+            crate::review::Publish::Provisional,
+            &mut |step| steps.push(step),
+        )?;
+        assert_eq!(
+            steps,
+            [crate::RefreshStep::Analyzing],
+            "damaged provisional payload must fail digest verification and recompute"
+        );
+        assert_eq!(verified.as_ref(), &direct);
+        let repaired: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
+        assert_eq!(
+            repaired["analysis"]["units"][0]["kind"]["new"]["start"],
+            serde_json::json!(original_start)
+        );
+        Ok(())
+    }
+
+    /// Changing Git rename config (`diff.renameLimit`) changes `diff_tree`'s ordered `RawChange`
+    /// list and invalidates the cached provisional analysis for the exact same `(base, head)` pair.
+    #[test]
+    fn provisional_analysis_cache_invalidates_on_rename_limit_change() -> eyre::Result<()> {
+        let rename_repo = testing::committed(&[
+            ("one.rs", &source(&[0; VALUES])?),
+            ("two.rs", &source(&[1; VALUES])?),
+        ])?;
+        let rename_data = tempfile::tempdir()?;
+        std::fs::remove_file(rename_repo.path().join("one.rs"))?;
+        std::fs::remove_file(rename_repo.path().join("two.rs"))?;
+        let mut one_edited = [0; VALUES];
+        one_edited[0] = 9;
+        let mut two_edited = [1; VALUES];
+        two_edited[0] = 8;
+        std::fs::write(
+            rename_repo.path().join("one_moved.rs"),
+            source(&one_edited)?,
+        )?;
+        std::fs::write(
+            rename_repo.path().join("two_moved.rs"),
+            source(&two_edited)?,
+        )?;
+
+        let with_renames_review =
+            Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
+        let with_renames = capture(&with_renames_review)?;
+        assert_eq!(
+            with_renames.current_view()?.analysis().files.len(),
+            2,
+            "default diff detects both inexact renames"
+        );
+
+        testing::git(rename_repo.path(), &["config", "diff.renameLimit", "1"])?;
+        let limited_review =
+            Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
+        let without_renames = capture(&limited_review)?;
+        assert_eq!(
+            without_renames.current_view()?.analysis().files.len(),
+            4,
+            "diff.renameLimit=1 must invalidate cached provisional analysis"
+        );
+        let record = without_renames
+            .current_view()?
+            .record()
+            .expect("provisional capture has a record");
+        let direct = crate::analysis::build::analyze_with_cache(
+            limited_review.archive.repo(),
+            &record.base,
+            &record.head,
+            limited_review.alignment,
+            None,
+        )?;
+        assert_eq!(without_renames.current_view()?.analysis(), &direct);
         Ok(())
     }
 
@@ -450,12 +759,12 @@ mod tests {
         let other = checkout.another()?;
         checkout.write(&[3; VALUES])?;
         let before = capture(review)?;
-        let captured = review.live_history_with(&[], Looks::Once, &mut || {
+        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
             let history = other.history()?;
             let view = history.current_view()?;
             other.mark(&view, &view.unit_ids(), MarkVerdict::Accepted)
         })?;
-        let Capture::Captured(captured) = captured else {
+        let Some(Capture::Captured(captured)) = captured else {
             eyre::bail!("the capture was discarded");
         };
         let history = captured.history;

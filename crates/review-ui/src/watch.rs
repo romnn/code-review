@@ -40,9 +40,9 @@ use review_core::git::IgnoreRules;
 /// How long the working tree must stay quiet before a burst of changes counts as one.
 const QUIET: Duration = Duration::from_millis(150);
 
-/// The longest a burst of changes is gathered before it counts, so a tree that never goes
-/// quiet still updates.
-const GATHER_AT_MOST: Duration = Duration::from_secs(1);
+/// How long continuous writes run before emitting a bounded checkpoint, so a long-running
+/// formatter publishes progress without starving the view or thrashing discarded captures.
+const CHECKPOINT: Duration = Duration::from_secs(2);
 
 /// Whether this platform watches every directory on its own; see the module documentation.
 const PER_DIRECTORY: bool = !cfg!(any(target_os = "macos", windows));
@@ -75,12 +75,54 @@ pub enum WatchError {
 pub enum Waited {
     /// A burst of changes started with something a capture would record: a capture taken
     /// meanwhile may have caught it half-made. [`Self::Changed`] follows once the burst
-    /// settles.
+    /// settles, or [`Self::Checkpoint`] while continuous writes keep running.
     Stirred,
+    /// Continuous writes lasted past [`CHECKPOINT`] without going quiet, so a bounded checkpoint
+    /// capture may publish progress while the view stays marked updating.
+    Checkpoint,
     /// A burst of changes settled, having changed something a capture would record.
     Changed,
     /// The [`Watch`] was dropped, so nothing will change any more.
     Closed,
+}
+
+/// How gathering the rest of an active burst ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurstEnd {
+    /// No event arrived for a full [`QUIET`] window.
+    Settled,
+    /// Continuous events reached [`CHECKPOINT`] without going quiet.
+    Checkpoint,
+    /// The [`Watch`] was dropped.
+    Closed,
+}
+
+/// The clock a wait reads and how it receives the next event, so tests can script both.
+trait WaitTiming {
+    fn now(&self) -> Instant;
+
+    fn recv_timeout(
+        &mut self,
+        events: &Receiver<notify::Result<Event>>,
+        timeout: Duration,
+    ) -> Result<notify::Result<Event>, RecvTimeoutError>;
+}
+
+/// The real clock and the watcher's own channel.
+struct SystemTiming;
+
+impl WaitTiming for SystemTiming {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn recv_timeout(
+        &mut self,
+        events: &Receiver<notify::Result<Event>>,
+        timeout: Duration,
+    ) -> Result<notify::Result<Event>, RecvTimeoutError> {
+        events.recv_timeout(timeout)
+    }
 }
 
 /// The watch on a working tree; dropping it stops watching and ends the [`Waiter`]'s wait.
@@ -210,9 +252,10 @@ impl Waiter {
     /// Blocks until something a capture would record may have changed, or until the [`Watch`]
     /// is dropped.
     ///
-    /// A burst of changes counts as one, and is reported twice: [`Waited::Stirred`] as soon as
-    /// its first change that counts arrives, and [`Waited::Changed`] from the next wait, once
-    /// the burst settles. Events are judged as they arrive, each batch already queued at once.
+    /// A burst of changes reports [`Waited::Stirred`] as soon as its first change that counts
+    /// arrives, [`Waited::Checkpoint`] periodically while writes keep going without going quiet,
+    /// and [`Waited::Changed`] once the burst settles.
+    /// Events are judged as they arrive, each batch already queued at once.
     pub fn wait(&mut self) -> Waited {
         self.wait_until(None).unwrap_or(Waited::Closed)
     }
@@ -229,15 +272,31 @@ impl Waiter {
     }
 
     fn wait_until(&mut self, deadline: Option<Instant>) -> Option<Waited> {
+        self.wait_with_timing(deadline, &mut SystemTiming)
+    }
+
+    fn wait_with_timing(
+        &mut self,
+        deadline: Option<Instant>,
+        timing: &mut impl WaitTiming,
+    ) -> Option<Waited> {
         // The rest of a burst that stirred: it counts whatever else it holds, and what that
         // made, such as directories, is watched.
         if let Some(started) = self.stirred.take() {
             let mut rest = Vec::new();
-            if !self.gather(started, &mut rest) {
+            let outcome = self.gather(started, &mut rest, timing);
+            if outcome == BurstEnd::Closed {
                 return Some(Waited::Closed);
             }
             self.counts(rest);
-            return Some(Waited::Changed);
+            return Some(match outcome {
+                BurstEnd::Settled => Waited::Changed,
+                BurstEnd::Checkpoint => {
+                    self.stirred = Some(timing.now());
+                    Waited::Checkpoint
+                }
+                BurstEnd::Closed => Waited::Closed,
+            });
         }
         loop {
             let first = match deadline {
@@ -246,17 +305,15 @@ impl Waiter {
                     Err(_) => return Some(Waited::Closed),
                 },
                 Some(deadline) => {
-                    match self
-                        .events
-                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    {
+                    let timeout = deadline.saturating_duration_since(timing.now());
+                    match timing.recv_timeout(&self.events, timeout) {
                         Ok(event) => event,
                         Err(RecvTimeoutError::Timeout) => return None,
                         Err(RecvTimeoutError::Disconnected) => return Some(Waited::Closed),
                     }
                 }
             };
-            let started = Instant::now();
+            let started = timing.now();
             let mut batch = vec![first];
             loop {
                 batch.extend(self.events.try_iter());
@@ -264,7 +321,7 @@ impl Waiter {
                     self.stirred = Some(started);
                     return Some(Waited::Stirred);
                 }
-                if !self.gather_one(started, &mut batch) {
+                if !self.gather_one(started, &mut batch, timing) {
                     return Some(Waited::Closed);
                 }
                 // The burst settled without a change that counts.
@@ -275,29 +332,54 @@ impl Waiter {
         }
     }
 
-    /// Gathers the events of the burst that `started` into `events` until it settles: the
-    /// working tree quiet for [`QUIET`], or [`GATHER_AT_MOST`] since it started; returns
-    /// false once the watch is gone.
-    fn gather(&self, started: Instant, events: &mut Vec<notify::Result<Event>>) -> bool {
+    /// Gathers the events of the burst that `started` into `events` until the working tree stays
+    /// quiet for [`QUIET`], continuous writes reach [`CHECKPOINT`], or the watch closes.
+    fn gather(
+        &self,
+        started: Instant,
+        events: &mut Vec<notify::Result<Event>>,
+        timing: &mut impl WaitTiming,
+    ) -> BurstEnd {
         loop {
-            let before = events.len();
-            if !self.gather_one(started, events) {
-                return false;
+            let until_checkpoint = CHECKPOINT.saturating_sub(timing.now().duration_since(started));
+            if until_checkpoint.is_zero() {
+                events.extend(self.events.try_iter());
+                return BurstEnd::Checkpoint;
             }
-            if events.len() == before {
-                return true;
+            let wait = until_checkpoint.min(QUIET);
+            match timing.recv_timeout(&self.events, wait) {
+                Ok(event) => {
+                    events.push(event);
+                    events.extend(self.events.try_iter());
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if wait == QUIET {
+                        return BurstEnd::Settled;
+                    }
+                    if timing.now().duration_since(started) >= CHECKPOINT {
+                        return BurstEnd::Checkpoint;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return BurstEnd::Closed,
             }
         }
     }
 
-    /// Waits for the next event of the burst that `started`, adding it to `events`, and adds
-    /// nothing once the burst settled; returns false once the watch is gone.
-    fn gather_one(&self, started: Instant, events: &mut Vec<notify::Result<Event>>) -> bool {
-        let left = GATHER_AT_MOST.saturating_sub(started.elapsed()).min(QUIET);
+    /// Waits for the next event of an uncounted burst that `started`, adding it to `events`, and
+    /// adds nothing once the burst settled; returns false once the watch is gone.
+    fn gather_one(
+        &self,
+        started: Instant,
+        events: &mut Vec<notify::Result<Event>>,
+        timing: &mut impl WaitTiming,
+    ) -> bool {
+        let left = CHECKPOINT
+            .saturating_sub(timing.now().duration_since(started))
+            .min(QUIET);
         if left.is_zero() {
             return true;
         }
-        match self.events.recv_timeout(left) {
+        match timing.recv_timeout(&self.events, left) {
             Ok(event) => events.push(event),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
@@ -751,6 +833,7 @@ fn causes(err: &dyn std::error::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::io::Write as _;
     use std::process::Command;
 
@@ -1063,5 +1146,87 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         drop(watch);
         assert_eq!(waiting.join().unwrap(), Waited::Closed);
+    }
+
+    struct ScriptedWrites {
+        now: Instant,
+        arrivals: VecDeque<Instant>,
+        event: Event,
+    }
+
+    impl WaitTiming for ScriptedWrites {
+        fn now(&self) -> Instant {
+            self.now
+        }
+
+        fn recv_timeout(
+            &mut self,
+            _events: &Receiver<notify::Result<Event>>,
+            timeout: Duration,
+        ) -> Result<notify::Result<Event>, RecvTimeoutError> {
+            let deadline = self.now + timeout;
+            if let Some(&next) = self.arrivals.front()
+                && next <= deadline
+            {
+                self.now = next;
+                self.arrivals.pop_front();
+                return Ok(Ok(self.event.clone()));
+            }
+            self.now = deadline;
+            Err(RecvTimeoutError::Timeout)
+        }
+    }
+
+    /// Continuous writes lasting past [`CHECKPOINT`] emit [`Waited::Stirred`], then
+    /// [`Waited::Checkpoint`] while writes continue, and [`Waited::Changed`] once they go quiet.
+    #[test]
+    fn continuous_writes_emit_checkpoint_then_settled_change() {
+        let tree = Tree::new();
+        let (_sender, events) = channel();
+        let mut waiter = Waiter {
+            events,
+            shared: Weak::new(),
+            places: Places {
+                work_tree: tree.path(""),
+                git_dir: tree.path(".git"),
+                common_dir: tree.path(".git"),
+            },
+            rules: tree.review().ignore_rules(),
+            problem: None,
+            packed: Vec::new(),
+            stirred: None,
+        };
+        let started = Instant::now();
+        let checkpoint = started + CHECKPOINT;
+        let gap = QUIET / 2;
+        let mut arrivals = VecDeque::new();
+        let mut last_write = started;
+        while last_write <= checkpoint {
+            arrivals.push_back(last_write);
+            last_write += gap;
+        }
+        arrivals.push_back(last_write);
+        let mut timing = ScriptedWrites {
+            now: started,
+            arrivals,
+            event: Event::new(EventKind::Modify(ModifyKind::Any)).add_path(tree.path("src/lib.rs")),
+        };
+        let deadline = Some(last_write + QUIET * 2);
+
+        assert_eq!(
+            waiter.wait_with_timing(deadline, &mut timing),
+            Some(Waited::Stirred)
+        );
+        assert_eq!(timing.now, started);
+        assert_eq!(
+            waiter.wait_with_timing(deadline, &mut timing),
+            Some(Waited::Checkpoint)
+        );
+        assert_eq!(timing.now, checkpoint);
+        assert_eq!(
+            waiter.wait_with_timing(deadline, &mut timing),
+            Some(Waited::Changed)
+        );
+        assert_eq!(timing.now, last_write + QUIET);
     }
 }

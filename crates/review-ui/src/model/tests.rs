@@ -9770,6 +9770,80 @@ fn a_change_under_way_still_takes_marks_on_the_capture_it_overlapped() {
     assert!(!model.live.as_ref().unwrap().updating());
 }
 
+/// During continuous writes, a bounded checkpoint publishes its fully archived snapshot while
+/// keeping `updating…` visible until the final quiet capture lands.
+#[test]
+fn a_checkpoint_shows_progress_mid_burst_while_keeping_updating() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    host.settle();
+    let shown = host.model().shown;
+
+    std::fs::write(repo.join("a.rs"), two_hunks("mid", "2")).unwrap();
+    host.update(Model::stirred);
+    host.pass_loading();
+    assert!(host.model().live.as_ref().unwrap().updating());
+    assert!(bar(host.model()).contains("updating…"));
+
+    // A checkpoint runs and publishes while the burst is still active.
+    host.update(Model::checkpoint);
+    host.settle();
+    assert_eq!(host.model().shown, shown + 1, "checkpoint shows mid-burst");
+    assert!(selected_text(host.model()).contains("mid"));
+    assert!(
+        host.model().live.as_ref().unwrap().updating(),
+        "updating stays visible until quiet"
+    );
+    assert!(bar(host.model()).contains("updating…"));
+
+    // Once the burst goes quiet, the final capture lands and clears updating.
+    std::fs::write(repo.join("a.rs"), two_hunks("final", "2")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    assert_eq!(host.model().shown, shown + 2);
+    assert!(selected_text(host.model()).contains("final"));
+    assert!(!host.model().live.as_ref().unwrap().updating());
+    assert!(!bar(host.model()).contains("updating…"));
+}
+
+/// A capture superseded while in flight skips derivation and hands off to its successor once
+/// the working tree settles.
+#[test]
+fn a_superseded_capture_skips_derivation_and_starts_its_successor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    host.settle();
+    let shown = host.model().shown;
+
+    // Start one capture, then supersede it with a settled change before its job runs.
+    std::fs::write(repo.join("a.rs"), two_hunks("stale", "2")).unwrap();
+    host.update(Model::changed);
+    let stale_job = host.jobs.pop_back().expect("first capture job");
+
+    std::fs::write(repo.join("a.rs"), two_hunks("fresh", "2")).unwrap();
+    host.update(Model::changed);
+    assert!(
+        host.jobs.is_empty(),
+        "successor waits until the in-flight capture finishes"
+    );
+
+    let completion = stale_job.run();
+    assert!(matches!(
+        &*completion.outcome,
+        Outcome::Captured(Err(super::live::Missed::Superseded))
+    ));
+    host.complete(completion);
+    assert!(
+        !host.jobs.is_empty(),
+        "successor capture starts immediately after superseded completion"
+    );
+
+    host.settle();
+    assert_eq!(host.model().shown, shown + 1);
+    assert!(selected_text(host.model()).contains("fresh"));
+    assert!(!host.model().live.as_ref().unwrap().updating());
+}
+
 /// A capture resolves its base with the pull request found for the branch it sees checked out,
 /// whichever branch the lookups are about when it is taken, and the header shows the pull
 /// request that capture used.
@@ -17603,6 +17677,7 @@ fn enter_on_a_large_reorder_is_prompt() {
     assert!(host.model().shows_data());
     let started = Instant::now();
     host.dispatch(Action::Activate);
+    host.settle();
     let took = started.elapsed();
     assert!(took < Duration::from_secs(20), "Enter took {took:?}");
     lay_out(&mut host);
@@ -17689,6 +17764,7 @@ fn enter_past_many_changed_key_lines_is_prompt() {
     assert!(host.model().shows_data());
     let started = Instant::now();
     host.dispatch(Action::Activate);
+    host.settle();
     let took = started.elapsed();
     assert!(took < Duration::from_secs(5), "Enter took {took:?}");
     lay_out(&mut host);
@@ -18470,4 +18546,637 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
             "{theme}: {deleted_behind:?} on {kept_behind:?}"
         );
     }
+}
+
+/// Generates a file with `count` lines where `edited` lines carry `tag`.
+fn numbered_lines(count: usize, edited: &[usize], tag: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for line in 0..count {
+        if edited.contains(&line) {
+            writeln!(out, "let v{line} = {tag};").unwrap();
+        } else {
+            writeln!(out, "let v{line} = 0;").unwrap();
+        }
+    }
+    out
+}
+
+/// Large files and large folders offload their diff layout to `Lane::Selected` and install rows
+/// and hunk action targets together at publication, matching a synchronous build.
+#[test]
+fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_big = numbered_lines(1_600, &[], "0");
+    let head_big = numbered_lines(1_600, &[10, 800, 1_550], "1");
+    let mut base_files: Vec<(String, String)> = vec![
+        ("small.rs".to_owned(), "fn a() {}\n".to_owned()),
+        ("big.rs".to_owned(), base_big),
+    ];
+    let mut head_files: Vec<(String, String)> = vec![
+        ("small.rs".to_owned(), "fn a() { let _ = 1; }\n".to_owned()),
+        ("big.rs".to_owned(), head_big),
+    ];
+    for idx in 0..16 {
+        let path = format!("many/f{idx:02}.rs");
+        base_files.push((path.clone(), format!("fn f{idx}() -> i32 {{ 0 }}\n")));
+        head_files.push((path, format!("fn f{idx}() -> i32 {{ 1 }}\n")));
+    }
+    let base_refs: Vec<(&str, &str)> = base_files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let head_refs: Vec<(&str, &str)> = head_files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let review = review_of(dir.path(), &base_refs, &head_refs);
+    let mut host = Host::open_with(review, whole_file());
+
+    // Switch to the small file first (synchronous, immediate).
+    host.update(|model| model.show_file("small.rs"));
+    assert_ne!(host.model().rows.rows.len(), 0);
+    assert_ne!(host.model().hunk_rows.len(), 0);
+
+    // Switching to the 1,600-line file clears stale rows and spawns a `Lane::Selected` layout job.
+    host.update(|model| model.show_file("big.rs"));
+    assert!(
+        host.model().rows.rows.is_empty(),
+        "stale rows clear while the large file lays out"
+    );
+    assert!(
+        host.model().hunk_rows.is_empty(),
+        "stale action targets clear with rows"
+    );
+    assert!(host.model().busy());
+    let palette = crate::paint::Palette::of(host.model());
+    let room = crate::paint::Room {
+        budget: 120.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    assert_eq!(
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        None,
+        "an offloaded file stays blank in the header until its rows land"
+    );
+    assert_eq!(
+        crate::paint::header::no_file(host.model()),
+        "",
+        "waiting for an offloaded file never says no file is selected"
+    );
+    let layout_job = host
+        .jobs
+        .iter()
+        .position(|job| job.lane() == super::pool::Lane::Selected)
+        .expect("a Lane::Selected layout job was queued");
+    let job = host.jobs.remove(layout_job).unwrap();
+    let completion = job.run();
+    assert!(matches!(*completion.outcome, Outcome::LaidOut(_)));
+    host.complete(completion);
+
+    // Before publication (`draw`), neither rows nor hunk targets install.
+    assert!(host.model().publishes());
+    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().hunk_rows.len(), 0);
+
+    // At publication, rows and hunk targets install atomically together.
+    host.draw();
+    let model = host.model();
+    assert_eq!(model.selected.as_deref(), Some("big.rs"));
+    assert_eq!(model.rows.hunks.len(), 3);
+    assert_eq!(model.hunk_rows.len(), 3);
+    assert_eq!(model.hunk_rows, super::hunk_rows(&model.rows));
+    assert_ne!(model.rows.rows.len(), 0);
+
+    // Moving the tree cursor onto the 16-file folder also offloads to `Lane::Selected`.
+    let many = folder_at(host.model(), "many");
+    host.update(|model| model.tree_move_to(many));
+    assert_eq!(host.model().folder(), Some("many"));
+    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().hunk_rows.len(), 0);
+    assert_eq!(
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        None,
+        "an offloaded folder never reports zero files before its rows land"
+    );
+    assert_eq!(crate::paint::header::no_file(host.model()), "");
+    let laid_out = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
+    host.complete(laid_out);
+    assert!(host.model().publishes());
+    assert_eq!(host.model().rows.rows.len(), 0);
+    host.draw();
+    assert_eq!(host.model().rows.files.len(), 16);
+    assert_eq!(host.model().hunk_rows.len(), 16);
+    assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0)
+        .expect("folder header shows once laid out");
+    assert_eq!(header.details.text, "16 files");
+}
+
+/// A background layout completion is rejected if ANY dimension of its full request key changed
+/// before publication: file, folds, width, layout or generation.
+#[test]
+fn stale_layout_is_rejected_on_every_key_dimension_at_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_big = numbered_lines(1_600, &[], "0");
+    let head_big = numbered_lines(1_600, &[10, 800, 1_550], "1");
+    let mut cfg = whole_file();
+    cfg.appearance.applied.wrap = true;
+    cfg.appearance.applied.layout = crate::config::DiffLayout::Unified;
+    let review = review_of(
+        dir.path(),
+        &[("small.rs", "fn a() {}\n"), ("big.rs", &base_big)],
+        &[("small.rs", "fn a() { 1 }\n"), ("big.rs", &head_big)],
+    );
+    let mut host = Host::open_with(review, cfg);
+    host.update(|model| model.show_file("big.rs"));
+    host.settle();
+    lay_out(&mut host);
+    host.settle();
+    assert_eq!(host.model().rows.hunks.len(), 3);
+
+    // Helper: capture an in-flight `LaidOut` completion for `big.rs` and run it off the UI thread.
+    let start_big_rebuild = |host: &mut Host| -> Completion {
+        host.update(Model::rebuild);
+        run_until(host, |outcome| matches!(outcome, Outcome::LaidOut(_)))
+    };
+
+    // 1. File changed before completion lands: stale `big.rs` layout must not overwrite `small.rs`.
+    let stale_file = start_big_rebuild(&mut host);
+    host.update(|model| model.show_file("small.rs"));
+    assert_eq!(host.model().rows.files[0].path, "small.rs");
+    host.complete(stale_file);
+    host.draw();
+    assert_eq!(host.model().selected.as_deref(), Some("small.rs"));
+    assert_eq!(host.model().rows.files[0].path, "small.rs");
+
+    // Return to `big.rs` and settle.
+    host.update(|model| model.show_file("big.rs"));
+    host.settle();
+    assert_eq!(host.model().rows.files[0].path, "big.rs");
+
+    // 2. Folds changed before completion lands: folding hunk 0 invalidates the unfolded layout.
+    let stale_folds = start_big_rebuild(&mut host);
+    let unit0 = host.model().rows.hunks[0].unit;
+    host.update(|model| {
+        model.folds.units.insert(unit0);
+    });
+    let ptr_before = Arc::as_ptr(&host.model().rows);
+    host.complete(stale_folds);
+    assert!(!host.model().publishes(), "stale folded layout is rejected");
+    host.draw();
+    assert_eq!(Arc::as_ptr(&host.model().rows), ptr_before);
+    host.update(|model| {
+        model.folds.units.remove(&unit0);
+    });
+
+    // 3. Width changed while staged in `waiting`, before publication: rejected at `publish()`.
+    let stale_width = start_big_rebuild(&mut host);
+    host.complete(stale_width);
+    assert!(
+        host.model().publishes(),
+        "matching layout stages in waiting"
+    );
+    let narrow = Geometry {
+        diff_list: 24.0,
+        ..fixed_window()
+    };
+    host.update(|model| {
+        model.geometry = narrow;
+    });
+    let expected_wrap = host.model().wrap_room_for(false);
+    host.draw();
+    // Publication rejected the stale width and queued a rebuild for the narrow width.
+    assert_ne!(host.model().rows.wrapped, expected_wrap);
+    host.settle();
+    assert_eq!(host.model().rows.wrapped, expected_wrap);
+
+    // 4. Layout (presentation) changed while staged in `waiting`: rejected at `publish()`.
+    let stale_layout = start_big_rebuild(&mut host);
+    host.complete(stale_layout);
+    assert!(host.model().publishes());
+    host.update(|model| {
+        model.presented.layout = crate::config::DiffLayout::SideBySide;
+    });
+    host.draw();
+    assert_ne!(
+        host.model().rows.presentation.layout,
+        crate::config::DiffLayout::SideBySide
+    );
+    host.settle();
+    assert_eq!(
+        host.model().rows.presentation.layout,
+        crate::config::DiffLayout::SideBySide
+    );
+
+    // 5. Generation (`shown`) changed while staged in `waiting`: rejected at `publish()`, clearing
+    //    stale rows while the new generation lays out.
+    let stale_gen = start_big_rebuild(&mut host);
+    host.complete(stale_gen);
+    assert!(host.model().publishes());
+    host.update(|model| {
+        model.shown += 1;
+    });
+    host.draw();
+    assert!(
+        host.model().rows.rows.is_empty() && host.model().hunk_rows.is_empty(),
+        "stale generation layout is rejected and never installed"
+    );
+    host.settle();
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    assert_eq!(host.model().hunk_rows.len(), 3);
+}
+
+/// Background `TextsRead` for files not shown in the diff must not rebuild the selected view.
+#[test]
+fn unrelated_background_texts_read_does_not_rebuild_selected_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("a.rs", "fn a() {}\n"), ("b.rs", "fn b() {}\n")],
+        &[("a.rs", "fn a() { 1 }\n"), ("b.rs", "fn b() { 2 }\n")],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    let rows_ptr = Arc::as_ptr(&host.model().rows);
+    let b_oid = host
+        .model()
+        .view()
+        .unwrap()
+        .analysis()
+        .files
+        .iter()
+        .find(|file| file.display_path() == "b.rs")
+        .and_then(|file| file.new.as_ref())
+        .unwrap()
+        .oid
+        .clone();
+    let completion = Completion {
+        subject: Subject::Always(super::effects::Because::Content),
+        outcome: Box::new(Outcome::TextsRead(super::effects::TextsRead {
+            asked: vec![b_oid.clone()],
+            texts: HashMap::from([(b_oid, Arc::new(rows::FullText::new("fn b() { 2 }\n")))]),
+            urgent: false,
+        })),
+    };
+    host.complete(completion);
+    assert_eq!(
+        Arc::as_ptr(&host.model().rows),
+        rows_ptr,
+        "unrelated TextsRead leaves selected rows untouched"
+    );
+}
+
+/// Space on a large folder whose offloaded layout has not landed yet must approve nothing and say
+/// why on the status line; once the folder view installs, Space approves the installed folder.
+#[test]
+fn space_on_a_loading_folder_approves_nothing_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut base_files = vec![("small.rs".to_owned(), "fn s() {}\n".to_owned())];
+    let mut head_files = vec![("small.rs".to_owned(), "fn s() { 1 }\n".to_owned())];
+    for index in 0..16 {
+        base_files.push((
+            format!("many/f{index:02}.rs"),
+            format!("fn f{index}() {{}}\n"),
+        ));
+        head_files.push((
+            format!("many/f{index:02}.rs"),
+            format!("fn f{index}() {{ {index} }}\n"),
+        ));
+    }
+    let base_refs: Vec<(&str, &str)> = base_files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let head_refs: Vec<(&str, &str)> = head_files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let review = review_of(dir.path(), &base_refs, &head_refs);
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("small.rs"));
+    host.settle();
+
+    // Move onto the 16-file folder; its layout offloads and clears the diff pane.
+    let many = folder_at(host.model(), "many");
+    host.update(|model| model.tree_move_to(many));
+    assert_eq!(host.model().folder(), Some("many"));
+    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().hunk_rows.len(), 0);
+
+    // Pressing Space before the folder layout lands approves nothing and explains why.
+    host.dispatch(Action::ToggleApprove);
+    assert!(
+        host.model().pending.is_empty(),
+        "Space on a blank loading folder must not mark anything pending"
+    );
+    assert!(
+        host.model().saves.is_empty() && !host.model().saving,
+        "Space on a blank loading folder must not queue a save"
+    );
+    assert!(
+        host.model().status.contains("loading"),
+        "status should explain why the folder was not marked: {}",
+        host.model().status
+    );
+
+    // Entering the diff pane while the folder is still blank also refuses marks and navigation.
+    host.dispatch(Action::SwitchPane);
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().pending.is_empty());
+    assert!(host.model().saves.is_empty() && !host.model().saving);
+    host.dispatch(Action::NextHunk);
+    assert!(
+        host.model().status.contains("loading"),
+        "navigation on a blank loading diff should say it is still loading: {}",
+        host.model().status
+    );
+
+    // Once the folder layout installs, Space in the tree approves all 16 files' units.
+    host.dispatch(Action::FocusTree);
+    host.settle();
+    assert_eq!(host.model().rows.files.len(), 16);
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(
+        host.model().pending.len(),
+        16,
+        "Space approves the installed folder once its layout has landed"
+    );
+    host.settle();
+    assert_eq!(host.model().totals(), (16, 17));
+}
+
+/// Leaving a review buffer with Esc while a live capture's offloaded layout is still running
+/// cancels the pending buffer restoration so the late completion never reopens the buffer.
+#[test]
+fn leaving_buffer_while_capture_layout_runs_does_not_reopen_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    let base_big = numbered_lines(1_600, &[], "0");
+    std::fs::write(repo.join("big.rs"), &base_big).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("big.rs"), numbered_lines(1_600, &[10, 800], "1")).unwrap();
+
+    let loaded = crate::launch::open_checkout(
+        &dir.path().join("data"),
+        review_core::Repo::discover(&repo).unwrap(),
+    )
+    .unwrap();
+    let mut host = Host::open_loaded(loaded, whole_file());
+    host.settle();
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::SwitchPane);
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert!(host.model().buffer.is_some());
+
+    // Trigger a live capture; once the capture publishes, `keep_place` offloads `big.rs`.
+    std::fs::write(
+        repo.join("big.rs"),
+        numbered_lines(1_600, &[10, 800, 1_550], "2"),
+    )
+    .unwrap();
+    host.update(Model::changed);
+    let captured = run_until(&mut host, |outcome| matches!(outcome, Outcome::Captured(_)));
+    host.complete(captured);
+    host.draw();
+    assert!(
+        host.jobs
+            .iter()
+            .any(|job| job.lane() == super::pool::Lane::Selected),
+        "capture of large file offloads its layout"
+    );
+
+    // Reviewer presses Esc before the offloaded layout finishes.
+    host.dispatch(Action::Dismiss);
+    assert_eq!(host.model().mode, Mode::Diff);
+
+    // Finishing the capture layout must NOT yank focus back into the buffer.
+    host.settle();
+    assert_eq!(
+        host.model().mode,
+        Mode::Diff,
+        "late capture layout must not reopen a buffer the reviewer left"
+    );
+    assert!(host.model().buffer.is_none());
+
+    // Conversely, staying in the buffer through a capture still restores it once layout lands.
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    std::fs::write(
+        repo.join("big.rs"),
+        numbered_lines(1_600, &[10, 800, 1_550], "3"),
+    )
+    .unwrap();
+    host.update(Model::changed);
+    host.settle();
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert!(host.model().buffer.is_some());
+}
+
+/// A fast mark save finishing before a large diff's offloaded layout publishes must not cancel the
+/// deferred advance to the next unreviewed hunk, while explicit reviewer movement must cancel it.
+#[test]
+fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_big = numbered_lines(1_600, &[], "0");
+    let head_big = numbered_lines(1_600, &[10, 800, 1_550], "1");
+    let review = review_of(dir.path(), &[("big.rs", &base_big)], &[("big.rs", &head_big)]);
+    let mut host = Host::open_with(review, whole_file());
+    host.settle();
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::SwitchPane);
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    assert_eq!(host.model().hunk, 0);
+
+    // Approve hunk 0: queues both a mark save and an offloaded layout.
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().saving);
+    assert!(host.model().busy());
+
+    // Let the mark save finish BEFORE the layout job runs (`mark_saved` calls `rebuild_in_place`).
+    let save_idx = host
+        .jobs
+        .iter()
+        .position(|job| job.lane() != super::pool::Lane::Selected)
+        .expect("mark save job queued");
+    let save = host.jobs.remove(save_idx).unwrap().run();
+    assert!(matches!(*save.outcome, Outcome::Marked(_)));
+    host.complete(save);
+
+    // Once the layout publishes, the cursor must still advance to hunk 1.
+    host.settle();
+    assert_eq!(
+        host.model().hunk,
+        1,
+        "fast save must not cancel the advance to the next unreviewed hunk"
+    );
+
+    // If the reviewer explicitly moves before the offloaded layout publishes, the pending advance
+    // is cancelled and the late completion must not override their navigation.
+    host.dispatch(Action::ToggleApprove);
+    let save_idx = host
+        .jobs
+        .iter()
+        .position(|job| job.lane() != super::pool::Lane::Selected)
+        .expect("second mark save job queued");
+    let save = host.jobs.remove(save_idx).unwrap().run();
+    assert!(matches!(*save.outcome, Outcome::Marked(_)));
+    host.complete(save);
+    host.dispatch(Action::PreviousHunk);
+    assert_eq!(host.model().hunk, 0);
+    host.settle();
+    assert_eq!(
+        host.model().hunk,
+        0,
+        "explicit navigation must cancel pending advance after approval"
+    );
+}
+
+/// Resetting the approved hunk before its layout lands keeps the cursor on that hunk.
+#[test]
+fn resetting_a_hunk_cancels_the_pending_approval_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = numbered_lines(1_600, &[], "0");
+    let head = numbered_lines(1_600, &[10, 800, 1_550], "1");
+    let review = review_of(dir.path(), &[("big.rs", &base)], &[("big.rs", &head)]);
+    let mut host = Host::open_with(review, whole_file());
+    host.settle();
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    assert_eq!(host.model().hunk, 0);
+
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().selected_layout.has_active());
+    host.dispatch(Action::ResetReview);
+    let unit = host.model().rows.hunks[0].unit;
+    assert_eq!(host.model().pending.get(&unit), Some(&MarkVerdict::Unseen));
+    host.settle();
+    assert!(host.model().hunk_open(0));
+    assert_eq!(host.model().hunk, 0, "the reopened hunk stays selected");
+}
+
+fn large_json(value: u8) -> String {
+    let entries = (0..1_600)
+        .map(|index| format!(r#"  "k{index:04}": {value}"#))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    indoc::formatdoc! {"
+        {{
+        {entries}
+        }}
+    "}
+}
+
+/// A frame drawn before the text layout lands keeps the pending unwrapped request.
+#[test]
+fn frame_does_not_cancel_unwrapped_text_while_data_rows_are_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_json = large_json(0);
+    let new_json = large_json(1);
+    let review = review_of(
+        dir.path(),
+        &[("data.json", &old_json)],
+        &[("data.json", &new_json)],
+    );
+    let mut cfg = whole_file();
+    cfg.appearance.applied.wrap = false;
+    let mut host = Host::open_with(review, cfg);
+    lay_out(&mut host);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert!(host.model().shows_data());
+    assert!(host.model().rows.wrapped.is_some());
+
+    host.dispatch(Action::ToggleData);
+    assert!(host.model().selected_layout.has_active());
+    host.model().data.view_builds.set(0);
+    host.draw();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    assert_eq!(
+        host.model().data.view_builds.get(),
+        0,
+        "the frame uses the requested text view's wrap mode"
+    );
+    host.update(Model::rebuild);
+    let completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
+    host.complete(completion);
+    assert!(
+        host.model().publishes_layout(),
+        "the original text layout is ready to publish"
+    );
+    host.draw();
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().rows.wrapped, None);
+}
+
+/// Synchronous layouts build no async staleness key/stamp, and structured files build `data_view`
+/// at most once per layout request.
+#[test]
+fn synchronous_and_structured_layouts_do_not_duplicate_request_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_json = large_json(0);
+    let new_json = large_json(1);
+    let review = review_of(
+        dir.path(),
+        &[("small.rs", "fn a() {}\n"), ("data.json", &old_json)],
+        &[("small.rs", "fn a() { 1 }\n"), ("data.json", &new_json)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("small.rs"));
+    host.settle();
+
+    // Rebuilding a synchronous file must construct zero async request keys/stamps.
+    host.model().selected_layout.key_builds.set(0);
+    host.update(Model::rebuild);
+    assert_eq!(
+        host.model().selected_layout.key_builds.get(),
+        0,
+        "synchronous layouts must not build an async layout key"
+    );
+
+    // Turning on data view for a large structured file computes `data_view` once per request.
+    host.update(|model| model.show_file("data.json"));
+    host.settle();
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert!(host.model().shows_data());
+    host.model().data.view_builds.set(0);
+    host.update(Model::rebuild);
+    assert_eq!(
+        host.model().data.view_builds.get(),
+        1,
+        "structured layout request must call data_view only once"
+    );
+    host.settle();
+    assert!(host.model().shows_data());
+    host.update(Model::rebuild);
+    host.update(|model| {
+        model.folds.context += 1;
+        model.rebuild();
+    });
+    host.model().data.view_builds.set(0);
+    let completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
+    host.complete(completion);
+    assert_eq!(
+        host.model().data.view_builds.get(),
+        0,
+        "starting the queued layout reuses its prepared data view"
+    );
+    host.settle();
+    assert!(host.model().shows_data());
 }

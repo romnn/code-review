@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analysis::Analysis;
+use crate::analysis::build::SharedEvidenceCache;
+use crate::correspond::Correspondence;
 use crate::error::Error;
 use crate::history::{History, HistoryOrder, Links};
 use crate::ids::ObjectId;
@@ -59,6 +61,9 @@ struct Kept {
     analysis: Option<Arc<Analysis>>,
     /// The last history read with a provisional revision on top of a recorded one.
     live: Option<Arc<History>>,
+    /// The last correspondence read or computed, reused between history derivation and display
+    /// for the current capture when both sealed analysis digests match.
+    correspondence: Option<Arc<Correspondence>>,
     /// Whether the log was found replaced, which ends the review for every clone.
     replaced: bool,
 }
@@ -71,9 +76,41 @@ struct Kept {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Memo {
     kept: Arc<Mutex<Kept>>,
+    evidence: SharedEvidenceCache,
 }
 
 impl Memo {
+    /// Returns the bounded file-local evidence cache shared across captures of this review.
+    pub(super) fn evidence_cache(&self) -> &SharedEvidenceCache {
+        &self.evidence
+    }
+
+    /// Returns the current capture's memoized correspondence when both sealed digests match.
+    pub(super) fn correspondence(
+        &self,
+        older: &Analysis,
+        newer: &Analysis,
+    ) -> Option<Arc<Correspondence>> {
+        if older.digest.is_empty() || newer.digest.is_empty() {
+            return None;
+        }
+        self.lock()
+            .correspondence
+            .as_ref()
+            .filter(|correspondence| {
+                correspondence.older == older.digest && correspondence.newer == newer.digest
+            })
+            .map(Arc::clone)
+    }
+
+    /// Keeps `correspondence` in place of the previous one for the current capture.
+    pub(super) fn keep_correspondence(&self, correspondence: Arc<Correspondence>) {
+        if correspondence.older.is_empty() || correspondence.newer.is_empty() {
+            return;
+        }
+        self.lock().correspondence = Some(correspondence);
+    }
+
     /// Returns where the next read of the log goes on from, or `None` before anything was read.
     ///
     /// Both are taken under one lock: a clone that keeps its history meanwhile drops what was

@@ -295,6 +295,9 @@ impl Model {
     /// Shows `next` instead of the current buffer. The search belongs to the buffer's text, so
     /// its matches are found again in the new text, or dropped with the buffer.
     pub(super) fn set_buffer(&mut self, next: Option<Buffer>) {
+        if next.is_some() {
+            self.pending_nav.cancel_buffer_restore();
+        }
         self.buffer = next;
         self.drop_list_selection();
         // Another text starts at its left edge.
@@ -313,6 +316,7 @@ impl Model {
 
     /// Back to the diff, at the hunk the cursor is in or the last one before it.
     pub(super) fn leave_buffer(&mut self) {
+        self.pending_nav.cancel_buffer_restore();
         let row = self.buffer.as_ref().map(|buffer| buffer.cursor.row);
         let hunk = self.buffer_hunk().or_else(|| {
             let row = row?;

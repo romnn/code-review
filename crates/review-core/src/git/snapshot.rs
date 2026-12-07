@@ -51,11 +51,13 @@ pub struct WorktreeCapture {
 impl PrivateRepo {
     /// Captures `source`'s working tree, staged and unstaged changes and untracked files that
     /// are not ignored, as a synthetic commit in this repository whose parent is `HEAD`, or as
-    /// `HEAD` itself when nothing is beyond it.
+    /// `HEAD` itself when nothing is beyond it; `extra_roots` are imported in the same combined
+    /// archive import as `HEAD` and the index.
     ///
     /// The capture writes nothing to `source`: it works on a copy of the index in a directory
     /// of this repository's, with this repository as its only object
-    /// database, and imports the objects of `HEAD` and the index this repository lacks first.
+    /// database, and imports the objects of `HEAD`, `extra_roots` and the index this repository
+    /// lacks first.
     /// Starting from the copy keeps git's stat cache, so unchanged files are not rehashed, and
     /// keeps sparse-checkout entries that are absent from disk.
     ///
@@ -68,12 +70,17 @@ impl PrivateRepo {
     /// Returns [`Error::GitBusy`] with [`Busy::Unmerged`] when the index has unmerged paths,
     /// [`Error::MissingObject`] when `source` lacks an object its index or `HEAD` names, an
     /// error for a bare repository, and an error when any git step fails.
-    pub(crate) fn capture_worktree(&self, source: &Repo) -> Result<WorktreeCapture, Error> {
+    #[tracing::instrument(name = "capture_worktree", skip_all, fields(extra = extra_roots.len()))]
+    pub(crate) fn capture_worktree(
+        &self,
+        source: &Repo,
+        extra_roots: &[ObjectId],
+    ) -> Result<WorktreeCapture, Error> {
         let WorktreeTree {
             tree,
             head,
             filtered,
-        } = self.worktree_tree(source, Objects::Private)?;
+        } = self.worktree_tree_with(source, Objects::Private, extra_roots, &mut || Ok(()))?;
         // A working tree with nothing beyond `HEAD` is `HEAD`, so a capture of committed work
         // is the commit itself and deduplicates with a revision that recorded it.
         if let Some(head) = &head
@@ -157,7 +164,7 @@ impl PrivateRepo {
     /// every change in the working tree but those of filtered paths, with every filter driver
     /// off, keeping what it imports and writes where `objects` says.
     fn worktree_tree(&self, source: &Repo, objects: Objects) -> Result<WorktreeTree, Error> {
-        self.worktree_tree_with(source, objects, &mut || Ok(()))
+        self.worktree_tree_with(source, objects, &[], &mut || Ok(()))
     }
 
     /// See [`Self::worktree_tree`]; `scanned` runs once the changed paths are known and before
@@ -166,9 +173,10 @@ impl PrivateRepo {
         &self,
         source: &Repo,
         objects: Objects,
+        extra_roots: &[ObjectId],
         scanned: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<WorktreeTree, Error> {
-        let scratch = Scratch::new(self, source, objects)?;
+        let scratch = Scratch::new_with_roots(self, source, objects, extra_roots)?;
         if scratch.unmerged() {
             return Err(Error::GitBusy(Busy::Unmerged));
         }
@@ -191,12 +199,14 @@ impl PrivateRepo {
             .map(Vec::as_slice)
             .collect();
         if !removed.is_empty() {
-            Repo::run_command_with_paths(
-                scratch.command(),
-                &["update-index", "--force-remove", "-z", "--stdin"],
-                removed,
-                &[0],
-            )?;
+            tracing::info_span!("update_index_remove", count = removed.len()).in_scope(|| {
+                Repo::run_command_with_paths(
+                    scratch.command(),
+                    &["update-index", "--force-remove", "-z", "--stdin"],
+                    removed,
+                    &[0],
+                )
+            })?;
         }
         // A path gone since the scan is removed, and one that turned from a file into a
         // directory, or back, replaces what was there.
@@ -209,24 +219,27 @@ impl PrivateRepo {
             .map(|path| path.strip_suffix(b"/").unwrap_or(path))
             .collect();
         if !added.is_empty() {
-            Repo::run_command_with_paths(
-                scratch.command(),
-                &[
-                    "update-index",
-                    "--add",
-                    "--remove",
-                    "--replace",
-                    "-z",
-                    "--stdin",
-                ],
-                added,
-                &[0],
-            )?;
+            tracing::info_span!("update_index_add", count = added.len()).in_scope(|| {
+                Repo::run_command_with_paths(
+                    scratch.command(),
+                    &[
+                        "update-index",
+                        "--add",
+                        "--remove",
+                        "--replace",
+                        "-z",
+                        "--stdin",
+                    ],
+                    added,
+                    &[0],
+                )
+            })?;
         }
 
         // Every object the index names is here, so writing the tree checks that the tree has
         // all it reaches.
-        let tree = Repo::run_command(scratch.command(), ["write-tree"])?;
+        let tree = tracing::info_span!("write_tree")
+            .in_scope(|| Repo::run_command(scratch.command(), ["write-tree"]))?;
         let tree = ObjectId::parse(String::from_utf8_lossy(&tree.stdout).trim())?;
         Ok(WorktreeTree {
             tree,
@@ -245,6 +258,7 @@ impl PrivateRepo {
 /// A submodule counts only when its commit moved, which is all a capture records of it; git
 /// never runs in its checkout to see whether it is dirty, since a filter driver configured
 /// only there would run.
+#[tracing::instrument(skip_all)]
 fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
     let modified = Repo::run_command(
         scratch.command(),
@@ -303,6 +317,7 @@ struct Changed {
 
 /// Returns those of `paths` whose `filter` attribute is set in the working tree's, the
 /// index's or `HEAD`'s attributes, sorted.
+#[tracing::instrument(skip_all, fields(paths = paths.len()))]
 fn filtered_paths(
     scratch: &Scratch,
     head: Option<&ObjectId>,
@@ -362,7 +377,7 @@ mod tests {
         let (_data, private) = testing::private(&git)?;
         let staged = testing::git(repo.path(), &["rev-parse", "HEAD:secret"])?;
 
-        let captured = private.worktree_tree_with(&git, Objects::Private, &mut || {
+        let captured = private.worktree_tree_with(&git, Objects::Private, &[], &mut || {
             std::fs::write(repo.path().join("secret"), "plaintext\n")
                 .map_err(|source| Error::io("write", repo.path().join("secret"), source))
         })?;

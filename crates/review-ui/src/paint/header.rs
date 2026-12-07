@@ -144,7 +144,11 @@ pub fn file_header(
 ) -> Option<FileHeader> {
     // A folder's diff names the folder while the tree has the keys, and the selected hunk's
     // file and scope once the diff has them; a folder of one file shows that file's header, as
-    // the file's own diff does.
+    // the file's own diff does. While an offloaded layout has not landed yet, keep the header
+    // blank rather than reporting zero files or no selection.
+    if model.rows.files.is_empty() {
+        return None;
+    }
     let section = match model.folder() {
         Some(folder) if model.rows.files.len() != 1 => {
             match model.hunk_section().filter(|_| model.mode == Mode::Diff) {
@@ -351,12 +355,13 @@ fn hunk_scope(model: &Model) -> (Vec<String>, Option<String>) {
 }
 
 /// What the file header says with no file selected: that no file is, once the review shows;
-/// nothing before, and while the changes of the last recorded revision are read, when the
-/// header shows empty.
+/// nothing before, while the changes of the last recorded revision are read, or while a selected
+/// file or folder waits for its offloaded layout.
 #[must_use]
 pub fn no_file(model: &Model) -> &'static str {
     let reading = model.checking().is_some_and(|checking| !checking.changes);
-    if matches!(model.phase, Phase::Ready) && !reading {
+    let waiting = model.selected.is_some() || model.folder().is_some();
+    if matches!(model.phase, Phase::Ready) && !reading && !waiting {
         "No file selected"
     } else {
         ""
@@ -517,9 +522,9 @@ fn empty_card(model: &Model, palette: &Palette) -> Option<StateCard> {
         .iter()
         .any(|node| node.kind == review_core::tree::NodeKind::File);
     if files {
-        // A selected file without rows waits for its changes or its text, which lay out once
-        // they land.
-        if model.selected.is_some() {
+        // A selected file or folder without rows waits for its changes, text or background
+        // layout, which show once they land.
+        if model.selected.is_some() || model.folder().is_some() {
             return None;
         }
         // The filters may leave no file to show.

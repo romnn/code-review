@@ -115,6 +115,10 @@ pub(super) struct Data {
     expanded: HashMap<String, Expanded>,
     /// The files whose key reorders the reviewer hid, by display path, for the session.
     orders_hidden: HashSet<String>,
+    /// Count of [`Model::data_view`] computations in tests to guard against duplicate UI-thread
+    /// builds.
+    #[cfg(test)]
+    pub(super) view_builds: std::cell::Cell<usize>,
 }
 
 /// The summaries of moves expanded in one pair's data view, by entry.
@@ -124,10 +128,50 @@ struct Expanded {
     summaries: HashSet<usize>,
 }
 
+/// The data-view inputs that affect a single file's laid-out rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DataLayoutKey {
+    wanted: Option<DataPair>,
+    entries: bool,
+    orders_hidden: bool,
+    expanded: HashSet<usize>,
+}
+
+impl DataLayoutKey {
+    /// Whether this data view replaces the file's text with structured entries (which always
+    /// wrap).
+    pub(super) fn is_entries(&self) -> bool {
+        self.entries
+    }
+}
+
 impl Data {
     /// Whether a job reads a pair now.
     pub(super) fn busy(&self) -> bool {
         self.reading.is_some()
+    }
+
+    /// Whether the ready data view replaces the file's text with structured entries (O(1)).
+    pub(super) fn shows_entries(&self) -> bool {
+        matches!(self.shown(), Some(Structured::Entries(_)))
+    }
+
+    /// The data-view state affecting `path`'s rows, or `None` when no data view is ready for it.
+    pub(super) fn layout_key(&self, path: &str) -> Option<DataLayoutKey> {
+        let shown = self.shown()?;
+        Some(DataLayoutKey {
+            wanted: self.wanted.clone(),
+            entries: matches!(shown, Structured::Entries(_)),
+            orders_hidden: self.orders_hidden.contains(path),
+            expanded: self.expanded(path),
+        })
+    }
+
+    /// Selects the first data-view entry when a data view shows.
+    pub(super) fn select_first_entry(&mut self, rows: &rows::Layout) {
+        if let Some(first) = rows.data.as_ref().and_then(|data| data.stops.first()) {
+            self.entry = first.entry;
+        }
     }
 
     /// Notes that the job reading a pair ended, whether or not what it found lands.
@@ -316,15 +360,17 @@ impl Model {
         }
         self.data.read = Some(arrived);
         self.data.entry = 0;
-        self.rebuild();
-        if text && self.shows_data() {
-            self.diff_scroll.stop();
-            self.diff_scroll.jump(0.0);
+        if text {
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::DataTop { reveal: false });
         }
+        self.rebuild();
     }
 
     /// What the selected file's data view shows, for the rows of `path` in `view`.
     pub(super) fn data_view(&self, view: &rows::Source<'_>, path: &str) -> Option<DataView> {
+        #[cfg(test)]
+        self.data.view_builds.set(self.data.view_builds.get() + 1);
         if self.folder.is_some() {
             return None;
         }
@@ -422,8 +468,10 @@ impl Model {
         };
         self.rebuild_in_place();
         // The selection moves to the first entry that shows, since a hidden one has no row.
-        if let Some(first) = self.rows.data.as_ref().and_then(|data| data.stops.first()) {
-            self.data.entry = first.entry;
+        if self.selected_layout.has_active() {
+            self.pending_nav.mark_select_first_entry();
+        } else {
+            self.data.select_first_entry(&self.rows);
         }
         self.set_status(if hidden {
             "Key reorders hidden: the hunks that make them show only in the text view."
@@ -453,16 +501,13 @@ impl Model {
         // The place in the text, where `d` comes back to.
         self.remember_place();
         self.data.on.insert(path);
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::DataTop { reveal: true });
         self.rebuild();
-        if self.shows_data() {
-            self.diff_scroll.stop();
-            self.diff_scroll.jump(0.0);
-            self.reveal_entry();
-        }
     }
 
     /// Scrolls the selected entry into view at once, as a hunk shows when the text shows.
-    fn reveal_entry(&mut self) {
+    pub(super) fn reveal_entry(&mut self) {
         let Some(target) = self
             .entry_screen_rows()
             .and_then(|rows| self.stop_target(&rows, self.diff_scroll.offset()))
@@ -727,10 +772,9 @@ impl Model {
     /// the new version, or its first, and says it shows `what`.
     fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
         self.data.on.remove(path);
-        self.rebuild();
-        if let Some(hunk) = self.rows.hunk_of(unit, line) {
-            self.select_hunk_at_once(hunk);
-        }
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::ShowTextAt { unit, line });
+        self.request_layout();
         self.revealed();
         self.set_status(format!(
             "Showing the text of {what} · {} shows the data again",

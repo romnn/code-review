@@ -33,7 +33,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
-use crate::analysis::build::{FileChunkCache, analyze_with_cache};
+use crate::analysis::build::{analyze_prepared, analyze_with_cache, prepare_analysis};
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
@@ -271,11 +271,28 @@ pub enum RefreshStep {
 /// Who writes a freshly computed analysis or correspondence to the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Publish {
-    /// The caller publishes it once it recorded the revision, after the log's lock; for a
-    /// provisional revision, that happens only if it is recorded.
+    /// The caller publishes it once it recorded the revision, after the log's lock.
     Recorded,
-    /// Write it right away.
+    /// Write to the single provisional analysis slot, validated against effective Git inputs.
+    Provisional,
+    /// Write it right away to the recorded cache path.
     Now,
+}
+
+/// One persisted provisional analysis, validated against the effective Git inputs that built it.
+#[derive(Debug, Deserialize)]
+struct ProvisionalAnalysis {
+    /// Digest of format, snapshot pair, alignment, ordered raw changes, resolved attributes and
+    /// effective languages.
+    inputs_digest: String,
+    analysis: Analysis,
+}
+
+/// Borrowed view used to serialize the provisional analysis slot without cloning [`Analysis`].
+#[derive(Serialize)]
+struct ProvisionalAnalysisRef<'a> {
+    inputs_digest: &'a str,
+    analysis: &'a Analysis,
 }
 
 /// How many times [`Review::refresh`] reads its target when recording keeps racing.
@@ -954,8 +971,7 @@ impl Review {
     /// Returns an error when the analysis cannot be computed.
     #[tracing::instrument(skip_all)]
     pub fn analyze_recorded(&self, record: &RevisionRecord) -> Result<Arc<Analysis>, Error> {
-        let analysis =
-            self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {}, None)?;
+        let analysis = self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {})?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Ok(analysis)
     }
@@ -1059,8 +1075,7 @@ impl Review {
         // the caller has them in the reviewed repository.
         self.archive
             .import(&self.repo, &[input.base.clone(), input.head.clone()])?;
-        let analysis =
-            self.analysis(&input.base, &input.head, Publish::Recorded, progress, None)?;
+        let analysis = self.analysis(&input.base, &input.head, Publish::Recorded, progress)?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let mut log = self.open_log(&lock, None)?;
         let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
@@ -1181,7 +1196,6 @@ impl Review {
         head: &ObjectId,
         publish: Publish,
         progress: &mut dyn FnMut(RefreshStep),
-        chunk_cache: Option<&mut FileChunkCache>,
     ) -> Result<Arc<Analysis>, Error> {
         if let Some(remembered) = self.memo.analysis(base, head) {
             return Ok(remembered);
@@ -1189,32 +1203,87 @@ impl Review {
         if let Some(cached) = cached_analysis(&self.dir, base, head, self.alignment) {
             return Ok(Arc::new(cached));
         }
+        if publish == Publish::Provisional {
+            let prepared = prepare_analysis(self.archive.repo(), base, head, self.alignment)?;
+            let inputs_digest = prepared.inputs_digest().to_owned();
+            if let Some(cached) =
+                cached_provisional_analysis(&self.dir, base, head, self.alignment, &inputs_digest)
+            {
+                return Ok(Arc::new(cached));
+            }
+            progress(RefreshStep::Analyzing);
+            let analysis = analyze_prepared(
+                self.archive.repo(),
+                base,
+                head,
+                self.alignment,
+                prepared,
+                Some(self.memo.evidence_cache()),
+            )?;
+            cache::install(
+                &self.dir,
+                &self.dir.provisional_analysis(),
+                &ProvisionalAnalysisRef {
+                    inputs_digest: &inputs_digest,
+                    analysis: &analysis,
+                },
+            );
+            return Ok(Arc::new(analysis));
+        }
         progress(RefreshStep::Analyzing);
-        let analysis =
-            analyze_with_cache(self.archive.repo(), base, head, self.alignment, chunk_cache)?;
+        let analysis = analyze_with_cache(
+            self.archive.repo(),
+            base,
+            head,
+            self.alignment,
+            Some(self.memo.evidence_cache()),
+        )?;
         if publish == Publish::Now {
             cache::install(&self.dir, &self.dir.analysis(base, head), &analysis);
         }
         Ok(Arc::new(analysis))
     }
 
-    /// Loads the correspondence between `older` and `newer` from the cache, or computes it, and
-    /// writes it to the cache unless the caller publishes the newer revision itself.
+    /// Returns the correspondence between two sealed analyses of this review's archive, reusing
+    /// a memoized or disk-cached correspondence when the same two analysis digests repeat.
+    ///
+    /// Never writes a provisional correspondence to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails or a needed object is missing.
+    pub fn correspond_analyses(
+        &self,
+        older: &Analysis,
+        newer: &Analysis,
+    ) -> Result<Arc<Correspondence>, Error> {
+        self.correspondence(older, newer, Publish::Recorded)
+    }
+
+    /// Loads the correspondence between `older` and `newer` from the memo or disk cache, or
+    /// computes it, and writes it to the disk cache unless the caller publishes the newer revision
+    /// itself.
     fn correspondence(
         &self,
         older: &Analysis,
         newer: &Analysis,
         publish: Publish,
-    ) -> Result<Correspondence, Error> {
+    ) -> Result<Arc<Correspondence>, Error> {
+        if let Some(remembered) = self.memo.correspondence(older, newer) {
+            return Ok(remembered);
+        }
         if let Some(cached) = cached_correspondence(&self.dir, older, newer) {
+            let cached = Arc::new(cached);
+            self.memo.keep_correspondence(Arc::clone(&cached));
             return Ok(cached);
         }
-        let computed = correspond(self.archive.repo(), older, newer)?;
+        let computed = Arc::new(correspond(self.archive.repo(), older, newer)?);
+        self.memo.keep_correspondence(Arc::clone(&computed));
         if publish == Publish::Now {
             let path = self
                 .dir
                 .correspondence([&older.base, &older.head], [&newer.base, &newer.head]);
-            cache::install(&self.dir, &path, &computed);
+            cache::install(&self.dir, &path, computed.as_ref());
         }
         Ok(computed)
     }
@@ -1326,7 +1395,14 @@ impl Review {
         let provisional = live.as_ref().map(|live| live.number);
         events.extend(live.map(Event::Revision));
         let total = revision_events(&self.dir.events(), &events, history.revisions().len())?.len();
-        let publish = |revision: &RevisionEvent| {
+        let analysis_publish = |revision: &RevisionEvent| {
+            if Some(revision.number) == provisional {
+                Publish::Provisional
+            } else {
+                Publish::Now
+            }
+        };
+        let links_publish = |revision: &RevisionEvent| {
             if Some(revision.number) == provisional {
                 Publish::Recorded
             } else {
@@ -1336,7 +1412,6 @@ impl Review {
         // A revision's analysis is asked for once the revision before it is linked, so each
         // ask counts every revision before it as replayed.
         let mut replayed = 0;
-        let mut chunk_cache = (total > 1).then(FileChunkCache::default);
         let extended = history.extended(HistoryInput {
             events,
             prefix,
@@ -1348,15 +1423,14 @@ impl Review {
                     self.analysis(
                         &revision.base,
                         &revision.head,
-                        publish(revision),
+                        analysis_publish(revision),
                         &mut |_| {},
-                        chunk_cache.as_mut(),
                     )
                 })
             },
             links: &|revision, older, newer| {
                 tracing::info_span!("links")
-                    .in_scope(|| self.links(older, newer, publish(revision)))
+                    .in_scope(|| self.links(older, newer, links_publish(revision)))
             },
         })?;
         progress(Replay {
@@ -1681,6 +1755,30 @@ fn cached_analysis(
     } else {
         Some(cached)
     }
+}
+
+/// Reads the single persisted provisional analysis slot when its format, alignment, snapshot pair,
+/// effective Git inputs digest and sealed payload digest all match.
+fn cached_provisional_analysis(
+    dir: &ReviewDir,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    inputs_digest: &str,
+) -> Option<Analysis> {
+    let cached = cache::read(
+        dir,
+        &dir.provisional_analysis(),
+        |entry: &ProvisionalAnalysis| {
+            entry.inputs_digest == inputs_digest
+                && entry.analysis.format == ANALYSIS_FORMAT
+                && entry.analysis.alignment == alignment
+                && &entry.analysis.base == base
+                && &entry.analysis.head == head
+                && entry.analysis.has_valid_digest()
+        },
+    )?;
+    Some(cached.analysis)
 }
 
 /// The last revision `events` record, if they record one.

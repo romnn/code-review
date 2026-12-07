@@ -50,7 +50,7 @@ impl std::fmt::Display for FileMode {
 }
 
 /// How git classified a changed entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ChangeStatus {
     /// The entry is new.
@@ -69,7 +69,7 @@ pub enum ChangeStatus {
 }
 
 /// One side of a changed entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RawSide {
     /// The repository-relative path.
     pub path: String,
@@ -80,7 +80,7 @@ pub struct RawSide {
 }
 
 /// One changed entry between two trees.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct RawChange {
     /// The entry before, absent for an addition.
     pub old: Option<RawSide>,

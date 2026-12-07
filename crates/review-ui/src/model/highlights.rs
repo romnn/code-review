@@ -1,5 +1,7 @@
 //! Highlighting the shown revision's files in the background: the selected file at once, in a
-//! lane of its own, and the other files on a few workers, nearest the selection first.
+//! lane of its own, and the other files on a few workers, nearest the selection first, in small
+//! bounded batches so each background job reuses one job-owned `BlobReader` and releases it as
+//! soon as the batch finishes.
 //!
 //! At most [`Highlights::workers`] background jobs and one job for the selected file run at a
 //! time, so highlighting never takes more threads than that.
@@ -18,6 +20,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::state::SideKey;
+
+/// How many pending files one background highlight job batches at most, so one job-owned
+/// `BlobReader` serves a small batch without holding a worker or archive lease long.
+const BACKGROUND_BATCH_FILES: usize = 16;
+
+/// How many file versions one background highlight job batches at most (at least one complete
+/// file even when that file has more versions).
+const BACKGROUND_BATCH_SIDES: usize = 32;
 
 /// A highlight job's number, which its completion carries back.
 pub(super) type JobId = u64;
@@ -272,26 +282,62 @@ impl Highlights {
             .and_then(|path| self.index.as_ref()?.by_path.get(path)?.first().copied())
             .unwrap_or(0);
         while self.background_jobs() < self.workers {
+            let idle = self.workers - self.background_jobs();
+            let max_files = self
+                .pending
+                .len()
+                .div_ceil(idle)
+                .clamp(1, BACKGROUND_BATCH_FILES);
+            let sides = self.take_background_batch(near, max_files, &needs);
+            if sides.is_empty() {
+                break;
+            }
+            starts.push(self.launch(Lane::Background, sides, &needs));
+        }
+        starts
+    }
+
+    /// Collects up to `max_files` nearest pending files (capped at [`BACKGROUND_BATCH_SIDES`]
+    /// versions, taking at least one complete file) for one background job.
+    fn take_background_batch(
+        &mut self,
+        near: usize,
+        max_files: usize,
+        needs: &impl Fn(&SideKey) -> bool,
+    ) -> Vec<SideKey> {
+        let mut batch: Vec<SideKey> = Vec::new();
+        let mut files = 0;
+        while files < max_files {
             let Some(file) = self.nearest_pending(near) else {
                 break;
             };
-            self.pending.remove(&file);
-            let sides: Vec<SideKey> = self
+            let file_sides: Vec<SideKey> = self
                 .index
                 .as_ref()
                 .and_then(|index| index.files.get(file))
                 .map(|file| {
                     file.sides()
-                        .filter(|side| needs(side) && !self.in_flight.contains_key(side))
+                        .filter(|side| {
+                            needs(side)
+                                && !self.in_flight.contains_key(side)
+                                && !batch.contains(side)
+                        })
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default();
-            if !sides.is_empty() {
-                starts.push(self.launch(Lane::Background, sides, &needs));
+            if file_sides.is_empty() {
+                self.pending.remove(&file);
+                continue;
             }
+            if !batch.is_empty() && batch.len() + file_sides.len() > BACKGROUND_BATCH_SIDES {
+                break;
+            }
+            self.pending.remove(&file);
+            batch.extend(file_sides);
+            files += 1;
         }
-        starts
+        batch
     }
 
     /// Registers a job of `lane` for `sides`, which are not in flight.
@@ -406,7 +452,8 @@ mod tests {
         paths
     }
 
-    /// The selected file starts at once in its lane, and the workers take the files nearest it.
+    /// The selected file starts at once in its lane, and the workers split the pending files
+    /// nearest it into parallel batches.
     #[test]
     fn the_selected_file_starts_at_once_and_workers_take_its_neighbors() {
         let done = Done::default();
@@ -414,7 +461,10 @@ mod tests {
         highlights.reindex(1, five(), done.needs());
         let starts = highlights.pump(Some("c.rs"), done.needs());
         let started: Vec<Vec<&str>> = starts.iter().map(paths).collect();
-        assert_eq!(started, [vec!["c.rs"], vec!["d.rs"], vec!["b.rs"]]);
+        assert_eq!(
+            started,
+            [vec!["c.rs"], vec!["d.rs", "b.rs"], vec!["e.rs", "a.rs"]]
+        );
         assert!(
             starts[0].cancel.is_some(),
             "only the selected lane can be cancelled"
@@ -432,29 +482,45 @@ mod tests {
     fn the_selected_lane_runs_one_job_and_skips_files_passed_over() {
         let done = Done::default();
         let mut highlights = Highlights::new(1);
-        highlights.reindex(1, five(), done.needs());
-        let starts = highlights.pump(Some("a.rs"), done.needs());
-        let a = starts[0].id;
-        let a_cancel = starts[0].cancel.clone().unwrap();
-        assert_eq!(starts.len(), 2, "a.rs, and b.rs on the worker");
+        // Enough files that the far files remain outside the single worker's bounded batch.
+        let many: Vec<FileSides> = (0_u8..25)
+            .map(|at| file(&format!("f{at:02}.rs"), at * 2, at * 2 + 1))
+            .collect();
+        highlights.reindex(1, many, done.needs());
+        let starts = highlights.pump(Some("f00.rs"), done.needs());
+        let first = starts[0].id;
+        let first_cancel = starts[0].cancel.clone().unwrap();
+        assert_eq!(
+            starts.len(),
+            2,
+            "f00.rs, and one bounded batch on the worker"
+        );
+        assert_eq!(paths(&starts[0]), ["f00.rs"]);
+        assert_eq!(paths(&starts[1]).len(), BACKGROUND_BATCH_FILES);
 
-        assert!(highlights.pump(Some("c.rs"), done.needs()).is_empty());
-        assert!(a_cancel.load(Ordering::Relaxed), "a.rs's job is cancelled");
-        assert!(highlights.pump(Some("d.rs"), done.needs()).is_empty());
+        assert!(highlights.pump(Some("f20.rs"), done.needs()).is_empty());
+        assert!(
+            first_cancel.load(Ordering::Relaxed),
+            "f00.rs's job is cancelled"
+        );
+        assert!(highlights.pump(Some("f24.rs"), done.needs()).is_empty());
         assert_eq!(
             highlights.jobs.len(),
             2,
             "no job starts while the cancelled one runs"
         );
 
-        // a.rs's job ends: its versions are free again, and d.rs starts, never c.rs.
-        let freed = highlights.retire(a);
+        // f00.rs's job ends: its versions are free again, and f24.rs starts, never f20.rs.
+        let freed = highlights.retire(first);
         highlights.refresh(&freed, done.needs());
-        let starts = highlights.pump(Some("d.rs"), done.needs());
-        assert_eq!(starts.iter().map(paths).collect::<Vec<_>>(), [vec!["d.rs"]]);
+        let starts = highlights.pump(Some("f24.rs"), done.needs());
+        assert_eq!(
+            starts.iter().map(paths).collect::<Vec<_>>(),
+            [vec!["f24.rs"]]
+        );
         assert!(
             highlights.pending.contains(&0),
-            "a.rs waits for a worker again"
+            "f00.rs waits for a worker again"
         );
     }
 
@@ -514,25 +580,89 @@ mod tests {
         );
     }
 
-    /// Background jobs land in any order, each freeing its worker for the next file; at no point
-    /// do more jobs run than the workers and the selected lane.
+    /// Background jobs land in any order, each freeing its worker for the next batch; at no
+    /// point do more jobs run than the workers and the selected lane, and every file version is
+    /// highlighted once in bounded batches.
     #[test]
     fn background_jobs_land_in_any_order_within_the_bound() {
         let mut done = Done::default();
         let mut highlights = Highlights::new(2);
-        highlights.reindex(1, five(), done.needs());
-        let mut running: Vec<Start> = highlights.pump(Some("a.rs"), done.needs());
-        let mut finished = 0;
+        let many: Vec<FileSides> = (0_u8..40)
+            .map(|at| file(&format!("f{at:02}.rs"), at * 2, at * 2 + 1))
+            .collect();
+        highlights.reindex(1, many, done.needs());
+        let mut running: Vec<Start> = highlights.pump(Some("f00.rs"), done.needs());
+        let mut jobs = 0;
+        let mut highlighted_sides = 0;
         while let Some(start) = running.pop() {
             assert!(highlights.jobs.len() <= 3);
-            done.0.extend(start.sides.iter().cloned());
+            if start.cancel.is_none() {
+                assert!(
+                    paths(&start).len() <= BACKGROUND_BATCH_FILES,
+                    "background batch stays within file bound"
+                );
+                assert!(
+                    start.sides.len() <= BACKGROUND_BATCH_SIDES,
+                    "background batch stays within side bound"
+                );
+            }
+            for side in &start.sides {
+                assert!(done.0.insert(side.clone()), "no side highlighted twice");
+                highlighted_sides += 1;
+            }
             let freed = highlights.retire(start.id);
             highlights.refresh(&freed, done.needs());
-            running.extend(highlights.pump(Some("a.rs"), done.needs()));
-            finished += 1;
+            running.extend(highlights.pump(Some("f00.rs"), done.needs()));
+            jobs += 1;
         }
-        assert_eq!(finished, 5, "each file is highlighted once");
+        assert_eq!(highlighted_sides, 80, "all 40 files' two sides highlighted");
+        assert!(
+            jobs < 10,
+            "40 files should complete in a handful of batched jobs, took {jobs}"
+        );
         assert!(highlights.pending.is_empty());
         assert!(!highlights.running());
+    }
+
+    /// A background batch respects the side cap even when files carry many reviewed heads, while
+    /// still taking at least one complete file when a single file exceeds the cap.
+    #[test]
+    fn background_batches_respect_the_side_bound_and_always_take_one_file() {
+        let mut done = Done::default();
+        let mut highlights = Highlights::new(1);
+        let heavy = |name: &str, base: u8, reviewed: usize| FileSides {
+            old: Some(side(name, base)),
+            new: Some(side(name, base.wrapping_add(1))),
+            reviewed: (0..reviewed)
+                .map(|idx| side(name, base.wrapping_add(2 + u8::try_from(idx).unwrap())))
+                .collect(),
+        };
+        // f0 has 10 sides, f1 has 15 sides (fits: 25 <= 32), f2 has 15 sides (25 + 15 > 32 -> next
+        // batch), and f3 alone has 40 sides (> 32 -> still taken whole on its own).
+        let files = vec![
+            heavy("sel.rs", 0, 0),
+            heavy("f0.rs", 10, 8),
+            heavy("f1.rs", 30, 13),
+            heavy("f2.rs", 60, 13),
+            heavy("f3.rs", 100, 38),
+        ];
+        highlights.reindex(1, files, done.needs());
+        let starts = highlights.pump(Some("sel.rs"), done.needs());
+        assert_eq!(paths(&starts[0]), ["sel.rs"]);
+        assert_eq!(paths(&starts[1]), ["f0.rs", "f1.rs"]);
+        assert_eq!(starts[1].sides.len(), 25);
+
+        done.0.extend(starts[1].sides.iter().cloned());
+        let freed = highlights.retire(starts[1].id);
+        highlights.refresh(&freed, done.needs());
+        let next = highlights.pump(Some("sel.rs"), done.needs());
+        assert_eq!(paths(&next[0]), ["f2.rs"]);
+
+        done.0.extend(next[0].sides.iter().cloned());
+        let freed = highlights.retire(next[0].id);
+        highlights.refresh(&freed, done.needs());
+        let huge = highlights.pump(Some("sel.rs"), done.needs());
+        assert_eq!(paths(&huge[0]), ["f3.rs"]);
+        assert_eq!(huge[0].sides.len(), 40);
     }
 }

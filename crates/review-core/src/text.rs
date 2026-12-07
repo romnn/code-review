@@ -46,6 +46,15 @@ impl<'a, T: Copy + Hash + Eq> TokenSource for Tokens<'a, T> {
 /// Diffs two line sequences byte for byte with the histogram algorithm and git's indentation
 /// heuristic.
 pub(crate) fn diff_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+    if before.is_empty() && after.is_empty() {
+        return Vec::new();
+    }
+    if before.is_empty() || after.is_empty() {
+        return vec![Hunk {
+            before: 0..before.len(),
+            after: 0..after.len(),
+        }];
+    }
     let input = InternedInput::new(Tokens(before), Tokens(after));
     line_hunks(&input)
 }

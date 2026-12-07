@@ -211,6 +211,9 @@ impl Model {
     /// Scrolls `list` by `delta` rows at once, within its rows: the wheel, and a selection
     /// dragged past the list's edge.
     pub fn scroll_list_by(&mut self, list: List, delta: f64) {
+        if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
+        }
         let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
@@ -250,6 +253,7 @@ impl Model {
             }
         }
         if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
             self.follow_view();
         }
     }
@@ -266,6 +270,7 @@ impl Model {
             scroll.scroll_to(offset, count, viewport);
         }
         if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
             self.follow_view();
         }
     }
@@ -274,6 +279,9 @@ impl Model {
     pub fn page_list_toward(&mut self, list: List, toward: f64) {
         if !self.settings.mouse.scroll {
             return;
+        }
+        if list == List::Diff {
+            self.pending_nav.cancel_diff_navigation();
         }
         let count = self.scroll_rows(list);
         let grid = self.grid();
@@ -305,12 +313,6 @@ impl Model {
         }
     }
 
-    /// The room long lines of the diff wrap at now: `None` unless they wrap, as they always do
-    /// in a data view, and until the diff has been laid out.
-    pub(super) fn wrap_room(&self) -> Option<WrapRoom> {
-        self.wrap_room_for(self.shows_data())
-    }
-
     /// The room long lines wrap at in rows that show a data view when `data` says so, which
     /// always wrap, so a long value shows whole: `None` while they do not wrap.
     pub(super) fn wrap_room_for(&self, data: bool) -> Option<WrapRoom> {
@@ -332,13 +334,37 @@ impl Model {
     /// The rows themselves stay, and with them a selection, the find matches and the search's
     /// place, which all name text rather than screen rows.
     pub(super) fn follow_wrap(&mut self) {
-        let room = self.wrap_room();
+        let requested_data = self.folder.is_none() && self.data.shows_entries();
+        let requested_room = self.wrap_room_for(requested_data);
+        match self.selected_layout.check_wrap_room(requested_room) {
+            super::selected::ActiveWrap::Matches => return,
+            super::selected::ActiveWrap::Differs => {
+                if self.layout_pending_initial() {
+                    self.request_layout();
+                    return;
+                }
+                let place = diff_anchor(&self.rows, self.diff_scroll.offset());
+                self.diff_scroll.stop();
+                self.pending_nav
+                    .set_landing(super::selected::ViewLanding::FollowWrap { place });
+                self.request_layout();
+                return;
+            }
+            super::selected::ActiveWrap::Idle => {}
+        }
+        let room = self.wrap_room_for(requested_data || self.shows_data());
         if room == self.rows.wrapped {
             return;
         }
         let place = diff_anchor(&self.rows, self.diff_scroll.offset());
         // Motion aimed at the old screen rows stops.
         self.diff_scroll.stop();
+        if self.rows.rows.len() >= super::selected::ASYNC_LAYOUT_LINES {
+            self.pending_nav
+                .set_landing(super::selected::ViewLanding::FollowWrap { place });
+            self.request_layout();
+            return;
+        }
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
         let viewport = self.grid().viewports.diff;

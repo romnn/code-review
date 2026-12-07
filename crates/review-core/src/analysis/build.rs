@@ -1,14 +1,17 @@
 //! Computing an [`Analysis`] from a snapshot pair.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use serde::Serialize;
 
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
-    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EntrySide, FileChange, FileUnit, LineRange,
-    Move, MoveKind, MoveSide, Unit, UnitKind, hex_digest, moves, noise,
+    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EditKind, EntrySide, FileChange, FileUnit,
+    LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, hex_digest, json_digest,
+    moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -34,8 +37,46 @@ pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis
     analyze_with_cache(repo, base, head, Alignment::Code, None)
 }
 
-/// Computes an analysis whose chunks `alignment` cuts, reusing file chunks from this history
-/// replay when a cache is available.
+/// Prepared per-file inputs for analyzing `(base, head)` under `alignment`, plus a digest that
+/// identifies those effective Git inputs (format, pair, alignment, ordered raw changes, resolved
+/// generated attributes and effective languages) for validating a cached provisional analysis.
+pub(crate) struct PreparedAnalysis {
+    keys: Vec<FileEvidenceKey>,
+    inputs_digest: String,
+}
+
+impl PreparedAnalysis {
+    /// Returns the digest of the effective Git inputs prepared for this snapshot pair.
+    pub(crate) fn inputs_digest(&self) -> &str {
+        &self.inputs_digest
+    }
+}
+
+/// Computes the effective Git inputs (`diff_tree` and `generated_attributes`) and their digest
+/// for `(base, head)` under `alignment`.
+///
+/// # Errors
+///
+/// Returns an error when git fails or the inputs cannot be encoded.
+pub(crate) fn prepare_analysis(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+) -> Result<PreparedAnalysis, Error> {
+    let keys = file_evidence_keys(repo, base, head, alignment)?;
+    let inputs_digest = inputs_digest(base, head, alignment, &keys)?;
+    Ok(PreparedAnalysis {
+        keys,
+        inputs_digest,
+    })
+}
+
+/// Computes an analysis whose chunks `alignment` cuts, reusing pre-move file-local evidence
+/// from `cache` when available.
+///
+/// Git's full rename classification, attribute queries, global move detection, formatting proofs
+/// and edit scripts still run over the whole assembled review on every call.
 ///
 /// # Errors
 ///
@@ -45,52 +86,177 @@ pub(crate) fn analyze_with_cache(
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
-    chunk_cache: Option<&mut FileChunkCache>,
+    cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
-    let mut changes = repo.diff_tree(base, head)?;
-    changes.sort_by(|left, right| display_path(left).cmp(display_path(right)));
+    let keys = file_evidence_keys(repo, base, head, alignment)?;
+    analyze_keys(repo, base, head, alignment, keys, cache)
+}
 
-    let head_paths: Vec<&str> = changes
-        .iter()
-        .filter_map(|change| change.new.as_ref().map(|side| side.path.as_str()))
-        .collect();
-    let base_paths: Vec<&str> = changes
-        .iter()
-        .filter(|change| change.new.is_none())
-        .filter_map(|change| change.old.as_ref().map(|side| side.path.as_str()))
-        .collect();
-    let mut generated = repo.generated_attributes(head, &head_paths)?;
-    generated.extend(repo.generated_attributes(base, &base_paths)?);
+/// Finishes an analysis from already-prepared Git inputs, avoiding duplicate `diff_tree` and
+/// attribute queries after a provisional cache miss.
+///
+/// # Errors
+///
+/// Returns the errors of [`analyze`].
+pub(crate) fn analyze_prepared(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    prepared: PreparedAnalysis,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<Analysis, Error> {
+    analyze_keys(repo, base, head, alignment, prepared.keys, cache)
+}
+
+fn analyze_keys(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    keys: Vec<FileEvidenceKey>,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<Analysis, Error> {
+    let hits = match cache {
+        Some(cache) => cache.lookup_batch(&keys),
+        None => vec![None; keys.len()],
+    };
+    let hit_count = hits.iter().filter(|hit| hit.is_some()).count();
+    let miss_count = keys.len().saturating_sub(hit_count);
 
     let mut builder = Builder {
-        blobs: repo.blob_reader()?,
-        files: Vec::with_capacity(changes.len()),
+        blobs: LazyBlobs::new(repo),
+        files: Vec::with_capacity(keys.len()),
         units: Vec::new(),
         regions: HashMap::new(),
-        alignment,
-        chunk_cache,
     };
-    for change in changes {
-        let is_generated = generated
-            .get(display_path(&change))
-            .copied()
-            .unwrap_or(false);
-        builder.add_file(change, is_generated)?;
-    }
+    tracing::info_span!("files", hits = hit_count, misses = miss_count).in_scope(|| {
+        for (key, hit) in keys.into_iter().zip(hits) {
+            if let Some(file) = hit {
+                builder.emit_file(key.change, key.language, &file);
+            } else {
+                let file = builder.compute_file(&key)?;
+                if let Some(cache) = cache {
+                    let file = Arc::new(file);
+                    builder.emit_file(key.change.clone(), key.language, &file);
+                    cache.insert(key, file);
+                } else {
+                    builder.emit_file(key.change, key.language, &file);
+                }
+            }
+        }
+        Ok::<_, Error>(())
+    })?;
+
     let Builder {
         files,
         mut units,
         mut blobs,
         regions,
-        ..
     } = builder;
+    let moves = detect_moves(&files, &mut units, &regions, &mut blobs);
+    tracing::info_span!("seal").in_scope(|| {
+        Analysis {
+            format: ANALYSIS_FORMAT,
+            base: base.clone(),
+            head: head.clone(),
+            alignment,
+            files,
+            units,
+            moves,
+            digest: String::new(),
+        }
+        .sealed()
+    })
+}
+
+/// Runs git's rename-detecting diff and attribute queries to produce ordered per-file cache keys.
+fn file_evidence_keys(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+) -> Result<Vec<FileEvidenceKey>, Error> {
+    let mut changes = tracing::info_span!("diff_tree").in_scope(|| repo.diff_tree(base, head))?;
+    changes.sort_by(|left, right| display_path(left).cmp(display_path(right)));
+
+    let generated = tracing::info_span!("attributes").in_scope(|| {
+        let head_paths: Vec<&str> = changes
+            .iter()
+            .filter_map(|change| change.new.as_ref().map(|side| side.path.as_str()))
+            .collect();
+        let base_paths: Vec<&str> = changes
+            .iter()
+            .filter(|change| change.new.is_none())
+            .filter_map(|change| change.old.as_ref().map(|side| side.path.as_str()))
+            .collect();
+        let mut generated = repo.generated_attributes(head, &head_paths)?;
+        generated.extend(repo.generated_attributes(base, &base_paths)?);
+        Ok::<_, Error>(generated)
+    })?;
+
+    Ok(changes
+        .into_iter()
+        .map(|change| {
+            let path = display_path(&change);
+            let is_generated = generated.get(path).copied().unwrap_or(false);
+            let language = Language::from_path(path);
+            FileEvidenceKey {
+                change,
+                alignment,
+                is_generated,
+                language,
+            }
+        })
+        .collect())
+}
+
+/// Computes the SHA-256 digest of the effective Git inputs for `(base, head)`.
+fn inputs_digest(
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    keys: &[FileEvidenceKey],
+) -> Result<String, Error> {
+    #[derive(Serialize)]
+    struct Inputs<'a> {
+        format: u32,
+        base: &'a ObjectId,
+        head: &'a ObjectId,
+        alignment: Alignment,
+        keys: &'a [FileEvidenceKey],
+    }
+
+    json_digest(&Inputs {
+        format: ANALYSIS_FORMAT,
+        base,
+        head,
+        alignment,
+        keys,
+    })
+    .map_err(|source| Error::Encode {
+        what: "analysis inputs",
+        source,
+    })
+}
+
+/// Runs global move detection, formatting proofs and move edit scripts over the assembled review
+/// with fresh budgets.
+fn detect_moves(
+    files: &[FileChange],
+    units: &mut [Unit],
+    regions: &HashMap<UnitIndex, usize>,
+    blobs: &mut LazyBlobs<'_>,
+) -> Vec<Move> {
     let mut proof = MoveProof {
-        blobs: &mut blobs,
+        blobs,
         texts: HashMap::new(),
         budget: MOVE_PROOF_BUDGET,
     };
-    let mut moves = moves::detect(&mut units, &regions, |found, units| {
-        move_is_formatting_only(found, units, &files, &mut proof)
+    let mut moves = tracing::info_span!("moves").in_scope(|| {
+        moves::detect(units, regions, |found, units| {
+            move_is_formatting_only(found, units, files, &mut proof)
+        })
     });
     let MoveProof { blobs, texts, .. } = proof;
     let mut sources = MoveSources {
@@ -100,22 +266,14 @@ pub(crate) fn analyze_with_cache(
         chunk_lines: HashMap::new(),
         budget: MOVE_SCRIPT_BUDGET,
     };
-    for found in &mut moves {
-        if found.kind == MoveKind::MovedWithEdits {
-            found.edits = move_edits(found, &units, &files, &mut sources);
+    tracing::info_span!("move_edits", moves = moves.len()).in_scope(|| {
+        for found in &mut moves {
+            if found.kind == MoveKind::MovedWithEdits {
+                found.edits = move_edits(found, units, files, &mut sources);
+            }
         }
-    }
-    Analysis {
-        format: ANALYSIS_FORMAT,
-        base: base.clone(),
-        head: head.clone(),
-        alignment,
-        files,
-        units,
-        moves,
-        digest: String::new(),
-    }
-    .sealed()
+    });
+    moves
 }
 
 fn display_path(change: &RawChange) -> &str {
@@ -126,9 +284,30 @@ fn display_path(change: &RawChange) -> &str {
         .map_or("", |side| side.path.as_str())
 }
 
+/// A lazily spawned [`BlobReader`], avoiding a `git cat-file` process when every file hits the
+/// cache and no move needs blob text.
+struct LazyBlobs<'a> {
+    repo: &'a Repo,
+    reader: Option<BlobReader>,
+}
+
+impl<'a> LazyBlobs<'a> {
+    fn new(repo: &'a Repo) -> Self {
+        Self { repo, reader: None }
+    }
+
+    fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
+        let reader = match &mut self.reader {
+            Some(reader) => reader,
+            None => self.reader.insert(self.repo.blob_reader()?),
+        };
+        reader.read(oid)
+    }
+}
+
 /// The content of one side of an entry, as far as analysis can use it.
-enum SideContent<'a> {
-    Text(FileText<'a>),
+enum SideContent {
+    Text(String),
     Opaque(FileUnit),
     Submodule,
     /// A symlink and its target.
@@ -136,17 +315,15 @@ enum SideContent<'a> {
 }
 
 struct Builder<'a> {
-    blobs: BlobReader,
+    blobs: LazyBlobs<'a>,
     files: Vec<FileChange>,
     units: Vec<Unit>,
     /// Each chunk unit's region in its file, see [`regions`].
     regions: HashMap<UnitIndex, usize>,
-    alignment: Alignment,
-    chunk_cache: Option<&'a mut FileChunkCache>,
 }
 
 impl Builder<'_> {
-    fn read_side<'a>(&mut self, side: &'a RawSide) -> Result<SideContent<'a>, Error> {
+    fn read_side(&mut self, side: &RawSide) -> Result<SideContent, Error> {
         match side.mode.entry_type() {
             EntryType::Submodule => return Ok(SideContent::Submodule),
             EntryType::Symlink => {
@@ -166,10 +343,7 @@ impl Builder<'_> {
                     SideContent::Opaque(FileUnit::Binary)
                 } else {
                     match String::from_utf8(bytes) {
-                        Ok(text) => SideContent::Text(FileText {
-                            oid: &side.oid,
-                            text,
-                        }),
+                        Ok(text) => SideContent::Text(text),
                         Err(_) => SideContent::Opaque(FileUnit::NotUtf8),
                     }
                 }
@@ -177,14 +351,10 @@ impl Builder<'_> {
         })
     }
 
-    fn add_file(&mut self, change: RawChange, is_generated: bool) -> Result<(), Error> {
-        let RawChange { old, new, status } = change;
-        let file_index = self.files.len();
-        let path = new
-            .as_ref()
-            .or(old.as_ref())
-            .map_or("", |side| side.path.as_str());
-        let language = Language::from_path(path);
+    /// Computes pre-move file-local evidence for `key`.
+    fn compute_file(&mut self, key: &FileEvidenceKey) -> Result<CachedFile, Error> {
+        let RawChange { old, new, status } = &key.change;
+        let path = display_path(&key.change);
         let mut file_units: Vec<FileUnit> = Vec::new();
         if matches!(status, ChangeStatus::Renamed { .. }) {
             file_units.push(FileUnit::Rename);
@@ -198,7 +368,7 @@ impl Builder<'_> {
             matches!((old_type, new_type), (Some(before), Some(after)) if before != after);
         if type_changed {
             file_units.push(FileUnit::Type);
-        } else if let (Some(old), Some(new)) = (&old, &new)
+        } else if let (Some(old), Some(new)) = (old, new)
             && old.mode != new.mode
         {
             file_units.push(FileUnit::Mode);
@@ -228,42 +398,77 @@ impl Builder<'_> {
 
         let head_text = texts
             .as_ref()
-            .and_then(|file_texts| file_texts.new.as_ref().map(|side| side.text.as_str()));
-        let noise = noise::classify(path, is_generated, head_text);
-        let mut indices = Vec::new();
-        for kind in &file_units {
-            indices.push(self.push_unit(file_index, UnitKind::File(*kind), false));
+            .and_then(|file_texts| file_texts.new.as_deref());
+        let noise = noise::classify(path, key.is_generated, head_text);
+        let mut units = Vec::with_capacity(file_units.len());
+        for kind in file_units {
+            units.push(CachedUnit {
+                kind: UnitKind::File(kind),
+                formatting_only: false,
+                region: None,
+            });
         }
         let mut formatting_only = false;
         if let Some(file_texts) = &texts {
-            let file_chunks =
-                file_texts.chunks(language, self.alignment, self.chunk_cache.as_deref_mut());
+            let file_chunks = chunks(
+                key.language,
+                key.alignment,
+                file_texts.old.as_deref(),
+                file_texts.new.as_deref(),
+            );
             formatting_only = file_chunks.formatting_only;
+            units.reserve(file_chunks.chunks.len());
             for FileChunk {
                 chunk,
                 proven,
                 region,
             } in file_chunks.chunks
             {
-                let index = self.push_unit(file_index, UnitKind::Chunk(chunk), proven);
-                self.regions.insert(index, region);
-                indices.push(index);
+                units.push(CachedUnit {
+                    kind: UnitKind::Chunk(chunk),
+                    formatting_only: proven,
+                    region: Some(region),
+                });
             }
         }
-        if indices.is_empty() {
+        if units.is_empty() {
             // Every changed entry yields at least one unit, so nothing can escape review.
-            indices.push(self.push_unit(file_index, UnitKind::File(FileUnit::Other), false));
+            units.push(CachedUnit {
+                kind: UnitKind::File(FileUnit::Other),
+                formatting_only: false,
+                region: None,
+            });
         }
-        self.files.push(FileChange {
-            old: old.map(|side| entry_side(side, old_target)),
-            new: new.map(|side| entry_side(side, new_target)),
-            status,
-            language,
+        Ok(CachedFile {
+            old_target,
+            new_target,
             noise,
             formatting_only,
+            units,
+        })
+    }
+
+    /// Emits `cached` into the assembled review with fresh file and unit indices.
+    fn emit_file(&mut self, change: RawChange, language: Option<Language>, cached: &CachedFile) {
+        let RawChange { old, new, status } = change;
+        let file_index = self.files.len();
+        let mut indices = Vec::with_capacity(cached.units.len());
+        for unit in &cached.units {
+            let index = self.push_unit(file_index, unit.kind.clone(), unit.formatting_only);
+            if let Some(region) = unit.region {
+                self.regions.insert(index, region);
+            }
+            indices.push(index);
+        }
+        self.files.push(FileChange {
+            old: old.map(|side| entry_side(side, cached.old_target.clone())),
+            new: new.map(|side| entry_side(side, cached.new_target.clone())),
+            status,
+            language,
+            noise: cached.noise,
+            formatting_only: cached.formatting_only,
             units: indices,
         });
-        Ok(())
     }
 
     fn push_unit(&mut self, file: usize, kind: UnitKind, formatting_only: bool) -> UnitIndex {
@@ -316,70 +521,32 @@ pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
     escaped
 }
 
-fn link_target(content: Option<&SideContent<'_>>) -> Option<String> {
+fn link_target(content: Option<&SideContent>) -> Option<String> {
     match content {
         Some(SideContent::Symlink(target)) => Some(target.clone()),
         _ => None,
     }
 }
 
-struct FileText<'a> {
-    oid: &'a ObjectId,
-    text: String,
-}
-
 /// The text of both sides of an entry.
-struct FileTexts<'a> {
-    old: Option<FileText<'a>>,
-    new: Option<FileText<'a>>,
+struct FileTexts {
+    old: Option<String>,
+    new: Option<String>,
 }
 
-impl FileTexts<'_> {
-    fn chunks(
-        &self,
-        language: Option<Language>,
-        alignment: Alignment,
-        cache: Option<&mut FileChunkCache>,
-    ) -> FileChunks {
-        let analyze = || {
-            chunks(
-                language,
-                alignment,
-                self.old.as_ref().map(|side| side.text.as_str()),
-                self.new.as_ref().map(|side| side.text.as_str()),
-            )
-        };
-        let Some(cache) = cache else {
-            return analyze();
-        };
-        let key = FileChunkKey {
-            language,
-            alignment,
-            old: self.old.as_ref().map(|side| side.oid.clone()),
-            new: self.new.as_ref().map(|side| side.oid.clone()),
-        };
-        if let Some(chunks) = cache.files.get(&key) {
-            return chunks.clone();
-        }
-        let chunks = analyze();
-        cache.keep(key, &chunks);
-        chunks
-    }
-}
-
-enum ContentChange<'a> {
+enum ContentChange {
     None,
     Unit(FileUnit),
-    Text(FileTexts<'a>),
+    Text(FileTexts),
 }
 
 /// Decides how the content of an entry changed, given both sides (absent for an addition or
 /// deletion).
-fn content_change<'a>(
-    old: Option<SideContent<'a>>,
-    new: Option<SideContent<'a>>,
+fn content_change(
+    old: Option<SideContent>,
+    new: Option<SideContent>,
     oids_differ: bool,
-) -> ContentChange<'a> {
+) -> ContentChange {
     use SideContent::{Opaque, Submodule, Symlink, Text};
 
     let opaque = |unit: FileUnit| {
@@ -394,10 +561,8 @@ fn content_change<'a>(
         (Some(Submodule), _) | (_, Some(Submodule)) => opaque(FileUnit::Submodule),
         (Some(Symlink(_)), _) | (_, Some(Symlink(_))) => opaque(FileUnit::Symlink),
         (Some(Opaque(unit)), _) | (_, Some(Opaque(unit))) => opaque(unit),
-        (None, Some(Text(new))) if new.text.is_empty() => ContentChange::Unit(FileUnit::EmptyAdded),
-        (Some(Text(old)), None) if old.text.is_empty() => {
-            ContentChange::Unit(FileUnit::EmptyDeleted)
-        }
+        (None, Some(Text(new))) if new.is_empty() => ContentChange::Unit(FileUnit::EmptyAdded),
+        (Some(Text(old)), None) if old.is_empty() => ContentChange::Unit(FileUnit::EmptyDeleted),
         // A PDF is one document, so a change that would show one's bytes as lines of text is
         // one binary unit instead. Only such a change is classified anew: every other outcome
         // stays what earlier formats made it, so its review state carries.
@@ -419,54 +584,190 @@ fn content_change<'a>(
 }
 
 /// Whether `content` is the text of a PDF.
-fn is_pdf_text(content: Option<&SideContent<'_>>) -> bool {
-    matches!(content, Some(SideContent::Text(side)) if side.text.as_bytes().starts_with(PDF_HEADER))
+fn is_pdf_text(content: Option<&SideContent>) -> bool {
+    matches!(content, Some(SideContent::Text(text)) if text.as_bytes().starts_with(PDF_HEADER))
 }
 
-/// Cached file chunks by the language and the exact blobs supplying their text.
-#[derive(Default)]
-pub(crate) struct FileChunkCache {
-    files: HashMap<FileChunkKey, FileChunks>,
-    retained_bytes: usize,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-struct FileChunkKey {
-    language: Option<Language>,
+/// Key for pre-move file-local evidence: the full raw change (both paths, modes, IDs and
+/// status), plus alignment, the freshly resolved generated-file flag and effective language.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+struct FileEvidenceKey {
+    change: RawChange,
     alignment: Alignment,
-    old: Option<ObjectId>,
-    new: Option<ObjectId>,
+    is_generated: bool,
+    language: Option<Language>,
 }
 
-/// How much file chunk data one history replay may retain.
-const FILE_CHUNK_CACHE_LIMIT: usize = 16 << 20;
+/// Pre-move file-local evidence for one entry, before move detection assigns [`Unit::moved`].
+#[derive(Debug, Clone)]
+struct CachedFile {
+    old_target: Option<String>,
+    new_target: Option<String>,
+    noise: Option<NoiseCategory>,
+    formatting_only: bool,
+    units: Vec<CachedUnit>,
+}
 
-impl FileChunkCache {
-    fn keep(&mut self, key: FileChunkKey, chunks: &FileChunks) {
-        let key_bytes = key
-            .old
-            .iter()
-            .chain(&key.new)
-            .map(|oid| oid.as_str().len())
-            .sum::<usize>();
-        let chunk_bytes = chunks
-            .chunks
-            .iter()
-            .map(|file_chunk| {
-                let chunk = &file_chunk.chunk;
-                size_of::<FileChunk>()
-                    + chunk.added.len()
-                    + chunk.removed.len()
-                    + chunk.context.len()
-                    + size_of_val(chunk.edits.as_slice())
-            })
-            .sum::<usize>();
-        let bytes = size_of::<FileChunkKey>() + size_of::<FileChunks>() + key_bytes + chunk_bytes;
-        if bytes <= FILE_CHUNK_CACHE_LIMIT - self.retained_bytes {
-            self.retained_bytes += bytes;
-            self.files.insert(key, chunks.clone());
+/// One pre-move unit within a [`CachedFile`].
+#[derive(Debug, Clone)]
+struct CachedUnit {
+    kind: UnitKind,
+    formatting_only: bool,
+    /// Chunk region within its file, absent for file-level units.
+    region: Option<usize>,
+}
+
+/// One entry in [`FileEvidenceCache`], tracked with its byte estimate and LRU tick.
+#[derive(Debug)]
+struct CacheEntry {
+    file: Arc<CachedFile>,
+    bytes: usize,
+    tick: u64,
+}
+
+/// Maximum bytes of pre-move file-local evidence kept in memory across captures of a review.
+const FILE_EVIDENCE_CACHE_LIMIT: usize = 64 << 20;
+
+/// Bounded LRU cache of pre-move file-local evidence, shared across clones and captures of one
+/// review.
+///
+/// The lock is held only for batch lookups and inserts of `Arc` handles, never across git calls,
+/// diffing or tree-sitter parsing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedEvidenceCache {
+    inner: Arc<Mutex<FileEvidenceCache>>,
+}
+
+impl SharedEvidenceCache {
+    #[cfg(test)]
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(FileEvidenceCache::with_limit(limit))),
         }
     }
+
+    fn lookup_batch(&self, keys: &[FileEvidenceKey]) -> Vec<Option<Arc<CachedFile>>> {
+        let mut cache = self.lock();
+        keys.iter().map(|key| cache.get(key)).collect()
+    }
+
+    fn insert(&self, key: FileEvidenceKey, file: Arc<CachedFile>) {
+        self.lock().insert(key, file);
+    }
+
+    #[cfg(test)]
+    fn hits(&self) -> usize {
+        self.lock().hits
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FileEvidenceCache> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Inner state of [`SharedEvidenceCache`].
+#[derive(Debug)]
+struct FileEvidenceCache {
+    entries: HashMap<Arc<FileEvidenceKey>, CacheEntry>,
+    order: BTreeMap<u64, Arc<FileEvidenceKey>>,
+    retained_bytes: usize,
+    limit: usize,
+    clock: u64,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl Default for FileEvidenceCache {
+    fn default() -> Self {
+        Self::with_limit(FILE_EVIDENCE_CACHE_LIMIT)
+    }
+}
+
+impl FileEvidenceCache {
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+            retained_bytes: 0,
+            limit,
+            clock: 0,
+            #[cfg(test)]
+            hits: 0,
+        }
+    }
+
+    fn get(&mut self, key: &FileEvidenceKey) -> Option<Arc<CachedFile>> {
+        let (stored_key, entry) = self.entries.get_key_value(key)?;
+        let stored_key = Arc::clone(stored_key);
+        let old_tick = entry.tick;
+        let file = Arc::clone(&entry.file);
+        self.order.remove(&old_tick);
+        self.clock += 1;
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        let tick = self.clock;
+        if let Some(entry) = self.entries.get_mut(&stored_key) {
+            entry.tick = tick;
+        }
+        self.order.insert(tick, stored_key);
+        Some(file)
+    }
+
+    fn insert(&mut self, key: FileEvidenceKey, file: Arc<CachedFile>) {
+        let bytes = entry_bytes(&key, &file);
+        if bytes > self.limit {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.order.remove(&old.tick);
+            self.retained_bytes = self.retained_bytes.saturating_sub(old.bytes);
+        }
+        while self.retained_bytes.saturating_add(bytes) > self.limit {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.retained_bytes = self.retained_bytes.saturating_sub(evicted.bytes);
+            }
+        }
+        self.clock += 1;
+        let tick = self.clock;
+        let key = Arc::new(key);
+        self.order.insert(tick, Arc::clone(&key));
+        self.entries.insert(key, CacheEntry { file, bytes, tick });
+        self.retained_bytes += bytes;
+    }
+}
+
+/// Approximate heap footprint of one cached file and its key.
+fn entry_bytes(key: &FileEvidenceKey, file: &CachedFile) -> usize {
+    let side_bytes = |side: &Option<RawSide>| {
+        side.as_ref()
+            .map_or(0, |side| side.path.len() + side.oid.as_str().len())
+    };
+    let key_bytes =
+        size_of::<FileEvidenceKey>() + side_bytes(&key.change.old) + side_bytes(&key.change.new);
+    let target_bytes = file.old_target.as_ref().map_or(0, String::len)
+        + file.new_target.as_ref().map_or(0, String::len);
+    let unit_bytes: usize = file
+        .units
+        .iter()
+        .map(|unit| {
+            size_of::<CachedUnit>()
+                + match &unit.kind {
+                    UnitKind::Chunk(chunk) => {
+                        chunk.added.len()
+                            + chunk.removed.len()
+                            + chunk.context.len()
+                            + size_of_val(chunk.edits.as_slice())
+                    }
+                    UnitKind::File(_) => 0,
+                }
+        })
+        .sum();
+    size_of::<CacheEntry>() + size_of::<CachedFile>() + key_bytes + target_bytes + unit_bytes
 }
 
 #[derive(Clone)]
@@ -500,7 +801,7 @@ fn move_is_formatting_only(
     found: &Move,
     units: &[Unit],
     files: &[FileChange],
-    proof: &mut MoveProof<'_>,
+    proof: &mut MoveProof<'_, '_>,
 ) -> bool {
     let side = |unit: UnitIndex| {
         let unit = units.get(unit.get())?;
@@ -570,13 +871,13 @@ fn move_is_formatting_only(
 /// What the proofs of a revision's moves share: the blob reader, the texts already read, each
 /// read once however many moves it takes part in, and what is left of the parse budget, which
 /// bounds the texts kept too: a move past it ends the proofs and drops them.
-struct MoveProof<'a> {
-    blobs: &'a mut BlobReader,
+struct MoveProof<'a, 'repo> {
+    blobs: &'a mut LazyBlobs<'repo>,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     budget: usize,
 }
 
-impl MoveProof<'_> {
+impl MoveProof<'_, '_> {
     /// The text of blob `oid`, read once; `None` for one that is not UTF-8 text or cannot be
     /// read.
     fn text(&mut self, oid: &ObjectId) -> Option<Rc<str>> {
@@ -601,8 +902,8 @@ const MOVE_SCRIPT_BUDGET: usize = 64 << 20;
 /// What the edit scripts of a revision's moves share: the blob reader, the texts the proofs
 /// read, each file parsed once in a language while the parse budget lasts, and where the lines
 /// of each chunk side a move's end reads start.
-struct MoveSources<'a> {
-    blobs: &'a mut BlobReader,
+struct MoveSources<'a, 'repo> {
+    blobs: &'a mut LazyBlobs<'repo>,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     parsed: HashMap<ParsedKey, Option<Rc<ParsedText>>>,
     /// By the chunk's unit, and whether the side is its removed lines.
@@ -624,7 +925,7 @@ struct ParsedText {
     parsed: syntax::ParsedFile,
 }
 
-impl MoveSources<'_> {
+impl MoveSources<'_, '_> {
     /// Blob `oid` parsed as `language`, once; `None` for one that is not UTF-8 text, cannot be
     /// read or parsed, or does not fit what is left of the budget.
     fn parsed(&mut self, oid: &ObjectId, language: Language) -> Option<Rc<ParsedText>> {
@@ -785,7 +1086,7 @@ fn move_edits(
     found: &Move,
     units: &[Unit],
     files: &[FileChange],
-    sources: &mut MoveSources<'_>,
+    sources: &mut MoveSources<'_, '_>,
 ) -> Vec<Edit> {
     let (Some(source), Some(target)) = (
         ScriptEnd::of(found.source, true, units, files, &mut sources.chunk_lines),
@@ -982,6 +1283,13 @@ fn chunks(
         old_parsed.canonical.is_some() && old_parsed.canonical == new_parsed.canonical
     });
 
+    let context = FileParse {
+        language,
+        formatting_only,
+        old: &old,
+        new: &new,
+        parsed: parsed.as_ref(),
+    };
     let mut budget = CHUNK_PROOF_BUDGET;
     let chunks = hunks
         .iter()
@@ -989,53 +1297,11 @@ fn chunks(
         .map(|(hunk, region)| {
             let removed = old.join(&hunk.before);
             let added = new.join(&hunk.after);
-            let ((removed_tokens, removed_keys), (added_tokens, added_keys)) =
-                if let Some((old_parsed, new_parsed)) = &parsed {
-                    (
-                        clip_tokens(old_parsed, &old.byte_range(&hunk.before)),
-                        clip_tokens(new_parsed, &new.byte_range(&hunk.after)),
-                    )
-                } else {
-                    let (removed_tokens, added_tokens) =
-                        (generic_tokens(&removed), generic_tokens(&added));
-                    let (removed_keys, added_keys) = (
-                        vec![None; removed_tokens.len()],
-                        vec![None; added_tokens.len()],
-                    );
-                    ((removed_tokens, removed_keys), (added_tokens, added_keys))
-                };
-            let token_text = |text: &str, tokens: &[Range<usize>]| -> Vec<String> {
-                tokens
-                    .iter()
-                    .map(|range| text.get(range.clone()).unwrap_or("").to_owned())
-                    .collect()
-            };
-            let whitespace_only = !removed.is_empty()
-                && !added.is_empty()
-                && token_text(&removed, &removed_tokens) == token_text(&added, &added_tokens);
-            let proven = formatting_only
-                || (whitespace_only
-                    && chunk_is_formatting_only(
-                        language,
-                        &old,
-                        &new,
-                        parsed.as_ref(),
-                        hunk,
-                        &mut budget,
-                    ));
-            let edits = edits::edit_script(
-                &ScriptSide {
-                    text: &removed,
-                    tokens: &removed_tokens,
-                    keys: &removed_keys,
-                },
-                &ScriptSide {
-                    text: &added,
-                    tokens: &added_tokens,
-                    keys: &added_keys,
-                },
-                FirstGap::Keys,
-            );
+            let ChunkProof {
+                whitespace_only,
+                proven,
+                edits,
+            } = prove_chunk(&context, hunk, &removed, &added, &mut budget);
             let mut context = old.context(&hunk.before);
             context.push('\0');
             context.push_str(&new.context(&hunk.after));
@@ -1064,6 +1330,90 @@ fn chunks(
     FileChunks {
         chunks,
         formatting_only,
+    }
+}
+
+/// File-level context shared across each chunk's formatting proof and edit script.
+struct FileParse<'a> {
+    language: Option<Language>,
+    formatting_only: bool,
+    old: &'a Side<'a>,
+    new: &'a Side<'a>,
+    parsed: Option<&'a (syntax::ParsedFile, syntax::ParsedFile)>,
+}
+
+/// The formatting proof and edit script of one chunk.
+struct ChunkProof {
+    whitespace_only: bool,
+    proven: bool,
+    edits: Vec<Edit>,
+}
+
+/// Computes `whitespace_only`, the per-chunk formatting proof and the token edit script for one
+/// hunk, skipping tokenization on pure additions and deletions.
+fn prove_chunk(
+    context: &FileParse<'_>,
+    hunk: &text::Hunk,
+    removed: &str,
+    added: &str,
+    budget: &mut usize,
+) -> ChunkProof {
+    if removed.is_empty() || added.is_empty() {
+        return ChunkProof {
+            whitespace_only: false,
+            proven: context.formatting_only,
+            edits: vec![Edit {
+                kind: EditKind::Changed,
+                removed: 0..removed.len(),
+                added: 0..added.len(),
+            }],
+        };
+    }
+    let ((removed_tokens, removed_keys), (added_tokens, added_keys)) =
+        if let Some((old_parsed, new_parsed)) = context.parsed {
+            (
+                clip_tokens(old_parsed, &context.old.byte_range(&hunk.before)),
+                clip_tokens(new_parsed, &context.new.byte_range(&hunk.after)),
+            )
+        } else {
+            let (removed_tokens, added_tokens) = (generic_tokens(removed), generic_tokens(added));
+            let (removed_keys, added_keys) = (
+                vec![None; removed_tokens.len()],
+                vec![None; added_tokens.len()],
+            );
+            ((removed_tokens, removed_keys), (added_tokens, added_keys))
+        };
+    let whitespace_only = removed_tokens
+        .iter()
+        .map(|range| removed.get(range.clone()))
+        .eq(added_tokens.iter().map(|range| added.get(range.clone())));
+    let proven = context.formatting_only
+        || (whitespace_only
+            && chunk_is_formatting_only(
+                context.language,
+                context.old,
+                context.new,
+                context.parsed,
+                hunk,
+                budget,
+            ));
+    let edits = edits::edit_script(
+        &ScriptSide {
+            text: removed,
+            tokens: &removed_tokens,
+            keys: &removed_keys,
+        },
+        &ScriptSide {
+            text: added,
+            tokens: &added_tokens,
+            keys: &added_keys,
+        },
+        FirstGap::Keys,
+    );
+    ChunkProof {
+        whitespace_only,
+        proven,
+        edits,
     }
 }
 
@@ -1189,46 +1539,486 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Chunk, FileChunkCache, FileText, FileTexts, MoveSources, Side, chunk_is_formatting_only,
-        chunks, escape_bytes,
+        Chunk, LazyBlobs, MoveSources, SharedEvidenceCache, Side, analyze_with_cache,
+        chunk_is_formatting_only, chunks, escape_bytes,
     };
-    use crate::analysis::{Alignment, EditKind};
+    use crate::analysis::{Alignment, Analysis, EditKind, FileUnit, NoiseCategory};
     use crate::git::Repo;
-    use crate::ids::ObjectId;
+    use crate::ids::{ObjectId, UnitIndex};
     use crate::syntax::{self, Language};
     use crate::{testing, text};
 
+    /// Compares a cached analysis against a cold recomputation: the full sealed analysis and
+    /// every unit's evidence digest must match.
+    fn assert_equivalent(warm: &Analysis, cold: &Analysis) {
+        assert_eq!(warm, cold);
+        for index in 0..warm.units.len() {
+            let unit = UnitIndex::new(index);
+            assert_eq!(
+                warm.evidence_digest(unit),
+                cold.evidence_digest(unit),
+                "unit {index} evidence digest"
+            );
+        }
+    }
+
+    /// Commits all files in `dir` and returns the new commit ID.
+    fn commit_all(dir: &std::path::Path, message: &str) -> eyre::Result<ObjectId> {
+        testing::git(dir, &["add", "-A"])?;
+        testing::git(dir, &["commit", "--quiet", "--no-verify", "-m", message])?;
+        Ok(ObjectId::parse(&testing::git(
+            dir,
+            &["rev-parse", "HEAD"],
+        )?)?)
+    }
+
+    /// Analyzes `(base, head)` both through `cache` and cold, asserting full equivalence, and
+    /// returns the cached result.
+    fn check_cached(
+        repo: &Repo,
+        base: &ObjectId,
+        head: &ObjectId,
+        cache: &SharedEvidenceCache,
+    ) -> eyre::Result<Analysis> {
+        let warm = analyze_with_cache(repo, base, head, Alignment::Code, Some(cache))?;
+        let cold = analyze_with_cache(repo, base, head, Alignment::Code, None)?;
+        assert_equivalent(&warm, &cold);
+        Ok(warm)
+    }
+
+    /// Formatter pass: reformatted files (whole-file and mixed) and untouched cached files match
+    /// a cold analysis.
     #[test]
-    fn file_chunk_cache_keeps_language_in_the_evidence() -> eyre::Result<()> {
-        let old_oid = ObjectId::parse(&"1".repeat(40))?;
-        let new_oid = ObjectId::parse(&"2".repeat(40))?;
-        let texts = FileTexts {
-            old: Some(FileText {
-                oid: &old_oid,
-                text: "{\"value\":1}\n".to_owned(),
-            }),
-            new: Some(FileText {
-                oid: &new_oid,
-                text: "{ \"value\": 1 }\n".to_owned(),
-            }),
-        };
-        let mut cache = FileChunkCache::default();
-        assert!(
-            texts
-                .chunks(Some(Language::Json), Alignment::Code, Some(&mut cache))
-                .formatting_only
+    fn evidence_cache_matches_cold_on_formatter_pass() -> eyre::Result<()> {
+        let dir = testing::committed(&[
+            (
+                "keep.rs",
+                indoc! {"
+                    fn keep() -> u32 {
+                        1
+                    }
+                "},
+            ),
+            ("format_all.rs", "fn all(a: u32, b: u32) -> u32 { a + b }\n"),
+            (
+                "mixed.rs",
+                indoc! {"
+                    fn mixed(xs: &[u32]) -> u32 {
+                        for x in xs { work(*x); }
+                        let value = 1;
+                        value
+                    }
+                "},
+            ),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(
+            dir.path().join("keep.rs"),
+            indoc! {"
+                fn keep() -> u32 {
+                    2
+                }
+            "},
+        )?;
+        std::fs::write(
+            dir.path().join("format_all.rs"),
+            "fn all(a: u32, b: u32) -> u32 { a + b + 0 }\n",
+        )?;
+        let first = commit_all(dir.path(), "edit")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        check_cached(&repo, &base, &first, &cache)?;
+
+        // Formatter pass reformats `format_all.rs` and `mixed.rs` while `keep.rs` stays untouched.
+        std::fs::write(
+            dir.path().join("format_all.rs"),
+            indoc! {"
+                fn all(a: u32, b: u32) -> u32 {
+                    a + b
+                }
+            "},
+        )?;
+        std::fs::write(
+            dir.path().join("mixed.rs"),
+            indoc! {"
+                fn mixed(xs: &[u32]) -> u32 {
+                    for x in xs {
+                        work(*x);
+                    }
+                    let value = 2;
+                    value
+                }
+            "},
+        )?;
+        let second = commit_all(dir.path(), "format")?;
+        let hits_before = cache.hits();
+        let analysis = check_cached(&repo, &base, &second, &cache)?;
+        assert_eq!(cache.hits(), hits_before + 1, "keep.rs must hit the cache");
+        let format_file = analysis
+            .files
+            .iter()
+            .find(|file| file.display_path() == "format_all.rs")
+            .ok_or_else(|| eyre::eyre!("missing format_all.rs"))?;
+        assert!(format_file.formatting_only);
+        Ok(())
+    }
+
+    /// One file edited, plus file added and file removed, reindex cached neighbors cleanly.
+    #[test]
+    fn evidence_cache_matches_cold_on_edit_add_and_remove() -> eyre::Result<()> {
+        let dir = testing::committed(&[
+            ("a.rs", "fn a() -> u32 { 1 }\n"),
+            ("b.rs", "fn b() -> u32 { 1 }\n"),
+            ("c.rs", "fn c() -> u32 { 1 }\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() -> u32 { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() -> u32 { 2 }\n")?;
+        std::fs::write(dir.path().join("c.rs"), "fn c() -> u32 { 2 }\n")?;
+        let first = commit_all(dir.path(), "all changed")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        check_cached(&repo, &base, &first, &cache)?;
+
+        // Edit one file.
+        std::fs::write(dir.path().join("b.rs"), "fn b() -> u32 { 3 }\n")?;
+        let edited = commit_all(dir.path(), "edit one")?;
+        check_cached(&repo, &base, &edited, &cache)?;
+
+        // Add a file before `a.rs` in sort order, shifting every cached file's index.
+        std::fs::write(dir.path().join("0_added.rs"), "fn added() -> u32 { 9 }\n")?;
+        let added = commit_all(dir.path(), "add")?;
+        check_cached(&repo, &base, &added, &cache)?;
+
+        // Remove `a.rs`, shifting cached indices back down.
+        std::fs::remove_file(dir.path().join("a.rs"))?;
+        let removed = commit_all(dir.path(), "remove")?;
+        check_cached(&repo, &base, &removed, &cache)?;
+        Ok(())
+    }
+
+    /// Cross-file moves (plain and with edits) stay identical to a cold run when one side of the
+    /// move is untouched and served from the cache.
+    #[test]
+    fn evidence_cache_matches_cold_on_cross_file_move() -> eyre::Result<()> {
+        let moved_block = indoc! {"
+            fn relocated_helper(first: u32, second: u32, third: u32) -> u32 {
+                let alpha = first.wrapping_add(second);
+                let beta = second.wrapping_add(third);
+                let gamma = alpha.wrapping_mul(beta);
+                let delta = gamma.wrapping_sub(first);
+                let epsilon = delta.wrapping_add(second);
+                let zeta = epsilon.wrapping_mul(third);
+                let eta = zeta.wrapping_add(alpha);
+                eta.wrapping_add(beta)
+            }
+        "};
+        let dir = testing::committed(&[
+            (
+                "source.rs",
+                &formatdoc! {"
+                    fn keep_source() {{}}
+
+                    {moved_block}"},
+            ),
+            ("dest.rs", "fn keep_dest() {}\n"),
+            ("other.rs", "fn other() -> u32 { 1 }\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        // First capture deletes the block from `source.rs`, leaving `dest.rs` unchanged.
+        std::fs::write(dir.path().join("source.rs"), "fn keep_source() {}\n")?;
+        std::fs::write(dir.path().join("other.rs"), "fn other() -> u32 { 2 }\n")?;
+        let first = commit_all(dir.path(), "remove from source")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        let before_move = check_cached(&repo, &base, &first, &cache)?;
+        assert_eq!(before_move.moves, []);
+
+        // Second capture adds the block into `dest.rs` with an edit in the middle; `source.rs`
+        // hits cache while move detection merges both halves into a move with edits.
+        let edited_block = moved_block.replace("wrapping_sub", "saturating_sub");
+        std::fs::write(
+            dir.path().join("dest.rs"),
+            formatdoc! {"
+                fn keep_dest() {{}}
+
+                {edited_block}"},
+        )?;
+        let second = commit_all(dir.path(), "move with edit")?;
+        let with_edit = check_cached(&repo, &base, &second, &cache)?;
+        assert_eq!(with_edit.moves.len(), 1);
+        assert_eq!(
+            with_edit.moves[0].kind,
+            crate::analysis::MoveKind::MovedWithEdits
         );
+        assert_ne!(with_edit.moves[0].edits, []);
+
+        // Third capture makes the move exact; `source.rs` still hits cache and must become moved.
+        std::fs::write(
+            dir.path().join("dest.rs"),
+            formatdoc! {"
+                fn keep_dest() {{}}
+
+                {moved_block}"},
+        )?;
+        let third = commit_all(dir.path(), "exact move")?;
+        let exact = check_cached(&repo, &base, &third, &cache)?;
+        assert_eq!(exact.moves.len(), 1);
+        assert_eq!(exact.moves[0].kind, crate::analysis::MoveKind::Moved);
+        assert!(exact.units.iter().any(|unit| unit.moved));
+        Ok(())
+    }
+
+    /// Renaming to another language or changing mode with identical blobs invalidates the key.
+    #[test]
+    fn evidence_cache_keys_language_and_mode_not_just_blobs() -> eyre::Result<()> {
+        let base_json = indoc! {r#"
+            {
+              "alpha": 1,
+              "beta": 2,
+              "gamma": 3,
+              "delta": 4,
+              "value":1
+            }
+        "#};
+        let formatted_json = indoc! {r#"
+            {
+              "alpha": 1,
+              "beta": 2,
+              "gamma": 3,
+              "delta": 4,
+              "value": 1
+            }
+        "#};
+        let dir = testing::committed(&[("config.txt", base_json)])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("config.txt"), formatted_json)?;
+        let first = commit_all(dir.path(), "reformat as txt")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        let as_txt = check_cached(&repo, &base, &first, &cache)?;
+        assert!(!as_txt.files[0].formatting_only);
+        assert_eq!(as_txt.files[0].language, None);
+
+        // Same blobs, renamed to `.json`: language becomes JSON and formatting proof turns true.
+        std::fs::rename(
+            dir.path().join("config.txt"),
+            dir.path().join("config.json"),
+        )?;
+        let renamed = commit_all(dir.path(), "rename to json")?;
+        let as_json = check_cached(&repo, &base, &renamed, &cache)?;
+        assert_eq!(as_json.files.len(), 1);
+        assert_eq!(as_json.files[0].language, Some(Language::Json));
+        assert!(as_json.files[0].formatting_only);
+
+        // Same blobs and path, mode flipped to executable: a Mode unit must appear.
+        testing::git(dir.path(), &["update-index", "--chmod=+x", "config.json"])?;
+        testing::git(
+            dir.path(),
+            &["commit", "--quiet", "--no-verify", "-m", "chmod"],
+        )?;
+        let chmod = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        let executable = check_cached(&repo, &base, &chmod, &cache)?;
         assert!(
-            !texts
-                .chunks(None, Alignment::Code, Some(&mut cache))
-                .formatting_only
+            executable
+                .units
+                .iter()
+                .any(|unit| matches!(unit.kind, crate::analysis::UnitKind::File(FileUnit::Mode)))
         );
-        assert!(
-            texts
-                .chunks(Some(Language::Json), Alignment::Code, Some(&mut cache))
-                .formatting_only
+        Ok(())
+    }
+
+    /// An attributes-only change updates a file's generated-file classification even though its
+    /// own path, mode and blobs did not change.
+    #[test]
+    fn evidence_cache_reflects_attributes_only_change() -> eyre::Result<()> {
+        let dir = testing::committed(&[("output.rs", "fn old() -> u32 { 1 }\n")])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("output.rs"), "fn new() -> u32 { 2 }\n")?;
+        let first = commit_all(dir.path(), "edit output")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        let plain = check_cached(&repo, &base, &first, &cache)?;
+        assert_eq!(plain.files[0].noise, None);
+
+        // Mark `output.rs` generated via `.gitattributes` without touching `output.rs`.
+        std::fs::write(
+            dir.path().join(".gitattributes"),
+            "output.rs linguist-generated=true\n",
+        )?;
+        let marked = commit_all(dir.path(), "mark generated")?;
+        let generated = check_cached(&repo, &base, &marked, &cache)?;
+        let output = generated
+            .files
+            .iter()
+            .find(|file| file.display_path() == "output.rs")
+            .ok_or_else(|| eyre::eyre!("missing output.rs"))?;
+        assert_eq!(output.noise, Some(NoiseCategory::Generated));
+
+        // Removing the attribute flips it back to normal.
+        std::fs::remove_file(dir.path().join(".gitattributes"))?;
+        let unmarked = commit_all(dir.path(), "unmark generated")?;
+        let restored = check_cached(&repo, &base, &unmarked, &cache)?;
+        assert_eq!(restored.files[0].noise, None);
+        Ok(())
+    }
+
+    /// Anchor counts are global: 65 occurrences of an anchor suppress a move between two files,
+    /// and removing one occurrence in a third file makes the move eligible even when both ends
+    /// hit the file-evidence cache.
+    #[test]
+    fn evidence_cache_preserves_global_anchor_count_threshold() -> eyre::Result<()> {
+        let block = indoc! {"
+            let anchor_line_one = compute_alpha(input_a, input_b, input_c);
+            let anchor_line_two = compute_beta(anchor_line_one, input_d, input_e);
+            let anchor_line_three = compute_gamma(anchor_line_two, input_f, input_g);
+        "};
+        let dir = testing::committed(&[
+            (
+                "a_source.rs",
+                &formatdoc! {"
+                    fn keep_a() {{}}
+                    {block}"},
+            ),
+            ("b_target.rs", "fn keep_b() {}\n"),
+            ("c_crowd.rs", "fn keep_c() {}\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a_source.rs"), "fn keep_a() {}\n")?;
+        std::fs::write(
+            dir.path().join("b_target.rs"),
+            formatdoc! {"
+                fn keep_b() {{}}
+                {block}"},
+        )?;
+        // 64 copies in `c_crowd.rs` + 1 copy in `b_target.rs` = 65 added occurrences (> 64).
+        let sixty_four = block.repeat(64);
+        std::fs::write(
+            dir.path().join("c_crowd.rs"),
+            formatdoc! {"
+                fn keep_c() {{}}
+                {sixty_four}"},
+        )?;
+        let over_limit = commit_all(dir.path(), "65 occurrences")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        let suppressed = check_cached(&repo, &base, &over_limit, &cache)?;
+        assert_eq!(
+            suppressed.moves,
+            [],
+            "65 occurrences exceed MAX_ANCHOR_OCCURRENCES"
         );
-        assert_eq!(cache.files.len(), 2);
+
+        // Drop one copy from `c_crowd.rs`; `a_source.rs` and `b_target.rs` are untouched (cached),
+        // yet the total drops to 64 and the move between them becomes eligible.
+        let sixty_three = block.repeat(63);
+        std::fs::write(
+            dir.path().join("c_crowd.rs"),
+            formatdoc! {"
+                fn keep_c() {{}}
+                {sixty_three}"},
+        )?;
+        let at_limit = commit_all(dir.path(), "64 occurrences")?;
+        let hits_before = cache.hits();
+        let detected = check_cached(&repo, &base, &at_limit, &cache)?;
+        assert_eq!(
+            cache.hits(),
+            hits_before + 2,
+            "a_source.rs and b_target.rs must both hit the cache"
+        );
+        assert_ne!(
+            detected.moves,
+            [],
+            "64 occurrences restore move eligibility between untouched cached files"
+        );
+        Ok(())
+    }
+
+    /// The file evidence cache stays within its byte limit and evicts least-recently-used
+    /// entries first.
+    #[test]
+    fn evidence_cache_is_bounded_by_lru() -> eyre::Result<()> {
+        let dir = testing::committed(&[
+            ("a.rs", "fn a() -> u32 { 1 }\n"),
+            ("b.rs", "fn b() -> u32 { 1 }\n"),
+            ("c.rs", "fn c() -> u32 { 1 }\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        let padding = "let line_padding = 1234567890;\n".repeat(40);
+        std::fs::write(
+            dir.path().join("a.rs"),
+            formatdoc! {"
+                fn a() {{}}
+                {padding}"},
+        )?;
+        std::fs::write(
+            dir.path().join("b.rs"),
+            formatdoc! {"
+                fn b() {{}}
+                {padding}"},
+        )?;
+        let first = commit_all(dir.path(), "two files")?;
+        let repo = Repo::discover(dir.path())?;
+
+        // Measure two entries, then cap the cache so only two fit.
+        let probe = SharedEvidenceCache::default();
+        analyze_with_cache(&repo, &base, &first, Alignment::Code, Some(&probe))?;
+        let two_bytes = probe.lock().retained_bytes;
+        assert_eq!(probe.lock().entries.len(), 2);
+
+        let bounded = SharedEvidenceCache::with_limit(two_bytes);
+        analyze_with_cache(&repo, &base, &first, Alignment::Code, Some(&bounded))?;
+        assert_eq!(bounded.lock().entries.len(), 2);
+        assert!(bounded.lock().retained_bytes <= two_bytes);
+
+        // Adding a third large file forces eviction while staying within the byte bound.
+        std::fs::write(
+            dir.path().join("c.rs"),
+            formatdoc! {"
+                fn c() {{}}
+                {padding}"},
+        )?;
+        let second = commit_all(dir.path(), "three files")?;
+        check_cached(&repo, &base, &second, &bounded)?;
+        assert!(bounded.lock().retained_bytes <= two_bytes);
+        assert!(bounded.lock().entries.len() <= 2);
+        Ok(())
+    }
+
+    /// Evidence misses are admitted to the bounded cache as each file is computed rather than
+    /// buffered in memory until the whole file pass ends.
+    #[test]
+    fn evidence_cache_admits_each_file_as_it_is_computed() -> eyre::Result<()> {
+        let dir = testing::committed(&[
+            ("a.rs", "fn a() -> u32 { 1 }\n"),
+            ("b.rs", "fn b() -> u32 { 1 }\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() -> u32 { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() -> u32 { 2 }\n")?;
+        let head = commit_all(dir.path(), "edit both")?;
+        let missing_blob = testing::git(dir.path(), &["rev-parse", "HEAD:b.rs"])?;
+        let loose = dir
+            .path()
+            .join(".git/objects")
+            .join(&missing_blob[..2])
+            .join(&missing_blob[2..]);
+        std::fs::remove_file(&loose)?;
+
+        let repo = Repo::discover(dir.path())?;
+        let cache = SharedEvidenceCache::default();
+        assert!(analyze_with_cache(&repo, &base, &head, Alignment::Code, Some(&cache)).is_err());
+        assert_eq!(
+            cache.lock().entries.len(),
+            1,
+            "a.rs must be admitted before b.rs fails"
+        );
         Ok(())
     }
     /// Only an unchanged line of code that occurs once in each version separates regions: a
@@ -2006,7 +2796,8 @@ mod tests {
             let oid = testing::git(dir.path(), &["rev-parse", &format!("HEAD:{path}")])?;
             Ok::<_, eyre::Report>(ObjectId::parse(&oid)?)
         };
-        let mut blobs = Repo::discover(dir.path())?.blob_reader()?;
+        let repo = Repo::discover(dir.path())?;
+        let mut blobs = LazyBlobs::new(&repo);
         let mut sources = MoveSources {
             blobs: &mut blobs,
             texts: std::collections::HashMap::new(),

@@ -124,16 +124,29 @@ impl PathMap {
     }
 }
 
-/// Reads and caches blob texts by object ID.
-struct Texts {
-    reader: BlobReader,
+/// Reads and caches blob texts by object ID, spawning `git cat-file` only on first read.
+struct Texts<'a> {
+    repo: &'a Repo,
+    reader: Option<BlobReader>,
     cache: HashMap<ObjectId, Option<String>>,
 }
 
-impl Texts {
+impl<'a> Texts<'a> {
+    fn new(repo: &'a Repo) -> Self {
+        Self {
+            repo,
+            reader: None,
+            cache: HashMap::new(),
+        }
+    }
+
     fn get(&mut self, oid: &ObjectId) -> Result<Option<&str>, Error> {
         if !self.cache.contains_key(oid) {
-            let text = match self.reader.read(oid)? {
+            let reader = match &mut self.reader {
+                Some(reader) => reader,
+                None => self.reader.insert(self.repo.blob_reader()?),
+            };
+            let text = match reader.read(oid)? {
                 Blob::Content(bytes) => String::from_utf8(bytes).ok(),
                 Blob::Oversized { .. } => None,
             };
@@ -178,7 +191,7 @@ pub fn correspond(
     older: &Analysis,
     newer: &Analysis,
 ) -> Result<Correspondence, Error> {
-    correspond_with(repo, older, newer, Rules::Current)
+    correspond_with(repo, older, newer, Rules::Current, true)
 }
 
 /// Computes links with the rules the reviewer saw before archives were introduced.
@@ -192,7 +205,7 @@ pub(crate) fn correspond_before_archive(
     newer: &Analysis,
     renames: Renames,
 ) -> Result<Correspondence, Error> {
-    correspond_with(repo, older, newer, Rules::BeforeArchive(renames))
+    correspond_with(repo, older, newer, Rules::BeforeArchive(renames), true)
 }
 
 fn correspond_with(
@@ -200,56 +213,32 @@ fn correspond_with(
     older: &Analysis,
     newer: &Analysis,
     rules: Rules,
+    allow_fast_path: bool,
 ) -> Result<Correspondence, Error> {
-    let mut texts = Texts {
-        reader: repo.blob_reader()?,
-        cache: HashMap::new(),
-    };
+    let mut texts = Texts::new(repo);
     let renames = rules.renames();
     let head_map = path_map(repo, &mut texts, &older.head, &newer.head, renames)?;
     let base_map = path_map(repo, &mut texts, &older.base, &newer.base, renames)?;
     let pairs = file_pairs(older, newer, &head_map, &base_map);
 
-    // Candidate edges, each with the index of the file pair whose line maps produced it.
-    let mut edges: BTreeMap<Edge, usize> = BTreeMap::new();
-    // Edges between units of files that are the same on both revisions, with equal evidence.
-    let mut identical: BTreeSet<Edge> = BTreeSet::new();
+    let mut edges = CandidateEdges::default();
     let mut pair_maps = Vec::with_capacity(pairs.len());
     for (pair_index, pair) in pairs.iter().enumerate() {
-        let (Some(older_file), Some(newer_file)) =
-            (older.files.get(pair.older), newer.files.get(pair.newer))
-        else {
-            pair_maps.push(SideMaps::default());
-            continue;
-        };
-        let maps = SideMaps {
-            head: side_map(
-                &mut texts,
-                pair.head,
-                older_file.new.as_ref(),
-                newer_file.new.as_ref(),
-            )?,
-            base: side_map(
-                &mut texts,
-                pair.base,
-                older_file.old.as_ref(),
-                newer_file.old.as_ref(),
-            )?,
-        };
-        let found = chunk_edges(older, older_file, newer, newer_file, &maps)
-            .into_iter()
-            .chain(file_unit_edges(older, older_file, newer, newer_file));
-        for edge in found {
-            edges.insert(edge, pair_index);
-        }
-        if !pair.ambiguous && same_file(older_file, newer_file) {
-            for edge in identical_edges(older, older_file, newer, newer_file) {
-                edges.insert(edge, pair_index);
-                identical.insert(edge);
-            }
-        }
+        let maps = collect_pair_edges(
+            older,
+            newer,
+            pair,
+            pair_index,
+            &mut texts,
+            &mut edges,
+            allow_fast_path,
+        )?;
         pair_maps.push(maps);
     }
+    let CandidateEdges {
+        mut edges,
+        identical,
+    } = edges;
 
     // A unit paired with its identical counterpart has no other candidate: any other edge
     // touching it would only make it look like a merge or a split.
@@ -266,8 +255,8 @@ fn correspond_with(
         *successors.entry(edge.older).or_default() += 1;
         *predecessors.entry(edge.newer).or_default() += 1;
     }
-    let older_duplicates = Duplicates::new(older);
-    let newer_duplicates = Duplicates::new(newer);
+    let mut older_duplicates = Duplicates::new(older);
+    let mut newer_duplicates = Duplicates::new(newer);
     let mut links: Vec<Link> = edges
         .iter()
         .map(|(edge, &pair_index)| {
@@ -277,15 +266,15 @@ fn correspond_with(
             let kind = match pair_maps.get(pair_index) {
                 _ if identical.contains(edge) => LinkKind::Unchanged,
                 Some(maps) if one_to_one && !ambiguous_files => classify(
-                    &Side {
+                    &mut Side {
                         analysis: older,
                         unit: edge.older,
-                        duplicates: &older_duplicates,
+                        duplicates: &mut older_duplicates,
                     },
-                    &Side {
+                    &mut Side {
                         analysis: newer,
                         unit: edge.newer,
-                        duplicates: &newer_duplicates,
+                        duplicates: &mut newer_duplicates,
                     },
                     maps,
                     rules,
@@ -309,10 +298,83 @@ fn correspond_with(
     })
 }
 
+/// Candidate edges collected across file pairs before filtering.
+#[derive(Default)]
+struct CandidateEdges {
+    /// Candidate edges, each with the index of the file pair whose line maps produced it.
+    edges: BTreeMap<Edge, usize>,
+    /// Edges between units of files that are the same on both revisions, with equal evidence.
+    identical: BTreeSet<Edge>,
+}
+
+/// Collects candidate edges for one paired file, skipping blob reads and line maps when
+/// `allow_fast_path` holds and an unambiguous same-entry file pairs every unit on both sides by
+/// unique evidence.
+fn collect_pair_edges(
+    older: &Analysis,
+    newer: &Analysis,
+    pair: &FilePair,
+    pair_index: usize,
+    texts: &mut Texts<'_>,
+    out: &mut CandidateEdges,
+    allow_fast_path: bool,
+) -> Result<SideMaps, Error> {
+    let (Some(older_file), Some(newer_file)) =
+        (older.files.get(pair.older), newer.files.get(pair.newer))
+    else {
+        return Ok(SideMaps::default());
+    };
+    let same_unambiguous = !pair.ambiguous && same_file(older_file, newer_file);
+    let ident = if same_unambiguous {
+        identical_edges(older, older_file, newer, newer_file)
+    } else {
+        Vec::new()
+    };
+    // When every unit on both sides is covered by unique identical evidence, `edges.retain`
+    // discards any other edge touching those units anyway, so line maps and blob reads for this
+    // file are unneeded.
+    if allow_fast_path
+        && same_unambiguous
+        && ident.len() == older_file.units.len()
+        && ident.len() == newer_file.units.len()
+    {
+        for edge in ident {
+            out.edges.insert(edge, pair_index);
+            out.identical.insert(edge);
+        }
+        return Ok(SideMaps::default());
+    }
+    let maps = SideMaps {
+        head: side_map(
+            texts,
+            pair.head,
+            older_file.new.as_ref(),
+            newer_file.new.as_ref(),
+        )?,
+        base: side_map(
+            texts,
+            pair.base,
+            older_file.old.as_ref(),
+            newer_file.old.as_ref(),
+        )?,
+    };
+    let found = chunk_edges(older, older_file, newer, newer_file, &maps)
+        .into_iter()
+        .chain(file_unit_edges(older, older_file, newer, newer_file));
+    for edge in found {
+        out.edges.insert(edge, pair_index);
+    }
+    for edge in ident {
+        out.edges.insert(edge, pair_index);
+        out.identical.insert(edge);
+    }
+    Ok(maps)
+}
+
 /// Maps the paths of snapshot `from` to snapshot `to` through git's rename detection.
 fn path_map(
     repo: &Repo,
-    texts: &mut Texts,
+    texts: &mut Texts<'_>,
     from: &ObjectId,
     to: &ObjectId,
     renames: Renames,
@@ -377,7 +439,7 @@ fn path_map(
 /// The similarity is a line-multiset estimate rather than git's exact score, so ties and near
 /// ties count as ambiguous, which only ever reopens more code.
 fn inexact_rename_is_ambiguous(
-    texts: &mut Texts,
+    texts: &mut Texts<'_>,
     old: &crate::git::RawSide,
     new: &crate::git::RawSide,
     sources: &[crate::git::RawSide],
@@ -505,7 +567,7 @@ struct Edge {
 }
 
 fn side_map(
-    texts: &mut Texts,
+    texts: &mut Texts<'_>,
     linked: bool,
     older: Option<&crate::analysis::EntrySide>,
     newer: Option<&crate::analysis::EntrySide>,
@@ -673,6 +735,48 @@ fn same_file(older: &FileChange, newer: &FileChange) -> bool {
         && same_entry(older.new.as_ref(), newer.new.as_ref())
 }
 
+/// Borrowed change-part evidence of one unit, equal iff the serialized evidence matches when
+/// both files already have identical `old` and `new` [`EntrySide`]s.
+#[derive(PartialEq, Eq, Hash)]
+enum UnitEvidence<'a> {
+    Chunk {
+        old: LineRange,
+        new: LineRange,
+        removed: &'a str,
+        added: &'a str,
+    },
+    File(FileUnit),
+}
+
+fn unit_evidence(unit: &Unit) -> UnitEvidence<'_> {
+    match &unit.kind {
+        UnitKind::Chunk(chunk) => UnitEvidence::Chunk {
+            old: chunk.old,
+            new: chunk.new,
+            removed: &chunk.removed,
+            added: &chunk.added,
+        },
+        UnitKind::File(kind) => UnitEvidence::File(*kind),
+    }
+}
+
+/// Maps each unique unit evidence in `file` to its unit index, marking duplicates as `None`.
+fn evidence_table<'a>(
+    analysis: &'a Analysis,
+    file: &'a FileChange,
+) -> HashMap<UnitEvidence<'a>, Option<UnitIndex>> {
+    let mut map: HashMap<UnitEvidence<'a>, Option<UnitIndex>> =
+        HashMap::with_capacity(file.units.len());
+    for &unit in &file.units {
+        if let Some(value) = analysis.unit(unit) {
+            map.entry(unit_evidence(value))
+                .and_modify(|found| *found = None)
+                .or_insert(Some(unit));
+        }
+    }
+    map
+}
+
 /// Pairs each unit of a file that is the same on both revisions with the unit of equal evidence.
 ///
 /// Evidence includes the unit's line ranges, so even identical repeated edits pair with
@@ -685,6 +789,34 @@ fn identical_edges(
     newer: &Analysis,
     newer_file: &FileChange,
 ) -> Vec<Edge> {
+    // When both `EntrySide`s are completely equal (including symlink targets), comparing the
+    // borrowed unit evidence directly avoids JSON serialization and SHA-256 hashing.
+    if older_file.old == newer_file.old && older_file.new == newer_file.new {
+        if let ([older_unit], [newer_unit]) =
+            (older_file.units.as_slice(), newer_file.units.as_slice())
+        {
+            if let (Some(older_value), Some(newer_value)) =
+                (older.unit(*older_unit), newer.unit(*newer_unit))
+                && unit_evidence(older_value) == unit_evidence(newer_value)
+            {
+                return vec![Edge {
+                    older: *older_unit,
+                    newer: *newer_unit,
+                }];
+            }
+            return Vec::new();
+        }
+        let newer_table = evidence_table(newer, newer_file);
+        return evidence_table(older, older_file)
+            .into_iter()
+            .filter_map(|(evidence, older_unit)| {
+                Some(Edge {
+                    older: older_unit?,
+                    newer: (*newer_table.get(&evidence)?)?,
+                })
+            })
+            .collect();
+    }
     let digests = |analysis: &Analysis, file: &FileChange| -> HashMap<String, Option<UnitIndex>> {
         let mut digests: HashMap<String, Option<UnitIndex>> = HashMap::new();
         for &unit in &file.units {
@@ -729,50 +861,74 @@ impl<'a> ChangeKey<'a> {
     }
 }
 
-/// Counts of identical changes per file, to decide whether a unit is distinguishable.
+/// Counts of identical changes per file, populated lazily only for files whose units enter
+/// positional classification.
 struct Duplicates<'a> {
+    analysis: &'a Analysis,
+    indexed: Vec<bool>,
     counts: HashMap<ChangeKey<'a>, usize>,
 }
 
 impl<'a> Duplicates<'a> {
     fn new(analysis: &'a Analysis) -> Self {
-        let mut counts: HashMap<ChangeKey<'a>, usize> = HashMap::new();
-        for unit in &analysis.units {
-            if let Some(chunk) = unit.chunk() {
+        Self {
+            analysis,
+            indexed: vec![false; analysis.files.len()],
+            counts: HashMap::new(),
+        }
+    }
+
+    fn ensure_file(&mut self, file_index: usize) {
+        let Some(done) = self.indexed.get_mut(file_index) else {
+            return;
+        };
+        if *done {
+            return;
+        }
+        *done = true;
+        let Some(file) = self.analysis.files.get(file_index) else {
+            return;
+        };
+        for &unit_index in &file.units {
+            if let Some(unit) = self.analysis.unit(unit_index)
+                && let Some(chunk) = unit.chunk()
+            {
                 for with_context in [false, true] {
-                    *counts
+                    *self
+                        .counts
                         .entry(ChangeKey::new(unit, chunk, with_context))
                         .or_default() += 1;
                 }
             }
         }
-        Self { counts }
     }
 
     /// Returns whether no other chunk in the file has the same change.
-    fn unique(&self, unit: &Unit, chunk: &Chunk) -> bool {
+    fn unique(&mut self, unit: &Unit, chunk: &Chunk) -> bool {
+        self.ensure_file(unit.file);
         self.counts.get(&ChangeKey::new(unit, chunk, false)) == Some(&1)
     }
 
     /// Returns whether no other chunk in the file has the same change and context.
-    fn unique_in_context(&self, unit: &Unit, chunk: &Chunk) -> bool {
+    fn unique_in_context(&mut self, unit: &Unit, chunk: &Chunk) -> bool {
+        self.ensure_file(unit.file);
         self.counts.get(&ChangeKey::new(unit, chunk, true)) == Some(&1)
     }
 }
 
 /// One end of a link, with what is needed to judge it.
-struct Side<'a> {
+struct Side<'a, 'd> {
     analysis: &'a Analysis,
     unit: UnitIndex,
-    duplicates: &'a Duplicates<'a>,
+    duplicates: &'d mut Duplicates<'a>,
 }
 
 fn classify(
-    older: &Side<'_>,
-    newer: &Side<'_>,
+    older: &mut Side<'_, '_>,
+    newer: &mut Side<'_, '_>,
     maps: &SideMaps,
     rules: Rules,
-    texts: &Texts,
+    texts: &Texts<'_>,
 ) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
@@ -867,7 +1023,7 @@ fn replayed_base(
     older_file: &FileChange,
     newer_file: &FileChange,
     maps: &SideMaps,
-    texts: &Texts,
+    texts: &Texts<'_>,
 ) -> bool {
     let Some(base) = &maps.base else {
         return false;
@@ -901,7 +1057,7 @@ fn same_json_array(
     older_file: &FileChange,
     newer_file: &FileChange,
     head: &LineMap,
-    texts: &Texts,
+    texts: &Texts<'_>,
 ) -> bool {
     if older_file.language != Some(Language::Json) || newer_file.language != Some(Language::Json) {
         return false;
@@ -1028,4 +1184,203 @@ fn file_unit_stable(kind: FileUnit, older: &FileChange, newer: &FileChange) -> b
         | FileUnit::Other => HeadSide::Entry,
     };
     same_entry(older.old.as_ref(), newer.old.as_ref()) && stable_head(older, newer, head)
+}
+
+#[cfg(test)]
+mod tests {
+    use color_eyre::eyre;
+    use indoc::indoc;
+
+    use super::*;
+    use crate::analysis::analyze;
+    use crate::testing;
+
+    /// Commits all changes in `dir` and returns the resulting commit ID.
+    fn commit_all(dir: &std::path::Path, message: &str) -> eyre::Result<ObjectId> {
+        testing::git(dir, &["add", "-A"])?;
+        testing::git(dir, &["commit", "--quiet", "--no-verify", "-m", message])?;
+        Ok(ObjectId::parse(&testing::git(
+            dir,
+            &["rev-parse", "HEAD"],
+        )?)?)
+    }
+
+    /// The same-entry unique-evidence fast path links untouched files without spawning a blob
+    /// reader while still marking an ambiguous 100% rename ambiguous under global rename rules.
+    #[test]
+    fn fast_path_preserves_unchanged_links_and_global_rename_ambiguity() -> eyre::Result<()> {
+        let shared = indoc! {"
+            fn shared_body(value: u32) -> u32 {
+                let doubled = value * 2;
+                doubled + 1
+            }
+        "};
+        let dir = testing::committed(&[
+            ("stay.rs", "fn stay() -> u32 { 0 }\n"),
+            ("dup_a.rs", shared),
+            ("dup_b.rs", shared),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        // Revision 1 edits `stay.rs` and edits both duplicate files identically.
+        std::fs::write(dir.path().join("stay.rs"), "fn stay() -> u32 { 1 }\n")?;
+        let edited = shared.replace("doubled + 1", "doubled + 2");
+        std::fs::write(dir.path().join("dup_a.rs"), &edited)?;
+        std::fs::write(dir.path().join("dup_b.rs"), &edited)?;
+        let rev1 = commit_all(dir.path(), "rev1")?;
+
+        // Revision 2 leaves `stay.rs` completely unchanged and ambiguously renames both identical
+        // files (`dup_a.rs`, `dup_b.rs`) into (`dst_a.rs`, `dst_b.rs`).
+        std::fs::rename(dir.path().join("dup_a.rs"), dir.path().join("dst_a.rs"))?;
+        std::fs::rename(dir.path().join("dup_b.rs"), dir.path().join("dst_b.rs"))?;
+        let rev2 = commit_all(dir.path(), "rev2")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let older = analyze(&repo, &base, &rev1)?;
+        let newer = analyze(&repo, &base, &rev2)?;
+        let linked = correspond(&repo, &older, &newer)?;
+
+        let stay_older = older
+            .files
+            .iter()
+            .find(|file| file.display_path() == "stay.rs")
+            .and_then(|file| file.units.first().copied())
+            .ok_or_else(|| eyre::eyre!("missing older stay.rs unit"))?;
+        let stay_newer = newer
+            .files
+            .iter()
+            .find(|file| file.display_path() == "stay.rs")
+            .and_then(|file| file.units.first().copied())
+            .ok_or_else(|| eyre::eyre!("missing newer stay.rs unit"))?;
+        assert!(
+            linked.links.iter().any(|link| {
+                link.older == stay_older
+                    && link.newer == stay_newer
+                    && link.kind == LinkKind::Unchanged
+            }),
+            "untouched file stays linked unchanged: {:?}",
+            linked.links
+        );
+        // Any link involving the ambiguously renamed duplicates must stay Ambiguous.
+        let rename_links: Vec<&Link> = linked
+            .links
+            .iter()
+            .filter(|link| link.older != stay_older && link.newer != stay_newer)
+            .collect();
+        assert_ne!(rename_links, [] as [&Link; 0]);
+        assert!(
+            rename_links
+                .iter()
+                .all(|link| link.kind == LinkKind::Ambiguous),
+            "global rename ambiguity must hold: {rename_links:?}"
+        );
+        Ok(())
+    }
+
+    /// Two identical analyses with only unchanged entries never spawn a blob reader at all.
+    #[test]
+    fn identical_analyses_skip_blob_reads() -> eyre::Result<()> {
+        let dir = testing::committed(&[("a.rs", "fn a() -> u32 { 1 }\n")])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() -> u32 { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() -> u32 { 3 }\n")?;
+        let head = commit_all(dir.path(), "edit")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let analysis = analyze(&repo, &base, &head)?;
+        let mut texts = Texts::new(&repo);
+        let pairs = file_pairs(
+            &analysis,
+            &analysis,
+            &PathMap::identity(),
+            &PathMap::identity(),
+        );
+        let mut edges = CandidateEdges::default();
+        for (index, pair) in pairs.iter().enumerate() {
+            collect_pair_edges(
+                &analysis, &analysis, pair, index, &mut texts, &mut edges, true,
+            )?;
+        }
+        assert!(
+            texts.reader.is_none(),
+            "same-entry unique-evidence fast path must not spawn git cat-file"
+        );
+        assert_eq!(edges.identical.len(), analysis.units.len());
+        Ok(())
+    }
+
+    /// The same-entry unique-evidence fast path produces the exact same links as running line
+    /// maps on every file, across untouched files, repeated edits, edited files, clean renames
+    /// and ambiguous duplicate renames.
+    #[test]
+    fn fast_path_matches_full_correspondence() -> eyre::Result<()> {
+        let shared = indoc! {"
+            fn dup(value: u32) -> u32 {
+                let step = value + 1;
+                step * 3
+            }
+        "};
+        let repeated = indoc! {"
+            fn one() -> u32 { 1 }
+            fn a() {}
+            fn b() {}
+            fn c() {}
+            fn d() {}
+            fn e() {}
+            fn two() -> u32 { 1 }
+        "};
+        let moved_base = indoc! {"
+            fn moved_file() -> u32 {
+                let a = 1;
+                let b = 2;
+                a + b
+            }
+        "};
+        let moved_edited = indoc! {"
+            fn moved_file() -> u32 {
+                let a = 1;
+                let b = 9;
+                a + b
+            }
+        "};
+        let dir = testing::committed(&[
+            ("stay.rs", "fn stay() -> u32 { 0 }\n"),
+            ("repeated.rs", repeated),
+            ("edited.rs", "fn edited() -> u32 { 0 }\n"),
+            ("rename_src.rs", moved_base),
+            ("dup_a.rs", shared),
+            ("dup_b.rs", shared),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        std::fs::write(dir.path().join("stay.rs"), "fn stay() -> u32 { 1 }\n")?;
+        std::fs::write(
+            dir.path().join("repeated.rs"),
+            repeated.replace("-> u32 { 1 }", "-> u32 { 2 }"),
+        )?;
+        std::fs::write(dir.path().join("edited.rs"), "fn edited() -> u32 { 1 }\n")?;
+        std::fs::write(dir.path().join("rename_src.rs"), moved_edited)?;
+        let edited_shared = shared.replace("step * 3", "step * 4");
+        std::fs::write(dir.path().join("dup_a.rs"), &edited_shared)?;
+        std::fs::write(dir.path().join("dup_b.rs"), &edited_shared)?;
+        let rev1 = commit_all(dir.path(), "rev1")?;
+
+        std::fs::write(dir.path().join("edited.rs"), "fn edited() -> u32 { 2 }\n")?;
+        std::fs::rename(
+            dir.path().join("rename_src.rs"),
+            dir.path().join("rename_dst.rs"),
+        )?;
+        std::fs::rename(dir.path().join("dup_a.rs"), dir.path().join("dst_a.rs"))?;
+        std::fs::rename(dir.path().join("dup_b.rs"), dir.path().join("dst_b.rs"))?;
+        std::fs::write(dir.path().join("added.rs"), "fn added() {}\n")?;
+        let rev2 = commit_all(dir.path(), "rev2")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let older = analyze(&repo, &base, &rev1)?;
+        let newer = analyze(&repo, &base, &rev2)?;
+        let fast = correspond(&repo, &older, &newer)?;
+        let full = correspond_with(&repo, &older, &newer, Rules::Current, false)?;
+        assert_eq!(fast, full);
+        assert_ne!(fast.links, []);
+        Ok(())
+    }
 }

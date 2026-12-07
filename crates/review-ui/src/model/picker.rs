@@ -570,6 +570,26 @@ impl Model {
             Some(line) => format!("{path}:{}", line + 1),
             None => path.to_owned(),
         });
+        if self.layout_pending_initial() {
+            self.pending_nav
+                .set_after_show_file(super::selected::AfterShowFile::OpenChanged {
+                    path: path.to_owned(),
+                    line,
+                    column,
+                });
+            return;
+        }
+        self.open_changed_after_layout(path, line, column);
+    }
+
+    /// Lands at the hunk or buffer line matching a picker hit once the changed file's rows are
+    /// installed.
+    pub(super) fn open_changed_after_layout(
+        &mut self,
+        path: &str,
+        line: Option<usize>,
+        column: usize,
+    ) {
         let Some(line) = line else {
             self.enter_mode(Mode::Diff);
             self.reveal_hunk();

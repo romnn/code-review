@@ -9,16 +9,14 @@
 //! and keeps the diff on the folder under the cursor and on exactly the files the tree shows of
 //! it, so a folder's marks, and every hunk a key steps to, act on the files its diff shows.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use review_core::UnitId;
 use review_core::tree::NodeKind;
 
 use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
+use super::selected::ViewLanding;
 use super::{Mode, Model};
-use crate::config::DiffView;
-use crate::rows::{self, Layout};
+use crate::rows::Layout;
 use crate::scroll;
 
 /// A folder whose diff shows in place of a file's.
@@ -94,7 +92,7 @@ impl Model {
     }
 
     /// The preview the diff should show now: the folder under the tree cursor.
-    fn wanted_preview(&self) -> Option<FolderPreview> {
+    pub(super) fn wanted_preview(&self) -> Option<FolderPreview> {
         let node = self
             .tree_node()
             .filter(|node| node.kind == NodeKind::Directory)?;
@@ -140,11 +138,13 @@ impl Model {
             return;
         }
         self.hunk = 0;
-        self.build_selected();
         self.diff_scroll.stop();
         self.diff_scroll.jump(0.0);
         self.text.reset();
         self.unified_text.reset();
+        self.pending_nav.reset();
+        self.pending_nav.set_landing(ViewLanding::ShowFolder);
+        self.request_layout();
         self.pump_highlights();
     }
 
@@ -164,82 +164,25 @@ impl Model {
         self.drop_list_selection();
         self.wheel_momentum.stop();
         self.hunk = 0;
-        self.build_selected();
+        self.pending_nav.reset();
+        self.request_layout();
     }
 
     /// Lays the folder's rows out again, keeping the line at the top where it is: rows of
     /// files before it can grow or shrink as their text arrives or the view changes.
     pub(super) fn rebuild_folder(&mut self) {
-        let offset = self.diff_scroll.offset();
-        let top = Anchor::at(offset);
-        let old = Arc::clone(&self.rows);
-        let key = self
-            .rows
-            .row_on_screen(top.row)
-            .map(|row| RowKey::of(&old, row));
-        self.build_selected();
-        if let Some(row) = key.and_then(|key| key.find(&self.rows)) {
-            let top = DiffAnchor {
-                top: Anchor { row, ..top },
-                start: same_start(&old, top.row, &self.rows, row),
-            };
-            self.diff_scroll.jump(diff_offset(&self.rows, top));
+        if self.installed_view().is_some() {
+            let offset = self.diff_scroll.offset();
+            let top = Anchor::at(offset);
+            let old = Arc::clone(&self.rows);
+            let key = self
+                .rows
+                .row_on_screen(top.row)
+                .map(|row| RowKey::of(&old, row));
+            self.pending_nav
+                .set_landing_if_empty(ViewLanding::KeepFolderTop { old, top, key });
         }
-    }
-
-    /// Lays out the diff of the folder at `path`: every unit of the files the tree shows of
-    /// it, as file sections in tree order, in the hunks view whatever the view setting, so a
-    /// broad folder lays out fast and reads as its changes alone; one file lays out as the
-    /// file's own diff does. `None` when the tree has no such folder.
-    pub(super) fn lay_out_folder(
-        &mut self,
-        view: &crate::rows::Source<'_>,
-        path: &str,
-    ) -> Option<Layout> {
-        let files = self.folder_members(path)?;
-        if let Some(folder) = &mut self.folder {
-            folder.files.clone_from(&files);
-        }
-        let wanted: HashSet<&str> = files.iter().map(String::as_str).collect();
-        self.folds.texts.clear();
-        self.folds.syntax.clear();
-        self.folds.view = DiffView::Hunks;
-        self.folds.layout = self.presented.layout;
-        self.folds.pending.clone_from(&self.pending);
-        let mut units: HashMap<&str, Vec<UnitId>> = HashMap::new();
-        for file in &view.analysis().files {
-            let shown = file.display_path();
-            let Some(&shown) = wanted.get(shown) else {
-                continue;
-            };
-            units
-                .entry(shown)
-                .or_default()
-                .extend(file.units.iter().map(|&index| view.id(index)));
-            if let Some(text) = file
-                .new
-                .as_ref()
-                .and_then(|side| self.blobs.texts.get(&side.oid))
-            {
-                self.folds.texts.insert(shown.to_owned(), Arc::clone(text));
-            }
-            let syntax = self.blobs.file_syntax(view, file);
-            self.folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
-        }
-        // One file lays out as its own diff: a folder's header would only repeat its path.
-        self.folds.single_file = units.len() == 1;
-        let units: Vec<UnitId> = files
-            .iter()
-            .filter_map(|path| units.remove(path.as_str()))
-            .flatten()
-            .collect();
-        Some(rows::present(
-            rows::build(view, &units, &self.folds),
-            rows::Presentation {
-                view: DiffView::Hunks,
-                ..self.presented
-            },
-        ))
+        self.request_layout();
     }
 
     /// `=` and Enter in a folder's diff: opens the selected hunk's file in its own diff, the
@@ -247,6 +190,10 @@ impl Model {
     /// the whole file at it. A file whose text is still being read opens once its rows lay
     /// out; see [`Self::land_opening`].
     pub(super) fn open_from_folder(&mut self, buffer: bool) {
+        if self.layout_pending_initial() {
+            self.set_status("The folder's diff is still loading.");
+            return;
+        }
         let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {
             self.set_status("No hunk is selected.");
             return;

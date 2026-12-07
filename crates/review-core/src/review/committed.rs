@@ -133,12 +133,11 @@ impl Review {
                     "the revision shown is not a capture of the checkout's HEAD",
                 ));
             }
-            let committed =
-                self.analysis(&record.base, head, Publish::Recorded, &mut |_| {}, None)?;
+            let committed = self.analysis(&record.base, head, Publish::Recorded, &mut |_| {})?;
             let shown = view.analysis();
             self.correspondence(&committed, shown, Publish::Recorded)?
                 .links
-                .into_iter()
+                .iter()
                 .filter(|link| {
                     link.kind == LinkKind::Unchanged
                         && same_head_path(&committed, link.older, shown, link.newer)

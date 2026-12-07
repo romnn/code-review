@@ -566,16 +566,36 @@ impl Review {
     /// Both snapshots are in the archive with everything they reach once it returns.
     #[tracing::instrument(skip_all)]
     fn look(&self, pull_requests: &[CheckoutPullRequest]) -> Result<Observed, Error> {
-        let before = match self.observe(pull_requests)? {
+        let before = match tracing::info_span!("observe", when = "before")
+            .in_scope(|| self.observe(pull_requests))?
+        {
             Ok(before) => before,
             Err(busy) => return Ok(Observed::Busy(busy)),
         };
-        let capture = match self.archive.capture_worktree(&self.repo) {
+        // When the base commit is already known locally, resolve its merge bases up front so the
+        // best merge base shares a single combined archive import with `HEAD` and the index.
+        let pre_merge_bases = match (
+            &before.default,
+            &before.subject.head,
+            before.subject.base.commit(),
+        ) {
+            (None, Some(head), Some(target)) => self.repo.merge_bases(target, head).ok(),
+            _ => None,
+        };
+        let extra_roots: Vec<ObjectId> = pre_merge_bases
+            .as_ref()
+            .and_then(|bases| bases.first())
+            .cloned()
+            .into_iter()
+            .collect();
+        let capture = match self.archive.capture_worktree(&self.repo, &extra_roots) {
             Ok(capture) => capture,
             Err(Error::GitBusy(busy)) => return Ok(Observed::Busy(busy)),
             Err(err) => return Err(err),
         };
-        let after = match self.observe(pull_requests)? {
+        let after = match tracing::info_span!("observe", when = "after")
+            .in_scope(|| self.observe(pull_requests))?
+        {
             Ok(after) => after,
             Err(busy) => return Ok(Observed::Busy(busy)),
         };
@@ -603,9 +623,12 @@ impl Review {
         };
         let compared = match subject.base.commit() {
             Some(target) => {
-                let merge_bases = match chosen {
-                    Some(merge_bases) => self.import_best(merge_bases),
-                    None => {
+                let merge_bases = match (chosen, pre_merge_bases) {
+                    (Some(merge_bases), _) => self.import_best(merge_bases),
+                    // `after == before`, so `pre_merge_bases` was computed for these exact commits
+                    // and its best merge base was already imported alongside `HEAD` and the index.
+                    (None, Some(merge_bases)) => Ok(merge_bases),
+                    (None, None) => {
                         self.capture_merge_bases(target, &subject, &head, deepen_from.as_deref())
                     }
                 };
@@ -659,6 +682,7 @@ impl Review {
     ///
     /// A capture's history is its `HEAD`'s, which is its parent, so they are found among the
     /// reviewed repository's commits; a capture on an unborn `HEAD` has none.
+    #[tracing::instrument(skip_all)]
     fn capture_merge_bases(
         &self,
         target: &ObjectId,

@@ -597,6 +597,7 @@ impl Repo {
     ///
     /// Returns [`Error::NoMergeBase`] when the histories are unrelated, or a shallow clone does
     /// not hold the history they share.
+    #[tracing::instrument(name = "git_merge_bases", skip_all)]
     pub fn merge_bases(&self, target: &ObjectId, head: &ObjectId) -> Result<Vec<ObjectId>, Error> {
         let bases = match self.run(["merge-base", "--all", target.as_str(), head.as_str()]) {
             Ok(output) => parse_oid_lines(&output.stdout)?,
@@ -624,6 +625,7 @@ impl Repo {
     }
 
     /// Returns those of `oids` the repository does not have, in their order.
+    #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(crate) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if oids.is_empty() {
             return Ok(Vec::new());
@@ -649,6 +651,7 @@ impl Repo {
     ///
     /// Returns [`Error::MissingObject`] when the repository lacks one of them, and an error when
     /// git fails.
+    #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
     pub(crate) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if roots.is_empty() {
             return Ok(Vec::new());

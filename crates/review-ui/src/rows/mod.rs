@@ -881,11 +881,26 @@ impl Layout {
 #[must_use]
 #[tracing::instrument(skip_all, fields(units = units.len()))]
 pub fn build(view: &Source<'_>, units: &[UnitId], folds: &Folds) -> Layout {
+    build_until(view, units, folds, &|| false).unwrap_or_default()
+}
+
+/// Like [`build`], stopping before the next file section and returning `None` once `cancelled`
+/// reports that a newer layout request superseded this one.
+#[tracing::instrument(skip_all, fields(units = units.len()))]
+pub(crate) fn build_until(
+    view: &Source<'_>,
+    units: &[UnitId],
+    folds: &Folds,
+    cancelled: &impl Fn() -> bool,
+) -> Option<Layout> {
     let mut layout = Layout::default();
     let notes = view.notes();
     let groups = file_groups(view, units);
     let file_units = file_units(view, &groups);
     for group in groups {
+        if cancelled() {
+            return None;
+        }
         let file_index = layout.files.len();
         let Some(&first) = group.first() else {
             continue;
@@ -968,7 +983,7 @@ pub fn build(view: &Source<'_>, units: &[UnitId], folds: &Folds) -> Layout {
             &notes,
         );
     }
-    layout
+    Some(layout)
 }
 
 /// Every unit of the files `groups` lay out, by display path, from one pass over the

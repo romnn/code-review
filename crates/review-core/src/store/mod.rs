@@ -114,6 +114,12 @@ impl ReviewDir {
             .join(format!("{base}-{head}.json"))
     }
 
+    /// Returns the single cache slot for the most recent provisional analysis.
+    #[must_use]
+    pub fn provisional_analysis(&self) -> PathBuf {
+        self.root.join("analysis").join("provisional.json")
+    }
+
     /// Returns the correspondence cache path between two snapshot pairs.
     #[must_use]
     pub fn correspondence(&self, older: [&ObjectId; 2], newer: [&ObjectId; 2]) -> PathBuf {
