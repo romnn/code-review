@@ -524,16 +524,16 @@ fn parse_tag_target(bytes: &[u8]) -> Result<ObjectId, Error> {
 }
 
 fn parse_header_oid(bytes: &[u8], prefix: &str, kind: &str) -> Result<ObjectId, Error> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::UnexpectedOutput {
-        program: "git",
-        command: "cat-file --batch".to_owned(),
-        detail: format!("non-UTF-8 {kind} object"),
-    })?;
-    for line in text.lines() {
+    for line in bytes.split(|&byte| byte == b'\n') {
         if line.is_empty() {
             break;
         }
-        if let Some(oid) = line.strip_prefix(prefix) {
+        if let Some(oid) = line.strip_prefix(prefix.as_bytes()) {
+            let oid = std::str::from_utf8(oid).map_err(|_| Error::UnexpectedOutput {
+                program: "git",
+                command: "cat-file --batch".to_owned(),
+                detail: format!("non-UTF-8 object id in {kind} header"),
+            })?;
             return Ok(ObjectId::parse(oid)?);
         }
     }
@@ -596,9 +596,8 @@ fn encode_hex(bytes: &[u8]) -> String {
 /// Packs what `input` lists in `from`, as `git pack-objects` reads it with the options `options`,
 /// and indexes the pack into `to`, streaming it from one to the other.
 ///
-/// Skipping delta search (`--window=0`) and re-compression (`pack.compression=0`) keeps imports
-/// fast even when `from` holds many loose binary blobs; archive compaction repacks with full
-/// deltas and compression later.
+/// Skips delta search to keep imports fast. Packs keep Git's normal compression because the
+/// archive can retain an imported pack indefinitely.
 #[tracing::instrument(name = "copy_pack", skip_all, fields(bytes = input.len()))]
 pub(super) fn copy_pack(
     from: &Repo,
@@ -613,14 +612,7 @@ pub(super) fn copy_pack(
     };
     let mut pack = from
         .command()
-        .args([
-            "-c",
-            "pack.compression=0",
-            "pack-objects",
-            "--stdout",
-            "--quiet",
-            "--window=0",
-        ])
+        .args(["pack-objects", "--stdout", "--quiet", "--window=0"])
         .args(options)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -715,6 +707,65 @@ mod tests {
 
     use super::*;
     use crate::testing;
+
+    /// A commit whose message is not UTF-8, as `i18n.commitEncoding` allows, imports into a
+    /// warm archive: only the object IDs in its headers are read as text.
+    #[test]
+    fn incremental_import_accepts_a_legacy_encoded_commit() -> eyre::Result<()> {
+        let dir = testing::committed(&[("file", "before")])?;
+        let first = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("file"), "after")?;
+        let message = b"touch\xe9\n";
+        std::fs::write(dir.path().join(".git/message"), message)?;
+        testing::git(
+            dir.path(),
+            &[
+                "-c",
+                "i18n.commitEncoding=ISO-8859-1",
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "-a",
+                "-F",
+                ".git/message",
+            ],
+        )?;
+        let second = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        let source = Repo::discover(dir.path())?;
+        let (_, payload) = ObjectReader::spawn(&source)?.read(&second)?;
+        assert!(payload.ends_with(message));
+        let (_data, private) = testing::private(&source)?;
+        private.import(&source, std::slice::from_ref(&first))?;
+        private.import(&source, std::slice::from_ref(&second))?;
+        private.verify(&[first, second])?;
+        Ok(())
+    }
+
+    /// An imported pack keeps Git's compression, since the archive may keep it for good.
+    #[test]
+    fn archive_import_compresses_loose_blobs() -> eyre::Result<()> {
+        let contents = "a line of repeated text\n".repeat(8192);
+        let dir = testing::committed(&[("file", &contents)])?;
+        let commit = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        let source = Repo::discover(dir.path())?;
+        let (_data, private) = testing::private(&source)?;
+
+        private.import(&source, std::slice::from_ref(&commit))?;
+        private.verify(&[commit])?;
+        let mut pack_bytes = 0;
+        for entry in std::fs::read_dir(private.path().join("objects/pack"))? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|ext| ext == "pack") {
+                pack_bytes += entry.metadata()?.len();
+            }
+        }
+        assert!(
+            pack_bytes > 0 && pack_bytes < (contents.len() / 8) as u64,
+            "{pack_bytes} pack bytes"
+        );
+        Ok(())
+    }
 
     /// Incremental import prunes subtrees already present in the archive, imports only the
     /// changed commit, ancestor trees and blobs, and still leaves every root completely verified.
