@@ -464,6 +464,117 @@ fn show_renders_inner_diff_of_move_with_edits() -> eyre::Result<()> {
     Ok(())
 }
 
+/// `cr show` names a plain move by an ID bound to its evidence, which `cr mark` takes; a move ID
+/// of the form earlier versions printed, which numbered moves in order, is refused with a word
+/// to run `cr show` again, and marks nothing.
+#[test]
+fn mark_takes_evidence_move_ids_and_refuses_old_ordinals() -> eyre::Result<()> {
+    let function = indoc! {"
+        fn moved_function(input: u32) -> u32 {
+            let doubled = input * 2;
+            let shifted = doubled + 7;
+            let masked = shifted & 0xff;
+            let scaled = masked * 3;
+            scaled - 1
+        }
+    "};
+    let repo_dir = repo_with_change(
+        &[
+            (
+                "a.rs",
+                &formatdoc! {"
+                    fn keep() {{}}
+                    {function}fn tail() {{}}
+                "},
+            ),
+            ("b.rs", "fn other() {}\n"),
+        ],
+        &[
+            (
+                "a.rs",
+                indoc! {"
+                    fn keep() {}
+                    fn tail() {}
+                "},
+            ),
+            (
+                "b.rs",
+                &formatdoc! {"
+                    fn other() {{}}
+                    {function}"},
+            ),
+        ],
+    )?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    let tag = cr_json_in(repo, data, &key, &["show"])?["tag"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let shown = cr_in(repo, data, &key, &["show", "--color", "never"])?;
+    let id = shown
+        .split(['(', ')'])
+        .find(|part| part.starts_with("m1."))
+        .ok_or_else(|| eyre::eyre!("no move ID in {shown}"))?
+        .to_owned();
+    assert_eq!(id.len(), "m1.".len() + 12, "{id}");
+
+    let error = cr_fails(
+        repo,
+        data,
+        &["mark", &format!("m1-0000@{tag}"), "seen", "--review", &key],
+    )?;
+    assert!(error.contains("run `cr show` again"), "{error}");
+    let status = cr_json_in(repo, data, &key, &["status"])?;
+    assert_eq!(status["total"]["reviewed"], 0, "{status}");
+
+    let marked = cr_json_in(repo, data, &key, &["mark", &format!("{id}@{tag}"), "seen"])?;
+    assert_eq!(
+        marked["marked"].as_array().map(Vec::len),
+        Some(2),
+        "{marked}"
+    );
+    Ok(())
+}
+
+/// `cr show` notes where code copied from a file the change leaves alone came from.
+#[test]
+fn show_notes_a_copy_from_an_unchanged_file() -> eyre::Result<()> {
+    let function = indoc! {"
+        fn copied_function(input: u32) -> u32 {
+            let doubled = input * 2;
+            let shifted = doubled + 7;
+            let masked = shifted & 0xff;
+            masked - 1
+        }
+    "};
+    let repo_dir = repo_with_change(
+        &[
+            ("b.rs", "fn b() {}\n"),
+            (
+                "c.rs",
+                &formatdoc! {"
+                    fn c() {{}}
+                    {function}fn tail() {{}}
+                "},
+            ),
+        ],
+        &[(
+            "b.rs",
+            &formatdoc! {"
+                fn b() {{}}
+                {function}"},
+        )],
+    )?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    let shown = cr_in(repo, data, &key, &["show", "--color", "never"])?;
+    assert!(shown.contains("lines 2-7 copied from c.rs:2-7"), "{shown}");
+    Ok(())
+}
+
 /// Commits a symlink to `old` on `main` and retargets it to `new` on `feature`, opens the review
 /// and returns the symlink unit from `cr show --json`.
 fn symlink_retarget_unit(old: &[u8], new: &[u8]) -> eyre::Result<Value> {

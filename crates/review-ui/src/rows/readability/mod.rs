@@ -6,7 +6,7 @@
 //! each with the words it marks in `[]` and, on a line shown once, its deleted text in `{}`.
 //! Side by side, a row is its left line and its right line on either side of `│`, padding as
 //! `·`.
-//! A move's note reads as its text.
+//! A move's note and a copy's read as their text.
 
 use std::ops::Range;
 
@@ -15,6 +15,8 @@ use review_core::analysis::{Chunk, Edit, EditKind, LineRange};
 use review_core::{MoveScript, RevisionView};
 
 use super::{Body, Cell, Folds, Layout, OldLines, Presentation, Pusher, RowKind, build, present};
+
+mod moves;
 use crate::config::{DiffLayout, DiffView};
 
 /// A review changing `base` to `head`, in a temporary directory that lives as long as the
@@ -104,7 +106,9 @@ fn spelled(layout: &Layout) -> Vec<String> {
                 pair.left.as_ref().map_or("·".to_owned(), cell_text),
                 pair.right.as_ref().map_or("·".to_owned(), cell_text)
             )),
-            Body::Note(note) => (note.kind == RowKind::Moved).then(|| note.text.clone()),
+            Body::Note(note) => {
+                matches!(note.kind, RowKind::Moved | RowKind::Copied).then(|| note.text.clone())
+            }
         })
         .collect()
 }
@@ -347,6 +351,17 @@ fn a_moved_reindented_edited_rust_block_shows_each_line_once() {
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
     assert_eq!(
+        moves::units(&view),
+        [
+            "u1-0000 a.rs -2,13 +2,0 shown",
+            "u1-0001 b.rs -2,0 +2,16 shown"
+        ]
+    );
+    assert_eq!(
+        moves::moves(&view),
+        ["MovedWithEdits a.rs:2–14 → b.rs:4–16, has edits"]
+    );
+    assert_eq!(
         rows(view, "b.rs", DiffLayout::Unified),
         [
             "+ ",
@@ -459,6 +474,17 @@ fn a_python_function_moved_into_a_class_keeps_its_indentation_visible() {
     let (_dir, review) = review(&base, &head);
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
+    assert_eq!(
+        moves::units(&view),
+        [
+            "u1-0000 a.py -4,11 +4,0 shown",
+            "u1-0001 b.py -3,0 +3,10 shown"
+        ]
+    );
+    assert_eq!(
+        moves::moves(&view),
+        ["MovedWithEdits a.py:4–12 → b.py:4–12, has edits"]
+    );
     assert_eq!(
         rows(view, "b.py", DiffLayout::Unified),
         [

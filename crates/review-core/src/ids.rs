@@ -22,9 +22,16 @@ pub enum ParseIdError {
     /// The text is not a unit ID of the form `u<revision>-<index>`.
     #[error("invalid unit id {0:?}, expected the form u3-0007")]
     Unit(String),
-    /// The text is not a move ID of the form `m<revision>-<index>`.
-    #[error("invalid move id {0:?}, expected the form m3-0002")]
+    /// The text is not a move ID of the form `m<revision>.<evidence>`.
+    #[error("invalid move id {0:?}, expected the form m3.4f9a2c1b7e0d")]
     Move(String),
+    /// The text is a move ID of the form `m<revision>-<index>`, which numbered a revision's moves
+    /// in order: a recomputed analysis may number them otherwise, so it names no move for sure.
+    #[error(
+        "{0:?} is a move id of an earlier version of cr, which may name another move now; run \
+         `cr show` again and use the move id it prints"
+    )]
+    LegacyMove(String),
     /// The review key is empty or contains a line break.
     #[error("invalid review key {0:?}")]
     ReviewKey(String),
@@ -377,19 +384,32 @@ impl<'de> Deserialize<'de> for UnitId {
     }
 }
 
-/// A revision-local move ID, written `m<revision>-<index>` such as `m3-0002`.
+/// A revision-local move ID, written `m<revision>.<evidence>` such as `m3.4f9a2c1b7e0d`: the
+/// revision and the first twelve hexadecimal digits of the digest of the move's evidence
+/// ([`crate::analysis::Move::evidence`]).
+///
+/// The digest binds the ID to the code the move pairs, so an ID printed before an analysis was
+/// computed again names the same move or none, unless another move's digest shares its 48-bit
+/// prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MoveId {
     revision: RevisionNumber,
-    index: u32,
+    /// The first [`MOVE_EVIDENCE_DIGITS`] hexadecimal digits of the evidence digest.
+    evidence: u64,
 }
 
+/// How many hexadecimal digits of its evidence digest a move ID carries: 48 bits, enough to
+/// tell a revision's moves apart.
+const MOVE_EVIDENCE_DIGITS: usize = 12;
+
 impl MoveId {
-    pub(crate) fn new(revision: RevisionNumber, index: usize) -> Self {
-        Self {
+    /// The ID of the move of `revision` whose evidence digest is `evidence`, a lowercase
+    /// hexadecimal digest; `None` for one too short.
+    pub(crate) fn of(revision: RevisionNumber, evidence: &str) -> Option<Self> {
+        Some(Self {
             revision,
-            index: u32::try_from(index).unwrap_or(u32::MAX),
-        }
+            evidence: evidence_prefix(evidence)?,
+        })
     }
 
     /// Returns the revision this move belongs to.
@@ -398,26 +418,50 @@ impl MoveId {
         self.revision
     }
 
-    /// Returns the move's position within its revision.
-    #[must_use]
-    pub fn index(self) -> usize {
-        self.index as usize
+    /// Whether this ID names the move whose evidence digest is `evidence`.
+    pub(crate) fn names(self, evidence: &str) -> bool {
+        evidence_prefix(evidence) == Some(self.evidence)
     }
+}
+
+/// The first [`MOVE_EVIDENCE_DIGITS`] lowercase hexadecimal digits of `text`, as a number.
+fn evidence_prefix(text: &str) -> Option<u64> {
+    let digits = text.get(..MOVE_EVIDENCE_DIGITS)?;
+    digits
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        .then(|| u64::from_str_radix(digits, 16).ok())
+        .flatten()
 }
 
 impl FromStr for MoveId {
     type Err = ParseIdError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let LocalId { revision, index } =
-            parse_local_id(text, 'm').ok_or_else(|| ParseIdError::Move(text.to_owned()))?;
-        Ok(Self { revision, index })
+        if parse_local_id(text, 'm').is_some() {
+            return Err(ParseIdError::LegacyMove(text.to_owned()));
+        }
+        let invalid = || ParseIdError::Move(text.to_owned());
+        let (revision, evidence) = text
+            .strip_prefix('m')
+            .and_then(|rest| rest.split_once('.'))
+            .ok_or_else(invalid)?;
+        let revision = revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| revision.parse::<RevisionNumber>().ok())
+            .flatten()
+            .ok_or_else(invalid)?;
+        if evidence.len() != MOVE_EVIDENCE_DIGITS {
+            return Err(invalid());
+        }
+        Self::of(revision, evidence).ok_or_else(invalid)
     }
 }
 
 impl fmt::Display for MoveId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "m{}-{:04}", self.revision, self.index)
+        write!(formatter, "m{}.{:012x}", self.revision, self.evidence)
     }
 }
 
@@ -463,15 +507,47 @@ mod tests {
         assert!("u3-+1".parse::<UnitId>().is_err());
     }
 
-    /// Unit and move indices are both zero-based, so the first of each in a revision is `-0000`.
+    /// Unit indices are zero-based, so the first unit of a revision is `-0000`.
     #[test]
-    fn unit_and_move_ids_count_from_zero() {
+    fn unit_ids_count_from_zero() {
         assert_eq!(
             UnitId::new(RevisionNumber::FIRST, UnitIndex::new(0)).to_string(),
             "u1-0000"
         );
-        assert_eq!(MoveId::new(RevisionNumber::FIRST, 0).to_string(), "m1-0000");
-        assert_eq!("m1-0000".parse::<MoveId>().unwrap().index(), 0);
+    }
+
+    /// A move ID carries twelve digits of its evidence digest and parses back; one that numbers
+    /// moves in order, as earlier versions wrote them, is refused as such.
+    #[test]
+    fn move_ids_carry_their_evidence_and_refuse_ordinals() {
+        let evidence = "4f9a2c1b7e0d5a61c0ffee";
+        let id = MoveId::of(RevisionNumber::FIRST, evidence).unwrap();
+        assert_eq!(id.to_string(), "m1.4f9a2c1b7e0d");
+        assert_eq!("m1.4f9a2c1b7e0d".parse::<MoveId>().unwrap(), id);
+        assert!(id.names(evidence));
+        assert!(!id.names("4f9a2c1b7e0e5a61"));
+        // An evidence digest may be all decimal digits; the separator still tells it apart.
+        let decimal = MoveId::of(RevisionNumber::FIRST, "012345678901").unwrap();
+        assert_eq!(decimal.to_string().parse::<MoveId>().unwrap(), decimal);
+        assert_eq!(
+            "m1-0000".parse::<MoveId>(),
+            Err(ParseIdError::LegacyMove("m1-0000".to_owned()))
+        );
+        for invalid in [
+            "m1.4f9a2c1b7e0",
+            "m1.4f9a2c1b7e0d5",
+            "m1.4F9A2C1B7E0D",
+            "m0.4f9a2c1b7e0d",
+            "m+1.4f9a2c1b7e0d",
+            "u1.4f9a2c1b7e0d",
+            "m1-",
+        ] {
+            assert_eq!(
+                invalid.parse::<MoveId>(),
+                Err(ParseIdError::Move(invalid.to_owned())),
+                "{invalid}"
+            );
+        }
     }
 
     /// A tag is eight digits of the key's digest, stable across runs, and parses back.

@@ -924,9 +924,15 @@ mod tests {
         while waiter.wait_for(Duration::from_millis(500)).is_some() {}
     }
 
+    /// Asserts that `what` stirs the watch and settles into a change; a loaded host can stretch
+    /// the burst past [`CHECKPOINT`], so checkpoints on the way are progress, not a failure.
     fn wakes(waiter: &mut Waiter, what: &str) {
         assert_eq!(waiter.wait_for(DELIVERED), Some(Waited::Stirred), "{what}");
-        assert_eq!(waiter.wait_for(DELIVERED), Some(Waited::Changed), "{what}");
+        let mut outcome = waiter.wait_for(DELIVERED);
+        while outcome == Some(Waited::Checkpoint) {
+            outcome = waiter.wait_for(DELIVERED);
+        }
+        assert_eq!(outcome, Some(Waited::Changed), "{what}");
         settle(waiter);
     }
 

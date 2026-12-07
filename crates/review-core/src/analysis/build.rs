@@ -9,9 +9,9 @@ use serde::Serialize;
 
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
-    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Edit, EditKind, EntrySide, FileChange, FileUnit,
-    LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, hex_digest, json_digest,
-    moves, noise,
+    ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
+    FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, copies,
+    hex_digest, json_digest, moves, noise,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
@@ -154,9 +154,9 @@ fn analyze_keys(
         mut blobs,
         regions,
     } = builder;
-    let moves = detect_moves(&files, &mut units, &regions, &mut blobs);
+    let (moves, copies) = detect_moves(repo, base, &files, &mut units, &regions, &mut blobs);
     tracing::info_span!("seal").in_scope(|| {
-        Analysis {
+        let mut analysis = Analysis {
             format: ANALYSIS_FORMAT,
             base: base.clone(),
             head: head.clone(),
@@ -164,9 +164,23 @@ fn analyze_keys(
             files,
             units,
             moves,
+            copies,
             digest: String::new(),
+        };
+        let mut digests = HashMap::new();
+        let evidence: Vec<String> = analysis
+            .moves
+            .iter()
+            .map(|found| {
+                analysis
+                    .move_evidence(found, &mut digests)
+                    .unwrap_or_default()
+            })
+            .collect();
+        for (found, evidence) in analysis.moves.iter_mut().zip(evidence) {
+            found.evidence = evidence;
         }
-        .sealed()
+        analysis.sealed()
     })
 }
 
@@ -240,24 +254,31 @@ fn inputs_digest(
     })
 }
 
-/// Runs global move detection, formatting proofs and move edit scripts over the assembled review
-/// with fresh budgets.
+/// Detects the moves and copies of the assembled review with the base tree's lines as evidence,
+/// then runs formatting proofs and move edit scripts over them with fresh budgets.
 fn detect_moves(
+    repo: &Repo,
+    base: &ObjectId,
     files: &[FileChange],
     units: &mut [Unit],
     regions: &HashMap<UnitIndex, usize>,
     blobs: &mut LazyBlobs<'_>,
-) -> Vec<Move> {
+) -> (Vec<Move>, Vec<Copied>) {
+    let (mut moves, copies) = tracing::info_span!("moves")
+        .in_scope(|| moves_and_copies(repo, base, blobs, files, units, regions));
     let mut proof = MoveProof {
         blobs,
         texts: HashMap::new(),
         budget: MOVE_PROOF_BUDGET,
     };
-    let mut moves = tracing::info_span!("moves").in_scope(|| {
-        moves::detect(units, regions, |found, units| {
-            move_is_formatting_only(found, units, files, &mut proof)
-        })
-    });
+    for found in &mut moves {
+        if found.kind == MoveKind::MovedWithEdits
+            && move_is_formatting_only(found, units, files, &mut proof)
+        {
+            found.kind = MoveKind::Moved;
+        }
+    }
+    moves::cover(units, &moves);
     let MoveProof { blobs, texts, .. } = proof;
     let mut sources = MoveSources {
         blobs,
@@ -273,7 +294,32 @@ fn detect_moves(
             }
         }
     });
-    moves
+    (moves, copies)
+}
+
+/// Detects the moves among `units` and the copies into them, with the base tree's lines as the
+/// evidence against moves and for copies; without them, as when git fails to read the tree,
+/// neither shows and the code stays removed and added.
+fn moves_and_copies(
+    repo: &Repo,
+    base: &ObjectId,
+    blobs: &mut LazyBlobs<'_>,
+    files: &[FileChange],
+    units: &[Unit],
+    regions: &HashMap<UnitIndex, usize>,
+) -> (Vec<Move>, Vec<Copied>) {
+    let revision = moves::Revision::of(units, regions);
+    match copies::BaseLines::scan(repo, base, blobs, files, units) {
+        Ok(base_lines) => {
+            let moves = revision.detect(|text| base_lines.witness(text));
+            let copies = base_lines.copies(units, &moves, |unit| revision.added_stays(unit));
+            (moves, copies)
+        }
+        Err(err) => {
+            tracing::warn!("no moves or copies, as the base tree could not be read: {err}");
+            (Vec::new(), Vec::new())
+        }
+    }
 }
 
 fn display_path(change: &RawChange) -> &str {
@@ -286,22 +332,27 @@ fn display_path(change: &RawChange) -> &str {
 
 /// A lazily spawned [`BlobReader`], avoiding a `git cat-file` process when every file hits the
 /// cache and no move needs blob text.
-struct LazyBlobs<'a> {
+pub(super) struct LazyBlobs<'a> {
     repo: &'a Repo,
     reader: Option<BlobReader>,
 }
 
 impl<'a> LazyBlobs<'a> {
-    fn new(repo: &'a Repo) -> Self {
+    pub(super) fn new(repo: &'a Repo) -> Self {
         Self { repo, reader: None }
     }
 
-    fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
-        let reader = match &mut self.reader {
+    pub(super) fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
+        self.reader()?.read(oid)
+    }
+
+    /// The reader, started on first use.
+    pub(super) fn reader(&mut self) -> Result<&mut BlobReader, Error> {
+        let reader = match self.reader.take() {
             Some(reader) => reader,
-            None => self.reader.insert(self.repo.blob_reader()?),
+            None => self.repo.blob_reader()?,
         };
-        reader.read(oid)
+        Ok(self.reader.insert(reader))
     }
 }
 
@@ -820,6 +871,27 @@ fn move_is_formatting_only(
         return false;
     };
     if language != target_language {
+        return false;
+    }
+    // The canonical form keeps every byte but whitespace, so two spans whose other bytes differ
+    // never prove equivalent, which saves parsing both files for every real edit.
+    let lines = |text: &str, side: MoveSide| {
+        split_lines(text)
+            .get(side.offset..side.offset + side.len)
+            .map(<[&str]>::concat)
+    };
+    let (Some(source), Some(target)) = (
+        lines(&source_chunk.removed, found.source),
+        lines(&target_chunk.added, found.target),
+    ) else {
+        return false;
+    };
+    let code = |text: &str| -> String {
+        text.chars()
+            .filter(|letter| !letter.is_whitespace())
+            .collect()
+    };
+    if code(&source) != code(&target) {
         return false;
     }
     if proof.budget == 0 {
@@ -1868,11 +1940,11 @@ mod tests {
         Ok(())
     }
 
-    /// Anchor counts are global: 65 occurrences of an anchor suppress a move between two files,
-    /// and removing one occurrence in a third file makes the move eligible even when both ends
-    /// hit the file-evidence cache.
+    /// Witness counts are global: a copy of the block in a third file keeps it from moving
+    /// between two others, and removing that copy makes the move show even when both ends hit
+    /// the file-evidence cache.
     #[test]
-    fn evidence_cache_preserves_global_anchor_count_threshold() -> eyre::Result<()> {
+    fn evidence_cache_preserves_global_witness_counts() -> eyre::Result<()> {
         let block = indoc! {"
             let anchor_line_one = compute_alpha(input_a, input_b, input_c);
             let anchor_line_two = compute_beta(anchor_line_one, input_d, input_e);
@@ -1896,37 +1968,26 @@ mod tests {
                 fn keep_b() {{}}
                 {block}"},
         )?;
-        // 64 copies in `c_crowd.rs` + 1 copy in `b_target.rs` = 65 added occurrences (> 64).
-        let sixty_four = block.repeat(64);
+        // One more copy in `c_crowd.rs`: every line of the block occurs twice in the head.
         std::fs::write(
             dir.path().join("c_crowd.rs"),
             formatdoc! {"
                 fn keep_c() {{}}
-                {sixty_four}"},
+                {block}"},
         )?;
-        let over_limit = commit_all(dir.path(), "65 occurrences")?;
+        let crowded = commit_all(dir.path(), "a second copy")?;
 
         let repo = Repo::discover(dir.path())?;
         let cache = SharedEvidenceCache::default();
-        let suppressed = check_cached(&repo, &base, &over_limit, &cache)?;
-        assert_eq!(
-            suppressed.moves,
-            [],
-            "65 occurrences exceed MAX_ANCHOR_OCCURRENCES"
-        );
+        let suppressed = check_cached(&repo, &base, &crowded, &cache)?;
+        assert_eq!(suppressed.moves, [], "no line of the block is a witness");
 
-        // Drop one copy from `c_crowd.rs`; `a_source.rs` and `b_target.rs` are untouched (cached),
-        // yet the total drops to 64 and the move between them becomes eligible.
-        let sixty_three = block.repeat(63);
-        std::fs::write(
-            dir.path().join("c_crowd.rs"),
-            formatdoc! {"
-                fn keep_c() {{}}
-                {sixty_three}"},
-        )?;
-        let at_limit = commit_all(dir.path(), "64 occurrences")?;
+        // Drop the copy from `c_crowd.rs`; `a_source.rs` and `b_target.rs` are untouched
+        // (cached), yet every line now occurs once in the head and the move shows.
+        std::fs::write(dir.path().join("c_crowd.rs"), "fn keep_c() {}\n")?;
+        let alone = commit_all(dir.path(), "one copy")?;
         let hits_before = cache.hits();
-        let detected = check_cached(&repo, &base, &at_limit, &cache)?;
+        let detected = check_cached(&repo, &base, &alone, &cache)?;
         assert_eq!(
             cache.hits(),
             hits_before + 2,
@@ -1935,7 +1996,7 @@ mod tests {
         assert_ne!(
             detected.moves,
             [],
-            "64 occurrences restore move eligibility between untouched cached files"
+            "a witness restores the move between untouched cached files"
         );
         Ok(())
     }

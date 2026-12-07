@@ -563,6 +563,9 @@ pub struct Model {
     pending_nav: selected::PendingNav,
     /// The selected hunk, by index into the layout's hunks.
     pub hunk: usize,
+    /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
+    /// Enter there again follows the next.
+    followed: Option<(review_core::UnitId, usize)>,
     /// What folds, and the text and highlights the rows are laid out from.
     pub folds: Folds,
     places: HashMap<String, Place>,
@@ -733,6 +736,7 @@ impl Model {
             selected_layout: selected::SelectedLayout::default(),
             pending_nav: selected::PendingNav::default(),
             hunk: 0,
+            followed: None,
             folds: initial_folds(&settings),
             places: HashMap::new(),
             diff_scroll: ListScroll::default(),

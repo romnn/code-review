@@ -443,6 +443,18 @@ fn render_unit(
             writeln!(out, "    {}", painter.dim(&description)).ok();
         }
     }
+    for copied in view.copies_into(unit) {
+        let (lines, origin) = (&copied.location, &copied.origin);
+        writeln!(
+            out,
+            "    {}",
+            painter.dim(&format!(
+                "lines {}-{} copied from {}:{}-{}",
+                lines.line, lines.end_line, origin.path, origin.line, origin.end_line
+            ))
+        )
+        .ok();
+    }
     for note in view.notes() {
         if note.attached == (NoteAttachment::Unit { unit }) {
             writeln!(out, "    note ({}): {}", note.written_on, note.text).ok();

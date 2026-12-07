@@ -429,6 +429,9 @@ impl Model {
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
     /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
+    ///
+    /// A hunk with several moves follows them in the order its rows show them: the first, and
+    /// on each Enter on that hunk again, the next.
     pub(super) fn diff_activate(&mut self) {
         if self.layout_pending_initial() {
             self.set_view_status("The diff is still loading.");
@@ -449,15 +452,33 @@ impl Model {
             }
             return;
         };
-        let link = self
-            .rows
-            .rows
-            .get(rows.clone())
-            .unwrap_or_default()
-            .iter()
-            .find_map(|row| row.note()?.link);
-        if let Some(target) = link {
-            self.follow(target);
+        let mut links: Vec<crate::rows::Link> = Vec::new();
+        for row in self.rows.rows.get(rows.clone()).unwrap_or_default() {
+            if let Some(link) = row.note().and_then(|note| note.link.as_ref())
+                && !links.iter().any(|known| known.id == link.id)
+            {
+                links.push(link.clone());
+            }
+        }
+        if !links.is_empty() {
+            let hunk = self.rows.hunks.get(self.hunk).map(|hunk| hunk.unit);
+            let next = match self.followed {
+                Some((followed, at)) if Some(followed) == hunk => (at + 1) % links.len(),
+                _ => 0,
+            };
+            self.followed = hunk.map(|hunk| (hunk, next));
+            if let Some(link) = links.get(next) {
+                self.follow(link);
+                if links.len() > 1 {
+                    let status = format!(
+                        "{} It is move {} of {}; Enter on that hunk again follows the next.",
+                        self.status,
+                        next + 1,
+                        links.len()
+                    );
+                    self.set_status(status);
+                }
+            }
             return;
         }
         let expand = self
@@ -482,10 +503,11 @@ impl Model {
         }
     }
 
-    /// Shows the file and hunk holding `unit`, the other end of a move.
-    pub(super) fn follow(&mut self, unit: review_core::UnitId) {
+    /// Shows the file and hunk holding the other end of a move, as `link` names it, with the
+    /// move's note there in view.
+    pub(super) fn follow(&mut self, link: &crate::rows::Link) {
         let Some(path) = self.view().and_then(|view| {
-            view.file(unit)
+            view.file(link.unit)
                 .ok()
                 .map(|file| file.display_path().to_owned())
         }) else {
@@ -494,11 +516,36 @@ impl Model {
         self.show_file(&path);
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::FollowUnit(unit));
-        } else if let Some(hunk) = self.rows.hunk_of(unit, None) {
+                .set_after_show_file(super::selected::AfterShowFile::Follow(link.clone()));
+        } else {
+            self.land_on_link(link);
+        }
+        let place = &link.place;
+        self.set_status(format!(
+            "Followed the move to {}:{}–{}.",
+            place.path, place.line, place.end_line
+        ));
+    }
+
+    /// Selects the hunk holding the end of a move that `link` names, with the move's note there
+    /// in view, which may stand far into a tall hunk.
+    pub(super) fn land_on_link(&mut self, link: &crate::rows::Link) {
+        if let Some(hunk) = self.rows.hunk_of(link.unit, None) {
             self.select_hunk(hunk);
         }
-        self.set_status(format!("Followed the move to {path}."));
+        let note = self.rows.rows.iter().position(|row| {
+            row.unit == link.unit
+                && row
+                    .note()
+                    .and_then(|note| note.link.as_ref())
+                    .is_some_and(|other| other.id == link.id)
+        });
+        if let Some(row) = note
+            && let Some(target) =
+                self.stop_target(&self.rows.screen_rows(row), self.diff_scroll.target())
+        {
+            self.ease_diff_to(target);
+        }
     }
 
     /// Expands the gap at `row` by a step of unchanged lines, as a click on it does.

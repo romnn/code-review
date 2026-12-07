@@ -2582,6 +2582,204 @@ fn moved_code_shows_in_the_move_color() {
     );
 }
 
+/// Enter on a hunk with two moves follows the first, and on that hunk again the second: every
+/// move row's `⏎ follow` leads to its own move.
+#[test]
+fn enter_follows_each_move_of_a_hunk_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..8)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+            ("d.rs", "fn d() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            ("b.rs", ["fn b() {}\n", &lines[0..3].concat()].concat()),
+            ("d.rs", ["fn d() {}\n", &lines[5..8].concat()].concat()),
+        ],
+    );
+    let mut host = Host::open(review);
+    let mut followed = Vec::new();
+    for _ in 0..3 {
+        host.update(|model| model.show_file("a.rs"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        host.update(|model| model.select_hunk(0));
+        host.dispatch(Action::Activate);
+        followed.push(host.model().shown_file().unwrap_or_default().to_owned());
+    }
+    assert_eq!(followed, ["b.rs", "d.rs", "b.rs"]);
+}
+
+/// Two blocks leave one hunk and arrive in one hunk in reverse order: their move rows lead to
+/// the same unit, yet Enter on the source hunk follows each move in turn, to its own lines.
+#[test]
+fn enter_follows_two_moves_into_one_hunk_in_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..6)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            (
+                "b.rs",
+                ["fn b() {}\n", &lines[3..6].concat(), &lines[0..3].concat()].concat(),
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    let mut followed = Vec::new();
+    for _ in 0..2 {
+        host.update(|model| model.show_file("a.rs"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        host.update(|model| model.select_hunk(0));
+        host.dispatch(Action::Activate);
+        followed.push(host.model().status.clone());
+    }
+    assert_eq!(
+        followed,
+        [
+            "Followed the move to b.rs:5–7. It is move 1 of 2; Enter on that hunk again follows \
+             the next.",
+            "Followed the move to b.rs:2–4. It is move 2 of 2; Enter on that hunk again follows \
+             the next.",
+        ]
+    );
+}
+
+/// Two blocks leave one hunk and arrive at the two ends of one tall hunk: following the second
+/// move lands its note in view, not only the hunk's start.
+#[test]
+fn enter_brings_the_followed_move_into_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines: Vec<String> = (0..6)
+        .map(|index| {
+            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
+        })
+        .collect();
+    let between = (0..80)
+        .map(|index| format!("    let added_{index} = fresh_value({index}, &inputs);\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[
+            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            (
+                "b.rs",
+                [
+                    "fn b() {}\n",
+                    &lines[3..6].concat(),
+                    &between,
+                    &lines[0..3].concat(),
+                ]
+                .concat(),
+            ),
+        ],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.update(|model| model.select_hunk(0));
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    let model = host.model();
+    assert_eq!(model.shown_file(), Some("b.rs"));
+    // The note of the move followed, the first block's, which arrives last.
+    let row = model
+        .rows
+        .rows
+        .iter()
+        .position(|row| {
+            row.note()
+                .and_then(|note| note.link.as_ref())
+                .is_some_and(|link| link.place.path == "a.rs" && link.place.line == 2)
+        })
+        .unwrap();
+    let screen = model.rows.screen_rows(row);
+    assert!(
+        crate::scroll::shows(
+            &screen,
+            model.diff_scroll.target(),
+            model.grid().viewports.diff
+        ),
+        "the followed move's note, on screen rows {screen:?}, is in view"
+    );
+}
+
+#[test]
+fn enter_brings_the_other_end_of_a_same_file_move_into_view() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let moved = indoc! {"
+        fn relocated(input: u64) -> u64 {
+            let scaled = input.wrapping_mul(123);
+            let shifted = scaled.rotate_left(7);
+            shifted ^ 456
+        }
+    "};
+    let mut between = String::new();
+    for index in 0..100 {
+        writeln!(between, "fn keep_{index}() -> u64 {{ {index} }}").unwrap();
+    }
+    let review = review_of(
+        dir.path(),
+        &[("a.rs", [moved, &between].concat())],
+        &[("a.rs", [&between, moved].concat())],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+
+    for (from, to) in [(0, 1), (1, 0)] {
+        host.update(|model| model.select_hunk(from));
+        host.dispatch(Action::Activate);
+        lay_out(&mut host);
+
+        let model = host.model();
+        let unit = model.rows.hunks[to].unit;
+        let row = model
+            .rows
+            .rows
+            .iter()
+            .position(|row| row.unit == unit && row.note().is_some_and(|note| note.link.is_some()))
+            .expect("the move note at the selected end");
+        let screen = model.rows.screen_rows(row);
+        assert!(
+            scroll::shows(
+                &screen,
+                model.diff_scroll.target(),
+                model.grid().viewports.diff
+            ),
+            "following hunk {from} shows the note at hunk {to} on screen rows {screen:?}"
+        );
+        assert_eq!(model.hunk, to);
+    }
+}
+
 /// The demo's `line_error` leaves `mod config` for the file's top level, and its
 /// `occupancy_line` ends up in `mod worker`, each where it stands as a module's closing brace
 /// moves past it: re-indented in place, which is no move. Neither shows a move's note or color,

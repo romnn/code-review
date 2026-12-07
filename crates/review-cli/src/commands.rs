@@ -10,8 +10,8 @@ use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
 use review_core::github::{self, CheckoutPullRequest};
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
-    Capture, History, MarkVerdict, MoveId, Recorded, Repo, Review, ReviewKey, ReviewPolicy,
-    ReviewTag, ReviewTarget, RevisionNumber, RevisionView, Standing, Tagged, UnitId,
+    Capture, History, MarkVerdict, MoveId, ParseIdError, Recorded, Repo, Review, ReviewKey,
+    ReviewPolicy, ReviewTag, ReviewTarget, RevisionNumber, RevisionView, Standing, Tagged, UnitId,
 };
 use serde::Serialize;
 
@@ -474,10 +474,17 @@ pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
             let unit = unit.resolve(review.key(), context.named)?;
             by_revision.entry(unit.revision()).or_default().push(unit);
         } else {
-            let found = id
-                .parse::<Reference<MoveId>>()
-                .wrap_err_with(|| format!("{id:?} is neither a unit nor a move ID"))?
-                .resolve(review.key(), context.named)?;
+            let found = match id.parse::<Reference<MoveId>>() {
+                Ok(found) => found,
+                // A move ID of an earlier version names no move for sure, which is worth saying
+                // as it is.
+                Err(err @ ParseIdError::LegacyMove(_)) => return Err(err.into()),
+                Err(err) => {
+                    return Err(eyre::Report::new(err)
+                        .wrap_err(format!("{id:?} is neither a unit nor a move ID")));
+                }
+            }
+            .resolve(review.key(), context.named)?;
             let view = history.view_under(found.revision(), context.policy)?;
             by_revision
                 .entry(found.revision())

@@ -181,7 +181,7 @@ pub enum Error {
     /// A unit ID is out of range for its revision.
     #[error("unit {0} does not exist")]
     UnknownUnit(UnitId),
-    /// A move ID is out of range or belongs to another revision.
+    /// A move ID names no move of its revision, or belongs to another revision.
     #[error("move {0} does not exist in this revision")]
     UnknownMove(MoveId),
     /// A move that is not a plain move was acknowledged.
