@@ -269,9 +269,7 @@ pub struct Find {
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,
-    /// In the diff, the hunk the current match selected; once another hunk is selected, `n`
-    /// and `N` search from there instead.
-    hunk: Option<usize>,
+    diff_selection: Option<search::DiffSelection>,
     /// Whether the bar takes typing; after Enter, the matches stay for `n` and `N`.
     pub editing: bool,
 }
@@ -1245,7 +1243,7 @@ impl Model {
     /// Lays out the selected file's diff after something it shows changed (marks, folds, text
     /// or highlights arriving, a new revision), keeping the selected hunk.
     fn rebuild(&mut self) {
-        if self.folder.is_some() {
+        if self.folder.is_some() && self.diff_file().is_none() {
             self.rebuild_folder();
             return;
         }

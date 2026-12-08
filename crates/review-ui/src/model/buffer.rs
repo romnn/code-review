@@ -128,7 +128,8 @@ impl Model {
     #[must_use]
     pub fn buffer_hunk(&self) -> Option<usize> {
         let buffer = self.buffer.as_ref()?;
-        if buffer.origin != Origin::Review(self.selected.clone()?) {
+        if !matches!(&buffer.origin, Origin::Review(path) if Some(path.as_str()) == self.diff_file())
+        {
             return None;
         }
         let row = buffer.cursor.row;
@@ -162,11 +163,10 @@ impl Model {
     /// Opens the selected file as a buffer, with the cursor on the selected hunk; from a
     /// folder's diff, the selected hunk's file.
     pub(super) fn enter_buffer(&mut self) {
-        if self.folder.is_some() {
-            self.open_from_folder(true);
-            return;
-        }
-        let Some(path) = self.selected.clone() else {
+        let Some(path) = self.diff_file().map(str::to_owned) else {
+            if self.folder.is_some() {
+                self.open_from_folder(true);
+            }
             return;
         };
         let Some(laid) = self.laid_out() else {
@@ -269,14 +269,14 @@ impl Model {
     pub(super) fn remark_buffer(&mut self) {
         let markers = {
             let (Some(laid), Some(buffer), Some(path)) =
-                (self.laid_out(), &self.buffer, &self.selected)
+                (self.laid_out(), &self.buffer, self.diff_file())
             else {
                 return;
             };
             let Some(view) = laid.source() else {
                 return;
             };
-            if buffer.origin != Origin::Review(path.clone()) {
+            if !matches!(&buffer.origin, Origin::Review(own) if own == path) {
                 return;
             }
             self.buffer_markers(&view, buffer.lines.lines.len(), buffer.opened_from)

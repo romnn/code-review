@@ -385,12 +385,11 @@ impl Model {
     #[must_use]
     pub fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let visible = self.visible_tree();
+        let file = self.diff_file();
         let from = match self.mode {
-            Mode::Diff | Mode::Buffer if self.folder.is_none() => {
-                self.selected.as_deref().and_then(|path| {
-                    state::cursor_position(&self.tree, &visible, path, NodeKind::File)
-                })
-            }
+            Mode::Diff | Mode::Buffer if file.is_some() || self.folder.is_none() => file
+                .and_then(|path| state::cursor_position(&self.tree, &visible, path, NodeKind::File))
+                .or_else(|| self.folder.as_ref().map(|_| self.tree_cursor)),
             Mode::Tree => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
             Mode::Diff | Mode::Buffer => {
                 let cursor = self.tree_cursor.min(visible.len().saturating_sub(1));
@@ -506,7 +505,11 @@ impl Model {
         // its place.
         if self.folder.is_some() {
             self.enter_mode(Mode::Diff);
-            self.follow_view();
+            if self.diff_file().is_some() {
+                self.reveal_hunk();
+            } else {
+                self.follow_view();
+            }
             return;
         }
         if let Some(path) = self
@@ -679,10 +682,9 @@ impl Model {
         };
         let count = files.len();
         // After a folder's diff, the files after the folder's.
-        let selected = match &self.folder {
-            Some(folder) => folder.files.last().map(String::as_str),
-            None => self.selected.as_deref(),
-        };
+        let selected = self
+            .diff_file()
+            .or_else(|| self.folder.as_ref()?.files.last().map(String::as_str));
         let here = files
             .iter()
             .position(|node| Some(node.path.as_str()) == selected);

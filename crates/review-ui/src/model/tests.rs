@@ -11505,18 +11505,18 @@ fn a_files_rows_are_the_same_under_its_folder() {
 /// Both hunk actions must use the match's file even after the viewport follows the search.
 #[test]
 fn a_folder_search_keeps_hunk_actions_in_the_matched_file() {
-    let dir = tempfile::tempdir().unwrap();
     let before = numbered_lines(500, &[], "0").replace("let v0 = 0;", "let find_me = 0;");
     let after = numbered_lines(500, &[499], "1").replace("let v0 = 0;", "let find_me = 0;");
-    let review = review_of(
-        dir.path(),
-        &[("src/a.rs", "const OLD: u32 = 0;"), ("src/b.rs", &before)],
-        &[
-            ("src/a.rs", "const find_me: u32 = 1;"),
-            ("src/b.rs", &after),
-        ],
-    );
     for action in [Action::ToggleApprove, Action::ToggleBuffer] {
+        let dir = tempfile::tempdir().unwrap();
+        let (review, repo) = worktree_review_of(
+            dir.path(),
+            &[("src/a.rs", "const OLD: u32 = 0;"), ("src/b.rs", &before)],
+            &[
+                ("src/a.rs", "const find_me: u32 = 1;"),
+                ("src/b.rs", &after),
+            ],
+        );
         let mut settings = whole_file();
         settings.context = 500;
         let mut host = Host::open_with(review.clone(), settings);
@@ -11532,19 +11532,59 @@ fn a_folder_search_keeps_hunk_actions_in_the_matched_file() {
         host.dispatch(Action::NextFile);
         settle_scroll(&mut host);
 
-        let model = host.model();
-        let find = model.search_of(Mode::Diff).unwrap();
-        let matched = &model.rows.rows[find.matches[find.current.unwrap()].row];
-        assert_eq!(matched.kind(), rows::RowKind::Context);
-        assert_eq!(model.rows.files[matched.file].path, "src/b.rs");
-        assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
-        assert!(scroll::shows(
-            &model.hunk_rows[0],
-            model.diff_scroll.offset(),
-            model.grid().viewports.diff
-        ));
-        assert_eq!(hunk_file(model), "src/b.rs");
-        assert!(!model.hunk_in_view());
+        let assert_match = |model: &Model| {
+            let find = model.search_of(Mode::Diff).unwrap();
+            let matched = &model.rows.rows[find.matches[find.current.unwrap()].row];
+            assert_eq!(model.rows.files[matched.file].path, "src/b.rs");
+            assert!(
+                matched
+                    .cells()
+                    .any(|cell| cell.kind == rows::RowKind::Context
+                        && cell.head.as_ref().is_some_and(|head| head.line == 0))
+            );
+            assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
+            assert!(scroll::shows(
+                &model.hunk_rows[0],
+                model.diff_scroll.offset(),
+                model.grid().viewports.diff
+            ));
+            assert_eq!(hunk_file(model), "src/b.rs");
+            assert!(model.diff_match_in_view());
+            assert!(!model.hunk_in_view());
+        };
+        assert_match(host.model());
+
+        host.dispatch(Action::ToggleLayout);
+        host.settle();
+        settle_scroll(&mut host);
+        assert_eq!(
+            host.model().rows.presentation.layout,
+            crate::config::DiffLayout::SideBySide
+        );
+        assert_match(host.model());
+
+        host.update(|model| {
+            let look = Look {
+                density: crate::config::Density::Comfortable,
+                ..model.look().clone()
+            };
+            model.apply_look(look, &[], "Density");
+        });
+        host.settle();
+        settle_scroll(&mut host);
+        assert_eq!(
+            host.model().rows.presentation.density,
+            crate::config::Density::Comfortable
+        );
+        assert_match(host.model());
+
+        let revision = host.model().shown;
+        std::fs::write(repo.join("src/a.rs"), "const find_me: u32 = 2;").unwrap();
+        host.update(|model| model.capture(false));
+        host.settle();
+        settle_scroll(&mut host);
+        assert_ne!(host.model().shown, revision);
+        assert_match(host.model());
 
         host.dispatch(action);
         host.settle();
@@ -17099,35 +17139,82 @@ fn status_text(model: &Model) -> String {
         .text
 }
 
-/// A folder whose sole file has an active data view shows that file's structured rows.
+/// The diff's keys act the same on the file shown by a folder as on the file directly.
 #[test]
-fn a_one_file_folder_shows_its_files_data_view() {
+fn a_one_file_folders_diff_keys_act_on_its_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = "src/data.json";
+    let path = "src/Cargo.toml";
+    let manifest = |edition, version| {
+        formatdoc! {"
+            [package]
+            name = 'example'
+            edition = '{edition}'
+            version = '{version}'
+        "}
+    };
     let review = review_of(
         dir.path(),
-        &[(path, r#"{"count":1}"#)],
-        &[(path, r#"{"count":2}"#)],
+        &[(path, &manifest("2021", "0.1.0"))],
+        &[(path, &manifest("2024", "0.2.0"))],
     );
-    let mut host = Host::open(review);
-    host.update(|model| model.show_file(path));
-    host.dispatch(Action::SwitchPane);
-    host.dispatch(Action::ToggleData);
-    host.settle();
-    assert!(host.model().shows_data());
-    let file_rows = Arc::clone(&host.model().rows);
+    let mut file = Host::open(review.clone());
+    let mut folder = Host::open(review);
+    file.update(|model| model.show_file(path));
+    let src = folder_at(folder.model(), "src");
+    folder.update(|model| model.tree_move_to(src));
+    lay_out(&mut file);
+    lay_out(&mut folder);
 
-    host.dispatch(Action::SwitchPane);
-    let folder = folder_at(host.model(), "src");
-    host.update(|model| model.tree_move_to(folder));
-    host.settle();
-    assert_eq!(host.model().folder(), Some("src"));
-    assert_eq!(host.model().rows.rows, file_rows.rows);
-    host.dispatch(Action::SwitchPane);
-    host.dispatch(Action::ToggleData);
-    host.settle();
-    assert!(!host.model().shows_data());
-    assert_eq!(host.model().folder(), Some("src"));
+    for action in [
+        Action::FocusDiff,
+        Action::ToggleData,
+        Action::NextHunk,
+        Action::ToggleBuffer,
+        Action::Copy,
+        Action::ToggleBuffer,
+        Action::Activate,
+        Action::Activate,
+    ] {
+        for host in [&mut file, &mut folder] {
+            if action == Action::Copy {
+                let row = host.model().buffer.as_ref().unwrap().cursor.row;
+                let press = TextPress {
+                    pane: Pane::Source,
+                    column: Column::Whole,
+                    pos: TextPos { row, col: 0 },
+                    screen: row,
+                    extend: false,
+                    target: None,
+                    pointer: pointer_at(row, 0),
+                };
+                host.update(|model| model.press_text(press));
+                host.update(|model| drag_to(model, TextPos { row, col: 7 }));
+                host.update(release);
+            }
+            host.dispatch(action);
+            host.settle();
+        }
+        let (file_model, folder_model) = (file.model(), folder.model());
+        assert_eq!(folder_model.folder(), Some("src"), "{action:?}");
+        assert_eq!(folder_model.rows.rows, file_model.rows.rows, "{action:?}");
+        assert_eq!(folder_model.mode, file_model.mode, "{action:?}");
+        assert_eq!(folder_model.hunk, file_model.hunk, "{action:?}");
+        assert_eq!(
+            folder_model.entry_head_line(),
+            file_model.entry_head_line(),
+            "{action:?}"
+        );
+        if let Some(buffer) = &file_model.buffer {
+            let other = folder_model.buffer.as_ref().unwrap();
+            assert!(
+                matches!(&other.origin, super::buffer::Origin::Review(opened) if opened == path)
+            );
+            assert_eq!(other.cursor, buffer.cursor, "{action:?}");
+            assert_eq!(other.cursor.row, 3, "the version entry's head line");
+        }
+        assert_eq!(folder.copied, file.copied, "{action:?}");
+    }
+    assert_eq!(folder.copied, ["version"]);
 }
 
 /// A JSON file's data view lists each change by its path, in the new version's order: the

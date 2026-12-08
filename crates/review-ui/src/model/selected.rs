@@ -58,6 +58,14 @@ enum DiffContent<'a> {
 }
 
 impl InstalledTarget {
+    pub(super) fn matches_selection(&self, model: &Model) -> bool {
+        match (self, &model.folder, &model.selected) {
+            (Self::Folder(expected), Some(current), _) => expected == current,
+            (Self::File(expected), None, Some(current)) => expected == current,
+            _ => false,
+        }
+    }
+
     fn content(&self) -> DiffContent<'_> {
         match self {
             Self::File(path) => DiffContent::File(path),
@@ -884,14 +892,9 @@ impl Model {
         {
             return false;
         }
-        let current = match (target, &self.folder, &self.selected) {
-            (InstalledTarget::Folder(expected), Some(current), _) => expected == current,
-            (InstalledTarget::File(expected), None, Some(current)) => expected == current,
-            _ => false,
-        };
         let path = target.diff_file();
         let data = path.and_then(|path| self.data.layout_key(path));
-        current
+        target.matches_selection(self)
             && stamp.wrap_room
                 == self.wrap_room_for(data.as_ref().is_some_and(DataLayoutKey::is_entries))
             && stamp.pdf == path.and_then(|path| self.pdf_rows(path))
@@ -934,6 +937,7 @@ impl Model {
 
     /// Clears the installed rows and hunk ranges without resetting active async layout tracking.
     fn clear_installed_rows(&mut self) {
+        self.remember_diff_match();
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
         self.selected_layout.installed = None;
@@ -967,6 +971,8 @@ impl Model {
     /// Installs `built`'s rows, review targets and fold caches atomically, then applies any
     /// pending model-owned navigation intent.
     fn install_selected_layout(&mut self, built: BuiltLayout) {
+        self.remember_diff_match();
+        let search = self.take_diff_match();
         let selected_hunk = self.rows.hunks.get(self.hunk).cloned();
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
@@ -993,6 +999,9 @@ impl Model {
         } = self.pending_nav.take_all();
         if let Some(landing) = landing {
             self.apply_landing(landing);
+        }
+        if let Some(anchor) = search {
+            self.restore_diff_match(&anchor);
         }
         if let Some(ApprovalAdvance { after, .. }) = after_approval
             && self.mode == Mode::Diff
@@ -1139,7 +1148,9 @@ impl Model {
     /// still in buffer mode.
     fn apply_buffer_restore(&mut self, restore: BufferRestore) {
         let BufferRestore { cursor, had_hunk } = restore;
-        self.enter_buffer();
+        if self.diff_file().is_some() {
+            self.enter_buffer();
+        }
         if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
             self.set_buffer_cursor(cursor.row, cursor.col);
             if had_hunk && self.buffer_hunk() != Some(self.hunk) {
