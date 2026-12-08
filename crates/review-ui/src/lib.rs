@@ -32,6 +32,7 @@
 //!
 //! The crate is GPL-3.0-or-later, like the apps it is the model of.
 
+mod cancel;
 pub mod color;
 pub mod config;
 pub mod find;

@@ -22,8 +22,8 @@ revocation took effect.
 
 Previews read and process whole files. A changed image is decoded and fitted, and a changed PDF
 has each version's page text extracted and diffed and its page pairs rendered, in review-tui
-the one beside its text and in review-gui's page viewer those in view, through pdfium, a C++
-library that is not thread-safe and is loaded only when needed. Each takes far longer than a frame on a large file,
+the one beside its text and in review-gui's page viewer those in view. Each takes far longer
+than a frame on a large file,
 and the reviewer keeps moving between files, pages and through the viewer meanwhile.
 
 Background work is finite or it waits. The finite kind, such as opening and verifying the
@@ -122,17 +122,18 @@ state.
   render took stay known after its render goes, and it renders again only once it fits beside
   the renders in view, so no pair renders again only to be refused. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
   reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
-  next boundary (before it reads, before it decodes or renders each version, inside pdfium
-  before it rasterizes a page, before it compares a page pair's renders, and before each page's
-  text) and lands nothing, so it lets go of
-  pdfium, which every render waits for, as soon as it can; once told, it stays stopped even if
-  its key shows again, which starts it anew. Every bound holds before the memory it guards is
-  taken: a blob's size before it is read, a PDF's page count before any page and each page's
-  characters before its text is copied. The viewer's rows take their heights from the page
-  sizes the read found, so no row moves as a render lands. pdfium is loaded by the first PDF
-  job, never at startup, and holds its one lock only while it reads or renders, never while the
-  job diffs. A PDF the job cannot read, too large, encrypted or broken, or pdfium failing to
-  load, shows as a binary file whose header says why.
+  next boundary. The same cancellation handle interrupts running pdfium calls at Wasmtime's
+  epoch checks. Cancelled work and superseded successes are discarded.
+  The most recent 64 terminal PDF failures, including reports from superseded jobs, are kept
+  by blob pair. A file read error shows during the current visit, and revisiting retries it.
+  The first PDF job compiles pdfium-wasm's module once per process, with the disk cache disabled.
+  Each document opens in its own instance, with 256 MiB of linear memory and ten seconds to
+  finish. The blob size is checked before reading it and the page count before extraction.
+  The sandbox bounds the UTF-16 data copied to the host and then counts the decoded characters
+  against the per-page and remaining document limits. The viewer takes row heights from the
+  page sizes measured during extraction. A PDF that exceeds a bound, is encrypted or breaks in
+  the sandbox shows a reason on its file row. Renders use the bundled Droid Sans Fallback font
+  for CJK text whose font the PDF does not embed.
 - **Language servers run only in the checkout, on the code on disk.** A server runs in the
   checkout's working tree, its current directory and workspace root, with rust-analyzer's builds
   on and the project's own target directory. It is the one exception to cr writing nothing into
@@ -384,4 +385,4 @@ state.
 - `crates/review-ui/src/model/marks.rs` (`Save`)
 - `crates/review-ui/src/model/compare.rs` (`Running`), `crates/review-ui/src/model/pages.rs`,
   `crates/review-ui/src/model/viewer.rs` (`Kept`), `crates/review-ui/src/images/mod.rs`,
-  `crates/review-ui/src/pdf.rs`
+  `crates/review-ui/src/pdf/`

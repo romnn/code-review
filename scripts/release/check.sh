@@ -4,11 +4,9 @@
 #   - goreleaser built `cr` for each of the four Linux targets, static and for glibc;
 #   - the Homebrew cask installs the glibc archives on Linux, by URL and checksum;
 #   - the static musl binaries have no interpreter and need no shared library;
-#   - the glibc binaries, and the pdfium library each embeds, need no glibc symbol newer than
-#     2.28;
+#   - the glibc binaries need no glibc symbol newer than 2.28;
 #   - the static and the glibc binary for this machine's architecture each extract the text of
-#     a changed PDF, which loads its engine, hayro or pdfium, as `cr --version` never does. No
-#     terminal there shows images, so the extraction smoke renders no page.
+#     a changed PDF through the WebAssembly sandbox.
 #
 # Usage: scripts/release/check.sh [dist]
 #
@@ -112,32 +110,11 @@ check_static() {
     echo "static: $binary has no interpreter and needs no library"
 }
 
-# The pdfium library pdfium-embed's build script wrote for `$1` whose bytes the binary `$2`
-# holds, which is the library it embeds.
-embedded_pdfium() {
-    local target=$1 binary=$2
-    find "$root/target/${target%%.*}/release/build" -type f -path '*/pdfium-embed*/out/pdfium' \
-        -print0 | python3 -I -c '
-import sys
-
-binary = open(sys.argv[1], "rb").read()
-for path in sys.stdin.buffer.read().split(b"\0"):
-    if path and open(path, "rb").read() in binary:
-        print(path.decode())
-        break
-' "$binary"
-}
-
 check_glibc() {
-    local target=$1 binary=$2 newest library
+    local binary=$1 newest
     newest=$(newest_glibc "$binary")
     within_glibc "$newest" || fail "$binary needs glibc $newest, newer than $glibc"
     echo "glibc: $binary needs glibc $newest at most"
-    library=$(embedded_pdfium "$target" "$binary")
-    [[ -n $library ]] || fail "no pdfium library built for $target is the one $binary embeds"
-    newest=$(newest_glibc "$library")
-    within_glibc "$newest" || fail "the pdfium $binary embeds needs glibc $newest, newer than $glibc"
-    echo "glibc: the pdfium it embeds needs glibc $newest at most"
 }
 
 # A repository under `$1` whose `feature` branch changes the demo's PDF on `main`.
@@ -196,7 +173,7 @@ for target in "${targets[@]}"; do
     [[ -n $binary ]] || fail "goreleaser built no cr for $target"
     case $target in
         *-musl) check_static "$binary" ;;
-        *) check_glibc "$target" "$binary" ;;
+        *) check_glibc "$binary" ;;
     esac
     if [[ $target == "$host"-* ]]; then
         check_extraction "${target%%.*}" "$binary"

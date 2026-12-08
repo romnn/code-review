@@ -59,11 +59,9 @@ cr drop <key>        # remove a review you are done with, also once its checkout
 A changed PDF shows the extracted text of one page pair at a time, compared exactly and in order,
 under a page navigator that `}` and `{` step through. In kitty, Ghostty and WezTerm, and in tmux
 with `allow-passthrough` in kitty and Ghostty, a changed image shows its two versions side by
-side, as in the desktop app, and so does a PDF's page pair, which `P` hides. Every release reads
-PDFs: the static Linux release with hayro, in pure Rust, and the others with pdfium. hayro reads a
-page's text in the order the page draws it, so columns can run together, and a page whose text it
-cannot read whole, such as one with glyphs that map to no text, says its extracted text is
-incomplete, beside any change it shows, rather than unchanged.
+side, as in the desktop app, and so does a PDF's page pair, which `P` hides. Every release reads PDFs in a WebAssembly
+sandbox. Each document has a memory cap and a deadline. Moving on interrupts work on a PDF you
+have left. If a PDF exceeds a sandbox limit or crashes the engine, its row explains the failure.
 
 The `[tui.mouse]` table of `~/.config/code-review/config.toml` says what the mouse may do in `cr`,
 each part on unless set off: `select`, `navigate` and `scroll`, or `enabled = false` for none,
@@ -90,12 +88,10 @@ cargo install --locked --git https://github.com/romnn/code-review review-cli
 ```
 
 The build fetches the tree-sitter grammars and Helix queries it highlights with from upstream, at
-the commits Helix pins, and the prebuilt [pdfium](https://github.com/bblanchon/pdfium-binaries) it
-reads changed PDFs with, so it needs `git`, a C and C++ compiler, and network. To build offline,
-set `PDFIUM_LIB_DIR` to the directory holding that pdfium release's library for the target
-(`lib/`, `bin/` on Windows), or read PDFs with hayro, in pure Rust, with
-`--no-default-features --features pdf-rust`. `--no-default-features` alone builds without PDF
-support, where a PDF's row says the build has no preview.
+the commits Helix pins, so it needs `git`, a C and C++ compiler, and network. The pinned
+[pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carries the PDF module.
+`--no-default-features` disables PDF support. In that build, a PDF's row says the preview is
+unavailable.
 
 The desktop app, `review-gui`, is not released yet. Build it from source with
 `cargo install --locked --git https://github.com/romnn/code-review review-gui`; on Linux it needs
@@ -108,7 +104,6 @@ grammars, the tree-sitter queries of [Helix](https://github.com/helix-editor/hel
 embedded unmodified at the commit `crates/review-languages/languages.toml` names, Jinja queries
 derived from the Jinja grammar's (Apache-2.0), and the syntaxes the
 [bat](https://github.com/sharkdp/bat) project curates. Their notices are collected in
-[THIRD-PARTY-SYNTAXES](../THIRD-PARTY-SYNTAXES), which release archives ship next to `cr`. The
-macOS, Windows and glibc Linux releases embed pdfium, whose notices are in
-[THIRD-PARTY-PDFIUM](../THIRD-PARTY-PDFIUM), and the static Linux release embeds hayro, with the
-fonts and character maps it embeds, whose notices are in [THIRD-PARTY-HAYRO](../THIRD-PARTY-HAYRO).
+[THIRD-PARTY-SYNTAXES](../THIRD-PARTY-SYNTAXES), which release archives ship next to `cr`. All
+release archives also ship [THIRD-PARTY-PDFIUM](../THIRD-PARTY-PDFIUM), which holds the notices
+for the PDF sandbox, its bundled Droid Sans Fallback font and the libraries it links.

@@ -2,23 +2,13 @@
 //! pairs of pages the navigator steps through with each pair's text diff, and a page pair
 //! rendered for the image comparison and the page viewer.
 //!
-//! One engine reads and renders, chosen as the crate is built: pdfium behind the `pdf` feature,
-//! loaded the first time a PDF is read, never before, and otherwise hayro, in pure Rust, behind
-//! `pdf-rust`.
-//! Both versions of a PDF are therefore always read by the same engine.
-//! A build with neither reads no PDF: a changed PDF's row says the build has no preview.
-//! The bounds cap what cr reads and keeps: the blob's size before it is read, the page count
-//! before any page's text is read, and each page's characters, before pdfium copies its text
-//! out and as hayro's text grows.
-//! What an engine allocates as it opens a document or works within a page is not capped, and a
-//! read no longer wanted stops only between pages, and with hayro between glyph runs; isolating
-//! that work is #194.
+//! The background preview job reads and renders through pdfium-wasm, with a memory cap and
+//! deadline for each document. Superseding the job interrupts its running calls. Blob size,
+//! page count and text bounds limit what the app reads and keeps.
 //!
 //! A page's text is compared as extracted, in order, with only its line-break encodings made
 //! one: nothing else is dropped, joined or reordered before deciding whether two pages say the
 //! same, so different extracts never compare equal.
-//! A page whose extract is incomplete, with glyphs that map to no text, could differ where its
-//! text cannot say, so it never compares equal either.
 //! A page's words are then aligned in order, and the changes read a sentence a row, with the
 //! words that changed marked and characters that never show written out as the code rows write
 //! them. Pages that differ only in a line break on one
@@ -31,60 +21,32 @@
 //! another's was reordered. Between the anchors in order, the pages left pair by position
 //! where both versions have as many, show as added or removed where only one has any, and as
 //! unmatched otherwise.
-//! Duplicated and blank pages, such as scanned ones, never anchor, nor do incomplete ones.
+//! Duplicated and blank pages, such as scanned ones, never anchor.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use review_core::analysis::Chunk;
 
-use crate::images::{Decoded, Extent, Version};
+use crate::images::Extent;
 use crate::rows::{MovedPassage, PageRows};
 
 cfg_select! {
     feature = "pdf" => {
         mod pdfium;
-        use self::pdfium as engine;
-        // pdfium reads even where `pdf-rust` puts hayro in the build as well, unused.
-        #[cfg(feature = "pdf-rust")]
-        use {hayro as _, hayro_interpret as _};
-    }
-    feature = "pdf-rust" => {
-        mod hayro;
-        use self::hayro as engine;
+        pub(crate) use self::pdfium::{extract, render};
     }
     _ => {
         mod no_engine;
-        use self::no_engine as engine;
+        pub(crate) use self::no_engine::{extract, render};
     }
 }
 
 /// Whether this build has an engine that reads and renders PDFs.
-pub const READS_PDFS: bool = engine::READS_PDFS;
+pub const READS_PDFS: bool = cfg!(feature = "pdf");
 
 /// The most pages a version may have to be read.
 pub const MAX_PAGES: u32 = 500;
-
-/// The most characters one page may hold to be read.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine's reading meets it")
-)]
-pub const MAX_PAGE_CHARS: usize = 100_000;
-
-/// The most characters a version's pages may hold together to be read.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine's reading meets it")
-)]
-pub const MAX_CHARS: usize = 1_000_000;
-
-/// The resolution a page renders at, in dots per inch, within the comparison's display edge.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine renders pages")
-)]
-const DPI: u16 = 144;
 
 /// Whether `bytes` are a PDF, by its header.
 #[must_use]
@@ -97,7 +59,7 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     not(feature = "pdf"),
     expect(
         dead_code,
-        reason = "hayro never fails to start, and a build without an engine meets no page bound"
+        reason = "a build without an engine cannot fail inside a document"
     )
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,24 +68,26 @@ pub enum Fallback {
     TooLarge(u64),
     /// More pages than [`MAX_PAGES`], with the count.
     TooManyPages(u32),
-    /// A page with more characters than [`MAX_PAGE_CHARS`], or pages with more than
-    /// [`MAX_CHARS`] together.
+    /// A page or document with more text than the preview allows.
     TooMuchText,
     /// An encrypted PDF, whether or not it opens without a password.
     Encrypted,
     /// A blob that could not be read, or a PDF the engine cannot load.
     Unreadable,
-    /// No engine reads PDFs, with what the PDF's row says instead: pdfium could not be loaded,
-    /// or the build has no engine.
+    /// The document failed in the sandbox, with the reason to show for this version.
+    Sandbox(&'static str),
+    /// A preview job was superseded while a document call was running.
+    Cancelled,
+    /// The sandbox could not start or the build has no PDF support.
     Unavailable(String),
 }
 
 impl Fallback {
     /// Why the version named `side` shows no pages, as the binary line says it, or, when no
-    /// engine reads PDFs, what the PDF's row says instead.
+    /// engine reads PDFs, what the PDF's row says instead. Cancelled work has no row.
     #[must_use]
-    pub fn reason(&self, side: &str) -> String {
-        match self {
+    pub fn reason(&self, side: &str) -> Option<String> {
+        let reason = match self {
             Self::TooLarge(bytes) => {
                 let tenths = bytes / 100_000;
                 format!(
@@ -138,8 +102,11 @@ impl Fallback {
             Self::TooMuchText => format!("{side} has too much text to read"),
             Self::Encrypted => format!("{side} is encrypted"),
             Self::Unreadable => format!("{side} could not be read as a PDF"),
+            Self::Sandbox(why) => format!("{side} {why}"),
+            Self::Cancelled => return None,
             Self::Unavailable(why) => why.clone(),
-        }
+        };
+        Some(reason)
     }
 }
 
@@ -157,9 +124,6 @@ pub enum PageKind {
     Moved,
     /// The pages' text changed.
     Changed,
-    /// Pages whose texts read alike, at least one of them incomplete, so they could differ in
-    /// glyphs that map to no text.
-    Incomplete,
     /// A page only the head has.
     Added,
     /// A page only the base has.
@@ -182,9 +146,6 @@ pub struct PagePair {
     /// What their rows show: the changes from the base page's text to the head page's, a
     /// missing page's text empty, or the sentences that moved.
     pub rows: PageRows,
-    /// Whether both pages' extracts are complete, as [`PageRead::complete`] says; a missing
-    /// page's is.
-    pub complete: bool,
 }
 
 /// A page as the engine reads it.
@@ -192,13 +153,6 @@ pub struct PagePair {
 pub struct PageRead {
     /// Its text, as extracted.
     pub text: String,
-    /// Whether the text holds all the page shows, as far as the engine can tell.
-    ///
-    /// hayro's extract is incomplete where a glyph maps to no text, which reads as U+FFFD, and
-    /// where hayro leaves content out that can be told, as the `hayro` module says.
-    /// pdfium's text API reports neither unmapped glyphs nor content it leaves out, so pdfium's
-    /// pages are always complete: an unmapped glyph reads as whatever pdfium makes of it.
-    pub complete: bool,
     /// Its width and height in points as it displays, turned as its rotation says, which is
     /// the size it renders at.
     pub size: Extent,
@@ -225,14 +179,11 @@ impl Pages {
     /// version.
     #[must_use]
     pub fn of(base: Option<&[PageRead]>, head: Option<&[PageRead]>) -> Self {
-        let read = |pages: Option<&[PageRead]>| -> Vec<PageText> {
+        let read = |pages: Option<&[PageRead]>| -> Vec<String> {
             pages
                 .unwrap_or_default()
                 .iter()
-                .map(|page| PageText {
-                    text: page.text.replace("\r\n", "\n").replace('\r', "\n"),
-                    complete: page.complete,
-                })
+                .map(|page| page.text.replace("\r\n", "\n").replace('\r', "\n"))
                 .collect()
         };
         let sizes = |pages: Option<&[PageRead]>| -> Vec<Extent> {
@@ -244,23 +195,18 @@ impl Pages {
         };
         let (base_sizes, head_sizes) = (sizes(base), sizes(head));
         let (base, head) = (read(base), read(head));
-        let count = |pages: &[PageText]| u32::try_from(pages.len()).unwrap_or(u32::MAX);
-        // A missing page has no text, all of it read.
-        let text = |pages: &[PageText], page: Option<usize>| -> PageText {
-            page.and_then(|page| pages.get(page))
-                .cloned()
-                .unwrap_or(PageText {
-                    text: String::new(),
-                    complete: true,
-                })
-        };
+        let count = |pages: &[String]| u32::try_from(pages.len()).unwrap_or(u32::MAX);
         let pairs = pair(&base, &head)
             .into_iter()
             .map(|(old, new, kind)| {
-                let (old_text, new_text) = (text(&base, old), text(&head, new));
-                let (compared, rows) = compare(&old_text, &new_text);
+                let old_text = old
+                    .and_then(|page| base.get(page))
+                    .map_or("", String::as_str);
+                let new_text = new
+                    .and_then(|page| head.get(page))
+                    .map_or("", String::as_str);
+                let (compared, rows) = compare(old_text, new_text);
                 PagePair {
-                    complete: old_text.complete && new_text.complete,
                     base: old.and_then(|page| u32::try_from(page).ok()),
                     head: new.and_then(|page| u32::try_from(page).ok()),
                     // Only a pair of pages compares as a pair; a page alone is added, removed
@@ -317,28 +263,13 @@ impl Pages {
             PageKind::LineBreaks => "only the line breaks differ",
             PageKind::Moved => "same text, different order",
             PageKind::Changed => "text changed",
-            PageKind::Incomplete => "extracted text incomplete",
             PageKind::Added => "added page",
             PageKind::Removed => "removed page",
             PageKind::Reordered => "reordered · extracted text identical",
             PageKind::Unmatched => "no page to compare with",
         };
-        // Pages whose texts compare alike say they are incomplete in their kind.
-        let incomplete = if pair.complete || pair.kind == PageKind::Incomplete {
-            ""
-        } else {
-            " · extracted text incomplete"
-        };
-        Some(format!("{} · {kind}{incomplete}", sides.join(" → ")))
+        Some(format!("{} · {kind}", sides.join(" → ")))
     }
-}
-
-/// A page's text as its pages pair and compare: as extracted, its line breaks made one.
-#[derive(Clone)]
-struct PageText {
-    text: String,
-    /// Whether every glyph mapped to text, as [`PageRead::complete`] says.
-    complete: bool,
 }
 
 /// How often a text is on a page of each version, and the last page it is on in each.
@@ -352,30 +283,22 @@ struct Seen {
 
 /// Pairs the pages `base` and `head`, by index, as the module says; each pair's kind is
 /// [`PageKind::Same`] until [`compare`] says how its texts compare.
-fn pair(base: &[PageText], head: &[PageText]) -> Vec<(Option<usize>, Option<usize>, PageKind)> {
-    // The texts on exactly one page of each version, not blank, both pages complete.
+fn pair(base: &[String], head: &[String]) -> Vec<(Option<usize>, Option<usize>, PageKind)> {
+    // The texts on exactly one page of each version, not blank.
     let mut seen: HashMap<&str, Seen> = HashMap::new();
     for (page, read) in base.iter().enumerate() {
-        let entry = seen.entry(&read.text).or_default();
+        let entry = seen.entry(read).or_default();
         entry.base += 1;
         entry.base_page = page;
     }
     for (page, read) in head.iter().enumerate() {
-        let entry = seen.entry(&read.text).or_default();
+        let entry = seen.entry(read).or_default();
         entry.head += 1;
         entry.head_page = page;
     }
-    let complete =
-        |pages: &[PageText], page: usize| pages.get(page).is_some_and(|read| read.complete);
     let mut anchors: Vec<(usize, usize)> = seen
         .iter()
-        .filter(|&(text, seen)| {
-            seen.base == 1
-                && seen.head == 1
-                && !text.trim().is_empty()
-                && complete(base, seen.base_page)
-                && complete(head, seen.head_page)
-        })
+        .filter(|&(text, seen)| seen.base == 1 && seen.head == 1 && !text.trim().is_empty())
         .map(|(_, seen)| (seen.base_page, seen.head_page))
         .collect();
     anchors.sort_unstable();
@@ -440,44 +363,23 @@ fn pair(base: &[PageText], head: &[PageText]) -> Vec<(Option<usize>, Option<usiz
 
 /// How the page text `old` compares with `new`, each as extracted with its line breaks made
 /// one, and the rows that show it.
-///
-/// Where either is incomplete, the glyphs that map to no text could differ: texts that read
-/// alike, or differ only in their line breaks, are [`PageKind::Incomplete`], and passages in
-/// another order are changed, never moved, since a move says the passage is the same.
-fn compare(old: &PageText, new: &PageText) -> (PageKind, PageRows) {
+fn compare(old: &str, new: &str) -> (PageKind, PageRows) {
     let none = || PageRows::Edits(Arc::new(Vec::new()));
-    let complete = old.complete && new.complete;
-    let alike = if complete {
-        PageKind::Same
-    } else {
-        PageKind::Incomplete
-    };
-    let (old, new) = (old.text.as_str(), new.text.as_str());
-    if old.trim().is_empty() && new.trim().is_empty() && complete {
+    if old.trim().is_empty() && new.trim().is_empty() {
         return (PageKind::NoText, none());
     }
     if old == new {
-        return (alike, none());
+        return (PageKind::Same, none());
     }
     // A line break where the other has a space is the only difference passed over; every other
     // whitespace shows, as extracted.
     let (old, new) = (old.replace('\n', " "), new.replace('\n', " "));
     if old == new {
-        let kind = if complete {
-            PageKind::LineBreaks
-        } else {
-            alike
-        };
-        return (kind, none());
+        return (PageKind::LineBreaks, none());
     }
     let (old, new) = (rows(&old), rows(&new));
     let chunks = Chunk::between(&old, &new);
-    let passages = if complete {
-        moved(&old, &new, &chunks)
-    } else {
-        None
-    };
-    match passages {
+    match moved(&old, &new, &chunks) {
         Some(passages) => (PageKind::Moved, PageRows::Moved(Arc::new(passages))),
         None => (PageKind::Changed, PageRows::Edits(Arc::new(chunks))),
     }
@@ -538,37 +440,15 @@ fn rows(text: &str) -> String {
     rows
 }
 
-/// Each page of the PDF `bytes` as the engine reads it, within the bounds, or why the PDF shows
-/// no pages instead; runs in the background.
-///
-/// Before each page it asks whether its text is still `wanted`, and once it is not, it stops
-/// and returns `None`.
-pub fn extract(bytes: &[u8], wanted: &dyn Fn() -> bool) -> Option<Result<Vec<PageRead>, Fallback>> {
-    engine::extract(bytes, wanted)
-}
-
-/// Page `page` of the PDF `bytes` rendered on white within the comparison's display edge, or
-/// what shows in its place; runs in the background.
-///
-/// Its size is the page's in points, so pages of other sizes are never compared
-/// pixel by pixel, even where both renders reach the display edge at one size.
-/// Once the page is no longer `wanted` as the engine has the document open, before it renders,
-/// it returns `None`.
-pub(crate) fn render(
-    bytes: &[u8],
-    page: u32,
-    wanted: &dyn Fn() -> bool,
-) -> Option<Result<Decoded, Version>> {
-    engine::render(bytes, page, wanted)
-}
-
 /// Tiny PDFs written out for tests, which only an engine reads.
-#[cfg(all(test, any(feature = "pdf", feature = "pdf-rust")))]
+#[cfg(all(test, feature = "pdf"))]
 pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "pdf")]
+    use crate::{cancel::Cancellation, images::Version};
 
     /// Pages as the reading finds them, each 200 × 280 points large, every glyph mapped.
     fn texts(pages: &[&str]) -> Vec<PageRead> {
@@ -576,7 +456,6 @@ mod tests {
             .iter()
             .map(|page| PageRead {
                 text: (*page).to_owned(),
-                complete: true,
                 size: Extent {
                     width: 200.0,
                     height: 280.0,
@@ -822,111 +701,19 @@ mod tests {
         assert_eq!(marked, ["slow"]);
     }
 
-    /// A page with a glyph that maps to no text anchors nothing, though its text is on one page
-    /// of each version, and never reads as unchanged, though its text reads alike or differs
-    /// only in its line breaks; where its text differs, even only in its order, it changed.
-    #[test]
-    fn incomplete_pages_never_anchor_or_compare_equal() {
-        use PageKind::{Changed, Incomplete, Same, Unmatched};
-        let unmapped = |pages: &[&str], page: usize| {
-            let mut read = texts(pages);
-            read[page].complete = false;
-            read
-        };
-        let paired = |base: &[PageRead], head: &[PageRead]| {
-            Pages::of(Some(base), Some(head))
-                .pairs
-                .into_iter()
-                .map(|pair| {
-                    (
-                        pair.base.map(|page| page + 1),
-                        pair.head.map(|page| page + 1),
-                        pair.kind,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        // Complete, the second page anchors and the inserted one is added; incomplete, nothing
-        // pairs the pages around the insertion.
-        let base = ["Cover", "B\u{fffd}D"];
-        let head = ["Cover", "Inserted", "B\u{fffd}D"];
-        assert_eq!(
-            paired(&unmapped(&base, 1), &unmapped(&head, 2)),
-            [
-                (Some(1), Some(1), Same),
-                (Some(2), None, Unmatched),
-                (None, Some(2), Unmatched),
-                (None, Some(3), Unmatched),
-            ]
-        );
-        // The same text on both sides, or with other line breaks.
-        let broken = ["A", "\u{fffd}"].join("\n");
-        for (old, new) in [
-            ("B\u{fffd}D", "B\u{fffd}D"),
-            ("A \u{fffd}", broken.as_str()),
-        ] {
-            let pairs = paired(&unmapped(&[old], 0), &texts(&[new]));
-            assert_eq!(pairs, [(Some(1), Some(1), Incomplete)], "{old:?} → {new:?}");
-        }
-        let swapped = Pages::of(
-            Some(&unmapped(&[&["One \u{fffd}.", "Two."].join("\n")], 0)),
-            Some(&texts(&[&["Two.", "One \u{fffd}."].join("\n")])),
-        );
-        assert_eq!(swapped.pairs[0].kind, Changed);
-        assert_ne!(edits(&swapped.pairs[0].rows), []);
-        let pages = Pages::of(
-            Some(&unmapped(&["B\u{fffd}D"], 0)),
-            Some(&texts(&["B\u{fffd}D"])),
-        );
-        assert_eq!(pages.first_changed(), 0);
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · extracted text incomplete")
-        );
-        let pages = Pages::of(Some(&unmapped(&["B\u{fffd}D"], 0)), Some(&texts(&["BED"])));
-        assert_eq!(pages.pairs[0].kind, Changed);
-        assert_eq!(edits(&pages.pairs[0].rows)[0].added, "BED\n");
-    }
-
-    /// A page whose text changed where it maps and is incomplete elsewhere says both, so the
-    /// edit shown never hides that the text may differ where it does not map.
-    #[test]
-    fn a_changed_incomplete_page_says_both() {
-        let unmapped = |text: &str| {
-            let mut read = texts(&[text]);
-            read[0].complete = false;
-            read
-        };
-        let pages = Pages::of(
-            Some(&unmapped("Alpha \u{fffd} beta.")),
-            Some(&unmapped("Alpha \u{fffd} gamma.")),
-        );
-        assert_eq!(pages.pairs[0].kind, PageKind::Changed);
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · text changed · extracted text incomplete")
-        );
-        // A complete pair says only how its text compares.
-        let pages = Pages::of(
-            Some(&texts(&["Alpha beta."])),
-            Some(&texts(&["Alpha gamma."])),
-        );
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · text changed")
-        );
-    }
-
     /// An encrypted PDF never reads or renders, even one whose user password is empty, which
-    /// either engine could open without asking.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    /// pdfium could open without asking.
+    #[cfg(feature = "pdf")]
     #[test]
     fn an_encrypted_pdf_that_opens_without_a_password_is_refused() {
         let pdf = testing::OPENS_WITHOUT_PASSWORD;
-        assert_eq!(extract(pdf, &|| true), Some(Err(Fallback::Encrypted)));
+        assert_eq!(
+            extract(pdf, &Cancellation::default()),
+            Some(Err(Fallback::Encrypted))
+        );
         assert!(matches!(
-            render(pdf, 0, &|| true),
-            Some(Err(Version::Unreadable(_)))
+            render(pdf, 0, &Cancellation::default()),
+            Some(Err(Fallback::Encrypted))
         ));
     }
 
@@ -943,11 +730,11 @@ mod tests {
     /// The engine reads each page's text, every glyph mapped, with its lines ending in
     /// newlines, refuses an encrypted PDF and one with too many pages, and renders a page within
     /// the display edge.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn the_engine_reads_renders_and_refuses() {
         let pdf = testing::pdf(&[&["Hello", "world"].join("\n"), "second page"]);
-        let wanted = || true;
+        let wanted = Cancellation::default();
         let read = extract(&pdf, &wanted).unwrap().unwrap();
         let texts: Vec<String> = read
             .iter()
@@ -957,7 +744,6 @@ mod tests {
             texts,
             [["Hello", "world"].join("\n"), "second page".to_owned()]
         );
-        assert!(read.iter().all(|page| page.complete));
         // Each page's size in points, which its render's size follows.
         let page = Extent {
             width: 200.0,
@@ -995,7 +781,9 @@ mod tests {
             Some(Err(Fallback::Unreadable))
         );
         // A read no longer wanted stops before its first page.
-        assert_eq!(extract(&pdf, &|| false), None);
+        let superseded = Cancellation::default();
+        superseded.cancel();
+        assert_eq!(extract(&pdf, &superseded), None);
         let rendered = render(&pdf, 1, &wanted).unwrap().ok().unwrap();
         let version = crate::images::Comparison::between(Ok(rendered), Err(Version::Absent));
         let crate::images::Version::Image(picture) = version.base else {
@@ -1009,7 +797,7 @@ mod tests {
     /// Text filled and stroked at once reads once, text only stroked or drawn invisibly, as a
     /// scan's recognized text is, reads too, and a run stroked right after another of as many
     /// glyphs was filled is text of its own.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn filled_and_stroked_text_reads_once() {
         let pdf = testing::drawn(&[
@@ -1018,7 +806,7 @@ mod tests {
             "BT /F1 12 Tf 20 260 Td 3 Tr (Hidden) Tj ET",
             "BT /F1 12 Tf 20 260 Td (ab) Tj 1 Tr (cd) Tj ET",
         ]);
-        let texts: Vec<String> = extract(&pdf, &|| true)
+        let texts: Vec<String> = extract(&pdf, &Cancellation::default())
             .unwrap()
             .unwrap()
             .into_iter()
@@ -1027,22 +815,18 @@ mod tests {
         assert_eq!(texts, ["Both", "Outline", "Hidden", "abcd"]);
     }
 
-    /// With both engines built, pdfium reads: it maps a glyph hayro would read as U+FFFD, and
-    /// marks no page incomplete.
-    #[cfg(all(feature = "pdf", feature = "pdf-rust"))]
-    #[test]
-    fn pdfium_wins_when_both_engines_are_built() {
-        let pdf = testing::drawn(&["BT /F2 12 Tf 20 260 Td (BAD) Tj ET"]);
-        let read = extract(&pdf, &|| true).unwrap().unwrap();
-        assert!(read[0].complete, "{read:?}");
-    }
-
     /// A page far narrower than it is tall renders a pixel wide, labeled with its size in
     /// points.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn a_thin_page_renders_a_pixel_wide() {
-        let thin = render(&testing::boxed(&["Thin"], "0 0 1 5000"), 0, &|| true).unwrap();
+        let thin = render(
+            &testing::boxed(&["Thin"], "0 0 1 5000"),
+            0,
+            &Cancellation::default(),
+        )
+        .unwrap()
+        .map_err(|_| Version::Unreadable(None));
         let version = crate::images::Comparison::between(thin, Err(Version::Absent));
         let crate::images::Version::Image(picture) = version.base else {
             panic!("the thin page did not render");
@@ -1053,12 +837,18 @@ mod tests {
 
     /// Pages of other sizes in one aspect, both rendered at the display edge, compare no
     /// pixels: their sizes differ.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn pages_of_other_sizes_compare_no_pixels() {
         let compared = |base: (f32, f32), head: (f32, f32)| {
             let render = |(width, height)| {
-                render(&testing::sized(&["Same"], width, height), 0, &|| true).unwrap()
+                render(
+                    &testing::sized(&["Same"], width, height),
+                    0,
+                    &Cancellation::default(),
+                )
+                .unwrap()
+                .map_err(|_| Version::Unreadable(None))
             };
             crate::images::Comparison::between(render(base), render(head)).changes
         };

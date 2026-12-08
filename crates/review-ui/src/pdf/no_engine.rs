@@ -1,28 +1,22 @@
-//! The stand-in for a build with no PDF engine: a PDF still wanted says the build has no
-//! preview, and no page renders.
+//! PDF previews in a build without the `pdf` feature.
 
 use super::{Fallback, PageRead};
-use crate::images::{Decoded, Version};
+use crate::cancel::Cancellation;
+use crate::images::Decoded;
 
-/// No engine reads PDFs.
-pub(super) const READS_PDFS: bool = false;
-
-/// What a PDF's row says in place of its pages.
+/// The message shown for a PDF in this build.
 const NO_ENGINE: &str = "PDF preview unavailable in this build";
 
-/// No page of a PDF, only that this build has no preview of it.
-pub(super) fn extract(
-    _: &[u8],
-    wanted: &dyn Fn() -> bool,
-) -> Option<Result<Vec<PageRead>, Fallback>> {
-    wanted().then(|| Err(Fallback::Unavailable(NO_ENGINE.to_owned())))
+/// A PDF's row explains that previews are unavailable.
+pub(crate) fn extract(_: &[u8], cancel: &Cancellation) -> Option<Result<Vec<PageRead>, Fallback>> {
+    cancel
+        .wanted()
+        .then(|| Err(Fallback::Unavailable(NO_ENGINE.to_owned())))
 }
 
-/// No page renders: a page still wanted shows as unreadable.
-pub(super) fn render(
-    _: &[u8],
-    page: u32,
-    wanted: &dyn Fn() -> bool,
-) -> Option<Result<Decoded, Version>> {
-    wanted().then(|| Err(Version::Unreadable(Some(format!("PDF page {}", page + 1)))))
+/// This build cannot render a page.
+pub(crate) fn render(_: &[u8], _: u32, cancel: &Cancellation) -> Option<Result<Decoded, Fallback>> {
+    cancel
+        .wanted()
+        .then(|| Err(Fallback::Unavailable(NO_ENGINE.to_owned())))
 }

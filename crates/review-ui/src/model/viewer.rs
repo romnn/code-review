@@ -791,7 +791,6 @@ mod tests {
                 .iter()
                 .map(|&size| PageRead {
                     text: String::new(),
-                    complete: true,
                     size,
                 })
                 .collect()
@@ -800,7 +799,6 @@ mod tests {
             pairs: pairs
                 .iter()
                 .map(|&(base, head)| PagePair {
-                    complete: true,
                     base,
                     head,
                     kind: PageKind::Same,
@@ -1050,38 +1048,5 @@ mod tests {
         assert_eq!(small.renders.len(), KEPT);
         assert!(small.render(&at(0)).is_none());
         assert!(small.render(&at(12)).is_some());
-    }
-
-    /// A render the reviewer scrolls past stops at each of its boundaries: before each page,
-    /// once the engine has opened the document and before it renders the page, and before the
-    /// pages are compared, letting go of the engine and the slot.
-    /// Within a page's render it cannot stop, which #194 is about.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
-    #[test]
-    fn a_render_superseded_between_its_pages_stops() {
-        let pdf = crate::pdf::testing::pdf(&["One"]);
-        let versions = super::super::pages::Versions {
-            base: Some(pdf.clone()),
-            head: Some(pdf),
-        };
-        let page = Page {
-            base: Some(0),
-            head: Some(0),
-        };
-        let rendered = super::super::pages::render_pair(&versions, page, &|| true);
-        assert!(rendered.is_some_and(|comparison| comparison.has_image()));
-        // Wanted until each boundary in turn, the last before the pages are compared.
-        for boundary in 1..=5 {
-            let asked = std::cell::Cell::new(0);
-            let wanted = || {
-                asked.set(asked.get() + 1);
-                asked.get() < boundary
-            };
-            assert_eq!(
-                super::super::pages::render_pair(&versions, page, &wanted),
-                None,
-                "boundary {boundary}"
-            );
-        }
     }
 }

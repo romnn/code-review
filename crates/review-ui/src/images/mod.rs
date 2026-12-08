@@ -201,7 +201,7 @@ pub(crate) struct Decoded {
 impl Decoded {
     /// `image`, a still raster in the format `format` names, within the decoding bounds, of
     /// a document whose size, such as a page's in points, is `[width, height]`.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     pub(crate) fn sized(format: String, image: RgbaImage, [width, height]: [f32; 2]) -> Self {
         #[expect(
             clippy::cast_possible_truncation,

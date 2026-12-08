@@ -25,17 +25,15 @@
 //! decodes or renders what it read, and lands nothing, so it holds back the pair shown now as
 //! little as it can.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use review_core::analysis::{FileUnit, UnitKind};
 use review_core::git::Blob;
 use review_core::{ObjectId, Review};
 
 use super::Model;
 use super::effects::{Because, Outcome, Subject};
-use super::pages::{Read, render_pair};
+use super::pages::{Failure, Read, render_pair};
 use super::pool::Lane;
+use crate::cancel::Cancellation;
 use crate::images::{Changes, Comparison, Encoded, MAX_BYTES};
 
 /// The blobs of a changed file's base and head, in that order; either is absent for an
@@ -67,6 +65,20 @@ pub struct Compared {
     pub pair: Pair,
     /// What comparing it found.
     pub comparison: Comparison,
+}
+
+/// The outcome of comparing an image or rendering a PDF page pair.
+#[derive(Debug)]
+pub enum CompareResult {
+    /// The two versions were compared.
+    Image(Compared),
+    /// A terminal PDF render failure, with the pair the job rendered.
+    Failed {
+        /// The page pair whose render failed.
+        pair: Pair,
+        /// What the PDF's row shows.
+        failure: Failure,
+    },
 }
 
 /// The selected file's comparison, and the job that makes it.
@@ -118,38 +130,32 @@ impl Images {
     }
 }
 
-/// A job that reads or compares a pair of the selected file, with the flag that tells it the
-/// selected file shows another pair now, which ends it at its next boundary with nothing to
-/// land.
+/// A job that reads or compares a pair of the selected file, with its cancellation handle.
 ///
 /// The pair is whatever names what the job reads: its blobs, or for a data view its blobs and
 /// the format they are compared in.
 #[derive(Debug)]
 pub(super) struct Running<P = Pair> {
     pair: P,
-    superseded: Arc<AtomicBool>,
+    cancel: Cancellation,
 }
 
 impl<P: Clone> Running<P> {
     /// A job for `pair`, with what it asks at its boundaries: whether it is still wanted.
-    pub(super) fn start(pair: &P) -> (Self, impl Fn() -> bool + Send + use<P>) {
-        let superseded = Arc::new(AtomicBool::new(false));
-        let wanted = {
-            let superseded = Arc::clone(&superseded);
-            move || !superseded.load(Ordering::Relaxed)
-        };
+    pub(super) fn start(pair: &P) -> (Self, Cancellation) {
+        let cancel = Cancellation::default();
         let running = Self {
             pair: pair.clone(),
-            superseded,
+            cancel: cancel.clone(),
         };
-        (running, wanted)
+        (running, cancel)
     }
 
     /// Tells the job it is superseded unless `wanted` says its pair still shows; once told, it
     /// stays superseded, even if its pair shows again before it ends.
     pub(super) fn follow(&self, wanted: impl FnOnce(&P) -> bool) {
         if !wanted(&self.pair) {
-            self.superseded.store(true, Ordering::Relaxed);
+            self.cancel.cancel();
         }
     }
 }
@@ -228,15 +234,12 @@ impl Model {
         let viewer = self.settings.front_end.capabilities().page_viewer;
         let shows_pages = self.images.pages && !viewer;
         let wanted = opaque.and_then(|pair| match self.read_pdf(&pair) {
-            Some(Read::Pages { .. }) => shows_pages.then(|| Pair {
+            Some(Ok(Read::Pages { .. })) => shows_pages.then(|| Pair {
                 page: self.selected_page(),
                 ..pair
             }),
-            Some(Read::Binary(_) | Read::Unavailable(_) | Read::TooLarge(_)) => None,
-            // Where PDFs open in the viewer, a file named as one takes no image's place while
-            // it is read, as it will not take one once it is.
-            None if viewer && self.names_pdf() => None,
-            Some(Read::NotPdf) | None => Some(pair),
+            Some(Err(_)) => None,
+            Some(Ok(Read::NotPdf)) | None => Some(pair),
         });
         if wanted != self.images.wanted {
             self.images.wanted = wanted;
@@ -286,12 +289,15 @@ impl Model {
             Lane::Selected,
             Subject::Always(Because::Content),
             move |parts| {
-                let compared = match pages {
-                    Some((page, versions)) => render_pair(&versions, page, &wanted)
-                        .map(|comparison| Compared { pair, comparison }),
-                    None => compare(&parts.review, pair, &wanted),
+                let result = if let Some((page, versions)) = pages {
+                    render_pair(&versions, page, &wanted).map(|result| match result {
+                        Ok(comparison) => CompareResult::Image(Compared { pair, comparison }),
+                        Err(failure) => CompareResult::Failed { pair, failure },
+                    })
+                } else {
+                    compare(&parts.review, pair, &|| wanted.wanted()).map(CompareResult::Image)
                 };
-                Outcome::Compared(compared.map(Box::new))
+                Outcome::Compared(result.map(Box::new))
             },
         );
     }
@@ -299,13 +305,20 @@ impl Model {
     /// Takes in what a job's comparison found, if it ran to its end: keeps it while its pair is
     /// the one shown, or in the viewer's renders while the viewer shows its pages, and starts
     /// the pair shown now.
-    pub(super) fn compared(&mut self, compared: Option<Compared>) {
-        if let Some(compared) = compared {
-            if self.images.wanted.as_ref() == Some(&compared.pair) {
-                self.images.compared = Some(compared);
-            } else {
-                self.page_pair_rendered(compared);
+    pub(super) fn compared(&mut self, compared: Option<CompareResult>) {
+        match compared {
+            Some(CompareResult::Image(compared)) => {
+                if self.images.wanted.as_ref() == Some(&compared.pair) {
+                    self.images.compared = Some(compared);
+                } else {
+                    self.page_pair_rendered(compared);
+                }
             }
+            Some(CompareResult::Failed { pair, failure }) => {
+                self.pdf_failed(pair, failure);
+                self.rebuild_in_place();
+            }
+            None => {}
         }
         self.compare_wanted();
         self.render_pages();

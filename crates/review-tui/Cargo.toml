@@ -37,10 +37,8 @@ tempfile.workspace = true
 
 [features]
 default = ["pdf"]
-# A changed PDF's page diff through pdfium; see review-ui's `pdf`.
+# A changed PDF’s page text diff and rendered pages through pdfium-wasm.
 pdf = ["review-ui/pdf"]
-# The same through hayro, in pure Rust; see review-ui's `pdf-rust`.
-pdf-rust = ["review-ui/pdf-rust"]
 # `--trace-output`, a Perfetto trace of the app's spans for profiling.
 trace = ["dep:tracing-perfetto", "dep:tracing-subscriber"]
 
@@ -50,6 +48,3 @@ workspace = true
 [package.metadata.cargo-fc]
 # `default` enables exactly `pdf`, so the `default` row already covers it.
 exclude_features = ["pdf"]
-# With both engines on, pdfium wins, which review-ui's own rows check; this crate only forwards
-# the features. Tracing is the same with either engine, so the default row's engine checks it.
-exclude_feature_sets = [["default", "pdf-rust"], ["pdf-rust", "trace"]]

@@ -4,10 +4,7 @@ dist: goreleaser-dist
 
 # review-gui is not built here: gpui cannot be cross-compiled from Linux, since its macOS build
 # needs Xcode's Metal compiler and the system frameworks, and its Windows build needs windres.
-# One build embeds pdfium for changed PDFs (review-cli's default `pdf` feature): macOS, Windows,
-# and Linux against glibc 2.28, so it runs on most distributions; the Homebrew cask installs it.
-# The static musl build reads PDFs with hayro instead (`pdf-rust`), since a static binary cannot
-# load pdfium, a shared object (ADR 1).
+# Both builds use the default PDF feature. The Homebrew cask installs the glibc build on Linux.
 builds:
     - id: &cli cr
       builder: rust
@@ -24,10 +21,6 @@ builds:
           - x86_64-unknown-linux-gnu.2.28
           - aarch64-unknown-linux-gnu.2.28
       flags: ["--release", "--package=review-cli"]
-      # pdfium-render, which pdfium-embed wraps, is also a cdylib, which zig links for gnullvm
-      # without the unwinder Rust's panics need.
-      env:
-          - CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS=-C link-arg=-lunwind
     - id: &static cr-static
       builder: rust
       binary: cr
@@ -36,7 +29,7 @@ builds:
       targets:
           - x86_64-unknown-linux-musl
           - aarch64-unknown-linux-musl
-      flags: ["--release", "--package=review-cli", "--no-default-features", "--features=pdf-rust"]
+      flags: ["--release", "--package=review-cli"]
 
 archives:
     - id: &archive code-review
@@ -48,10 +41,9 @@ archives:
       # cr is GPL-3.0-or-later, for the terminal app it contains; the engine inside it is
       # MIT OR Apache-2.0.
       # THIRD-PARTY-SYNTAXES holds the notices of the grammars, Helix queries and bat syntaxes it
-      # embeds, and THIRD-PARTY-PDFIUM those of the pdfium it embeds here.
-      files:
-          - &gpl
-            src: crates/review-cli/LICENSE
+      # embeds. THIRD-PARTY-PDFIUM covers the PDF sandbox and its embedded module.
+      files: &notices
+          - src: crates/review-cli/LICENSE
             dst: LICENSE-GPL-3.0
           - LICENSE-MIT
           - LICENSE-APACHE
@@ -64,13 +56,7 @@ archives:
       ids: [*static]
       formats: ["tar.gz"]
       name_template: "code-review_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-      # THIRD-PARTY-HAYRO holds the notices of hayro and the fonts and CMaps it embeds here.
-      files:
-          - *gpl
-          - LICENSE-MIT
-          - LICENSE-APACHE
-          - THIRD-PARTY-SYNTAXES
-          - THIRD-PARTY-HAYRO
+      files: *notices
 
 checksum:
     name_template: "checksums.txt"
@@ -82,7 +68,6 @@ changelog:
 
 homebrew_casks:
     - name: code-review
-      # pdfium's build on every system, the glibc one on Linux.
       ids: [*archive]
       binaries: [cr]
       description: "Review large diffs and GitHub pull requests hunk by hunk, keeping review state across revisions."
