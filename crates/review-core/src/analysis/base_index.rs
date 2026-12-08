@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use super::build::LazyBlobs;
 use super::check_cancelled;
-use super::copies::{BaseLine, BaseLines, BaseScope, MAX_ANCHOR_OCCURRENCES, lines, text};
+use super::copies::{BaseLine, LineId, MAX_ANCHOR_OCCURRENCES, OriginFile, lines, text};
 use crate::error::Error;
 use crate::git::{Blob, MAX_TEXT_BLOB_BYTES, TreeBlob};
 use crate::ids::ObjectId;
 use crate::text::anchorable;
 
 const BASE_INDEX_BYTES: usize = 512 << 20;
+const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
 
 /// The single tree index that the review's memo shares with its clones.
 ///
@@ -56,7 +57,7 @@ enum Slot {
 struct Kept {
     tree: ObjectId,
     /// None when the tree's complete index exceeded the budget.
-    index: Option<BaseIndex>,
+    index: Option<Arc<BaseIndex>>,
 }
 
 /// Reserves the slot without holding its mutex across Git or cancellation callbacks.
@@ -132,30 +133,14 @@ impl SharedBaseIndex {
         self.slot.try_lock().is_ok()
     }
 
-    /// Populates revision-local evidence, returning false when the base needs an exact scan.
-    pub(super) fn populate(
+    /// Returns the shared index for `base`, or `None` when the base needs an exact scan.
+    pub(super) fn get_or_build(
         &self,
-        scope: &BaseScope<'_>,
+        base: &ObjectId,
         blobs: &mut LazyBlobs,
-        evidence: &mut BaseLines,
-    ) -> Result<bool, Error> {
-        check_cancelled(scope.cancelled)?;
-        let tree = blobs.repo().tree_of(scope.base)?;
-        let origins = self.project(&tree, blobs, evidence, scope.base_obsolete)?;
-        let Some(origins) = origins else {
-            return Ok(false);
-        };
-        evidence.read_origins(origins, blobs, scope.cancelled)?;
-        Ok(true)
-    }
-
-    fn project(
-        &self,
-        tree: &ObjectId,
-        blobs: &mut LazyBlobs,
-        evidence: &mut BaseLines,
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
-    ) -> Result<Option<super::copies::IndexedOrigins>, Error> {
+    ) -> Result<Option<Arc<BaseIndex>>, Error> {
+        let tree = blobs.repo().tree_of(base)?;
         let mut slot = match self.slot.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::WouldBlock) => {
@@ -167,12 +152,8 @@ impl SharedBaseIndex {
         };
         match &*slot {
             Slot::Building => return Ok(None),
-            Slot::Kept(kept) if &kept.tree == tree => {
-                return kept
-                    .index
-                    .as_ref()
-                    .map(|index| evidence.project_index(index))
-                    .transpose();
+            Slot::Kept(kept) if kept.tree == tree => {
+                return Ok(kept.index.as_ref().map(Arc::clone));
             }
             Slot::Empty | Slot::Kept(_) => {}
         }
@@ -180,36 +161,41 @@ impl SharedBaseIndex {
         drop(slot);
         let building = BuildSlot(Some(&self.slot));
         let previous = match previous {
-            Slot::Kept(kept) => kept.index.map(|index| index.catalog),
+            Slot::Kept(kept) => kept
+                .index
+                .and_then(|index| Arc::try_unwrap(index).ok())
+                .map(|index| index.catalog),
             _ => None,
         };
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::Relaxed);
-        let obsolete = || base_obsolete(tree);
-        let index = BaseIndex::rebuild(&obsolete, tree, blobs, previous, self.limit)?;
+        let obsolete = || base_obsolete(&tree);
+        let index =
+            BaseIndex::rebuild(&obsolete, &tree, blobs, previous, self.limit)?.map(Arc::new);
         check_cancelled(&obsolete)?;
-        let origins = index
-            .as_ref()
-            .map(|index| evidence.project_index(index))
-            .transpose()?;
         if let Some(index) = &index {
             tracing::info!(base_index_bytes = index.charged_bytes, "built base index");
         }
-        building.install(Kept {
-            tree: tree.clone(),
-            index,
-        });
-        Ok(origins)
+        let result = index.as_ref().map(Arc::clone);
+        building.install(Kept { tree, index });
+        Ok(result)
     }
 }
 
-/// Trimmed witness counts and exact copy anchors from all eligible paths of one base tree.
+/// One eligible file of the base tree, pairing its optional UTF-8 path with its exact line IDs.
+#[derive(Debug)]
+struct OriginEntry {
+    path: Option<String>,
+    lines: Arc<Vec<Option<LineId>>>,
+}
+
+/// Trimmed witness counts, exact copy anchors, and origin line tables for one base tree.
 #[derive(Debug, Default)]
 pub(super) struct BaseIndex {
     catalog: BlobCatalog,
     counts: Vec<u8>,
     anchors: Vec<Anchors>,
-    origins: Vec<TreeBlob>,
+    origins: Vec<OriginEntry>,
     charged_bytes: usize,
     #[cfg(test)]
     summary_reads: usize,
@@ -240,8 +226,9 @@ impl BaseIndex {
         limit: usize,
     ) -> Result<Option<Self>, Error> {
         let mut budget = Budget(limit);
+        let fixed_bytes = size_of::<Kept>() + ARC_HEADER_BYTES + size_of::<Self>();
         if budget
-            .take(size_of::<Kept>() + tree.as_str().len() + catalog.charged_bytes())
+            .take(fixed_bytes + tree.as_str().len() + catalog.charged_bytes())
             .is_none()
         {
             return Ok(None);
@@ -273,34 +260,42 @@ impl BaseIndex {
                 return Ok(None);
             }
         }
-        index.charged_bytes = limit - budget.0;
+        index.charged_bytes = budget.spent(limit);
         Ok(Some(index))
     }
 
     fn add_path(&mut self, entry: &TreeBlob, budget: &mut Budget) -> Option<()> {
-        let summary = self.catalog.summaries.get(&entry.oid)?;
+        let Some(summary) = self.catalog.summaries.get(&entry.oid)?.as_ref() else {
+            return Some(());
+        };
         let lines = &self.catalog.lines;
         budget.grow_vec(&mut self.counts, lines.trimmed.len())?;
         self.counts.resize(lines.trimmed.len(), 0);
         budget.grow_vec(&mut self.anchors, lines.exact.len())?;
         self.anchors
             .resize_with(lines.exact.len(), || Anchors::Absent);
-        if summary.is_empty() {
-            return Some(());
-        }
         let file = u32::try_from(self.origins.len()).ok()?;
         let needed = self.origins.len() + 1;
         budget.grow_vec(&mut self.origins, needed)?;
-        budget.take(entry.oid.as_str().len() + entry.path.as_ref().map_or(0, String::len))?;
-        self.origins.push(entry.clone());
+        budget.take(entry.path.as_ref().map_or(0, String::len))?;
+        self.origins.push(OriginEntry {
+            path: entry.path.clone(),
+            lines: Arc::clone(summary),
+        });
         // Every path contributes its occurrences, even when it shares a summary with another.
-        for &BlobLine { exact, line } in summary {
-            let &trimmed = lines.trim_by_exact.get(exact as usize)?;
-            let count = self.counts.get_mut(trimmed as usize)?;
+        for (line, exact) in summary.iter().enumerate() {
+            let Some(exact) = *exact else {
+                continue;
+            };
+            let Some(trimmed) = *lines.trim_by_exact.get(exact.index())? else {
+                continue;
+            };
+            let count = self.counts.get_mut(trimmed.index())?;
             *count = count.saturating_add(1);
+            let line = u32::try_from(line).ok()?;
             self.anchors
-                .get_mut(exact as usize)?
-                .push(AnchorPosition { file, line }, budget)?;
+                .get_mut(exact.index())?
+                .push(BaseLine { file, line }, budget)?;
         }
         Some(())
     }
@@ -310,44 +305,36 @@ impl BaseIndex {
             .lines
             .trimmed
             .get(trimmed)
-            .and_then(|&id| self.counts.get(id as usize))
+            .and_then(|&id| self.counts.get(id.index()))
             .copied()
             .unwrap_or_default()
     }
 
-    pub(super) fn anchors(&self, exact: &str) -> Option<Vec<BaseLine>> {
-        let positions = match self
-            .catalog
-            .lines
-            .exact
-            .get(exact)
-            .and_then(|&id| self.anchors.get(id as usize))
-        {
-            None | Some(Anchors::Absent) => &[],
-            Some(Anchors::One(position)) => std::slice::from_ref(position),
-            Some(Anchors::Rare(positions)) => positions.as_slice(),
-            Some(Anchors::Common) => return None,
-        };
-        Some(
-            positions
-                .iter()
-                .map(|position| BaseLine {
-                    file: position.file as usize,
-                    line: position.line as usize,
-                })
-                .collect(),
-        )
+    pub(super) fn exact_id(&self, exact: &str) -> Option<LineId> {
+        self.catalog.lines.exact.get(exact).copied()
     }
 
-    pub(super) fn origin(&self, file: usize) -> Option<&TreeBlob> {
-        self.origins.get(file)
+    pub(super) fn anchors(&self, exact: LineId) -> Option<&[BaseLine]> {
+        match self.anchors.get(exact.index()) {
+            None | Some(Anchors::Absent | Anchors::Common) => None,
+            Some(Anchors::One(position)) => Some(std::slice::from_ref(position)),
+            Some(Anchors::Rare(positions)) => Some(positions.as_slice()),
+        }
+    }
+
+    pub(super) fn origin(&self, file: u32) -> Option<OriginFile<'_>> {
+        let entry = self.origins.get(file as usize)?;
+        Some(OriginFile {
+            path: entry.path.as_deref(),
+            lines: entry.lines.as_slice(),
+        })
     }
 }
 
 /// The summaries and the line IDs they refer to, kept together across base changes.
 #[derive(Debug, Default)]
 struct BlobCatalog {
-    summaries: HashMap<ObjectId, Vec<BlobLine>>,
+    summaries: HashMap<ObjectId, Option<Arc<Vec<Option<LineId>>>>>,
     lines: InternedLines,
 }
 
@@ -361,7 +348,11 @@ impl BlobCatalog {
             return Ok(());
         }
         let before = self.summaries.len();
-        let referenced: HashSet<_> = entries.iter().map(|entry| &entry.oid).collect();
+        let referenced: HashSet<_> = entries
+            .iter()
+            .filter(|entry| entry.size <= MAX_TEXT_BLOB_BYTES)
+            .map(|entry| &entry.oid)
+            .collect();
         self.summaries.retain(|oid, _| referenced.contains(oid));
         if self.summaries.len() == before {
             return Ok(());
@@ -374,34 +365,34 @@ impl BlobCatalog {
     fn compact_lines(&mut self, obsolete: &dyn Fn() -> bool) -> Result<(), Error> {
         let mut exact = Remap::new(self.lines.exact.len());
         let mut trimmed = Remap::new(self.lines.trimmed.len());
-        for summary in self.summaries.values() {
+        for summary in self.summaries.values().flatten() {
             check_cancelled(obsolete)?;
-            for line in summary {
-                exact.keep(line.exact);
+            for line in summary.iter().flatten() {
+                exact.keep(*line);
             }
         }
         exact.number();
-        let mut exact_id = 0;
+        let mut exact_index = 0;
         self.lines.trim_by_exact.retain(|&trimmed_id| {
-            let keep = exact.get(exact_id).is_some();
-            exact_id += 1;
-            if keep {
+            let keep = exact.get(exact_index).is_some();
+            exact_index += 1;
+            if keep && let Some(trimmed_id) = trimmed_id {
                 trimmed.keep(trimmed_id);
             }
             keep
         });
         trimmed.number();
-        for trimmed_id in &mut self.lines.trim_by_exact {
+        for trimmed_id in self.lines.trim_by_exact.iter_mut().flatten() {
             trimmed.rewrite(trimmed_id);
         }
         self.lines.trim_by_exact.shrink_to_fit();
         self.lines.text_bytes =
             exact.compact(&mut self.lines.exact) + trimmed.compact(&mut self.lines.trimmed);
 
-        for summary in self.summaries.values_mut() {
+        for summary in self.summaries.values_mut().flatten() {
             check_cancelled(obsolete)?;
-            for line in summary {
-                exact.rewrite(&mut line.exact);
+            for line in Arc::make_mut(summary).iter_mut().flatten() {
+                exact.rewrite(line);
             }
         }
         Ok(())
@@ -414,7 +405,12 @@ impl BlobCatalog {
                 .summaries
                 .iter()
                 .map(|(oid, summary)| {
-                    oid.as_str().len() + summary.capacity() * size_of::<BlobLine>()
+                    oid.as_str().len()
+                        + summary.as_ref().map_or(0, |lines| {
+                            ARC_HEADER_BYTES
+                                + size_of::<Vec<Option<LineId>>>()
+                                + lines.capacity() * size_of::<Option<LineId>>()
+                        })
                 })
                 .sum::<usize>()
     }
@@ -422,62 +418,65 @@ impl BlobCatalog {
     fn summarize(&mut self, oid: &ObjectId, content: Blob, budget: &mut Budget) -> Option<()> {
         budget.grow_map(&mut self.summaries)?;
         budget.take(oid.as_str().len())?;
-        let mut summary = Vec::new();
-        if let Blob::Content(bytes) = content
+        // A blob with no anchorable line can neither witness a move nor anchor a copy.
+        let summary = if let Blob::Content(bytes) = content
             && text(&bytes)
+            && lines(&bytes).any(|line| line.is_some_and(anchorable))
         {
-            for (line, exact) in lines(&bytes).enumerate() {
-                let Some(exact) = exact.filter(|line| anchorable(line)) else {
-                    continue;
+            budget.take(ARC_HEADER_BYTES + size_of::<Vec<Option<LineId>>>())?;
+            let mut summary = Vec::new();
+            for exact in lines(&bytes) {
+                let id = match exact {
+                    Some(exact) => Some(self.lines.intern(exact, budget)?),
+                    None => None,
                 };
-                let exact = self.lines.intern(exact, budget)?;
-                let line = u32::try_from(line).ok()?;
                 let needed = summary.len() + 1;
                 budget.grow_vec(&mut summary, needed)?;
-                summary.push(BlobLine { exact, line });
+                summary.push(id);
             }
-        }
+            Some(Arc::new(summary))
+        } else {
+            None
+        };
         self.summaries.insert(oid.clone(), summary);
         Some(())
     }
 }
 
 /// The new IDs of the surviving entries of one dense line table.
-struct Remap(Vec<u32>);
+struct Remap(Vec<Option<LineId>>);
 
 impl Remap {
-    const DEAD: u32 = u32::MAX;
-
     fn new(count: usize) -> Self {
-        Self(vec![Self::DEAD; count])
+        Self(vec![None; count])
     }
 
-    fn keep(&mut self, old: u32) {
-        if let Some(id) = self.0.get_mut(old as usize) {
-            *id = 0;
+    fn keep(&mut self, old: LineId) {
+        if let Some(id) = self.0.get_mut(old.index()) {
+            *id = Some(old);
         }
     }
 
     fn number(&mut self) {
-        for (next, id) in (0..).zip(self.0.iter_mut().filter(|id| **id != Self::DEAD)) {
+        for (next, id) in (0..).zip(self.0.iter_mut().filter(|id| id.is_some())) {
+            *id = LineId::from_index(next);
+        }
+    }
+
+    fn get(&self, old: usize) -> Option<LineId> {
+        self.0.get(old).copied().flatten()
+    }
+
+    fn rewrite(&self, id: &mut LineId) {
+        if let Some(next) = self.get(id.index()) {
             *id = next;
         }
     }
 
-    fn get(&self, old: usize) -> Option<u32> {
-        self.0.get(old).copied().filter(|&id| id != Self::DEAD)
-    }
-
-    fn rewrite(&self, id: &mut u32) {
-        if let Some(next) = self.get(*id as usize) {
-            *id = next;
-        }
-    }
-
-    fn compact(&self, table: &mut HashMap<Box<str>, u32>) -> usize {
+    fn compact(&self, table: &mut HashMap<Box<str>, LineId>) -> usize {
         let mut text_bytes = 0;
         table.retain(|text, id| {
-            let Some(next) = self.get(*id as usize) else {
+            let Some(next) = self.get(id.index()) else {
                 return false;
             };
             *id = next;
@@ -489,37 +488,36 @@ impl Remap {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct BlobLine {
-    exact: u32,
-    line: u32,
-}
-
 #[derive(Debug, Default)]
 struct InternedLines {
-    exact: HashMap<Box<str>, u32>,
-    trimmed: HashMap<Box<str>, u32>,
-    trim_by_exact: Vec<u32>,
+    exact: HashMap<Box<str>, LineId>,
+    trimmed: HashMap<Box<str>, LineId>,
+    trim_by_exact: Vec<Option<LineId>>,
     text_bytes: usize,
 }
 
 impl InternedLines {
-    fn intern(&mut self, exact: &str, budget: &mut Budget) -> Option<u32> {
+    fn intern(&mut self, exact: &str, budget: &mut Budget) -> Option<LineId> {
         if let Some(&id) = self.exact.get(exact) {
             return Some(id);
         }
-        let trimmed = exact.trim();
-        let trimmed_id = if let Some(&id) = self.trimmed.get(trimmed) {
-            id
+        let trimmed_id = if anchorable(exact) {
+            let trimmed = exact.trim();
+            let id = if let Some(&id) = self.trimmed.get(trimmed) {
+                id
+            } else {
+                let id = LineId::from_index(self.trimmed.len())?;
+                budget.grow_map(&mut self.trimmed)?;
+                budget.take(trimmed.len())?;
+                self.text_bytes += trimmed.len();
+                self.trimmed.insert(trimmed.into(), id);
+                id
+            };
+            Some(id)
         } else {
-            let id = u32::try_from(self.trimmed.len()).ok()?;
-            budget.grow_map(&mut self.trimmed)?;
-            budget.take(trimmed.len())?;
-            self.text_bytes += trimmed.len();
-            self.trimmed.insert(trimmed.into(), id);
-            id
+            None
         };
-        let id = u32::try_from(self.exact.len()).ok()?;
+        let id = LineId::from_index(self.exact.len())?;
         budget.grow_map(&mut self.exact)?;
         budget.grow_vec(&mut self.trim_by_exact, self.exact.len() + 1)?;
         budget.take(exact.len())?;
@@ -532,27 +530,21 @@ impl InternedLines {
     fn charged_bytes(&self) -> usize {
         table_bytes(&self.exact)
             + table_bytes(&self.trimmed)
-            + self.trim_by_exact.capacity() * size_of::<u32>()
+            + self.trim_by_exact.capacity() * size_of::<Option<LineId>>()
             + self.text_bytes
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct AnchorPosition {
-    file: u32,
-    line: u32,
 }
 
 #[derive(Debug)]
 enum Anchors {
     Absent,
-    One(AnchorPosition),
-    Rare(Vec<AnchorPosition>),
+    One(BaseLine),
+    Rare(Vec<BaseLine>),
     Common,
 }
 
 impl Anchors {
-    fn push(&mut self, position: AnchorPosition, budget: &mut Budget) -> Option<()> {
+    fn push(&mut self, position: BaseLine, budget: &mut Budget) -> Option<()> {
         match self {
             Self::Absent => *self = Self::One(position),
             Self::One(first) => {
@@ -562,7 +554,7 @@ impl Anchors {
                 *self = Self::Rare(positions);
             }
             Self::Rare(positions) if positions.len() == MAX_ANCHOR_OCCURRENCES => {
-                budget.0 += positions.capacity() * size_of::<AnchorPosition>();
+                budget.refund(positions.capacity() * size_of::<BaseLine>());
                 *self = Self::Common;
             }
             Self::Rare(positions) => {
@@ -580,6 +572,14 @@ impl Anchors {
 struct Budget(usize);
 
 impl Budget {
+    fn spent(&self, limit: usize) -> usize {
+        limit - self.0
+    }
+
+    fn refund(&mut self, bytes: usize) {
+        self.0 += bytes;
+    }
+
     fn take(&mut self, bytes: usize) -> Option<()> {
         self.0 = self.0.checked_sub(bytes)?;
         Some(())
@@ -588,7 +588,8 @@ impl Budget {
     fn grow_vec<T>(&mut self, values: &mut Vec<T>, needed: usize) -> Option<()> {
         let old = values.capacity();
         if needed > old {
-            let planned = needed.max(old * 2);
+            // Round to the next power of two so a compacted vector never overshoots a fresh one.
+            let planned = needed.checked_next_power_of_two()?;
             if (planned - old) * size_of::<T>() > self.0 {
                 return None;
             }
