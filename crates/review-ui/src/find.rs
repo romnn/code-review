@@ -114,11 +114,10 @@ pub fn next_from(found: &[Match], from: Spot, forward: bool) -> Option<usize> {
 /// The hunk a diff row belongs with: the one whose rows hold it, else the nearest by rows,
 /// the one above on a tie.
 #[must_use]
-pub fn nearest_hunk<'a>(
-    hunk_rows: impl Iterator<Item = (usize, &'a Range<usize>)>,
-    row: usize,
-) -> Option<usize> {
+pub fn nearest_hunk(hunk_rows: &[Range<usize>], row: usize) -> Option<usize> {
     hunk_rows
+        .iter()
+        .enumerate()
         .filter(|(_, rows)| !rows.is_empty())
         .min_by_key(|(index, rows)| {
             let distance = if row < rows.start {
@@ -192,14 +191,25 @@ mod tests {
     #[test]
     fn matches_select_their_nearest_hunk() {
         let hunks = [2..5, 10..12, 20..21];
-        let nearest = |row| nearest_hunk(hunks.iter().enumerate(), row);
-        assert_eq!(nearest(3), Some(0));
-        assert_eq!(nearest(6), Some(0), "one row below the first hunk");
-        assert_eq!(nearest(8), Some(1), "two rows above the second");
-        assert_eq!(nearest(7), Some(0), "a tie goes to the hunk above");
-        assert_eq!(nearest(0), Some(0));
-        assert_eq!(nearest(99), Some(2));
-        assert_eq!(nearest_hunk(std::iter::empty(), 3), None);
+        assert_eq!(nearest_hunk(&hunks, 3), Some(0));
+        assert_eq!(
+            nearest_hunk(&hunks, 6),
+            Some(0),
+            "one row below the first hunk"
+        );
+        assert_eq!(
+            nearest_hunk(&hunks, 8),
+            Some(1),
+            "two rows above the second"
+        );
+        assert_eq!(
+            nearest_hunk(&hunks, 7),
+            Some(0),
+            "a tie goes to the hunk above"
+        );
+        assert_eq!(nearest_hunk(&hunks, 0), Some(0));
+        assert_eq!(nearest_hunk(&hunks, 99), Some(2));
+        assert_eq!(nearest_hunk(&[], 3), None);
     }
 
     #[test]

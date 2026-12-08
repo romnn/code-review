@@ -23,7 +23,8 @@ list, so the diff's keys can act on them as they act on one file's.
   on the folder while the folder is still there, and a cursor that has to leave it takes the
   diff along to the file it lands on, never back to a file shown before the folder.
   A review buffer opens one file from the folder's diff. The folder's diff waits behind any
-  other buffer.
+  other buffer. A capture restores a review buffer only when the diff still shows that file
+  on its own.
 - **A folder showing one file uses that file's own diff,** including its view, folds and spacing.
   Its diff and buffer keys act on the file. The folder stays under the tree cursor and keeps
   its review scope in the tree.

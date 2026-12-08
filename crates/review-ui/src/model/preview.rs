@@ -211,10 +211,6 @@ impl Model {
             self.set_status("The folder's diff is still loading.");
             return;
         }
-        if !self.search_allows_hunk() {
-            self.set_status("No hunk is selected.");
-            return;
-        }
         let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {
             self.set_status("No hunk is selected.");
             return;

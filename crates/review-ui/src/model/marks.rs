@@ -91,9 +91,6 @@ impl Model {
         if let InstalledTarget::Folder(folder) = &installed.target
             && folder.only_file().is_none()
         {
-            if !self.search_allows_hunk() {
-                return Err(nothing());
-            }
             let file = self.hunk_section().ok_or_else(nothing)?;
             if !folder.files.contains(&file.path) {
                 return Err(nothing());
@@ -249,11 +246,7 @@ impl Model {
         }
         // The selected hunk must be on screen; one scrolled away is shown first, not marked.
         // A diff without rows yet has no hunk to show.
-        if self.mode == Mode::Diff
-            && !self.rows.hunks.is_empty()
-            && self.search_allows_hunk()
-            && !self.hunk_in_view()
-        {
+        if self.mode == Mode::Diff && !self.rows.hunks.is_empty() && !self.hunk_in_view() {
             self.reveal_hunk();
             self.revealed();
             self.set_status(format!(

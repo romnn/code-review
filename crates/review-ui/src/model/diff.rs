@@ -156,9 +156,6 @@ impl Model {
             self.follow_entries();
             return;
         }
-        if self.rows.files.len() > 1 && self.diff_match_in_view() {
-            return;
-        }
         if let Some(hunk) = self.nearest_stop(&self.hunk_rows, self.hunk) {
             self.hunk = hunk;
         }
@@ -438,10 +435,6 @@ impl Model {
         }
         if self.shows_data() {
             self.activate_entry();
-            return;
-        }
-        if !self.search_allows_hunk() {
-            self.set_status("No hunk is selected.");
             return;
         }
         let Some(rows) = self

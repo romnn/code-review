@@ -26,7 +26,7 @@ use super::{Model, ZOOM_RANGE};
 use crate::config::{Approved, DiffLayout, DiffView};
 use crate::frame::{self, Geometry, Grid, Metrics, Scale, Viewports};
 use crate::look;
-use crate::rows::{Cell, Layout, Presentation, Row, RowKind};
+use crate::rows::{Layout, Presentation, Row, RowKind};
 use crate::scroll;
 use crate::text::Pane;
 
@@ -129,28 +129,6 @@ impl Line {
             }),
         }
     }
-
-    fn of_cell(cell: &Cell) -> Self {
-        Self {
-            head: cell.head.as_ref().map(|head| head.line),
-            base: cell.base,
-            reviewed: cell
-                .reviewed
-                .as_ref()
-                .map(|reviewed| (reviewed.unit, reviewed.line)),
-            nested: matches!(
-                cell.kind,
-                RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame
-            ),
-        }
-    }
-
-    fn same_source(self, other: Self) -> bool {
-        other.nested == self.nested
-            && ((self.head.is_some() && other.head == self.head)
-                || (self.base.is_some() && other.base == self.base)
-                || (self.reviewed.is_some() && other.reviewed == self.reviewed))
-    }
 }
 
 impl RowKey {
@@ -171,24 +149,12 @@ impl RowKey {
 
     /// Whether `row` shows the same line of code.
     fn same_line(&self, row: &Row) -> bool {
-        self.line.same_source(Line::of(row))
-    }
-
-    /// The identity of one side of a row, as used for a search match.
-    pub(super) fn of_match(layout: &Layout, row: &Row, cell: &Cell) -> Self {
-        Self {
-            line: Line::of_cell(cell),
-            ..Self::of(layout, row)
-        }
-    }
-
-    /// Whether a search match is on the original line of its file.
-    pub(super) fn same_match_line(&self, layout: &Layout, row: &Row, cell: &Cell) -> bool {
-        layout
-            .files
-            .get(row.file)
-            .is_some_and(|file| file.path == self.path)
-            && self.line.same_source(Line::of_cell(cell))
+        let line = self.line;
+        let other = Line::of(row);
+        other.nested == line.nested
+            && ((line.head.is_some() && other.head == line.head)
+                || (line.base.is_some() && other.base == line.base)
+                || (line.reviewed.is_some() && other.reviewed == line.reviewed))
     }
 
     /// The unit the row belongs to.

@@ -8276,6 +8276,41 @@ fn a_review_buffer_keeps_its_hunk_under_the_cursor() {
     assert!(selected_text(model).contains("two"));
 }
 
+/// Reverting the only changed file in a folder closes its review buffer and shows the file
+/// the tree cursor lands on.
+#[test]
+fn a_capture_leaves_the_buffer_of_a_folder_that_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = "const VALUE: u32 = 0;";
+    let after = "const VALUE: u32 = 1;";
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[("src/a.rs", before), ("z.rs", before)],
+        &[("src/a.rs", after), ("z.rs", after)],
+    );
+    let mut host = Host::open(review);
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    lay_out(&mut host);
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(host.model().folder(), Some("src"));
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/a.rs");
+
+    std::fs::write(repo.join("src/a.rs"), before).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+
+    let model = host.model();
+    assert_eq!(model.tree_node().unwrap().path, "z.rs");
+    assert_eq!(model.mode, Mode::Diff);
+    assert!(model.buffer.is_none());
+    assert_eq!(model.folder(), None);
+    assert_eq!(model.shown_file(), Some("z.rs"));
+    assert_eq!(hunk_file(model), "z.rs");
+}
+
 /// A folder the tree cursor lands on because the one under it went takes the review keys as
 /// soon as a frame shows the cursor there; before that frame, a key acts on what showed.
 #[test]
@@ -11498,107 +11533,6 @@ fn a_files_rows_are_the_same_under_its_folder() {
         host.settle();
         assert_eq!(host.model().shown_file(), Some(path));
         assert_eq!(host.model().rows.rows, folder.rows, "{view:?}");
-    }
-}
-
-/// The next match can be in b.rs while a.rs's last hunk is the only one on screen.
-/// Both hunk actions must use the match's file even after the viewport follows the search.
-#[test]
-fn a_folder_search_keeps_hunk_actions_in_the_matched_file() {
-    let before = numbered_lines(500, &[], "0").replace("let v0 = 0;", "let find_me = 0;");
-    let after = numbered_lines(500, &[499], "1").replace("let v0 = 0;", "let find_me = 0;");
-    for action in [Action::ToggleApprove, Action::ToggleBuffer] {
-        let dir = tempfile::tempdir().unwrap();
-        let (review, repo) = worktree_review_of(
-            dir.path(),
-            &[("src/a.rs", "const OLD: u32 = 0;"), ("src/b.rs", &before)],
-            &[
-                ("src/a.rs", "const find_me: u32 = 1;"),
-                ("src/b.rs", &after),
-            ],
-        );
-        let mut settings = whole_file();
-        settings.context = 500;
-        let mut host = Host::open_with(review.clone(), settings);
-        let folder = folder_at(host.model(), "src");
-        host.update(|model| model.tree_move_to(folder));
-        lay_out(&mut host);
-        host.settle();
-        host.dispatch(Action::SwitchPane);
-        host.dispatch(Action::OpenFind);
-        host.update(|model| model.edit_field(Field::Find, "find_me"));
-        host.update(|model| model.submit_field(Field::Find));
-        assert_eq!(hunk_file(host.model()), "src/a.rs");
-        host.dispatch(Action::NextFile);
-        settle_scroll(&mut host);
-
-        let assert_match = |model: &Model| {
-            let find = model.search_of(Mode::Diff).unwrap();
-            let matched = &model.rows.rows[find.matches[find.current.unwrap()].row];
-            assert_eq!(model.rows.files[matched.file].path, "src/b.rs");
-            assert!(
-                matched
-                    .cells()
-                    .any(|cell| cell.kind == rows::RowKind::Context
-                        && cell.head.as_ref().is_some_and(|head| head.line == 0))
-            );
-            assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
-            assert!(scroll::shows(
-                &model.hunk_rows[0],
-                model.diff_scroll.offset(),
-                model.grid().viewports.diff
-            ));
-            assert_eq!(hunk_file(model), "src/b.rs");
-            assert!(model.diff_match_in_view());
-            assert!(!model.hunk_in_view());
-        };
-        assert_match(host.model());
-
-        host.dispatch(Action::ToggleLayout);
-        host.settle();
-        settle_scroll(&mut host);
-        assert_eq!(
-            host.model().rows.presentation.layout,
-            crate::config::DiffLayout::SideBySide
-        );
-        assert_match(host.model());
-
-        host.update(|model| {
-            let look = Look {
-                density: crate::config::Density::Comfortable,
-                ..model.look().clone()
-            };
-            model.apply_look(look, &[], "Density");
-        });
-        host.settle();
-        settle_scroll(&mut host);
-        assert_eq!(
-            host.model().rows.presentation.density,
-            crate::config::Density::Comfortable
-        );
-        assert_match(host.model());
-
-        let revision = host.model().shown;
-        std::fs::write(repo.join("src/a.rs"), "const find_me: u32 = 2;").unwrap();
-        host.update(|model| model.capture(false));
-        host.settle();
-        settle_scroll(&mut host);
-        assert_ne!(host.model().shown, revision);
-        assert_match(host.model());
-
-        host.dispatch(action);
-        host.settle();
-        assert_eq!(
-            host.model().totals().0,
-            0,
-            "Space never marks a.rs while b.rs is off screen"
-        );
-        if action == Action::ToggleBuffer {
-            assert_eq!(host.model().shown_file(), Some("src/b.rs"));
-            assert_eq!(host.model().mode, Mode::Buffer);
-        } else {
-            assert_eq!(hunk_file(host.model()), "src/b.rs");
-        }
     }
 }
 

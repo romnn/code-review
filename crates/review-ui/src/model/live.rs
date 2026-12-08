@@ -55,6 +55,7 @@ use super::engine::{Parts, Waiting};
 use super::guard::Aim;
 use super::pool::Lane;
 use super::present::{Anchor, RowKey, diff_anchor};
+use super::selected::BufferRestore;
 use super::sync::Tick;
 use super::{Effect, Mode, Model, Phase, Quitting};
 use crate::rows::FullText;
@@ -1251,7 +1252,7 @@ impl Model {
         self.folds.expanded = carry(&self.folds.expanded);
         // The snapshot on screen was laid out from its view, so it has one.
         let old_view = old.view();
-        self.keep_place(&was, old_view.as_ref(), &view, &moved);
+        self.keep_place(was, old_view.as_ref(), &view, &moved);
         // Lookups of the snapshot before end, and trust is read again, as another window may
         // have revoked it.
         self.next_epoch();
@@ -1363,18 +1364,18 @@ impl Model {
     /// Where the reviewer is in the snapshot on screen.
     fn was_on(&self) -> WasOn {
         let offset = self.diff_scroll.target();
-        let in_review_buffer = self.mode == Mode::Buffer
-            && self
-                .buffer
-                .as_ref()
-                .is_some_and(|buffer| matches!(buffer.origin, Origin::Review(_)));
+        let buffer = self.buffer.as_ref().filter(|_| self.mode == Mode::Buffer);
+        let review_buffer = buffer.and_then(|buffer| match &buffer.origin {
+            Origin::Review(path) => Some((path, buffer.cursor)),
+            _ => None,
+        });
         // In a review buffer, the hunk under its cursor is the one the keys act on.
-        let hunk = match self.buffer_hunk() {
-            Some(hunk) if in_review_buffer => hunk,
-            _ => self.hunk,
-        };
+        let hunk = review_buffer
+            .and_then(|_| self.buffer_hunk())
+            .unwrap_or(self.hunk);
+        let selected = self.rows.hunks.get(hunk);
         WasOn {
-            hunk: self.rows.hunks.get(hunk).cloned(),
+            hunk: selected.cloned(),
             hunk_line: self
                 .hunk_rows
                 .get(hunk)
@@ -1385,11 +1386,11 @@ impl Model {
                 .row_on_screen(Anchor::at(offset).row)
                 .map(|row| RowKey::of(&self.rows, row)),
             anchor: diff_anchor(&self.rows, offset).top,
-            buffer: self
-                .buffer
-                .as_ref()
-                .filter(|_| in_review_buffer)
-                .map(|buffer| buffer.cursor),
+            buffer: review_buffer.map(|(path, cursor)| BufferRestore {
+                path: path.clone(),
+                cursor,
+                had_hunk: selected.is_some(),
+            }),
             tree: self.tree_node().map(|node| TreeSpot {
                 kind: node.kind,
                 path: node.path.clone(),
@@ -1406,12 +1407,13 @@ impl Model {
     /// one, since their change markers number the old snapshot's hunks.
     fn keep_place(
         &mut self,
-        was: &WasOn,
+        was: WasOn,
         old: Option<&RevisionView<'_>>,
         view: &RevisionView<'_>,
         moved: &Moved,
     ) {
         self.drop_list_selection();
+        let was_in_folder = self.folder.is_some();
         // A data view shows no place in the text: the place `d` comes back to stays kept.
         let data = self.shows_data();
         let reviewed = |buffer: &super::buffer::Buffer| matches!(buffer.origin, Origin::Review(_));
@@ -1462,7 +1464,7 @@ impl Model {
             .hunk
             .as_ref()
             .and_then(|hunk| carried(hunk, old, view, moved));
-        let top_moved = was.top.clone().map(|key| {
+        let top_moved = was.top.map(|key| {
             let unit = moved.any(key.unit().index()).map(|index| view.id(index));
             (key, unit)
         });
@@ -1476,14 +1478,22 @@ impl Model {
         // Outside the tree, its cursor stays on the file that shows, or on the folder whose
         // diff shows.
         if self.mode != Mode::Tree
-            && self.folder.is_none()
+            && !was_in_folder
             && let Some(path) = self.selected.clone()
         {
             self.put_tree_cursor(review_core::tree::NodeKind::File, &path);
         }
-        // Keep the folder preview aligned with the updated tree before laying out once.
-        if self.mode != Mode::Buffer {
-            self.folder = self.wanted_preview();
+        self.folder = self.wanted_preview();
+        if was_in_folder && self.folder.is_none() {
+            self.selected = self.file_near_cursor();
+        }
+        let restore = was
+            .buffer
+            .filter(|buffer| self.diff_file() == Some(buffer.path.as_str()));
+        if self.selected.is_none() && self.folder.is_none() {
+            self.enter_mode(Mode::Tree);
+        } else if self.mode == Mode::Buffer && self.buffer.is_none() && restore.is_none() {
+            self.enter_mode(Mode::Diff);
         }
         self.pending_nav
             .set_landing(super::selected::ViewLanding::KeepCapturePlace(Box::new(
@@ -1494,20 +1504,8 @@ impl Model {
                     anchor: was.anchor,
                 },
             )));
-        self.pending_nav
-            .set_buffer_restore(was.buffer.map(|cursor| super::selected::BufferRestore {
-                cursor,
-                had_hunk: was.hunk.is_some(),
-            }));
+        self.pending_nav.set_buffer_restore(restore);
         self.request_layout();
-        if self.selected.is_none() && self.folder.is_none() {
-            self.enter_mode(Mode::Tree);
-        } else if self.mode == Mode::Buffer
-            && self.buffer.is_none()
-            && !self.pending_nav.has_buffer_restore()
-        {
-            self.enter_mode(Mode::Diff);
-        }
     }
 
     /// Puts the tree cursor on the visible node of `kind` at `path`, when there is one.
@@ -1568,8 +1566,8 @@ struct WasOn {
     top: Option<RowKey>,
     /// Where the diff is scrolled.
     anchor: Anchor,
-    /// The cursor of the buffer of a file under review, while the reviewer is in it.
-    buffer: Option<crate::text::TextPos>,
+    /// The review buffer to carry over if its file still supplies the diff.
+    buffer: Option<BufferRestore>,
     /// The tree node under the cursor.
     tree: Option<TreeSpot>,
 }

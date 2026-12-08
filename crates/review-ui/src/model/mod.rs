@@ -269,7 +269,9 @@ pub struct Find {
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,
-    diff_selection: Option<search::DiffSelection>,
+    /// In the diff, the hunk the current match selected; once another hunk is selected, `n`
+    /// and `N` search from there instead.
+    hunk: Option<usize>,
     /// Whether the bar takes typing; after Enter, the matches stay for `n` and `N`.
     pub editing: bool,
 }

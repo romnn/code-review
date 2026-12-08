@@ -147,10 +147,10 @@ pub(super) struct CaptureLanding {
     pub(super) anchor: Anchor,
 }
 
-/// Buffer cursor to restore once a live capture's new rows install, unless the reviewer left
-/// buffer mode in the meantime.
-#[derive(Debug, Clone, Copy)]
+/// Review buffer to restore when its file's new rows install and the reviewer is still in it.
+#[derive(Debug)]
 pub(super) struct BufferRestore {
+    pub(super) path: String,
     pub(super) cursor: TextPos,
     pub(super) had_hunk: bool,
 }
@@ -263,11 +263,6 @@ impl PendingNav {
     /// Schedules restoration of the review buffer across a live capture.
     pub(super) fn set_buffer_restore(&mut self, restore: Option<BufferRestore>) {
         self.buffer_restore = restore;
-    }
-
-    /// Whether a capture-time review buffer restoration is waiting for the new layout.
-    pub(super) fn has_buffer_restore(&self) -> bool {
-        self.buffer_restore.is_some()
     }
 
     /// Cancels any pending buffer restoration when the reviewer leaves buffer mode or opens a
@@ -937,7 +932,6 @@ impl Model {
 
     /// Clears the installed rows and hunk ranges without resetting active async layout tracking.
     fn clear_installed_rows(&mut self) {
-        self.remember_diff_match();
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
         self.selected_layout.installed = None;
@@ -971,8 +965,6 @@ impl Model {
     /// Installs `built`'s rows, review targets and fold caches atomically, then applies any
     /// pending model-owned navigation intent.
     fn install_selected_layout(&mut self, built: BuiltLayout) {
-        self.remember_diff_match();
-        let search = self.take_diff_match();
         let selected_hunk = self.rows.hunks.get(self.hunk).cloned();
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
@@ -999,9 +991,6 @@ impl Model {
         } = self.pending_nav.take_all();
         if let Some(landing) = landing {
             self.apply_landing(landing);
-        }
-        if let Some(anchor) = search {
-            self.restore_diff_match(&anchor);
         }
         if let Some(ApprovalAdvance { after, .. }) = after_approval
             && self.mode == Mode::Diff
@@ -1147,8 +1136,16 @@ impl Model {
     /// Reopens the review buffer at the cursor saved before a live capture, while the reviewer is
     /// still in buffer mode.
     fn apply_buffer_restore(&mut self, restore: BufferRestore) {
-        let BufferRestore { cursor, had_hunk } = restore;
-        if self.diff_file().is_some() {
+        let BufferRestore {
+            path,
+            cursor,
+            had_hunk,
+        } = restore;
+        if self
+            .installed_view()
+            .and_then(|view| view.target.diff_file())
+            == Some(path.as_str())
+        {
             self.enter_buffer();
         }
         if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
