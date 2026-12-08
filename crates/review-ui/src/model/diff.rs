@@ -227,7 +227,7 @@ impl Model {
             return;
         }
         // A folder's diff keeps to the folder, which the tree cursor stays on.
-        if !self.look().cross_files || self.folder.is_some() {
+        if !self.look().cross_files || self.diff_file().is_none() {
             let end = if forward { "last" } else { "first" };
             self.set_view_status(format!("This is the {}'s {end} hunk.", self.whole()));
             return;
@@ -284,16 +284,12 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
-        if !self.look().cross_files || self.folder.is_some() {
+        if !self.look().cross_files || self.diff_file().is_none() {
             let others =
                 (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
             let whole = self.whole();
             let next = self.next_open_file();
-            let folded = if others {
-                None
-            } else {
-                self.folded_open_file()
-            };
+            let folded = (!others).then(|| self.folded_open_file()).flatten();
             let status = match (others, self.hunk_open(self.hunk), next) {
                 _ if let Some(path) = folded => {
                     format!("{path} still needs review; its hunks are folded.")
@@ -345,7 +341,7 @@ impl Model {
 
     /// What the diff shows, as its messages name it: a folder's diff or a file's.
     pub(super) fn whole(&self) -> &'static str {
-        if self.folder.is_some() {
+        if self.folder.is_some() && self.diff_file().is_none() {
             "folder"
         } else {
             "file"
@@ -447,7 +443,7 @@ impl Model {
             .map(|screen| self.rows.rows_on_screen(screen.clone()))
         else {
             // A folder's diff says that no hunk is selected.
-            if self.folder.is_some() {
+            if self.diff_file().is_none() && self.folder.is_some() {
                 self.open_from_folder(false);
             }
             return;
@@ -496,7 +492,7 @@ impl Model {
                 self.folds.expanded.insert(unit);
             }
             self.rebuild();
-        } else if self.folder.is_some() {
+        } else if self.diff_file().is_none() && self.folder.is_some() {
             self.open_from_folder(false);
         } else {
             self.toggle_fold();
@@ -513,7 +509,9 @@ impl Model {
         }) else {
             return;
         };
-        self.show_file(&path);
+        if self.diff_file() != Some(path.as_str()) {
+            self.show_file(&path);
+        }
         if self.layout_pending_initial() {
             self.pending_nav
                 .set_after_show_file(super::selected::AfterShowFile::Follow(link.clone()));

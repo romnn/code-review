@@ -21,6 +21,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use review_core::analysis::FileChange;
 use review_core::{MarkVerdict, ReviewPolicy, RevisionNumber, UnitId};
 
 use super::data::DataLayoutKey;
@@ -49,6 +50,48 @@ pub(super) const ASYNC_LAYOUT_FILES: usize = 16;
 pub(super) enum InstalledTarget {
     File(String),
     Folder(FolderPreview),
+}
+
+enum DiffContent<'a> {
+    File(&'a str),
+    Folder(&'a FolderPreview),
+}
+
+impl InstalledTarget {
+    pub(super) fn matches_selection(&self, model: &Model) -> bool {
+        match (self, &model.folder, &model.selected) {
+            (Self::Folder(expected), Some(current), _) => expected == current,
+            (Self::File(expected), None, Some(current)) => expected == current,
+            _ => false,
+        }
+    }
+
+    fn content(&self) -> DiffContent<'_> {
+        match self {
+            Self::File(path) => DiffContent::File(path),
+            Self::Folder(folder) => folder
+                .only_file()
+                .map_or(DiffContent::Folder(folder), DiffContent::File),
+        }
+    }
+
+    fn diff_file(&self) -> Option<&str> {
+        match self.content() {
+            DiffContent::File(path) => Some(path),
+            DiffContent::Folder(_) => None,
+        }
+    }
+
+    fn presentation(&self, selected: Presentation) -> Presentation {
+        if self.diff_file().is_some() {
+            selected
+        } else {
+            Presentation {
+                view: DiffView::Hunks,
+                ..selected
+            }
+        }
+    }
 }
 
 /// The diff view currently installed in `Model::rows` and `Model::hunk_rows`: the one owner of
@@ -104,10 +147,10 @@ pub(super) struct CaptureLanding {
     pub(super) anchor: Anchor,
 }
 
-/// Buffer cursor to restore once a live capture's new rows install, unless the reviewer left
-/// buffer mode in the meantime.
-#[derive(Debug, Clone, Copy)]
+/// Review buffer to restore when its file's new rows install and the reviewer is still in it.
+#[derive(Debug)]
 pub(super) struct BufferRestore {
+    pub(super) path: String,
     pub(super) cursor: TextPos,
     pub(super) had_hunk: bool,
 }
@@ -220,11 +263,6 @@ impl PendingNav {
     /// Schedules restoration of the review buffer across a live capture.
     pub(super) fn set_buffer_restore(&mut self, restore: Option<BufferRestore>) {
         self.buffer_restore = restore;
-    }
-
-    /// Whether a capture-time review buffer restoration is waiting for the new layout.
-    pub(super) fn has_buffer_restore(&self) -> bool {
-        self.buffer_restore.is_some()
     }
 
     /// Cancels any pending buffer restoration when the reviewer leaves buffer mode or opens a
@@ -438,7 +476,6 @@ fn same_fold_state(
     pending: &HashMap<UnitId, MarkVerdict>,
 ) -> bool {
     request.gaps == current.gaps
-        && request.files == current.files
         && request.units == current.units
         && request.opened == current.opened
         && request.expanded == current.expanded
@@ -540,6 +577,7 @@ impl Model {
     /// Navigation intent is read from `self.pending_nav` when the resulting layout installs.
     #[tracing::instrument(skip_all)]
     pub(super) fn request_layout(&mut self) {
+        let target = self.resolve_layout_target();
         self.follow_text();
         let Some(laid) = self.laid_out() else {
             self.clear_selected_rows();
@@ -551,7 +589,11 @@ impl Model {
         self.follow_comparison(&view);
         self.follow_data(&view);
 
-        let Some(target) = self.resolve_layout_target(&view) else {
+        let Some(target) = target.filter(|target| {
+            target
+                .diff_file()
+                .is_none_or(|path| !self.file_waits_for_text(&view, path))
+        }) else {
             self.clear_installed_view_only();
             return;
         };
@@ -576,7 +618,7 @@ impl Model {
             return;
         }
 
-        let request = self.prepare_request(laid.clone(), &view, target);
+        let request = self.prepare_request(laid.clone(), &view, &target);
         if !request.offload {
             self.selected_layout.next_seq();
             self.selected_layout.waiting = None;
@@ -590,24 +632,17 @@ impl Model {
         self.queue_offloaded_request(request);
     }
 
-    /// Resolves the current file or folder target, returning `None` when nothing can lay out now
-    /// (no selection, missing folder, or a single file waiting for its head text).
-    fn resolve_layout_target(&mut self, view: &rows::Source<'_>) -> Option<InstalledTarget> {
-        let target = if let Some(path) = self.folder.as_ref().map(|folder| folder.path.clone()) {
+    /// Resolves the selected file or the folder's currently shown files.
+    fn resolve_layout_target(&mut self) -> Option<InstalledTarget> {
+        if let Some(path) = self.folder.as_ref().map(|folder| folder.path.clone()) {
             let files = self.folder_members(&path)?;
             if let Some(folder) = &mut self.folder {
                 folder.files.clone_from(&files);
             }
-            InstalledTarget::Folder(FolderPreview { path, files })
+            Some(InstalledTarget::Folder(FolderPreview { path, files }))
         } else {
-            InstalledTarget::File(self.selected.clone()?)
-        };
-        if let InstalledTarget::File(path) = &target
-            && self.file_waits_for_text(view, path)
-        {
-            return None;
+            self.selected.clone().map(InstalledTarget::File)
         }
-        Some(target)
     }
 
     /// Builds one immutable [`LayoutRequest`] in a single pass over the target file or folder,
@@ -616,30 +651,27 @@ impl Model {
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        target: InstalledTarget,
+        target: &InstalledTarget,
     ) -> LayoutRequest {
         let folds = Folds {
             context: self.folds.context,
             texts: HashMap::new(),
             gaps: self.folds.gaps.clone(),
-            files: self.folds.files.clone(),
             units: self.folds.units.clone(),
             opened: self.folds.opened.clone(),
             approved: self.folds.approved,
-            view: self.presented.view,
+            view: target.presentation(self.presented).view,
             layout: self.presented.layout,
-            single_file: true,
+            single_file: target.diff_file().is_some(),
             pending: self.pending.clone(),
             expanded: self.folds.expanded.clone(),
             syntax: HashMap::new(),
             pdf: None,
             data: None,
         };
-        match target {
-            InstalledTarget::File(path) => self.prepare_file_request(laid, view, path, folds),
-            InstalledTarget::Folder(folder) => {
-                self.prepare_folder_request(laid, view, folder, folds)
-            }
+        match target.content() {
+            DiffContent::File(path) => self.prepare_file_request(laid, view, target, path, folds),
+            DiffContent::Folder(folder) => self.prepare_folder_request(laid, view, folder, folds),
         }
     }
 
@@ -653,33 +685,47 @@ impl Model {
             .sum()
     }
 
+    /// Adds the text and syntax a file's rows use, returning the line count for the whole-file view.
+    fn add_file_inputs(
+        &self,
+        view: &rows::Source<'_>,
+        file: &FileChange,
+        folds: &mut Folds,
+    ) -> usize {
+        let path = file.display_path();
+        let mut lines = 0;
+        if let Some(text) = file
+            .new
+            .as_ref()
+            .and_then(|side| self.blobs.texts.get(&side.oid))
+        {
+            folds.texts.insert(path.to_owned(), Arc::clone(text));
+            if folds.view == DiffView::File {
+                lines = text.lines.len();
+            }
+        }
+        let syntax = self.blobs.file_syntax(view, file);
+        folds.syntax.insert(path.to_owned(), Arc::new(syntax));
+        lines
+    }
+
     /// Builds a single-file [`LayoutRequest`] in one pass, invoking [`Self::data_view`] at most
     /// once.
     fn prepare_file_request(
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        path: String,
+        target: &InstalledTarget,
+        path: &str,
         mut folds: Folds,
     ) -> LayoutRequest {
-        let units = view.units_of_file(&path);
+        let units = view.units_of_file(path);
         let mut est_lines = self.estimated_unit_lines(view, &units);
         if let Some(file) = units.first().and_then(|&unit| view.file(unit).ok()) {
-            if let Some(text) = file
-                .new
-                .as_ref()
-                .and_then(|side| self.blobs.texts.get(&side.oid))
-            {
-                if self.presented.view == DiffView::File {
-                    est_lines = est_lines.max(text.lines.len());
-                }
-                folds.texts.insert(path.clone(), Arc::clone(text));
-            }
-            let syntax = self.blobs.file_syntax(view, file);
-            folds.syntax.insert(path.clone(), Arc::new(syntax));
+            est_lines = est_lines.max(self.add_file_inputs(view, file, &mut folds));
         }
-        folds.pdf = self.pdf_rows(&path);
-        let data = self.data_view(view, &path);
+        folds.pdf = self.pdf_rows(path);
+        let data = self.data_view(view, path);
         let data_entries = data.as_ref().and_then(|data| match &data.shows {
             DataShows::Entries { entries, .. } => Some(entries.len()),
             DataShows::Fallback(_) => None,
@@ -689,7 +735,7 @@ impl Model {
             || data_entries.is_some_and(|count| count >= ASYNC_LAYOUT_LINES);
         folds.data = data;
         LayoutRequest {
-            target: InstalledTarget::File(path),
+            target: target.clone(),
             shown: self.shown,
             laid,
             units,
@@ -705,10 +751,9 @@ impl Model {
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        folder: FolderPreview,
+        folder: &FolderPreview,
         mut folds: Folds,
     ) -> LayoutRequest {
-        folds.view = DiffView::Hunks;
         let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
         let mut by_file: HashMap<&str, Vec<UnitId>> = HashMap::new();
         let mut est_lines = 0usize;
@@ -718,21 +763,12 @@ impl Model {
                 continue;
             };
             let file_units: Vec<UnitId> = file.units.iter().map(|&index| view.id(index)).collect();
+            self.add_file_inputs(view, file, &mut folds);
             if est_lines < ASYNC_LAYOUT_LINES {
                 est_lines += self.estimated_unit_lines(view, &file_units);
             }
             by_file.entry(shown).or_default().extend(file_units);
-            if let Some(text) = file
-                .new
-                .as_ref()
-                .and_then(|side| self.blobs.texts.get(&side.oid))
-            {
-                folds.texts.insert(shown.to_owned(), Arc::clone(text));
-            }
-            let syntax = self.blobs.file_syntax(view, file);
-            folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
         }
-        folds.single_file = by_file.len() == 1;
         let offload = folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
         let units: Vec<UnitId> = folder
             .files
@@ -740,16 +776,14 @@ impl Model {
             .filter_map(|path| by_file.remove(path.as_str()))
             .flatten()
             .collect();
+        let target = InstalledTarget::Folder(folder.clone());
         LayoutRequest {
-            target: InstalledTarget::Folder(folder),
+            presentation: target.presentation(self.presented),
+            target,
             shown: self.shown,
             laid,
             units,
             folds: Arc::new(folds),
-            presentation: Presentation {
-                view: DiffView::Hunks,
-                ..self.presented
-            },
             wrap_room: self.wrap_room_for(false),
             offload,
         }
@@ -811,10 +845,6 @@ impl Model {
         self.selected_layout
             .key_builds
             .set(self.selected_layout.key_builds.get() + 1);
-        let (pdf, data) = match &request.target {
-            InstalledTarget::File(path) => (request.folds.pdf.clone(), self.data.layout_key(path)),
-            InstalledTarget::Folder(_) => (None, None),
-        };
         RequestStamp {
             id,
             shown: request.shown,
@@ -826,8 +856,11 @@ impl Model {
             wrap_room: request.wrap_room,
             context: request.folds.context,
             approved: request.folds.approved,
-            pdf,
-            data,
+            pdf: request.folds.pdf.clone(),
+            data: request
+                .target
+                .diff_file()
+                .and_then(|path| self.data.layout_key(path)),
         }
     }
 
@@ -848,40 +881,20 @@ impl Model {
                     .map(review_core::analysis::CompletedDiff::key)
             || stamp.revision != self.snapshot.as_ref().map(|snapshot| snapshot.revision)
             || stamp.policy != self.policy()
+            || stamp.presentation != target.presentation(self.presented)
             || stamp.context != self.folds.context
             || stamp.approved != self.folds.approved
         {
             return false;
         }
-        match (target, &self.folder, &self.selected) {
-            (InstalledTarget::Folder(expected), Some(current), _) => {
-                if expected != current
-                    || stamp.presentation
-                        != (Presentation {
-                            view: DiffView::Hunks,
-                            ..self.presented
-                        })
-                    || stamp.wrap_room != self.wrap_room_for(false)
-                {
-                    return false;
-                }
-            }
-            (InstalledTarget::File(expected), None, Some(current)) => {
-                let data_key = self.data.layout_key(expected);
-                let wrap_room =
-                    self.wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
-                if expected != current
-                    || stamp.presentation != self.presented
-                    || stamp.wrap_room != wrap_room
-                    || stamp.pdf != self.pdf_rows(expected)
-                    || stamp.data != data_key
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-        same_fold_state(folds, &self.folds, &self.pending)
+        let path = target.diff_file();
+        let data = path.and_then(|path| self.data.layout_key(path));
+        target.matches_selection(self)
+            && stamp.wrap_room
+                == self.wrap_room_for(data.as_ref().is_some_and(DataLayoutKey::is_entries))
+            && stamp.pdf == path.and_then(|path| self.pdf_rows(path))
+            && stamp.data == data
+            && same_fold_state(folds, &self.folds, &self.pending)
     }
 
     /// Takes in the result of a background selected-layout job: stages it for publication when
@@ -1123,8 +1136,18 @@ impl Model {
     /// Reopens the review buffer at the cursor saved before a live capture, while the reviewer is
     /// still in buffer mode.
     fn apply_buffer_restore(&mut self, restore: BufferRestore) {
-        let BufferRestore { cursor, had_hunk } = restore;
-        self.enter_buffer();
+        let BufferRestore {
+            path,
+            cursor,
+            had_hunk,
+        } = restore;
+        if self
+            .installed_view()
+            .and_then(|view| view.target.diff_file())
+            == Some(path.as_str())
+        {
+            self.enter_buffer();
+        }
         if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
             self.set_buffer_cursor(cursor.row, cursor.col);
             if had_hunk && self.buffer_hunk() != Some(self.hunk) {

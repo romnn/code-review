@@ -215,8 +215,7 @@ impl Model {
 
     /// Whether the selected file's name says it is a PDF.
     pub(super) fn names_pdf(&self) -> bool {
-        self.selected
-            .as_deref()
+        self.diff_file()
             .is_some_and(|path| path.to_ascii_lowercase().ends_with(".pdf"))
     }
 
@@ -230,7 +229,7 @@ impl Model {
             self.pdfs.read = None;
         }
         // The viewer belongs to the diff it opened over, and its renders to the PDF's blobs.
-        let selected = self.selected.as_deref();
+        let selected = self.diff_file();
         if self
             .pdfs
             .viewer
@@ -316,7 +315,7 @@ impl Model {
     /// were read, and in the diff its selected hunk is the PDF's unit, not a rename's.
     #[must_use]
     pub fn approves_pdf(&self) -> bool {
-        if self.folder.is_some() || self.pdfs.pages().is_none() {
+        if !self.shows_pdf() {
             return false;
         }
         if self.mode == super::Mode::Tree {
@@ -347,16 +346,12 @@ impl Model {
     /// Whether the selected file is a PDF whose pages were read.
     #[must_use]
     pub fn shows_pdf(&self) -> bool {
-        self.folder.is_none() && self.pdfs.pages().is_some()
+        self.diff_file().is_some() && self.pdfs.pages().is_some()
     }
 
     /// What the selected PDF's unit shows, for its rows.
     pub(super) fn pdf_rows(&self, path: &str) -> Option<PdfRows> {
-        let wanted = self
-            .pdfs
-            .wanted
-            .as_ref()
-            .filter(|_| self.folder.is_none())?;
+        let wanted = self.pdfs.wanted.as_ref()?;
         let shows = match self.read_pdf(wanted)? {
             Ok(Read::NotPdf) => return None,
             Err(

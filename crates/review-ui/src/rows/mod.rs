@@ -163,8 +163,6 @@ impl RowKind {
 /// What a row folds or unfolds when toggled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Fold {
-    /// A file section, by index into [`Layout::files`].
-    File(usize),
     /// A collapsed move, formatting-only or noise unit, which expands to show its code.
     Expand(UnitId),
     /// Unchanged lines left out before the head line `at` of a file section.
@@ -553,8 +551,6 @@ pub struct FileSection {
     pub noise: Option<&'static str>,
     /// The header's row.
     pub header_row: usize,
-    /// Whether the section is folded to its header.
-    pub collapsed: bool,
     /// Whether the file exists at the head, so it can be shown in full.
     pub has_head: bool,
     /// The head file's line count, once its text has loaded.
@@ -600,15 +596,12 @@ pub struct Folds {
     pub texts: HashMap<String, Arc<FullText>>,
     /// Extra unchanged lines revealed in a gap, by path and the head line the gap ends at.
     pub gaps: HashMap<(String, usize), usize>,
-    /// Files folded or unfolded by the reviewer, by path; others fold when fully reviewed.
-    pub files: HashMap<String, bool>,
     /// Units whose bodies the reviewer folded.
     pub units: HashSet<UnitId>,
     /// Approved units the reviewer unfolded; other approved units show only their header,
     /// unless `approved` shows them all.
     pub opened: HashSet<UnitId>,
-    /// Whether approved units and fully reviewed files fold by default or show like any other,
-    /// in the hunks view; the file view shows them all.
+    /// Whether approved units fold by default in the hunks view.
     pub approved: Approved,
     /// How much of a file its section shows: the whole file without hunk headers, or each hunk
     /// with a few lines around it.
@@ -711,7 +704,6 @@ impl Default for Folds {
             context: 3,
             texts: HashMap::new(),
             gaps: HashMap::new(),
-            files: HashMap::new(),
             units: HashSet::new(),
             opened: HashSet::new(),
             approved: Approved::Folded,
@@ -919,37 +911,6 @@ pub(crate) fn build_until(
             continue;
         };
         let mut section = file_section(view, &group, folds);
-        if folds.single_file {
-            section.header_row = layout.rows.len();
-            section.collapsed = false;
-            let path = section.path.clone();
-            layout.files.push(section);
-            // An empty row where a folder's diff names the file, so the file's code shows on
-            // the same rows alone as first in its folder's diff.
-            push_plain(
-                &mut layout,
-                file_index,
-                first,
-                RowKind::Spacer,
-                String::new(),
-            );
-            if data::lay_out(&mut layout, file_index, first, &path, folds) {
-                continue;
-            }
-            let text = folds.texts.get(&path).cloned();
-            section_rows(
-                &mut layout,
-                view,
-                file_index,
-                &group,
-                file_units.get(&path).map_or(&[][..], Vec::as_slice),
-                text.as_deref(),
-                folds.context,
-                folds,
-                &notes,
-            );
-            continue;
-        }
         if file_index > 0 {
             push_plain(
                 &mut layout,
@@ -959,39 +920,37 @@ pub(crate) fn build_until(
                 String::new(),
             );
         }
-        section.header_row = layout.rows.len();
-        layout.rows.push(note_row(
-            file_index,
-            first,
-            None,
-            Note {
-                fold: Some(Fold::File(file_index)),
-                ..Note::plain(RowKind::FileHeader, section.path.clone())
-            },
-        ));
-        let collapsed = section.collapsed;
+        let header_row = layout.rows.len();
+        section.header_row = header_row;
         let path = section.path.clone();
+        // Reserve the header row beneath a single file's title to keep its code aligned.
+        let (kind, label) = if folds.single_file {
+            (RowKind::Spacer, String::new())
+        } else {
+            (RowKind::FileHeader, path.clone())
+        };
+        push_plain(&mut layout, file_index, first, kind, label);
         layout.files.push(section);
-        if collapsed {
-            // Units still need a header row for navigation and marking.
-            for &unit in &group {
-                layout
-                    .unit_rows
-                    .entry(unit)
-                    .or_insert(layout.rows.len() - 1);
+        if !folds.single_file
+            && folds.view == DiffView::Hunks
+            && group.iter().all(|&unit| folds.is_folded(view, unit))
+        {
+            for unit in group {
+                layout.unit_rows.entry(unit).or_insert(header_row);
             }
             continue;
         }
-        let text = folds.texts.get(&path).cloned();
-        let context = folds.context;
+        if data::lay_out(&mut layout, file_index, first, &path, folds) {
+            continue;
+        }
         section_rows(
             &mut layout,
             view,
             file_index,
             &group,
             file_units.get(&path).map_or(&[][..], Vec::as_slice),
-            text.as_deref(),
-            context,
+            folds.texts.get(&path).map(Arc::as_ref),
+            folds.context,
             folds,
             &notes,
         );
@@ -1067,13 +1026,6 @@ fn file_section(view: &Source<'_>, group: &[UnitId], folds: &Folds) -> FileSecti
         }
     }
     let total = group.len();
-    // A file whose units all fold folds with them, unless the reviewer chose: a flagged or
-    // changed unit never folds, so neither does its file.
-    let collapsed = folds.files.get(&path).copied().unwrap_or(
-        folds.view == DiffView::Hunks
-            && total > 0
-            && group.iter().all(|&unit| folds.is_folded(view, unit)),
-    );
     FileSection {
         has_head: file.is_some_and(|file| file.new.is_some()),
         lines: folds.texts.get(&path).map(|text| text.lines.len()),
@@ -1091,7 +1043,6 @@ fn file_section(view: &Source<'_>, group: &[UnitId], folds: &Folds) -> FileSecti
         changed,
         moved,
         header_row: 0,
-        collapsed,
         units: group.to_vec(),
         change: group.first().and_then(|&unit| view.file_change(unit).ok()),
     }
@@ -3004,25 +2955,6 @@ mod tests {
         assert!(!edits(&folded), "folding hides the edits");
     }
 
-    /// A folded file keeps only its header, and its units point at it.
-    #[test]
-    fn folded_files_keep_their_header() {
-        let (_dir, layout) = demo_layout(&Folds::default());
-        let path = layout.files[0].path.clone();
-        let folds = Folds {
-            files: HashMap::from([(path, true)]),
-            ..Folds::default()
-        };
-        let (_dir, folded) = demo_layout(&folds);
-        let section = &folded.files[0];
-        assert!(section.collapsed);
-        let next = folded.rows.get(section.header_row + 1).unwrap();
-        assert_eq!(next.kind(), RowKind::Spacer);
-        for unit in &section.units {
-            assert_eq!(folded.unit_rows[unit], section.header_row);
-        }
-    }
-
     /// Only a hunk's own header and body name it: file headers, gaps, unchanged context and
     /// notes belong to no hunk, so a hunk command can never reach another file's hunk through
     /// them, folded files included.
@@ -3079,7 +3011,6 @@ mod tests {
         let text = Arc::new(FullText::new(&engine));
         let folds = Folds {
             texts: HashMap::from([("src/engine.rs".to_owned(), Arc::clone(&text))]),
-            files: HashMap::from([("src/engine.rs".to_owned(), false)]),
             ..Folds::default()
         };
         let (_dir, layout) = demo_layout(&folds);
@@ -3221,7 +3152,6 @@ mod tests {
                 .any(|row| matches!(row.kind(), RowKind::Added | RowKind::Removed)),
             "approved code shows"
         );
-        assert!(!layout.files[0].collapsed, "a reviewed file stays open");
         assert!(layout.rows.iter().all(|row| row.kind() != RowKind::Header));
 
         let folded = layout.hunks[0].unit;
@@ -3365,8 +3295,8 @@ mod tests {
         assert!(unfolded);
     }
 
-    /// Showing approved hunks lays them out like any other, context and gaps included, and a
-    /// fully reviewed file no longer folds to its header; the reviewer's own folds still win.
+    /// Showing approved hunks includes their context and gaps.
+    /// The reviewer's folds still apply.
     #[test]
     fn approved_hunks_show_on_request() {
         let (_dir, shown) = approved_engine(Folds {
@@ -3389,14 +3319,6 @@ mod tests {
                 .filter_map(Row::note)
                 .all(|note| !note.folded)
         );
-
-        let (_dir, sections) = approved_engine(Folds::default());
-        assert!(sections.files[0].collapsed, "a fully reviewed file folds");
-        let (_dir, sections) = approved_engine(Folds {
-            approved: Approved::Shown,
-            ..Folds::default()
-        });
-        assert!(!sections.files[0].collapsed);
 
         let first = [shown.hunks[0].unit];
         let (_dir, refolded) = approved_engine(Folds {

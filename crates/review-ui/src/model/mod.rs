@@ -1245,7 +1245,7 @@ impl Model {
     /// Lays out the selected file's diff after something it shows changed (marks, folds, text
     /// or highlights arriving, a new revision), keeping the selected hunk.
     fn rebuild(&mut self) {
-        if self.folder.is_some() {
+        if self.folder.is_some() && self.diff_file().is_none() {
             self.rebuild_folder();
             return;
         }
@@ -1539,7 +1539,6 @@ impl Model {
         // The selected file, blank while its text was read, lays out with the next frame, so
         // no key acts on rows no frame showed.
         let waited = self.rows.rows.is_empty()
-            && self.folder.is_none()
             && self
                 .selected_head()
                 .is_some_and(|head| !self.blobs.holds(&head) && read.asked.contains(&head));
@@ -1590,7 +1589,7 @@ impl Model {
     /// The blob of the selected file's head, in what the diff lays out, when it is a regular
     /// file's.
     fn selected_head(&self) -> Option<ObjectId> {
-        let path = self.selected.as_deref()?;
+        let path = self.diff_file()?;
         let laid = self.laid_out()?;
         let view = laid.source()?;
         let unit = *view.units_of_file(path).first()?;

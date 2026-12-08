@@ -334,7 +334,7 @@ impl Model {
     /// The rows themselves stay, and with them a selection, the find matches and the search's
     /// place, which all name text rather than screen rows.
     pub(super) fn follow_wrap(&mut self) {
-        let requested_data = self.folder.is_none() && self.data.shows_entries();
+        let requested_data = self.diff_file().is_some() && self.data.shows_entries();
         let requested_room = self.wrap_room_for(requested_data);
         match self.selected_layout.check_wrap_room(requested_room) {
             super::selected::ActiveWrap::Matches => return,

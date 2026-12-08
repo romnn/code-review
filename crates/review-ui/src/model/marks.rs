@@ -63,76 +63,49 @@ impl Model {
                 .map_or_else(nothing, super::pending::Pending::refusal));
         }
         let installed = self.installed_view();
-        let selected = self.selected.as_deref();
-        match self.mode {
-            Mode::Tree => self.tree_review_target(installed, selected),
-            Mode::Diff if self.folder.is_some() => {
-                let Some(InstalledTarget::Folder(folder)) = installed.map(|view| &view.target)
-                else {
-                    if self.selected_layout.has_active() {
-                        return Err("The folder's diff is still loading; wait for it to show \
-                                    before marking it."
-                            .to_owned());
-                    }
-                    return Err(nothing());
-                };
-                let file = self.hunk_section().ok_or_else(nothing)?;
-                if !folder.files.contains(&file.path) {
-                    return Err(nothing());
-                }
-                let units = self.hunk_units();
-                if units.is_empty() {
-                    return Err(nothing());
-                }
-                Ok((
-                    units,
-                    format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len()),
-                ))
+        if self.mode == Mode::Tree {
+            return self.tree_review_target(installed, self.selected.as_deref());
+        }
+        let Some(installed) = installed.filter(|view| view.target.matches_selection(self)) else {
+            if self.selected_layout.has_active()
+                && (self.folder.is_some() || self.diff_file().is_some())
+            {
+                return Err(format!(
+                    "The {}'s diff is still loading; wait for it to show before marking it.",
+                    self.whole()
+                ));
             }
-            Mode::Diff | Mode::Buffer => {
-                let matches_installed = self.folder.is_none()
-                    && selected.is_some()
-                    && matches!(
-                        installed.map(|view| &view.target),
-                        Some(InstalledTarget::File(path)) if selected == Some(path.as_str())
-                    );
-                if !matches_installed {
-                    if self.folder.is_none()
-                        && selected.is_some()
-                        && self.selected_layout.has_active()
-                    {
-                        return Err(
-                            "The file's diff is still loading; wait for it to show before \
-                                    marking it."
-                                .to_owned(),
-                        );
-                    }
-                    return Err(nothing());
-                }
-                if self.mode == Mode::Diff && self.shows_data() {
-                    return self.data_marks();
-                }
-                if self.mode == Mode::Diff {
-                    let units = self.hunk_units();
-                    if units.is_empty() {
-                        return Err(nothing());
-                    }
-                    // A PDF's one unit is the whole PDF, whatever page shows.
-                    let what = if self.approves_pdf() {
-                        "the PDF".to_owned()
-                    } else {
-                        format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len())
-                    };
-                    return Ok((units, what));
-                }
-                let hunk = self.buffer_hunk().ok_or_else(nothing)?;
-                let units = vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit];
-                Ok((
-                    units,
-                    format!("hunk {} of {}", hunk + 1, self.rows.hunks.len()),
-                ))
+            return Err(nothing());
+        };
+        if self.mode == Mode::Buffer {
+            let hunk = self.buffer_hunk().ok_or_else(nothing)?;
+            let units = vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit];
+            return Ok((
+                units,
+                format!("hunk {} of {}", hunk + 1, self.rows.hunks.len()),
+            ));
+        }
+        if self.shows_data() {
+            return self.data_marks();
+        }
+        if let InstalledTarget::Folder(folder) = &installed.target
+            && folder.only_file().is_none()
+        {
+            let file = self.hunk_section().ok_or_else(nothing)?;
+            if !folder.files.contains(&file.path) {
+                return Err(nothing());
             }
         }
+        let units = self.hunk_units();
+        if units.is_empty() {
+            return Err(nothing());
+        }
+        let what = if self.approves_pdf() {
+            "the PDF".to_owned()
+        } else {
+            format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len())
+        };
+        Ok((units, what))
     }
 
     /// Resolves the tree cursor's review target strictly from `installed`, never from a blank or
@@ -168,6 +141,9 @@ impl Model {
                 && folder.path == node.path
                 && folder.files.iter().eq(files.iter())
             {
+                if self.shows_data() {
+                    return self.data_marks();
+                }
                 return Ok((view.units.clone(), node.path.clone()));
             }
             if self.folder.as_ref().is_some_and(|folder| {
@@ -559,8 +535,8 @@ impl Model {
     }
 
     /// The hunks after the selected one, coming around to it, as their units and the lines
-    /// of their changes, which an approval moves on along: the rows it lays out again may drop
-    /// hunks, as a folder's diff folds a done file to its path.
+    /// of their changes.
+    /// An approval uses these to advance after the rows lay out again.
     fn hunks_after(&self) -> Vec<(UnitId, Option<usize>)> {
         let hunks = &self.rows.hunks;
         let next = (self.hunk + 1).min(hunks.len());
@@ -609,7 +585,7 @@ impl Model {
         self.reveal_hunk();
         let status = match (self.folded_open_file(), self.next_open_file()) {
             (Some(path), _) => format!("{path} still needs review; its hunks are folded."),
-            (None, Some(path)) if self.look().cross_files && self.folder.is_none() => {
+            (None, Some(path)) if self.look().cross_files && self.diff_file().is_some() => {
                 format!("This file is done; ] goes on to {path}.")
             }
             (None, Some(path)) => {

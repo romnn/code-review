@@ -223,10 +223,7 @@ impl Model {
     /// Follows the selected file's pair in `view`, as its rows are laid out, and starts
     /// comparing it unless it is compared or another pair is being compared.
     pub(super) fn follow_comparison(&mut self, view: &review_core::Changes<'_>) {
-        let opaque = match (&self.folder, &self.selected) {
-            (None, Some(path)) => opaque_pair(view, path),
-            _ => None,
-        };
+        let opaque = self.diff_file().and_then(|path| opaque_pair(view, path));
         self.follow_pdf(opaque.as_ref());
         // A PDF compares its selected page pair once its pages are read, until the reviewer
         // hides it, where its pages do not open in the page viewer; one that shows as a binary

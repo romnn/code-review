@@ -1277,10 +1277,10 @@ it, muted, so it never reads as code.
     folders, Enter folds a folder or opens a file, Tab or `0` opens the diff, Space approves or
     unapproves the file or folder, `!` flags it and `u` resets it. On a folder the diff shows
     the folder's diff, as lazygit does: every change of the files the tree shows of it, folded
-    folders' files too, each file under its path, always in the hunks view so a broad folder
-    reads as its changes alone, a file whose hunks all fold folding to its path. Tab, `0`, a
-    click in it or anything else that gives the diff the keys focuses the folder's diff as
-    lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
+    folders' files too. A folder showing one file uses that file's own diff. With several files,
+    each appears under its path in the hunks view, and a file whose hunks all fold folds to its
+    path. Tab, `0`, a click in it or anything else that gives the diff the keys focuses the
+    folder's diff as lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
     step through the hunks of all its files in tree order across their separators, Space, `!`
     and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
     the header names the selected hunk's file and scope, and `=` and Enter open that file
@@ -1534,15 +1534,14 @@ it, muted, so it never reads as code.
   whole marks nothing, since its color says so. A mark is the line's red or green one step of
   lightness beyond its line, its code made to read on it.
 - **Density.** The rows' spacing is its own setting, `[diff] density`, and one rule in
-  `rows::present`: the diff is blocks (in the hunks view each hunk with the unchanged lines
-  around it, told apart by its unit and display hunk rather than by a header row; each gap of
+  `rows::present`: the diff is blocks (each continuous stretch of code; each gap of
   unchanged lines; each note; each run of folded hunks' headers; each file of a folder's
   diff), and the density sets how many blank rows stand between two blocks: none at
   `compact`, one at `normal` (the default) and two at `comfortable`, never at the top, and
   under a file's header only before a gap. So at `normal` and `comfortable` every gap stands
-  apart, a blank row above and below, whatever is next to it. The file view reads as the file,
-  its hunks marked by their bars, so it puts no air between them. A window also grows the line height from `compact` to
-  `comfortable`, toward Zed's; a terminal's lines cannot grow, so there the second blank row is
+  apart, with blank rows around it. When context runs from one hunk straight into the next,
+  their bars mark the changes within one block of code. A window also grows the line height
+  from `compact` to `comfortable`, toward Zed's; a terminal's lines cannot grow, so there the second blank row is
   what makes `comfortable` roomier than `normal`. Two rows of air rather than a blank row
   inside a hunk, because a hunk's header and its code read as one only while nothing
   separates them. Every row keeps one height, and the air is whole blank rows, so

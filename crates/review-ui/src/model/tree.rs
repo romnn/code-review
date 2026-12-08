@@ -309,10 +309,10 @@ impl Model {
 
     /// Builds the selected file's diff at the place the reviewer left it.
     pub(super) fn show_selected(&mut self) {
-        let Some(path) = self.selected.clone() else {
+        let Some(path) = self.diff_file() else {
             return;
         };
-        let place = self.places.get(&path).cloned();
+        let place = self.places.get(path).cloned();
         self.hunk = 0;
         self.pending_nav.reset();
         self.pending_nav
@@ -323,14 +323,12 @@ impl Model {
         self.request_layout();
     }
 
-    /// Remembers the selected hunk and the row at the top of the shown file; a folder's diff
-    /// is no file's place, and a data view keeps the place its text was left at, which `d`
-    /// comes back to.
+    /// Remembers the selected hunk and the top row of a single file's text diff.
     pub(super) fn remember_place(&mut self) {
-        if self.folder.is_some() || self.shows_data() || self.layout_pending_initial() {
+        if self.shows_data() || self.layout_pending_initial() {
             return;
         }
-        if let Some(path) = self.selected.clone() {
+        if let Some(path) = self.diff_file().map(str::to_owned) {
             let offset = self.diff_scroll.offset();
             let top = super::present::diff_anchor(&self.rows, offset).top;
             let key = self
@@ -387,12 +385,11 @@ impl Model {
     #[must_use]
     pub fn adjacent_file(&self, forward: bool) -> Option<usize> {
         let visible = self.visible_tree();
+        let file = self.diff_file();
         let from = match self.mode {
-            Mode::Diff | Mode::Buffer if self.folder.is_none() => {
-                self.selected.as_deref().and_then(|path| {
-                    state::cursor_position(&self.tree, &visible, path, NodeKind::File)
-                })
-            }
+            Mode::Diff | Mode::Buffer if file.is_some() || self.folder.is_none() => file
+                .and_then(|path| state::cursor_position(&self.tree, &visible, path, NodeKind::File))
+                .or_else(|| self.folder.as_ref().map(|_| self.tree_cursor)),
             Mode::Tree => Some(self.tree_cursor.min(visible.len().saturating_sub(1))),
             Mode::Diff | Mode::Buffer => {
                 let cursor = self.tree_cursor.min(visible.len().saturating_sub(1));
@@ -508,7 +505,11 @@ impl Model {
         // its place.
         if self.folder.is_some() {
             self.enter_mode(Mode::Diff);
-            self.follow_view();
+            if self.diff_file().is_some() {
+                self.reveal_hunk();
+            } else {
+                self.follow_view();
+            }
             return;
         }
         if let Some(path) = self
@@ -630,12 +631,12 @@ impl Model {
         }
     }
 
-    /// A file of the folder's diff that still needs the reviewer though no hunk of it is to
-    /// review in its rows, as when the reviewer folded them; `None` outside a folder's diff.
-    /// What is left to review comes from the review state, never from what the rows show.
-    #[must_use]
-    pub fn folded_open_file(&self) -> Option<String> {
-        let folder = self.folder.as_ref()?;
+    /// A file with remaining review whose hunks all folded to its path in the folder's diff.
+    pub(super) fn folded_open_file(&self) -> Option<String> {
+        let folder = self
+            .folder
+            .as_ref()
+            .filter(|folder| folder.only_file().is_none())?;
         let files: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
         let reviewable: HashSet<&str> = (0..self.rows.hunks.len())
             .filter(|&hunk| self.hunk_open(hunk))
@@ -681,10 +682,9 @@ impl Model {
         };
         let count = files.len();
         // After a folder's diff, the files after the folder's.
-        let selected = match &self.folder {
-            Some(folder) => folder.files.last().map(String::as_str),
-            None => self.selected.as_deref(),
-        };
+        let selected = self
+            .diff_file()
+            .or_else(|| self.folder.as_ref()?.files.last().map(String::as_str));
         let here = files
             .iter()
             .position(|node| Some(node.path.as_str()) == selected);

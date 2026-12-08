@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A folder showing one changed file uses that file's own view, folds, spacing and diff actions.
+  Consecutive lines read without extra blank rows between hunks.
+
 - **Breaking:** PDF previews now use pdfium-wasm on every release target, with memory and time
   limits and cancellation. Build with the default features for PDF support. Remove
   `--features pdf-rust` and any `--no-default-features` used to select it. You can also remove

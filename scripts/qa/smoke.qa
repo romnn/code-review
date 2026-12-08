@@ -162,7 +162,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\."
-expect "row_count":59,
+expect "row_count":58,
 shot 07b-approved-shown
 key z shift-a
 state
@@ -312,24 +312,24 @@ key u
 key 0
 scroll 5000
 state
-expect "scroll_offset":1476.0,
+expect "scroll_offset":1448.0,
 key ,
 key tab
 key f o n t
 state
 expect "cursor":"Font size: 10 pt"
-expect "scroll_offset":1059.0,
+expect "scroll_offset":1038.0,
 key escape
 key escape
 state
-expect "scroll_offset":(1476\.0|1475\.99[0-9]*),
+expect "scroll_offset":(1448\.0|1447\.99[0-9]*),
 # A mouse wheel's notch glides three lines up, and six lines down stop at the end, never past it.
 wheel -3 lines
 state
-expect "scroll_offset":(1392\.0|1391\.99[0-9]*),
+expect "scroll_offset":(1364\.0|1363\.99[0-9]*),
 wheel 6 lines
 state
-expect "scroll_offset":1476.0,
+expect "scroll_offset":1448.0,
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.
@@ -355,7 +355,7 @@ key escape
 # A file's place is kept by row, not pixels: scrolled in one density, back up from its end, it
 # shows the same line at the top after the settings below change the density.
 file src/engine.rs
-scroll -700
+scroll -672
 state
 expect "rows":\[\{"row":27,"source":23,
 file src/compat.rs
@@ -434,10 +434,12 @@ expect "selection":null
 # keeping it: on its first and last characters, never on the one beside it, the blank past the
 # line's end, another line, the title bar, which opens the window menu, or the find field, and
 # a miss says nothing. The title's double click above copied "ledger".
+scroll -5000
+scroll 1110
 drag 517 143 599 143
 state
 expect "selected_text":"balances"
-expect "scroll_offset":1170\.0
+expect "scroll_offset":1110\.0
 click 604 143 right
 click 550 233 right
 hit 1593 143
@@ -445,7 +447,7 @@ expect "region":"diff-scrollbar"
 click 1593 143 right
 click 1593 900 right
 state
-expect "scroll_offset":1170\.0
+expect "scroll_offset":1110\.0
 click 300 18 right
 clipboard
 expect ^"ledger"$

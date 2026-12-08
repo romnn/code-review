@@ -253,6 +253,11 @@ state
 expect "mode":"Tree"
 expect "folder":"src"
 expect "rows":\[\{"row":0,"source":0,"kind":"FileHeader"
+key v
+state
+expect "folder":"src"
+expect "view":"file","effective_view":"hunks"
+key v
 shot 06-folder-diff
 key tab
 state
@@ -265,7 +270,6 @@ expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"[A-Za-z]*
 key j j j
 state
 expect "hunk":3,"hunks":11
-# A folder's diff counts every hunk of its files.
 expect "pill":"hunk 4/11"
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Open"
 key space
@@ -288,6 +292,11 @@ key k k
 state
 expect "folder":"src/generated"
 expect "rows":\[\{"row":0,"source":0,"kind":"Spacer"
+key v
+state
+expect "folder":"src/generated"
+expect "view":"file","effective_view":"file"
+key v
 shot 06-one-file-folder
 file src/engine.rs
 key 0

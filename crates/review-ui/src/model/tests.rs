@@ -8276,6 +8276,41 @@ fn a_review_buffer_keeps_its_hunk_under_the_cursor() {
     assert!(selected_text(model).contains("two"));
 }
 
+/// Reverting the only changed file in a folder closes its review buffer and shows the file
+/// the tree cursor lands on.
+#[test]
+fn a_capture_leaves_the_buffer_of_a_folder_that_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = "const VALUE: u32 = 0;";
+    let after = "const VALUE: u32 = 1;";
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[("src/a.rs", before), ("z.rs", before)],
+        &[("src/a.rs", after), ("z.rs", after)],
+    );
+    let mut host = Host::open(review);
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    lay_out(&mut host);
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(host.model().folder(), Some("src"));
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/a.rs");
+
+    std::fs::write(repo.join("src/a.rs"), before).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+
+    let model = host.model();
+    assert_eq!(model.tree_node().unwrap().path, "z.rs");
+    assert_eq!(model.mode, Mode::Diff);
+    assert!(model.buffer.is_none());
+    assert_eq!(model.folder(), None);
+    assert_eq!(model.shown_file(), Some("z.rs"));
+    assert_eq!(hunk_file(model), "z.rs");
+}
+
 /// A folder the tree cursor lands on because the one under it went takes the review keys as
 /// soon as a frame shows the cursor there; before that frame, a key acts on what showed.
 #[test]
@@ -11399,9 +11434,8 @@ fn files_under(model: &Model, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// On a folder, the diff shows every change of the folder's files, each under its path and in
-/// the hunks view, as lazygit shows a folder's diff; on a file again, that file's diff shows
-/// where the reviewer left it.
+/// A folder shows its files in tree order under their paths.
+/// Returning to a file restores the reviewer's place.
 #[test]
 fn a_folder_under_the_cursor_shows_its_files_diffs() {
     let dir = tempfile::tempdir().unwrap();
@@ -11434,11 +11468,7 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
         .filter(|row| row.kind() == rows::RowKind::FileHeader)
         .count();
     assert_eq!(headers, expected.len());
-    assert_eq!(
-        model.rows.presentation.view,
-        crate::config::DiffView::Hunks,
-        "a folder's diff shows its hunks apart, whatever the view"
-    );
+    assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
 
     // Another folder shows its own files.
     let docs = folder_at(host.model(), "docs");
@@ -11456,6 +11486,54 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
     assert_eq!(model.shown_file(), Some(engine));
     assert_eq!(model.rows.files.len(), 1);
     assert!((model.diff_scroll.offset() - top).abs() < f64::EPSILON);
+}
+
+/// A one-file folder and its file show exactly the same rows after a fold and a gap expansion.
+#[test]
+fn a_files_rows_are_the_same_under_its_folder() {
+    use crate::config::DiffView;
+    use crate::rows::RowKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = "src/b.txt";
+    let before = numbered_lines(47, &[], "0");
+    let after = numbered_lines(47, &[2, 9, 37, 44], "1");
+    let review = review_of(dir.path(), &[(path, &before)], &[(path, &after)]);
+
+    for view in [DiffView::File, DiffView::Hunks] {
+        let mut settings = settings();
+        settings.appearance.applied.view = view;
+        let mut host = Host::open_with(review.clone(), settings);
+        let parent = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(parent));
+        lay_out(&mut host);
+        host.settle();
+        assert_eq!(host.model().folder(), Some("src"));
+        assert_eq!(host.model().rows.presentation.view, view);
+
+        host.dispatch(Action::SwitchPane);
+        select_shown(&mut host, 0);
+        host.dispatch(Action::ToggleFold);
+        let model = host.model();
+        assert_eq!(model.rows.hunks.len(), 4, "folded hunks keep their stops");
+        let header = model.hunk_start().unwrap();
+        assert!(model.rows.rows[header].note().unwrap().folded);
+        if view == DiffView::Hunks {
+            let rows = &model.rows.rows;
+            let gap = rows
+                .iter()
+                .position(|row| row.kind() == RowKind::Gap)
+                .unwrap();
+            let before = rows.len();
+            host.update(|model| model.expand_gap(gap));
+            assert!(host.model().rows.rows.len() > before);
+        }
+        let folder = Arc::clone(&host.model().rows);
+        host.update(|model| model.show_file(path));
+        host.settle();
+        assert_eq!(host.model().shown_file(), Some(path));
+        assert_eq!(host.model().rows.rows, folder.rows, "{view:?}");
+    }
 }
 
 /// The window over a working-tree review of `files`, each changed near its top and its
@@ -11586,8 +11664,7 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/b.rs"));
     let next = model.hunk_units();
 
-    // The last hunk of a.rs approved, its section folds to its path, and the selection stays
-    // on the hunk it moved on to, in view.
+    // Approving the last hunk of a.rs folds it to its path and advances to b.rs.
     select_shown(&mut host, 0);
     host.dispatch(Action::ToggleApprove);
     host.settle();
@@ -11595,7 +11672,8 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     let model = host.model();
     assert_eq!(model.hunk_units(), next);
     assert!(model.hunk_in_view());
-    assert!(model.rows.files[0].collapsed, "a.rs is done");
+    let header = model.rows.files[0].header_row;
+    assert_eq!(model.rows.rows[header + 1].file, 1);
 }
 
 /// `=` and Enter in a folder's diff open the selected hunk's file: `=` as the whole file at the
@@ -14438,11 +14516,10 @@ fn an_added_pdf_shows_its_pages() {
     assert!(row_texts(&host).contains(&"Two".to_owned()));
 }
 
-/// A folder's diff shows a PDF's unit without the page rows of its file's own diff, which
-/// belong to the pair that diff read.
+/// A PDF shows its page rows when it is the only file in the diff.
 #[cfg(feature = "pdf")]
 #[test]
-fn a_folder_shows_no_page_rows() {
+fn a_folder_shows_page_rows_only_when_the_pdf_is_alone() {
     use crate::pdf::testing::pdf;
     let dir = tempfile::tempdir().unwrap();
     let review = review_of(
@@ -14464,6 +14541,7 @@ fn a_folder_shows_no_page_rows() {
             .iter()
             .any(|text| text.starts_with("Base 2/2"))
     );
+    let file_rows = Arc::clone(&host.model().rows);
     let docs = folder_at(host.model(), "docs");
     host.update(|model| model.tree_move_to(docs));
     host.settle();
@@ -14475,6 +14553,13 @@ fn a_folder_shows_no_page_rows() {
             .any(|text| text.starts_with("Base") || text == "New"),
         "{texts:#?}"
     );
+
+    filter_tree(&mut host, "doc.pdf");
+    let docs = folder_at(host.model(), "docs");
+    host.update(|model| model.tree_move_to(docs));
+    host.settle();
+    assert_eq!(host.model().folder(), Some("docs"));
+    assert_eq!(host.model().rows.rows, file_rows.rows);
 }
 
 /// The window over `review` in a terminal that shows images, where `P` shows or hides a PDF's
@@ -16988,6 +17073,84 @@ fn status_text(model: &Model) -> String {
         .text
 }
 
+/// The diff's keys act the same on the file shown by a folder as on the file directly.
+#[test]
+fn a_one_file_folders_diff_keys_act_on_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "src/Cargo.toml";
+    let manifest = |edition, version| {
+        formatdoc! {"
+            [package]
+            name = 'example'
+            edition = '{edition}'
+            version = '{version}'
+        "}
+    };
+    let review = review_of(
+        dir.path(),
+        &[(path, &manifest("2021", "0.1.0"))],
+        &[(path, &manifest("2024", "0.2.0"))],
+    );
+    let mut file = Host::open(review.clone());
+    let mut folder = Host::open(review);
+    file.update(|model| model.show_file(path));
+    let src = folder_at(folder.model(), "src");
+    folder.update(|model| model.tree_move_to(src));
+    lay_out(&mut file);
+    lay_out(&mut folder);
+
+    for action in [
+        Action::FocusDiff,
+        Action::ToggleData,
+        Action::NextHunk,
+        Action::ToggleBuffer,
+        Action::Copy,
+        Action::ToggleBuffer,
+        Action::Activate,
+        Action::Activate,
+    ] {
+        for host in [&mut file, &mut folder] {
+            if action == Action::Copy {
+                let row = host.model().buffer.as_ref().unwrap().cursor.row;
+                let press = TextPress {
+                    pane: Pane::Source,
+                    column: Column::Whole,
+                    pos: TextPos { row, col: 0 },
+                    screen: row,
+                    extend: false,
+                    target: None,
+                    pointer: pointer_at(row, 0),
+                };
+                host.update(|model| model.press_text(press));
+                host.update(|model| drag_to(model, TextPos { row, col: 7 }));
+                host.update(release);
+            }
+            host.dispatch(action);
+            host.settle();
+        }
+        let (file_model, folder_model) = (file.model(), folder.model());
+        assert_eq!(folder_model.folder(), Some("src"), "{action:?}");
+        assert_eq!(folder_model.rows.rows, file_model.rows.rows, "{action:?}");
+        assert_eq!(folder_model.mode, file_model.mode, "{action:?}");
+        assert_eq!(folder_model.hunk, file_model.hunk, "{action:?}");
+        assert_eq!(
+            folder_model.entry_head_line(),
+            file_model.entry_head_line(),
+            "{action:?}"
+        );
+        if let Some(buffer) = &file_model.buffer {
+            let other = folder_model.buffer.as_ref().unwrap();
+            assert!(
+                matches!(&other.origin, super::buffer::Origin::Review(opened) if opened == path)
+            );
+            assert_eq!(other.cursor, buffer.cursor, "{action:?}");
+            assert_eq!(other.cursor.row, 3, "the version entry's head line");
+        }
+        assert_eq!(folder.copied, file.copied, "{action:?}");
+    }
+    assert_eq!(folder.copied, ["version"]);
+}
+
 /// A JSON file's data view lists each change by its path, in the new version's order: the
 /// reworded note of an entry that was only spread over more lines, marked word by word, the
 /// added entry whole, and the reordered keys in both orders; no row is a hunk, and a long
@@ -18147,7 +18310,7 @@ fn a_held_key_in_a_data_view_marks_once() {
     host.update(|model| model.click_tree_row(position, index, 1));
     host.settle();
     assert_eq!(host.model().folder(), Some("config"));
-    assert!(!host.model().shows_data());
+    assert!(host.model().shows_data());
     host.key(Action::ToggleApprove, true);
     let model = host.model();
     assert!(
