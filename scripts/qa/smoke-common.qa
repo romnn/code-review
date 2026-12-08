@@ -256,29 +256,28 @@ expect "rows":\[\{"row":0,"source":0,"kind":"FileHeader"
 key v
 state
 expect "folder":"src"
-expect "view":"file","effective_view":"file"
+expect "view":"file","effective_view":"hunks"
 key v
 shot 06-folder-diff
 key tab
 state
 expect "mode":"Diff"
-expect "folder":"src","highlighted":true,"hunk":0,"hunks":18
-expect "pill":"hunk 1/18"
+expect "folder":"src","highlighted":true,"hunk":0,"hunks":11
+expect "pill":"hunk 1/11"
 # A folder's diff marks the folder alone; its files keep their usual rows.
 expect \{"path":"src","kind":"Directory","change":null,"progress":"[A-Za-z]*","marked":true
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"[A-Za-z]*","marked":false
 key j j j
 state
-expect "hunk":3,"hunks":18
-# A folder's diff counts every hunk of its files, including folded headers.
-expect "pill":"hunk 4/18"
+expect "hunk":3,"hunks":11
+expect "pill":"hunk 4/11"
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Open"
 key space
 state
 expect "mode":"Diff","area":"Diff","screen":"Split","selected":"[^"]*","shown":"[^"]*","folder":"src"
-expect "hunk":4,"hunks":18
+expect "hunk":4,"hunks":11
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Partial"
-expect "status":"Approved hunk 4 of 18
+expect "status":"Approved hunk 4 of 11
 shot 06-folder-diff-keys
 key k
 key u
@@ -293,6 +292,11 @@ key k k
 state
 expect "folder":"src/generated"
 expect "rows":\[\{"row":0,"source":0,"kind":"Spacer"
+key v
+state
+expect "folder":"src/generated"
+expect "view":"file","effective_view":"file"
+key v
 shot 06-one-file-folder
 file src/engine.rs
 key 0

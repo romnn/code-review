@@ -52,6 +52,40 @@ pub(super) enum InstalledTarget {
     Folder(FolderPreview),
 }
 
+enum DiffContent<'a> {
+    File(&'a str),
+    Folder(&'a FolderPreview),
+}
+
+impl InstalledTarget {
+    fn content(&self) -> DiffContent<'_> {
+        match self {
+            Self::File(path) => DiffContent::File(path),
+            Self::Folder(folder) => folder
+                .only_file()
+                .map_or(DiffContent::Folder(folder), DiffContent::File),
+        }
+    }
+
+    fn diff_file(&self) -> Option<&str> {
+        match self.content() {
+            DiffContent::File(path) => Some(path),
+            DiffContent::Folder(_) => None,
+        }
+    }
+
+    fn presentation(&self, selected: Presentation) -> Presentation {
+        if self.diff_file().is_some() {
+            selected
+        } else {
+            Presentation {
+                view: DiffView::Hunks,
+                ..selected
+            }
+        }
+    }
+}
+
 /// The diff view currently installed in `Model::rows` and `Model::hunk_rows`: the one owner of
 /// both painted rows and actionable review targets.
 #[derive(Debug, Clone)]
@@ -540,6 +574,7 @@ impl Model {
     /// Navigation intent is read from `self.pending_nav` when the resulting layout installs.
     #[tracing::instrument(skip_all)]
     pub(super) fn request_layout(&mut self) {
+        let target = self.resolve_layout_target();
         self.follow_text();
         let Some(laid) = self.laid_out() else {
             self.clear_selected_rows();
@@ -551,7 +586,11 @@ impl Model {
         self.follow_comparison(&view);
         self.follow_data(&view);
 
-        let Some(target) = self.resolve_layout_target(&view) else {
+        let Some(target) = target.filter(|target| {
+            target
+                .diff_file()
+                .is_none_or(|path| !self.file_waits_for_text(&view, path))
+        }) else {
             self.clear_installed_view_only();
             return;
         };
@@ -576,7 +615,7 @@ impl Model {
             return;
         }
 
-        let request = self.prepare_request(laid.clone(), &view, target);
+        let request = self.prepare_request(laid.clone(), &view, &target);
         if !request.offload {
             self.selected_layout.next_seq();
             self.selected_layout.waiting = None;
@@ -590,24 +629,17 @@ impl Model {
         self.queue_offloaded_request(request);
     }
 
-    /// Resolves the current file or folder target, returning `None` when nothing can lay out now
-    /// (no selection, missing folder, or a single file waiting for its head text).
-    fn resolve_layout_target(&mut self, view: &rows::Source<'_>) -> Option<InstalledTarget> {
-        let target = if let Some(path) = self.folder.as_ref().map(|folder| folder.path.clone()) {
+    /// Resolves the selected file or the folder's currently shown files.
+    fn resolve_layout_target(&mut self) -> Option<InstalledTarget> {
+        if let Some(path) = self.folder.as_ref().map(|folder| folder.path.clone()) {
             let files = self.folder_members(&path)?;
             if let Some(folder) = &mut self.folder {
                 folder.files.clone_from(&files);
             }
-            InstalledTarget::Folder(FolderPreview { path, files })
+            Some(InstalledTarget::Folder(FolderPreview { path, files }))
         } else {
-            InstalledTarget::File(self.selected.clone()?)
-        };
-        if let InstalledTarget::File(path) = &target
-            && self.file_waits_for_text(view, path)
-        {
-            return None;
+            self.selected.clone().map(InstalledTarget::File)
         }
-        Some(target)
     }
 
     /// Builds one immutable [`LayoutRequest`] in a single pass over the target file or folder,
@@ -616,7 +648,7 @@ impl Model {
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        target: InstalledTarget,
+        target: &InstalledTarget,
     ) -> LayoutRequest {
         let folds = Folds {
             context: self.folds.context,
@@ -625,20 +657,18 @@ impl Model {
             units: self.folds.units.clone(),
             opened: self.folds.opened.clone(),
             approved: self.folds.approved,
-            view: self.presented.view,
+            view: target.presentation(self.presented).view,
             layout: self.presented.layout,
-            single_file: true,
+            single_file: target.diff_file().is_some(),
             pending: self.pending.clone(),
             expanded: self.folds.expanded.clone(),
             syntax: HashMap::new(),
             pdf: None,
             data: None,
         };
-        match target {
-            InstalledTarget::File(path) => self.prepare_file_request(laid, view, path, folds),
-            InstalledTarget::Folder(folder) => {
-                self.prepare_folder_request(laid, view, folder, folds)
-            }
+        match target.content() {
+            DiffContent::File(path) => self.prepare_file_request(laid, view, target, path, folds),
+            DiffContent::Folder(folder) => self.prepare_folder_request(laid, view, folder, folds),
         }
     }
 
@@ -682,16 +712,17 @@ impl Model {
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        path: String,
+        target: &InstalledTarget,
+        path: &str,
         mut folds: Folds,
     ) -> LayoutRequest {
-        let units = view.units_of_file(&path);
+        let units = view.units_of_file(path);
         let mut est_lines = self.estimated_unit_lines(view, &units);
         if let Some(file) = units.first().and_then(|&unit| view.file(unit).ok()) {
             est_lines = est_lines.max(self.add_file_inputs(view, file, &mut folds));
         }
-        folds.pdf = self.pdf_rows(&path);
-        let data = self.data_view(view, &path);
+        folds.pdf = self.pdf_rows(path);
+        let data = self.data_view(view, path);
         let data_entries = data.as_ref().and_then(|data| match &data.shows {
             DataShows::Entries { entries, .. } => Some(entries.len()),
             DataShows::Fallback(_) => None,
@@ -701,7 +732,7 @@ impl Model {
             || data_entries.is_some_and(|count| count >= ASYNC_LAYOUT_LINES);
         folds.data = data;
         LayoutRequest {
-            target: InstalledTarget::File(path),
+            target: target.clone(),
             shown: self.shown,
             laid,
             units,
@@ -717,7 +748,7 @@ impl Model {
         &self,
         laid: Laid,
         view: &rows::Source<'_>,
-        folder: FolderPreview,
+        folder: &FolderPreview,
         mut folds: Folds,
     ) -> LayoutRequest {
         let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
@@ -729,13 +760,12 @@ impl Model {
                 continue;
             };
             let file_units: Vec<UnitId> = file.units.iter().map(|&index| view.id(index)).collect();
-            let full_lines = self.add_file_inputs(view, file, &mut folds);
+            self.add_file_inputs(view, file, &mut folds);
             if est_lines < ASYNC_LAYOUT_LINES {
-                est_lines += self.estimated_unit_lines(view, &file_units).max(full_lines);
+                est_lines += self.estimated_unit_lines(view, &file_units);
             }
             by_file.entry(shown).or_default().extend(file_units);
         }
-        folds.single_file = by_file.len() == 1;
         let offload = folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
         let units: Vec<UnitId> = folder
             .files
@@ -743,13 +773,14 @@ impl Model {
             .filter_map(|path| by_file.remove(path.as_str()))
             .flatten()
             .collect();
+        let target = InstalledTarget::Folder(folder.clone());
         LayoutRequest {
-            target: InstalledTarget::Folder(folder),
+            presentation: target.presentation(self.presented),
+            target,
             shown: self.shown,
             laid,
             units,
             folds: Arc::new(folds),
-            presentation: self.presented,
             wrap_room: self.wrap_room_for(false),
             offload,
         }
@@ -811,10 +842,6 @@ impl Model {
         self.selected_layout
             .key_builds
             .set(self.selected_layout.key_builds.get() + 1);
-        let (pdf, data) = match &request.target {
-            InstalledTarget::File(path) => (request.folds.pdf.clone(), self.data.layout_key(path)),
-            InstalledTarget::Folder(_) => (None, None),
-        };
         RequestStamp {
             id,
             shown: request.shown,
@@ -826,8 +853,11 @@ impl Model {
             wrap_room: request.wrap_room,
             context: request.folds.context,
             approved: request.folds.approved,
-            pdf,
-            data,
+            pdf: request.folds.pdf.clone(),
+            data: request
+                .target
+                .diff_file()
+                .and_then(|path| self.data.layout_key(path)),
         }
     }
 
@@ -848,33 +878,25 @@ impl Model {
                     .map(review_core::analysis::CompletedDiff::key)
             || stamp.revision != self.snapshot.as_ref().map(|snapshot| snapshot.revision)
             || stamp.policy != self.policy()
-            || stamp.presentation != self.presented
+            || stamp.presentation != target.presentation(self.presented)
             || stamp.context != self.folds.context
             || stamp.approved != self.folds.approved
         {
             return false;
         }
-        match (target, &self.folder, &self.selected) {
-            (InstalledTarget::Folder(expected), Some(current), _) => {
-                if expected != current || stamp.wrap_room != self.wrap_room_for(false) {
-                    return false;
-                }
-            }
-            (InstalledTarget::File(expected), None, Some(current)) => {
-                let data_key = self.data.layout_key(expected);
-                let wrap_room =
-                    self.wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
-                if expected != current
-                    || stamp.wrap_room != wrap_room
-                    || stamp.pdf != self.pdf_rows(expected)
-                    || stamp.data != data_key
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-        same_fold_state(folds, &self.folds, &self.pending)
+        let current = match (target, &self.folder, &self.selected) {
+            (InstalledTarget::Folder(expected), Some(current), _) => expected == current,
+            (InstalledTarget::File(expected), None, Some(current)) => expected == current,
+            _ => false,
+        };
+        let path = target.diff_file();
+        let data = path.and_then(|path| self.data.layout_key(path));
+        current
+            && stamp.wrap_room
+                == self.wrap_room_for(data.as_ref().is_some_and(DataLayoutKey::is_entries))
+            && stamp.pdf == path.and_then(|path| self.pdf_rows(path))
+            && stamp.data == data
+            && same_fold_state(folds, &self.folds, &self.pending)
     }
 
     /// Takes in the result of a background selected-layout job: stages it for publication when

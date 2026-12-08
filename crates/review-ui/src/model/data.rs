@@ -285,10 +285,10 @@ impl Model {
     /// Follows the pair the selected file's data view shows in `view`, as its rows are laid
     /// out, and starts reading it unless it is read or another pair is being read.
     pub(super) fn follow_data(&mut self, view: &rows::Source<'_>) {
-        let wanted = match (&self.folder, &self.selected) {
-            (None, Some(path)) if self.data.on.contains(path) => data_pair(view, path).ok(),
-            _ => None,
-        };
+        let wanted = self
+            .diff_file()
+            .filter(|&path| self.data.on.contains(path))
+            .and_then(|path| data_pair(view, path).ok());
         if wanted != self.data.wanted {
             // The selection stays with the pair read last, for when the reviewer comes back to
             // it, such as with `d` after Enter showed an entry's text.
@@ -371,9 +371,6 @@ impl Model {
     pub(super) fn data_view(&self, view: &rows::Source<'_>, path: &str) -> Option<DataView> {
         #[cfg(test)]
         self.data.view_builds.set(self.data.view_builds.get() + 1);
-        if self.folder.is_some() {
-            return None;
-        }
         let shows = match self.data.shown()? {
             Structured::Entries(compared) => {
                 let shown = self.data_units(view, path, compared);
@@ -456,7 +453,11 @@ impl Model {
     /// `K`: hides the selected data view's key reorders, which then keep the units that make
     /// them open, or shows them again; for that file, for the session.
     pub(super) fn toggle_key_order(&mut self) {
-        let Some(path) = self.selected.clone().filter(|_| self.shows_data()) else {
+        let Some(path) = self
+            .diff_file()
+            .filter(|_| self.shows_data())
+            .map(str::to_owned)
+        else {
             self.set_status("Only a data view shows key reorders.");
             return;
         };
@@ -524,16 +525,16 @@ impl Model {
 
     /// The file `d` turns the data view on or off for: the shown file, when it has one.
     fn data_target(&self) -> Result<String, &'static str> {
-        if self.folder.is_some() {
+        if self.folder.is_some() && self.diff_file().is_none() {
             return Err(
                 "A folder's diff has no data view: open one of its JSON, TOML or YAML files.",
             );
         }
-        let path = self.selected.clone().ok_or(NOT_DATA)?;
+        let path = self.diff_file().ok_or(NOT_DATA)?;
         let laid = self.laid_out().ok_or(NOT_DATA)?;
         let view = laid.source().ok_or(NOT_DATA)?;
-        data_pair(&view, &path)?;
-        Ok(path)
+        data_pair(&view, path)?;
+        Ok(path.to_owned())
     }
 
     /// Whether the diff's keys step through a data view's entries: it shows, and scroll mode
@@ -670,7 +671,10 @@ impl Model {
 
     /// Shows the moves of the selected summary, or folds them, in place.
     fn toggle_moves(&mut self) {
-        let (Some(path), Some(pair)) = (self.selected.clone(), self.data.wanted.clone()) else {
+        let (Some(path), Some(pair)) = (
+            self.diff_file().map(str::to_owned),
+            self.data.wanted.clone(),
+        ) else {
             return;
         };
         let expanded = self.data.expanded.entry(path).or_insert_with(|| Expanded {
@@ -702,7 +706,7 @@ impl Model {
     /// when two arrays only swapped names.
     /// A unit listed as having a change only the text shows is its own hunk.
     fn jump_to_text(&mut self) {
-        let Some(path) = self.selected.clone() else {
+        let Some(path) = self.diff_file().map(str::to_owned) else {
             return;
         };
         let Some(Structured::Entries(compared)) = self.data.shown().cloned() else {

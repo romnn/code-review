@@ -159,6 +159,43 @@ impl Model {
             .is_some_and(|find| !find.query.is_empty())
     }
 
+    /// The match that still owns the diff's hunk selection.
+    fn selected_diff_match(&self) -> Option<&Match> {
+        let find = self.search_of(Mode::Diff)?;
+        (find.hunk == Some(self.hunk)).then_some(())?;
+        find.matches.get(find.current?)
+    }
+
+    /// Whether the viewport is showing the match or scrolling to it.
+    pub(super) fn diff_match_in_view(&self) -> bool {
+        let Some(found) = self.selected_diff_match() else {
+            return false;
+        };
+        let rows = self.match_screen_rows(found);
+        let viewport = self.grid().viewports.diff;
+        scroll::shows(&rows, self.diff_scroll.offset(), viewport)
+            || scroll::shows(&rows, self.diff_scroll.target(), viewport)
+    }
+
+    /// A match without a hunk in its file cannot act on the previously selected hunk.
+    pub(super) fn search_allows_hunk(&self) -> bool {
+        self.selected_diff_match().is_none_or(|found| {
+            let matched = self.rows.rows.get(found.row);
+            self.hunk_rows
+                .get(self.hunk)
+                .and_then(|rows| self.rows.row_on_screen(rows.start))
+                .zip(matched)
+                .is_some_and(|(selected, matched)| selected.file == matched.file)
+        })
+    }
+
+    fn match_screen_rows(&self, found: &Match) -> std::ops::Range<usize> {
+        let side = usize::from(found.column == Column::Right);
+        let last = found.range.end.saturating_sub(1).max(found.range.start);
+        self.rows.screen_row_of(found.row, side, found.range.start)
+            ..self.rows.screen_row_of(found.row, side, last) + 1
+    }
+
     /// Moves to the next (or previous) match; `here` lets a match at the current place count,
     /// as when the query grows.
     pub(super) fn find_step(&mut self, forward: bool, here: bool) {
@@ -217,13 +254,14 @@ impl Model {
         match target {
             Mode::Buffer => self.set_buffer_cursor(found.row, found.range.start),
             Mode::Diff => {
-                // The selected hunk follows the match, so the review keys act on what it
-                // found: the hunk that holds it, or for unchanged code the nearest one.
-                let side = usize::from(found.column == Column::Right);
-                let last = found.range.end.saturating_sub(1).max(found.range.start);
-                let screen = self.rows.screen_row_of(found.row, side, found.range.start)
-                    ..self.rows.screen_row_of(found.row, side, last) + 1;
-                if let Some(hunk) = find::nearest_hunk(&self.hunk_rows, screen.start) {
+                let screen = self.match_screen_rows(&found);
+                let file = self.rows.rows.get(found.row).map(|row| row.file);
+                let own_hunks = self.hunk_rows.iter().enumerate().filter(|(_, rows)| {
+                    self.rows
+                        .row_on_screen(rows.start)
+                        .is_some_and(|row| Some(row.file) == file)
+                });
+                if let Some(hunk) = find::nearest_hunk(own_hunks, screen.start) {
                     self.hunk = hunk;
                     self.drop_list_selection();
                 }
@@ -246,6 +284,7 @@ impl Model {
         let span = self
             .hunk_rows
             .get(self.hunk)
+            .filter(|_| self.search_allows_hunk())
             .map(|rows| rows.start.min(screen.start)..rows.end.max(screen.end))
             .filter(|span| span.len() <= fits);
         let alone = if screen.len() <= scroll::whole_rows(viewport) {

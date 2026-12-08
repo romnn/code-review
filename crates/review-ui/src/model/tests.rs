@@ -11433,7 +11433,7 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
         .filter(|row| row.kind() == rows::RowKind::FileHeader)
         .count();
     assert_eq!(headers, expected.len());
-    assert_eq!(model.rows.presentation.view, crate::config::DiffView::File);
+    assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
 
     // Another folder shows its own files.
     let docs = folder_at(host.model(), "docs");
@@ -11453,99 +11453,111 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
     assert!((model.diff_scroll.offset() - top).abs() < f64::EPSILON);
 }
 
-/// The same file shows the same rows, folds and spacing in either scope.
+/// A one-file folder and its file show exactly the same rows after a fold and a gap expansion.
 #[test]
 fn a_files_rows_are_the_same_under_its_folder() {
-    use crate::config::{Density, DiffLayout, DiffView};
-    use crate::rows::{Body, Fold, Hunk, RowKind};
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct FileRow {
-        kind: RowKind,
-        unit: UnitId,
-        hunk: Option<Hunk>,
-        body: Body,
-    }
+    use crate::config::DiffView;
+    use crate::rows::RowKind;
 
     let dir = tempfile::tempdir().unwrap();
     let path = "src/b.txt";
     let before = numbered_lines(47, &[], "0");
     let after = numbered_lines(47, &[2, 9, 37, 44], "1");
-    let review = review_of(
-        dir.path(),
-        &[("src/a.txt", "old"), (path, &before)],
-        &[("src/a.txt", "new"), (path, &after)],
-    );
-    let file_rows = |model: &Model| {
-        let (file, section) = model
-            .rows
-            .files
-            .iter()
-            .enumerate()
-            .find(|(_, section)| section.path == path)
-            .unwrap();
-        model.rows.rows[section.header_row + 1..]
-            .iter()
-            .take_while(|row| row.file == file)
-            .map(|row| {
-                let mut body = row.body.clone();
-                if let Body::Note(note) = &mut body
-                    && let Some(Fold::Gap { file, .. }) = &mut note.fold
-                {
-                    *file = 0;
-                }
-                let hunk = row.hunk.and_then(|index| model.rows.hunks.get(index));
-                FileRow {
-                    kind: row.kind(),
-                    unit: row.unit,
-                    hunk: hunk.cloned(),
-                    body,
-                }
-            })
-            .collect::<Vec<_>>()
-    };
+    let review = review_of(dir.path(), &[(path, &before)], &[(path, &after)]);
 
     for view in [DiffView::File, DiffView::Hunks] {
-        for density in [Density::Compact, Density::Normal, Density::Comfortable] {
-            for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
-                let mut settings = settings();
-                settings.appearance.applied.view = view;
-                settings.appearance.applied.density = density;
-                settings.appearance.applied.layout = layout;
-                let mut host = Host::open_with(review.clone(), settings);
-                host.update(|model| model.show_file(path));
-                lay_out(&mut host);
-                host.settle();
-                let alone = file_rows(host.model());
-                assert_eq!(host.model().rows.hunks.len(), 4);
-                assert_eq!(
-                    alone.iter().filter(|row| row.kind == RowKind::Gap).count(),
-                    usize::from(view == DiffView::Hunks)
-                );
-                let around_gap = match (view, density) {
-                    (DiffView::Hunks, Density::Normal) => 2,
-                    (DiffView::Hunks, Density::Comfortable) => 4,
-                    _ => 0,
-                };
-                assert_eq!(
-                    alone
-                        .iter()
-                        .filter(|row| row.kind == RowKind::Spacer)
-                        .count(),
-                    around_gap,
-                    "{view:?} {density:?} {layout:?}"
-                );
+        let mut settings = settings();
+        settings.appearance.applied.view = view;
+        let mut host = Host::open_with(review.clone(), settings);
+        let parent = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(parent));
+        lay_out(&mut host);
+        host.settle();
+        assert_eq!(host.model().folder(), Some("src"));
+        assert_eq!(host.model().rows.presentation.view, view);
 
-                let parent = folder_at(host.model(), "src");
-                host.update(|model| model.tree_move_to(parent));
-                host.settle();
-                assert_eq!(host.model().folder(), Some("src"));
-                assert_eq!(
-                    file_rows(host.model()),
-                    alone,
-                    "{view:?} {density:?} {layout:?}"
-                );
-            }
+        host.dispatch(Action::SwitchPane);
+        select_shown(&mut host, 0);
+        host.dispatch(Action::ToggleFold);
+        let model = host.model();
+        assert_eq!(model.rows.hunks.len(), 4, "folded hunks keep their stops");
+        let header = model.hunk_start().unwrap();
+        assert!(model.rows.rows[header].note().unwrap().folded);
+        if view == DiffView::Hunks {
+            let rows = &model.rows.rows;
+            let gap = rows
+                .iter()
+                .position(|row| row.kind() == RowKind::Gap)
+                .unwrap();
+            let before = rows.len();
+            host.update(|model| model.expand_gap(gap));
+            assert!(host.model().rows.rows.len() > before);
+        }
+        let folder = Arc::clone(&host.model().rows);
+        host.update(|model| model.show_file(path));
+        host.settle();
+        assert_eq!(host.model().shown_file(), Some(path));
+        assert_eq!(host.model().rows.rows, folder.rows, "{view:?}");
+    }
+}
+
+/// The next match can be in b.rs while a.rs's last hunk is the only one on screen.
+/// Both hunk actions must use the match's file even after the viewport follows the search.
+#[test]
+fn a_folder_search_keeps_hunk_actions_in_the_matched_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = numbered_lines(500, &[], "0").replace("let v0 = 0;", "let find_me = 0;");
+    let after = numbered_lines(500, &[499], "1").replace("let v0 = 0;", "let find_me = 0;");
+    let review = review_of(
+        dir.path(),
+        &[("src/a.rs", "const OLD: u32 = 0;"), ("src/b.rs", &before)],
+        &[
+            ("src/a.rs", "const find_me: u32 = 1;"),
+            ("src/b.rs", &after),
+        ],
+    );
+    for action in [Action::ToggleApprove, Action::ToggleBuffer] {
+        let mut settings = whole_file();
+        settings.context = 500;
+        let mut host = Host::open_with(review.clone(), settings);
+        let folder = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(folder));
+        lay_out(&mut host);
+        host.settle();
+        host.dispatch(Action::SwitchPane);
+        host.dispatch(Action::OpenFind);
+        host.update(|model| model.edit_field(Field::Find, "find_me"));
+        host.update(|model| model.submit_field(Field::Find));
+        assert_eq!(hunk_file(host.model()), "src/a.rs");
+        host.dispatch(Action::NextFile);
+        settle_scroll(&mut host);
+
+        let model = host.model();
+        let find = model.search_of(Mode::Diff).unwrap();
+        let matched = &model.rows.rows[find.matches[find.current.unwrap()].row];
+        assert_eq!(matched.kind(), rows::RowKind::Context);
+        assert_eq!(model.rows.files[matched.file].path, "src/b.rs");
+        assert_eq!(model.rows.presentation.view, crate::config::DiffView::Hunks);
+        assert!(scroll::shows(
+            &model.hunk_rows[0],
+            model.diff_scroll.offset(),
+            model.grid().viewports.diff
+        ));
+        assert_eq!(hunk_file(model), "src/b.rs");
+        assert!(!model.hunk_in_view());
+
+        host.dispatch(action);
+        host.settle();
+        assert_eq!(
+            host.model().totals().0,
+            0,
+            "Space never marks a.rs while b.rs is off screen"
+        );
+        if action == Action::ToggleBuffer {
+            assert_eq!(host.model().shown_file(), Some("src/b.rs"));
+            assert_eq!(host.model().mode, Mode::Buffer);
+        } else {
+            assert_eq!(hunk_file(host.model()), "src/b.rs");
         }
     }
 }
@@ -11678,7 +11690,7 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/b.rs"));
     let next = model.hunk_units();
 
-    // Approving the last hunk of a.rs folds both hunks and advances to b.rs.
+    // Approving the last hunk of a.rs folds it to its path and advances to b.rs.
     select_shown(&mut host, 0);
     host.dispatch(Action::ToggleApprove);
     host.settle();
@@ -11686,16 +11698,8 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     let model = host.model();
     assert_eq!(model.hunk_units(), next);
     assert!(model.hunk_in_view());
-    assert_eq!(
-        model
-            .rows
-            .rows
-            .iter()
-            .filter(|row| row.file == 0 && row.note().is_some_and(|note| note.folded))
-            .count(),
-        2,
-        "both approved hunks keep their folded headers"
-    );
+    let header = model.rows.files[0].header_row;
+    assert_eq!(model.rows.rows[header + 1].file, 1);
 }
 
 /// `=` and Enter in a folder's diff open the selected hunk's file: `=` as the whole file at the
@@ -12447,7 +12451,8 @@ fn a_revision_switch_keeps_the_folders_diff() {
     assert_eq!(sections(model), files_under(model, "src"));
 }
 
-/// A file whose hunks the reviewer folded still has review stops in its folder's diff.
+/// A file of a folder's diff whose hunks the reviewer folded still needs review: approving the
+/// other file's last hunk says so, never that the folder is done.
 #[test]
 fn a_folded_file_still_needs_review_in_a_folders_diff() {
     let dir = tempfile::tempdir().unwrap();
@@ -12456,19 +12461,15 @@ fn a_folded_file_still_needs_review_in_a_folders_diff() {
         select_shown(&mut host, hunk);
         host.dispatch(Action::ToggleFold);
     }
-    assert_eq!(host.model().rows.hunks.len(), 4);
+    let model = host.model();
+    assert_eq!(model.rows.hunks.len(), 2, "z.rs folds to its path");
     for hunk in [0, 1] {
         select_shown(&mut host, hunk);
         host.dispatch(Action::ToggleApprove);
     }
-    let model = host.model();
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/z.rs"));
-    assert!(model.hunk_open(2));
-    assert!(
-        model.rows.rows[model.hunk_start().unwrap()]
-            .note()
-            .unwrap()
-            .folded
+    assert_eq!(
+        host.model().status,
+        "src/z.rs still needs review; its hunks are folded."
     );
 }
 
@@ -14541,11 +14542,10 @@ fn an_added_pdf_shows_its_pages() {
     assert!(row_texts(&host).contains(&"Two".to_owned()));
 }
 
-/// A folder's diff shows a PDF's unit without the page rows of its file's own diff, which
-/// belong to the pair that diff read.
+/// A PDF shows its page rows when it is the only file in the diff.
 #[cfg(feature = "pdf")]
 #[test]
-fn a_folder_shows_no_page_rows() {
+fn a_folder_shows_page_rows_only_when_the_pdf_is_alone() {
     use crate::pdf::testing::pdf;
     let dir = tempfile::tempdir().unwrap();
     let review = review_of(
@@ -14567,6 +14567,7 @@ fn a_folder_shows_no_page_rows() {
             .iter()
             .any(|text| text.starts_with("Base 2/2"))
     );
+    let file_rows = Arc::clone(&host.model().rows);
     let docs = folder_at(host.model(), "docs");
     host.update(|model| model.tree_move_to(docs));
     host.settle();
@@ -14578,6 +14579,13 @@ fn a_folder_shows_no_page_rows() {
             .any(|text| text.starts_with("Base") || text == "New"),
         "{texts:#?}"
     );
+
+    filter_tree(&mut host, "doc.pdf");
+    let docs = folder_at(host.model(), "docs");
+    host.update(|model| model.tree_move_to(docs));
+    host.settle();
+    assert_eq!(host.model().folder(), Some("docs"));
+    assert_eq!(host.model().rows.rows, file_rows.rows);
 }
 
 /// The window over `review` in a terminal that shows images, where `P` shows or hides a PDF's
@@ -17091,6 +17099,37 @@ fn status_text(model: &Model) -> String {
         .text
 }
 
+/// A folder whose sole file has an active data view shows that file's structured rows.
+#[test]
+fn a_one_file_folder_shows_its_files_data_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "src/data.json";
+    let review = review_of(
+        dir.path(),
+        &[(path, r#"{"count":1}"#)],
+        &[(path, r#"{"count":2}"#)],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::SwitchPane);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert!(host.model().shows_data());
+    let file_rows = Arc::clone(&host.model().rows);
+
+    host.dispatch(Action::SwitchPane);
+    let folder = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(folder));
+    host.settle();
+    assert_eq!(host.model().folder(), Some("src"));
+    assert_eq!(host.model().rows.rows, file_rows.rows);
+    host.dispatch(Action::SwitchPane);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().folder(), Some("src"));
+}
+
 /// A JSON file's data view lists each change by its path, in the new version's order: the
 /// reworded note of an entry that was only spread over more lines, marked word by word, the
 /// added entry whole, and the reordered keys in both orders; no row is a hunk, and a long
@@ -18250,7 +18289,7 @@ fn a_held_key_in_a_data_view_marks_once() {
     host.update(|model| model.click_tree_row(position, index, 1));
     host.settle();
     assert_eq!(host.model().folder(), Some("config"));
-    assert!(!host.model().shows_data());
+    assert!(host.model().shows_data());
     host.key(Action::ToggleApprove, true);
     let model = host.model();
     assert!(

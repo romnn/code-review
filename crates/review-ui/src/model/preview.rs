@@ -29,6 +29,15 @@ pub(super) struct FolderPreview {
     pub(super) files: Vec<String>,
 }
 
+impl FolderPreview {
+    pub(super) fn only_file(&self) -> Option<&str> {
+        match self.files.as_slice() {
+            [path] => Some(path),
+            _ => None,
+        }
+    }
+}
+
 /// A file opened from a folder's diff, to land at the hunk it opened at once its rows lay out.
 #[derive(Debug, Clone)]
 pub(super) struct Opening {
@@ -59,6 +68,14 @@ impl Model {
     #[must_use]
     pub fn shown_file(&self) -> Option<&str> {
         self.selected.as_deref().filter(|_| self.folder.is_none())
+    }
+
+    /// The file supplying a single-file diff, including under a folder cursor.
+    pub(super) fn diff_file(&self) -> Option<&str> {
+        match &self.folder {
+            Some(folder) => folder.only_file(),
+            None => self.selected.as_deref(),
+        }
     }
 
     /// The files of the folder at `path` that the tree shows, in tree order, or `None` when
@@ -192,6 +209,10 @@ impl Model {
     pub(super) fn open_from_folder(&mut self, buffer: bool) {
         if self.layout_pending_initial() {
             self.set_status("The folder's diff is still loading.");
+            return;
+        }
+        if !self.search_allows_hunk() {
+            self.set_status("No hunk is selected.");
             return;
         }
         let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {

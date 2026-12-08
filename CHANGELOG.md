@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- File diffs use the same context, folds and spacing when selected directly or shown in a folder.
+- A folder showing one changed file uses that file's own view, folds and spacing.
   Consecutive lines read without extra blank rows between hunks.
+  Search matches in folder diffs select hunks in their own file.
 
 - **Breaking:** PDF previews now use pdfium-wasm on every release target, with memory and time
   limits and cancellation. Build with the default features for PDF support. Remove

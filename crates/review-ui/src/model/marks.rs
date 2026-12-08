@@ -76,6 +76,12 @@ impl Model {
                     }
                     return Err(nothing());
                 };
+                if self.shows_data() {
+                    return self.data_marks();
+                }
+                if !self.search_allows_hunk() {
+                    return Err(nothing());
+                }
                 let file = self.hunk_section().ok_or_else(nothing)?;
                 if !folder.files.contains(&file.path) {
                     return Err(nothing());
@@ -168,6 +174,9 @@ impl Model {
                 && folder.path == node.path
                 && folder.files.iter().eq(files.iter())
             {
+                if self.shows_data() {
+                    return self.data_marks();
+                }
                 return Ok((view.units.clone(), node.path.clone()));
             }
             if self.folder.as_ref().is_some_and(|folder| {
@@ -270,7 +279,11 @@ impl Model {
         }
         // The selected hunk must be on screen; one scrolled away is shown first, not marked.
         // A diff without rows yet has no hunk to show.
-        if self.mode == Mode::Diff && !self.rows.hunks.is_empty() && !self.hunk_in_view() {
+        if self.mode == Mode::Diff
+            && !self.rows.hunks.is_empty()
+            && self.search_allows_hunk()
+            && !self.hunk_in_view()
+        {
             self.reveal_hunk();
             self.revealed();
             self.set_status(format!(
@@ -607,14 +620,15 @@ impl Model {
         }
         // The approved hunk may have folded under the view; it stays in sight.
         self.reveal_hunk();
-        let status = match self.next_open_file() {
-            Some(path) if self.look().cross_files && self.folder.is_none() => {
+        let status = match (self.folded_open_file(), self.next_open_file()) {
+            (Some(path), _) => format!("{path} still needs review; its hunks are folded."),
+            (None, Some(path)) if self.look().cross_files && self.folder.is_none() => {
                 format!("This file is done; ] goes on to {path}.")
             }
-            Some(path) => {
+            (None, Some(path)) => {
                 format!("This {} is done; {path} is next to review.", self.whole())
             }
-            None => format!("This {} is done, and so is every other file.", self.whole()),
+            (None, None) => format!("This {} is done, and so is every other file.", self.whole()),
         };
         self.set_view_status(status);
     }

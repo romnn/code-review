@@ -920,7 +920,8 @@ pub(crate) fn build_until(
                 String::new(),
             );
         }
-        section.header_row = layout.rows.len();
+        let header_row = layout.rows.len();
+        section.header_row = header_row;
         let path = section.path.clone();
         // Reserve the header row beneath a single file's title to keep its code aligned.
         let (kind, label) = if folds.single_file {
@@ -930,6 +931,15 @@ pub(crate) fn build_until(
         };
         push_plain(&mut layout, file_index, first, kind, label);
         layout.files.push(section);
+        if !folds.single_file
+            && folds.view == DiffView::Hunks
+            && group.iter().all(|&unit| folds.is_folded(view, unit))
+        {
+            for unit in group {
+                layout.unit_rows.entry(unit).or_insert(header_row);
+            }
+            continue;
+        }
         if data::lay_out(&mut layout, file_index, first, &path, folds) {
             continue;
         }

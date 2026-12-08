@@ -309,10 +309,10 @@ impl Model {
 
     /// Builds the selected file's diff at the place the reviewer left it.
     pub(super) fn show_selected(&mut self) {
-        let Some(path) = self.selected.clone() else {
+        let Some(path) = self.diff_file() else {
             return;
         };
-        let place = self.places.get(&path).cloned();
+        let place = self.places.get(path).cloned();
         self.hunk = 0;
         self.pending_nav.reset();
         self.pending_nav
@@ -323,14 +323,12 @@ impl Model {
         self.request_layout();
     }
 
-    /// Remembers the selected hunk and the row at the top of the shown file; a folder's diff
-    /// is no file's place, and a data view keeps the place its text was left at, which `d`
-    /// comes back to.
+    /// Remembers the selected hunk and the top row of a single file's text diff.
     pub(super) fn remember_place(&mut self) {
-        if self.folder.is_some() || self.shows_data() || self.layout_pending_initial() {
+        if self.shows_data() || self.layout_pending_initial() {
             return;
         }
-        if let Some(path) = self.selected.clone() {
+        if let Some(path) = self.diff_file().map(str::to_owned) {
             let offset = self.diff_scroll.offset();
             let top = super::present::diff_anchor(&self.rows, offset).top;
             let key = self
@@ -628,6 +626,29 @@ impl Model {
         if let Some(position) = position {
             self.tree_cursor = position;
         }
+    }
+
+    /// A file with remaining review whose hunks all folded to its path in the folder's diff.
+    pub(super) fn folded_open_file(&self) -> Option<String> {
+        let folder = self
+            .folder
+            .as_ref()
+            .filter(|folder| folder.only_file().is_none())?;
+        let files: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
+        let reviewable: HashSet<&str> = (0..self.rows.hunks.len())
+            .filter(|&hunk| self.hunk_open(hunk))
+            .filter_map(|hunk| {
+                let row = self.rows.row_on_screen(self.hunk_rows.get(hunk)?.start)?;
+                Some(self.rows.files.get(row.file)?.path.as_str())
+            })
+            .collect();
+        self.tree
+            .iter()
+            .filter(|node| node.kind == NodeKind::File && files.contains(node.path.as_str()))
+            .filter(|node| !reviewable.contains(node.path.as_str()))
+            .filter(|node| Progress::of(&node.counts).needs_attention())
+            .find(|node| self.file_has_open_stop(&node.path))
+            .map(|node| node.path.clone())
     }
 
     /// The next file after the shown one, or after a folder's diff its files, wrapping around,

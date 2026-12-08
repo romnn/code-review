@@ -450,7 +450,11 @@ impl Model {
             self.close_viewer();
             return;
         }
-        let shown = self.pdfs.wanted.clone().zip(self.selected.clone());
+        let shown = self
+            .pdfs
+            .wanted
+            .clone()
+            .zip(self.diff_file().map(str::to_owned));
         let Some((pair, path)) = shown.filter(|_| self.shows_pdf()) else {
             self.set_status("Only a changed PDF has pages to show.");
             return;

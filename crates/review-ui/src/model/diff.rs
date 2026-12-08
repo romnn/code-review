@@ -156,6 +156,9 @@ impl Model {
             self.follow_entries();
             return;
         }
+        if self.rows.files.len() > 1 && self.diff_match_in_view() {
+            return;
+        }
         if let Some(hunk) = self.nearest_stop(&self.hunk_rows, self.hunk) {
             self.hunk = hunk;
         }
@@ -289,7 +292,11 @@ impl Model {
                 (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
             let whole = self.whole();
             let next = self.next_open_file();
+            let folded = (!others).then(|| self.folded_open_file()).flatten();
             let status = match (others, self.hunk_open(self.hunk), next) {
+                _ if let Some(path) = folded => {
+                    format!("{path} still needs review; its hunks are folded.")
+                }
                 (true, _, _) if forward => {
                     "No hunk further down needs review; some further up still do.".to_owned()
                 }
@@ -431,6 +438,10 @@ impl Model {
         }
         if self.shows_data() {
             self.activate_entry();
+            return;
+        }
+        if !self.search_allows_hunk() {
+            self.set_status("No hunk is selected.");
             return;
         }
         let Some(rows) = self

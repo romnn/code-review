@@ -1277,10 +1277,10 @@ it, muted, so it never reads as code.
     folders, Enter folds a folder or opens a file, Tab or `0` opens the diff, Space approves or
     unapproves the file or folder, `!` flags it and `u` resets it. On a folder the diff shows
     the folder's diff, as lazygit does: every change of the files the tree shows of it, folded
-    folders' files too, each file under its path in the active diff view, with the same rows
-    and folds it shows on its own. Tab, `0`, a click in it or anything else that gives the diff
-    the keys focuses the folder's diff as
-    lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
+    folders' files too. A folder showing one file uses that file's own diff. With several files,
+    each appears under its path in the hunks view, and a file whose hunks all fold folds to its
+    path. Tab, `0`, a click in it or anything else that gives the diff the keys focuses the
+    folder's diff as lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
     step through the hunks of all its files in tree order across their separators, Space, `!`
     and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
     the header names the selected hunk's file and scope, and `=` and Enter open that file
