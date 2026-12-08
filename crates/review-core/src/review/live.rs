@@ -270,11 +270,11 @@ impl Review {
                     }
             })
         {
-            let mut history = History::clone(&kept);
-            if preparation == Preparation::Synchronous {
-                self.complete_history(&mut history, true)?;
-            }
-            return Ok(history);
+            return if preparation == Preparation::Synchronous {
+                self.complete_history(&kept)
+            } else {
+                Ok(History::clone(&kept))
+            };
         }
         let history = self.extend_history(
             recorded,
@@ -385,6 +385,7 @@ mod tests {
     use indoc::writedoc;
 
     use super::*;
+    use crate::analysis::Analysis;
     use crate::git::Repo;
     use crate::ids::{RevisionNumber, UnitId};
     use crate::review::Replay;
@@ -502,6 +503,11 @@ mod tests {
         )?)
     }
 
+    fn sealed_analysis(view: RevisionView<'_>) -> eyre::Result<&Analysis> {
+        view.analysis()
+            .ok_or_else(|| eyre::eyre!("missing sealed analysis"))
+    }
+
     /// A checkout of one commit on `main` with `a.rs` edited, and the review of it, with the
     /// directories that hold them.
     fn edited_checkout() -> eyre::Result<(tempfile::TempDir, tempfile::TempDir, Review)> {
@@ -556,8 +562,12 @@ mod tests {
         let checkout = Checkout::recorded_twice()?;
         let review = &checkout.review;
         let history = review.history()?;
-        let first = history.view(RevisionNumber::FIRST)?.analysis().clone();
-        let second = history.current_view()?.analysis().clone();
+        let first = history
+            .view(RevisionNumber::FIRST)?
+            .analysis()
+            .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?
+            .clone();
+        let second = sealed_analysis(history.current_view()?)?.clone();
 
         let once = review.correspond_analyses(&first, &second)?;
         let again = review.correspond_analyses(&first, &second)?;
@@ -568,7 +578,7 @@ mod tests {
 
         checkout.write(&[3; VALUES])?;
         let live = capture(review)?;
-        let third = live.current_view()?.analysis().clone();
+        let third = sealed_analysis(live.current_view()?)?.clone();
         let other = review.correspond_analyses(&first, &third)?;
         assert!(!Arc::ptr_eq(&once, &other));
         assert_eq!(other.newer, third.digest);
@@ -643,14 +653,14 @@ mod tests {
         assert_eq!(hit.as_ref(), &direct);
 
         let warm = capture(&checkout.another()?)?;
-        assert_eq!(warm.current_view()?.analysis(), &direct);
+        assert_eq!(sealed_analysis(warm.current_view()?)?, &direct);
 
         // Editing again overwrites the same single slot; no per-pair provisional files appear.
         checkout.write(&[2; VALUES])?;
         let second = capture(&checkout.review)?;
         assert_ne!(
-            second.current_view()?.analysis().digest,
-            first.current_view()?.analysis().digest
+            sealed_analysis(second.current_view()?)?.digest,
+            sealed_analysis(first.current_view()?)?.digest
         );
         let analysis_files: Vec<_> =
             std::fs::read_dir(checkout.review.dir.root().join("analysis"))?
@@ -665,8 +675,8 @@ mod tests {
         std::fs::write(&slot, serde_json::to_vec(&raw)?)?;
         let after_format = capture(&checkout.another()?)?;
         assert_eq!(
-            after_format.current_view()?.analysis().digest,
-            second.current_view()?.analysis().digest
+            sealed_analysis(after_format.current_view()?)?.digest,
+            sealed_analysis(second.current_view()?)?.digest
         );
         let refreshed: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
         assert_eq!(
@@ -680,7 +690,7 @@ mod tests {
         std::fs::write(&info_attrs, "a.rs linguist-generated=true\n")?;
         let with_attr = capture(&checkout.another()?)?;
         assert_eq!(
-            with_attr.current_view()?.analysis().files[0].noise,
+            sealed_analysis(with_attr.current_view()?)?.files[0].noise,
             Some(crate::analysis::NoiseCategory::Generated)
         );
         let with_attr_record = with_attr
@@ -694,7 +704,10 @@ mod tests {
             checkout.review.alignment,
             None,
         )?;
-        assert_eq!(with_attr.current_view()?.analysis(), &with_attr_direct);
+        assert_eq!(
+            sealed_analysis(with_attr.current_view()?)?,
+            &with_attr_direct
+        );
         std::fs::remove_file(&info_attrs)?;
 
         // Alignment mismatch invalidates the cached provisional slot.
@@ -703,7 +716,7 @@ mod tests {
         std::fs::write(&slot, serde_json::to_vec(&aligned)?)?;
         let after_alignment = capture(&checkout.another()?)?;
         assert_eq!(
-            after_alignment.current_view()?.analysis().alignment,
+            sealed_analysis(after_alignment.current_view()?)?.alignment,
             crate::analysis::Alignment::Code
         );
 
@@ -791,7 +804,7 @@ mod tests {
             Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
         let with_renames = capture(&with_renames_review)?;
         assert_eq!(
-            with_renames.current_view()?.analysis().files.len(),
+            sealed_analysis(with_renames.current_view()?)?.files.len(),
             2,
             "default diff detects both inexact renames"
         );
@@ -801,7 +814,9 @@ mod tests {
             Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
         let without_renames = capture(&limited_review)?;
         assert_eq!(
-            without_renames.current_view()?.analysis().files.len(),
+            sealed_analysis(without_renames.current_view()?)?
+                .files
+                .len(),
             4,
             "diff.renameLimit=1 must invalidate cached provisional analysis"
         );
@@ -816,7 +831,7 @@ mod tests {
             limited_review.alignment,
             None,
         )?;
-        assert_eq!(without_renames.current_view()?.analysis(), &direct);
+        assert_eq!(sealed_analysis(without_renames.current_view()?)?, &direct);
         Ok(())
     }
 

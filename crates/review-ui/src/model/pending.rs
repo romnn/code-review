@@ -32,8 +32,8 @@ use std::time::Duration;
 use review_core::analysis::{AnalysisDraft, CompletedDiff};
 use review_core::tree::NodeKind;
 use review_core::{
-    BranchIdentity, Busy, Capture, Changes, FileStatus, History, LiveCapture, ObjectId, Replay,
-    Review, RevisionAnalysis, RevisionNumber, RevisionRecord,
+    BranchIdentity, Busy, Capture, FileStatus, History, LiveCapture, ObjectId, Replay, Review,
+    RevisionAnalysis, RevisionNumber, RevisionRecord,
 };
 
 use super::buffer::Origin;
@@ -158,11 +158,15 @@ enum Arrived {
 #[derive(Clone)]
 pub(super) enum Laid {
     /// The snapshot on screen.
-    Verified(Snapshot),
+    Verified {
+        snapshot: Snapshot,
+        completed: Option<CompletedDiff>,
+    },
     /// The pending view's revision, `number`, as `analysis` found it.
     Pending {
         analysis: RevisionAnalysis,
         number: RevisionNumber,
+        completed: Option<CompletedDiff>,
     },
 }
 
@@ -170,9 +174,28 @@ impl Laid {
     /// What rows are laid out from.
     pub(super) fn source(&self) -> Option<rows::Source<'_>> {
         match self {
-            Self::Verified(snapshot) => snapshot.view().map(rows::Source::Verified),
-            Self::Pending { analysis, number } => {
-                Some(rows::Source::Pending(Changes::of(analysis, *number)))
+            Self::Verified {
+                snapshot,
+                completed,
+            } => snapshot
+                .history
+                .view_under_with(snapshot.revision, snapshot.policy, completed.as_ref())
+                .ok()
+                .map(rows::Source::Verified),
+            Self::Pending {
+                analysis,
+                number,
+                completed,
+            } => Some(rows::Source::Pending(
+                analysis.changes(*number, completed.as_ref()),
+            )),
+        }
+    }
+
+    pub(super) fn annotation_key(&self) -> Option<&review_core::analysis::DiffKey> {
+        match self {
+            Self::Verified { completed, .. } | Self::Pending { completed, .. } => {
+                completed.as_ref().map(CompletedDiff::key)
             }
         }
     }
@@ -277,17 +300,21 @@ impl Pending {
             .cached_analysis(&record)
             .map(RevisionAnalysis::Complete);
         let files = match &analysis {
-            Some(analysis) => Changes::of(analysis, record.number).files(),
+            Some(analysis) => analysis.changes(record.number, None).files(),
             None => review.changed_files(&record).map_err(failed)?,
         };
         let texts = analysis.as_ref().map_or_else(HashMap::new, |analysis| {
             let tree = review_core::tree::file_tree(&files);
             let first = tree.iter().find(|node| node.kind == NodeKind::File);
             let first = first.map(|node| node.path.as_str());
-            head_texts(review, analysis, |file| {
-                let path = Some(file.display_path());
-                path == place || path == first
-            })
+            head_texts(
+                review,
+                analysis.changes(record.number, None).diff(),
+                |file| {
+                    let path = Some(file.display_path());
+                    path == place || path == first
+                },
+            )
         });
         Ok(Self {
             progress: Progress::new(record.number.get()),
@@ -318,32 +345,27 @@ impl Pending {
     }
 
     /// The changed files, with nothing counted.
-    pub(super) fn files(&self) -> Vec<FileStatus> {
-        self.files.clone()
+    pub(super) fn files(&self, completed: Option<&CompletedDiff>) -> Vec<FileStatus> {
+        match (completed, &self.analysis, &self.record) {
+            (Some(completed), Some(analysis), Some(record)) => {
+                analysis.changes(record.number, Some(completed)).files()
+            }
+            _ => self.files.clone(),
+        }
     }
 
     /// What the tree and the diff lay out, once the changes are in.
-    pub(super) fn laid_out(&self) -> Option<Laid> {
+    pub(super) fn laid_out(&self, completed: Option<CompletedDiff>) -> Option<Laid> {
         Some(Laid::Pending {
             analysis: self.analysis.as_ref()?.clone(),
             number: self.record.as_ref()?.number,
+            completed,
         })
     }
 
     /// What the verification does, until it fails.
     pub(super) fn draft(&self) -> Option<&Arc<AnalysisDraft>> {
         self.analysis.as_ref()?.draft()
-    }
-
-    pub(super) fn attach_moves(&mut self, completed: &CompletedDiff) -> bool {
-        let (Some(analysis), Some(record)) = (&mut self.analysis, &self.record) else {
-            return false;
-        };
-        if !analysis.attach(completed) {
-            return false;
-        }
-        self.files = Changes::of(analysis, record.number).files();
-        true
     }
 
     fn step(&self) -> Option<Step> {
@@ -520,9 +542,11 @@ impl Model {
                 let texts = analysis.as_ref().map_or_else(
                     |_| HashMap::new(),
                     |analysis| {
-                        head_texts(&parts.review, analysis, |file| {
-                            selected.as_deref() == Some(file.display_path())
-                        })
+                        head_texts(
+                            &parts.review,
+                            analysis.changes(record.number, None).diff(),
+                            |file| selected.as_deref() == Some(file.display_path()),
+                        )
                     },
                 );
                 Outcome::Analyzed(Box::new(Analyzed {
@@ -602,6 +626,14 @@ impl Model {
             .as_ref()
             .map_or_else(Vec::new, |analysis| {
                 analysis
+                    .changes(
+                        checking
+                            .record
+                            .as_ref()
+                            .map_or(RevisionNumber::FIRST, |record| record.number),
+                        None,
+                    )
+                    .diff()
                     .files
                     .iter()
                     .filter_map(|file| file.new.as_ref())
@@ -794,7 +826,7 @@ impl Model {
         let Some(number) = checking.record.as_ref().map(|record| record.number) else {
             return;
         };
-        checking.files = Changes::of(&analysis, number).files();
+        checking.files = analysis.changes(number, None).files();
         checking.analysis = Some(analysis);
         self.blobs.texts.extend(texts);
         self.shown += 1;

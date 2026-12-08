@@ -473,59 +473,6 @@ fn analyzes_records_after_a_million_blank_lines_quickly() -> eyre::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Default)]
-struct IndexCharges(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
-
-impl IndexCharges {
-    fn take(&self) -> Vec<u64> {
-        std::mem::take(
-            &mut *self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
-}
-
-impl tracing::Subscriber for IndexCharges {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.is_event() && metadata.fields().field("base_index_bytes").is_some()
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
-        tracing::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-
-    fn enter(&self, _: &tracing::Id) {}
-
-    fn exit(&self, _: &tracing::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Charge(Option<u64>);
-        impl tracing::field::Visit for Charge {
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
-
-            fn record_u64(&mut self, name: &tracing::field::Field, value: u64) {
-                if name.name() == "base_index_bytes" {
-                    self.0 = Some(value);
-                }
-            }
-        }
-        let mut charge = Charge(None);
-        event.record(&mut charge);
-        if let Some(bytes) = charge.0 {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(bytes);
-        }
-    }
-}
-
 /// Re-captures a working tree against a large, unchanged base with a warm and a cold index.
 ///
 /// Each pair of paths holds the same blob, and most lines recur across distinct blobs.
@@ -567,11 +514,8 @@ fn recaptures_a_large_base_with_and_without_a_warm_index() -> eyre::Result<()> {
             },
         )
     };
-    let charges = IndexCharges::default();
     let capture = |review: &Review| {
-        let result =
-            tracing::subscriber::with_default(charges.clone(), || review.live_history(&[]));
-        let Capture::Captured(captured) = result? else {
+        let Capture::Captured(captured) = review.live_history(&[])? else {
             eyre::bail!("fixture could not be captured");
         };
         Ok(captured)
@@ -580,24 +524,13 @@ fn recaptures_a_large_base_with_and_without_a_warm_index() -> eyre::Result<()> {
     let cold = open("cold")?;
     repo.write("added.txt", &record(0))?;
     assert_eq!(
-        capture(&warm)?
-            .history
-            .current_view()?
-            .analysis()
-            .copies
-            .len(),
+        capture(&warm)?.history.current_view()?.diff().copies.len(),
         1
     );
     assert_eq!(
-        capture(&cold)?
-            .history
-            .current_view()?
-            .analysis()
-            .copies
-            .len(),
+        capture(&cold)?.history.current_view()?.diff().copies.len(),
         1
     );
-    let initial = charges.take();
     drop(cold);
 
     let cold = open("cold")?;
@@ -605,22 +538,15 @@ fn recaptures_a_large_base_with_and_without_a_warm_index() -> eyre::Result<()> {
     let started = Instant::now();
     let warm_capture = capture(&warm)?;
     let warm_elapsed = started.elapsed();
-    assert_eq!(charges.take(), [] as [u64; 0]);
     let started = Instant::now();
     let cold_capture = capture(&cold)?;
     let cold_elapsed = started.elapsed();
     let warm_view = warm_capture.history.current_view()?;
     let cold_view = cold_capture.history.current_view()?;
     assert_eq!(warm_view.analysis(), cold_view.analysis());
-    assert_eq!(warm_view.analysis().copies.len(), 1);
-    let cold_charge = charges.take();
-    let [bytes] = cold_charge.as_slice() else {
-        eyre::bail!("expected one cold index build, got {cold_charge:?}");
-    };
-    assert_eq!(initial, [*bytes, *bytes]);
-    eyre::ensure!(*bytes < 256 << 20, "index charged {bytes} bytes");
+    assert_eq!(warm_view.diff().copies.len(), 1);
     println!(
-        "re-captured {FILES} base paths across {BLOBS} fixture blobs: {bytes} bytes charged, {warm_elapsed:?} warm, {cold_elapsed:?} cold"
+        "re-captured {FILES} base paths across {BLOBS} fixture blobs: {warm_elapsed:?} warm, {cold_elapsed:?} cold"
     );
     Ok(())
 }

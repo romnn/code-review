@@ -33,11 +33,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
-use crate::analysis::build::{
-    analyze_diff, analyze_prepared, analyze_with_cache, draft_prepared, prepare_analysis,
+use crate::analysis::build::{analyze_prepared, analyze_with_cache, build_diff, prepare_analysis};
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, AnalysisDraft, CompletedDiff};
+use crate::correspond::{
+    CORRESPONDENCE_FORMAT, Correspondence, Link, correspond, correspond_diffs,
 };
-use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, CompletedDiff};
-use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
 use crate::git::{IgnoreRules, PrivateRepo, Repo};
@@ -1237,27 +1237,6 @@ impl Review {
         }
     }
 
-    /// Computes the ordered diff of two snapshots in the review's archive.
-    ///
-    /// The draft can be shown before calling [`crate::analysis::AnalysisDraft::complete`].
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git fails or a snapshot object is missing.
-    pub fn analysis_draft(
-        &self,
-        base: &ObjectId,
-        head: &ObjectId,
-    ) -> Result<crate::analysis::AnalysisDraft, Error> {
-        analyze_diff(
-            self.archive.repo(),
-            base,
-            head,
-            self.alignment,
-            Some(self.memo.evidence_cache()),
-        )
-    }
-
     /// The last recorded revision's diff for display, using the sealed cache when available.
     ///
     /// # Errors
@@ -1273,19 +1252,58 @@ impl Review {
         )
     }
 
-    /// Saves the result accepted for display, and attaches it to any matching memoized drafts.
-    pub fn cache_annotations(&self, completed: &CompletedDiff, provisional: bool) {
-        self.memo.attach_annotations(completed);
-        if !provisional {
-            self.publish(&completed.analysis);
-        } else if let Some(inputs_digest) = &completed.inputs_digest {
-            cache::install(
+    /// Loads a completion for the exact prepared diff.
+    #[must_use]
+    pub fn cached_completion(&self, draft: &AnalysisDraft) -> Option<CompletedDiff> {
+        self.memo.completed(draft.key()).or_else(|| {
+            let diff = draft.diff();
+            let analysis = cached_provisional_analysis(
+                &self.dir,
+                diff.base,
+                diff.head,
+                diff.alignment,
+                draft.key().as_str(),
+            )
+            .or_else(|| {
+                cached_analysis(&self.dir, diff.base, diff.head, diff.alignment)
+                    .filter(|analysis| draft.matches_units(analysis))
+            })?;
+            Some(CompletedDiff {
+                analysis: Arc::new(analysis),
+                key: draft.key().clone(),
+            })
+        })
+    }
+
+    /// Saves a completion that was accepted for display.
+    ///
+    /// The provisional slot is written only while `current` accepts this request.
+    pub fn cache_annotations(
+        &self,
+        completed: &CompletedDiff,
+        provisional: bool,
+        current: &dyn Fn() -> bool,
+    ) {
+        if !current() {
+            return;
+        }
+        self.memo.keep_completed(completed, current);
+        let analysis = &completed.analysis;
+        let recorded = !provisional
+            || self.last_revision().is_ok_and(|last| {
+                last.is_some_and(|last| last.base == analysis.base && last.head == analysis.head)
+            });
+        if recorded {
+            self.publish(analysis);
+        } else {
+            cache::install_if(
                 &self.dir,
                 &self.dir.provisional_analysis(),
                 &ProvisionalAnalysisRef {
-                    inputs_digest,
-                    analysis: &completed.analysis,
+                    inputs_digest: completed.key().as_str(),
+                    analysis,
                 },
+                current,
             );
         }
     }
@@ -1327,17 +1345,18 @@ impl Review {
             return Ok(RevisionAnalysis::Complete(Arc::new(analysis)));
         }
         progress(RefreshStep::Analyzing);
-        let mut draft = draft_prepared(
+        let mut draft = build_diff(
             repo,
             base,
             head,
             self.alignment,
             prepared,
-            self.memo.evidence_cache(),
+            Some(self.memo.evidence_cache()),
         )?;
-        if let Some(completed) = draft.seal_without_moves()? {
-            if publish != Publish::Recorded {
-                self.cache_annotations(&completed, publish == Publish::Provisional);
+        if !draft.needs_detection() {
+            let completed = draft.complete(&|| false, &|_| false)?;
+            if publish == Publish::Now {
+                self.publish(&completed.analysis);
             }
             return Ok(RevisionAnalysis::Complete(completed.analysis));
         }
@@ -1420,6 +1439,22 @@ impl Review {
         self.correspondence(older, newer, Publish::Recorded)
     }
 
+    /// Computes the links between two views, including views whose move analysis is pending.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::correspond_analyses`].
+    pub fn correspond_changes(
+        &self,
+        older: crate::Changes<'_>,
+        newer: crate::Changes<'_>,
+    ) -> Result<Vec<Link>, Error> {
+        match (older.analysis(), newer.analysis()) {
+            (Some(older), Some(newer)) => Ok(self.correspond_analyses(older, newer)?.links.clone()),
+            _ => correspond_diffs(self.archive.repo(), older.diff(), newer.diff()),
+        }
+    }
+
     /// Loads the correspondence between `older` and `newer` from the memo or disk cache, or
     /// computes it, and writes it to the disk cache unless the caller publishes the newer revision
     /// itself.
@@ -1429,9 +1464,6 @@ impl Review {
         newer: &Analysis,
         publish: Publish,
     ) -> Result<Arc<Correspondence>, Error> {
-        if older.digest.is_empty() || newer.digest.is_empty() {
-            return Ok(Arc::new(correspond(self.archive.repo(), older, newer)?));
-        }
         if let Some(remembered) = self.memo.correspondence(older, newer) {
             return Ok(remembered);
         }
@@ -1507,7 +1539,7 @@ impl Review {
         };
         events.extend(self.memo.note_replaced(replayed.tail.poll())?);
         if events.is_empty()
-            && (preparation == Preparation::Display || replayed.history.drafts().next().is_none())
+            && (preparation == Preparation::Display || !replayed.history.has_drafts())
         {
             return Ok(replayed.history);
         }
@@ -1521,23 +1553,24 @@ impl Review {
                 preparation,
             )?;
         }
-        if preparation == Preparation::Synchronous {
-            self.complete_history(&mut replayed.history, false)?;
-        }
-        let history = replayed.history.clone();
+        let history = if preparation == Preparation::Synchronous {
+            self.complete_history(&replayed.history)?
+        } else {
+            replayed.history.clone()
+        };
         self.memo.keep_replayed(Arc::new(replayed));
         Ok(history)
     }
 
-    fn complete_history(&self, history: &mut History, provisional: bool) -> Result<(), Error> {
-        let drafts: Vec<_> = history.drafts().cloned().collect();
-        for draft in drafts {
-            let completed = draft.sealed()?;
-            if history.attach_annotations(&completed) {
-                self.cache_annotations(&completed, provisional);
-            }
-        }
-        Ok(())
+    fn complete_history(&self, history: &History) -> Result<History, Error> {
+        history.completed(|draft, provisional| {
+            let completed = match self.cached_completion(draft) {
+                Some(completed) => completed,
+                None => draft.complete(&|| false, &|_| false)?,
+            };
+            self.cache_annotations(&completed, provisional, &|| true);
+            Ok(completed.analysis)
+        })
     }
 
     /// Opens the log under `lock` to append to it, unless this review or a clone of it found
@@ -1644,18 +1677,23 @@ impl Review {
     /// Returns the links between the analyses, from the memo or their correspondence.
     fn links(
         &self,
-        older: &Analysis,
-        newer: &Analysis,
+        older: &RevisionAnalysis,
+        newer: &RevisionAnalysis,
         publish: Publish,
     ) -> Result<Arc<Links>, Error> {
         if let Some(links) = self.memo.links(older, newer) {
             return Ok(links);
         }
-        let correspondence = self.correspondence(older, newer, publish)?;
+        let older_diff = older.diff();
+        let newer_diff = newer.diff();
+        let links = match (older.sealed(), newer.sealed()) {
+            (Some(older), Some(newer)) => self.correspondence(older, newer, publish)?.links.clone(),
+            _ => correspond_diffs(self.archive.repo(), older_diff, newer_diff)?,
+        };
         Ok(Arc::new(Links::new(
-            &correspondence.links,
-            older.units.len(),
-            newer.units.len(),
+            &links,
+            older_diff.units.len(),
+            newer_diff.units.len(),
         )))
     }
 
@@ -1865,13 +1903,16 @@ impl Review {
     /// Publishes the analysis of `view`'s revision to the cache when it was `recorded` just now,
     /// as a capture a mark, an approval or a note recorded; see [`Self::publish`].
     fn published(&self, view: &RevisionView<'_>, recorded: bool) {
-        if recorded
-            && let Some(analysis) = view
+        if recorded {
+            if let Some(analysis) = view.analysis() {
+                self.publish(analysis);
+            } else if let Some(completed) = view
                 .history()
-                .revision(view.number())
-                .and_then(|revision| revision.analysis.sealed())
-        {
-            self.publish(analysis);
+                .draft(view.number())
+                .and_then(|draft| self.cached_completion(draft))
+            {
+                self.publish(&completed.analysis);
+            }
         }
     }
 
@@ -1973,8 +2014,7 @@ fn cached_provisional_analysis(
     alignment: Alignment,
     inputs_digest: &str,
 ) -> Option<Analysis> {
-    let cached = cache::read(
-        dir,
+    let cached = cache::read_slot(
         &dir.provisional_analysis(),
         |entry: &ProvisionalAnalysis| {
             entry.inputs_digest == inputs_digest

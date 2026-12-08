@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff};
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, Diff};
 use crate::correspond::{Link, LinkKind};
 use crate::error::Error;
 use crate::ids::{ObjectId, RevisionNumber, UnitId, UnitIndex};
@@ -197,25 +197,15 @@ pub enum RevisionAnalysis {
     Complete(Arc<Analysis>),
     /// The files and units, ready to verify and display.
     Draft(Arc<AnalysisDraft>),
-    /// A sealed analysis completed for this exact draft.
-    Annotated(CompletedDiff),
-}
-
-impl std::ops::Deref for RevisionAnalysis {
-    type Target = Analysis;
-
-    fn deref(&self) -> &Analysis {
-        match self {
-            Self::Complete(analysis) => analysis,
-            Self::Draft(draft) => draft.changes(),
-            Self::Annotated(completed) => &completed.analysis,
-        }
-    }
 }
 
 impl PartialEq for RevisionAnalysis {
     fn eq(&self, other: &Self) -> bool {
-        **self == **other
+        match (self, other) {
+            (Self::Complete(left), Self::Complete(right)) => left == right,
+            (Self::Draft(left), Self::Draft(right)) => left.key() == right.key(),
+            _ => false,
+        }
     }
 }
 
@@ -223,8 +213,22 @@ impl RevisionAnalysis {
     pub(crate) fn sealed(&self) -> Option<&Arc<Analysis>> {
         match self {
             Self::Complete(analysis) => Some(analysis),
-            Self::Annotated(completed) => Some(&completed.analysis),
             Self::Draft(_) => None,
+        }
+    }
+
+    pub(crate) fn diff(&self) -> Diff<'_> {
+        match self {
+            Self::Complete(analysis) => analysis.diff(),
+            Self::Draft(draft) => draft.diff(),
+        }
+    }
+
+    fn same_diff(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Complete(left), Self::Complete(right)) => left.digest == right.digest,
+            (Self::Draft(left), Self::Draft(right)) => left.key() == right.key(),
+            _ => false,
         }
     }
 
@@ -233,17 +237,26 @@ impl RevisionAnalysis {
     pub fn draft(&self) -> Option<&Arc<AnalysisDraft>> {
         match self {
             Self::Draft(draft) => Some(draft),
-            _ => None,
+            Self::Complete(_) => None,
         }
     }
 
-    /// Installs the move and copy evidence if it was computed for this exact draft.
-    pub fn attach(&mut self, completed: &CompletedDiff) -> bool {
-        if self.draft().is_some_and(|draft| completed.matches(draft)) {
-            *self = Self::Annotated(completed.clone());
-            return true;
+    /// The changes of this revision, with the supplied annotations when they match its draft.
+    #[must_use]
+    pub fn changes<'a>(
+        &'a self,
+        number: RevisionNumber,
+        completed: Option<&'a CompletedDiff>,
+    ) -> Changes<'a> {
+        match self {
+            Self::Complete(analysis) => Changes::of(analysis, number),
+            Self::Draft(draft) => {
+                match completed.filter(|completed| completed.key() == draft.key()) {
+                    Some(completed) => Changes::of(&completed.analysis, number),
+                    None => Changes::draft(draft.diff(), number),
+                }
+            }
         }
-        false
     }
 }
 
@@ -319,7 +332,7 @@ pub(crate) struct HistoryInput<'a> {
 
 /// Returns the links into a revision given its event and the two analyses, older first.
 pub(crate) type LinksInto<'a> =
-    dyn Fn(&RevisionEvent, &Analysis, &Analysis) -> Result<Arc<Links>, Error> + 'a;
+    dyn Fn(&RevisionEvent, &RevisionAnalysis, &RevisionAnalysis) -> Result<Arc<Links>, Error> + 'a;
 
 impl History {
     /// Returns the history of a review that recorded nothing.
@@ -469,10 +482,10 @@ impl History {
             ));
             return None;
         };
-        if data.analysis.evidence_digest(unit).as_deref() == Some(evidence) {
+        if data.analysis.diff().evidence_digest(unit).as_deref() == Some(evidence) {
             return Some(unit);
         }
-        let found = data.analysis.find_by_digest(evidence);
+        let found = data.analysis.diff().find_by_digest(evidence);
         if found.is_none() {
             Arc::make_mut(&mut self.warnings).push(format!(
                 "ignored a {what} on {}: the unit's evidence no longer matches",
@@ -503,7 +516,7 @@ impl History {
                 .as_ref()
                 .and_then(|previous| earlier.get(previous.number.index()))
                 .map_or(&[][..], |previous| previous.states.as_slice());
-            let states = (0..revision.analysis.units.len())
+            let states = (0..revision.analysis.diff().units.len())
                 .map(|unit| {
                     let unit = UnitIndex::new(unit);
                     let predecessors = links
@@ -609,12 +622,26 @@ impl History {
         number: RevisionNumber,
         policy: ReviewPolicy,
     ) -> Result<RevisionView<'_>, Error> {
+        self.view_under_with(number, policy, None)
+    }
+
+    /// Views a revision under `policy`, using matching annotations supplied by the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnknownRevision`] when the revision does not exist.
+    pub fn view_under_with<'a>(
+        &'a self,
+        number: RevisionNumber,
+        policy: ReviewPolicy,
+        completed: Option<&'a CompletedDiff>,
+    ) -> Result<RevisionView<'a>, Error> {
         let data = self
             .revision(number)
             .ok_or(Error::UnknownRevision(number))?;
         Ok(RevisionView::new(
             self,
-            Changes::of(&data.analysis, number),
+            data.analysis.changes(number, completed),
             policy,
         ))
     }
@@ -715,11 +742,11 @@ impl History {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Option<&Arc<AnalysisDraft>> {
-        self.revisions
-            .iter()
-            .find(|revision| &revision.analysis.base == base && &revision.analysis.head == head)?
-            .analysis
-            .draft()
+        self.revisions.iter().find_map(|revision| {
+            let draft = revision.analysis.draft()?;
+            let diff = draft.diff();
+            (diff.base == base && diff.head == head).then_some(draft)
+        })
     }
 
     /// The exact pending diff of a revision, if it is awaiting move and copy analysis.
@@ -728,55 +755,50 @@ impl History {
         self.revision(number)?.analysis.draft()
     }
 
-    /// Attaches annotations to this history's matching drafts, preserving its log and marks.
-    pub fn attach_annotations(&mut self, completed: &CompletedDiff) -> bool {
-        let mut attached = false;
-        for revision in &mut self.revisions {
-            if revision
-                .analysis
-                .draft()
-                .is_some_and(|draft| completed.matches(draft))
-            {
-                attached |= Arc::make_mut(revision).analysis.attach(completed);
-            }
-        }
-        attached
-    }
-
-    /// Keeps annotations from an earlier read of the same prepared diffs.
-    pub fn keep_annotations(&mut self, before: &Self) {
-        for (now, before) in self.revisions.iter_mut().zip(&before.revisions) {
-            if let RevisionAnalysis::Annotated(completed) = &before.analysis
-                && now
-                    .analysis
-                    .draft()
-                    .is_some_and(|draft| completed.matches(draft))
-            {
-                Arc::make_mut(now).analysis.attach(completed);
-            }
-        }
-    }
-
-    pub(crate) fn drafts(&self) -> impl Iterator<Item = &Arc<AnalysisDraft>> {
+    pub(crate) fn has_drafts(&self) -> bool {
         self.revisions
             .iter()
-            .filter_map(|revision| revision.analysis.draft())
+            .any(|revision| revision.analysis.draft().is_some())
+    }
+
+    /// Materializes a synchronous read result without updating the display history.
+    pub(crate) fn completed(
+        &self,
+        mut complete: impl FnMut(&AnalysisDraft, bool) -> Result<Arc<Analysis>, Error>,
+    ) -> Result<Self, Error> {
+        let revisions = self
+            .revisions
+            .iter()
+            .map(|revision| {
+                let Some(draft) = revision.analysis.draft() else {
+                    return Ok(Arc::clone(revision));
+                };
+                let analysis = complete(draft, self.is_provisional(revision.record.number))?;
+                Ok(Arc::new(RevisionData {
+                    analysis: RevisionAnalysis::Complete(analysis),
+                    ..RevisionData::clone(revision)
+                }))
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Self {
+            revisions,
+            ..self.clone()
+        })
     }
 
     /// Returns the links between the two analyses if the history links them.
-    pub(crate) fn links_between(&self, older: &Analysis, newer: &Analysis) -> Option<&Arc<Links>> {
-        // Links index the units of the very analyses they were proven between.
-        let same = |revision: &RevisionData, analysis: &Analysis| {
-            std::ptr::eq(&raw const *revision.analysis, analysis)
-                || (!analysis.digest.is_empty() && revision.analysis.digest == analysis.digest)
-        };
+    pub(crate) fn links_between(
+        &self,
+        older: &RevisionAnalysis,
+        newer: &RevisionAnalysis,
+    ) -> Option<&Arc<Links>> {
         self.revisions
             .iter()
-            .filter(|after| same(after, newer))
+            .filter(|after| after.analysis.same_diff(newer))
             .find_map(|after| {
                 let previous = after.predecessor.as_ref()?;
                 let before = self.revision(previous.number)?;
-                same(before, older).then_some(&previous.links)
+                before.analysis.same_diff(older).then_some(&previous.links)
             })
     }
 }
@@ -959,14 +981,15 @@ mod tests {
                 digest: String::new(),
             })))
         };
-        let links = |revision: &RevisionEvent, older: &Analysis, newer: &Analysis| {
-            linked.borrow_mut().push(Linked {
-                into: revision.number.get(),
-                older: older.head.clone(),
-                newer: newer.head.clone(),
-            });
-            Ok(Arc::new(Links::default()))
-        };
+        let links =
+            |revision: &RevisionEvent, older: &RevisionAnalysis, newer: &RevisionAnalysis| {
+                linked.borrow_mut().push(Linked {
+                    into: revision.number.get(),
+                    older: older.diff().head.clone(),
+                    newer: newer.diff().head.clone(),
+                });
+                Ok(Arc::new(Links::default()))
+            };
         let mut extend = |history: &History, events| {
             history.extended(HistoryInput {
                 events,
@@ -983,7 +1006,7 @@ mod tests {
         let history = extend(&history, vec![revision(3)?])?;
 
         for record in history.revisions() {
-            assert_eq!(history.view(record.number)?.analysis().head, record.head);
+            assert_eq!(history.view(record.number)?.diff().head, &record.head);
         }
         let head = |number: u32| ObjectId::parse(&format!("{number:040}"));
         assert_eq!(

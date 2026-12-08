@@ -1009,7 +1009,7 @@ fn file_units(view: &Source<'_>, groups: &[Vec<UnitId>]) -> HashMap<String, Vec<
         .map(review_core::analysis::FileChange::display_path)
         .collect();
     let mut units: HashMap<String, Vec<UnitId>> = HashMap::new();
-    for file in &view.analysis().files {
+    for file in view.diff().files {
         let path = file.display_path();
         if paths.contains(path) {
             units

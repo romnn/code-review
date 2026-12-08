@@ -61,26 +61,25 @@ use crate::rows::FullText;
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
 
-/// The one running annotation job and the latest diff wanted by the window.
+/// One running completion, the latest request, and the result for the shown diff.
 #[derive(Default)]
 pub(super) struct Moves {
-    instance: Arc<()>,
+    instance: u64,
+    sequence: u64,
     wanted: Arc<Mutex<Option<MoveRequest>>>,
     pub(super) running: bool,
-    arrived: Option<MoveResult>,
-    unavailable: Option<MoveRequest>,
+    slot: Option<MoveSlot>,
 }
 
 impl Moves {
     pub(super) fn opened(&mut self) {
         self.cancel();
-        self.instance = Arc::new(());
+        self.instance += 1;
     }
 
     pub(super) fn cancel(&mut self) {
         *self.wanted.lock() = None;
-        self.arrived = None;
-        self.unavailable = None;
+        self.slot = None;
     }
 }
 
@@ -92,27 +91,19 @@ impl Drop for Moves {
 
 #[derive(Clone)]
 struct MoveRequest {
-    instance: Arc<()>,
-    generation: u64,
+    instance: u64,
+    sequence: u64,
     draft: Arc<AnalysisDraft>,
-}
-
-impl MoveRequest {
-    fn matches(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.instance, &other.instance)
-            && self.generation == other.generation
-            && self.draft.same_diff(&other.draft)
-    }
-
-    fn needs_base(&self, other: &Self, tree: &ObjectId) -> bool {
-        Arc::ptr_eq(&self.instance, &other.instance)
-            && (other.draft.base_tree() == tree || self.draft.base() == other.draft.base())
-    }
 }
 
 pub(super) struct MoveResult {
     request: MoveRequest,
     pub(super) result: Result<CompletedDiff, review_core::Error>,
+}
+
+enum MoveSlot {
+    Ready(MoveResult),
+    Shown(MoveResult),
 }
 
 impl Model {
@@ -124,47 +115,63 @@ impl Model {
         snapshot.history.draft(snapshot.revision)
     }
 
-    fn move_request(&self) -> Option<MoveRequest> {
-        if self.engine.is_none() || self.replaced.is_some() || self.quitting.over() {
+    fn shown_move_result(&self) -> Option<&MoveResult> {
+        let Some(MoveSlot::Shown(result)) = &self.moves.slot else {
             return None;
-        }
-        Some(MoveRequest {
-            instance: Arc::clone(&self.moves.instance),
-            generation: self.shown,
-            draft: Arc::clone(self.shown_draft()?),
-        })
+        };
+        let draft = self.shown_draft()?;
+        (draft.key() == result.request.draft.key()).then_some(result)
+    }
+
+    pub(super) fn shown_completion(&self) -> Option<&CompletedDiff> {
+        self.shown_move_result()?.result.as_ref().ok()
     }
 
     pub(crate) fn move_status(&self) -> Option<&'static str> {
-        let request = self.move_request()?;
-        if self
-            .moves
-            .unavailable
-            .as_ref()
-            .is_some_and(|failed| request.matches(failed))
-        {
-            Some("move analysis unavailable")
-        } else {
-            Some("finding moves and copies…")
+        if self.replaced.is_some() || self.quitting.over() {
+            return None;
+        }
+        self.shown_draft()?;
+        match self.shown_move_result() {
+            Some(result) if result.result.is_ok() => None,
+            Some(_) => Some("move analysis unavailable"),
+            None => Some("finding moves and copies…"),
         }
     }
 
-    pub(super) fn request_moves(&mut self) {
-        let request = self.move_request();
+    pub(super) fn retry_moves(&mut self) -> bool {
+        if self
+            .shown_move_result()
+            .is_some_and(|result| result.result.is_err())
         {
+            self.moves.cancel();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn request_moves(&mut self) {
+        let draft = if self.engine.is_some() && self.replaced.is_none() && !self.quitting.over() {
+            self.shown_draft().cloned()
+        } else {
+            None
+        };
+        let request = {
             let mut wanted = self.moves.wanted.lock();
-            let same = match (&*wanted, &request) {
-                (Some(before), Some(now)) => before.matches(now),
-                (None, None) => true,
-                _ => false,
-            };
-            if same {
+            if wanted.as_ref().map(|request| request.draft.key())
+                == draft.as_ref().map(|draft| draft.key())
+            {
                 return;
             }
-            *wanted = request.clone();
-        }
-        self.moves.arrived = None;
-        self.moves.unavailable = None;
+            self.moves.sequence += 1;
+            *wanted = draft.map(|draft| MoveRequest {
+                instance: self.moves.instance,
+                sequence: self.moves.sequence,
+                draft,
+            });
+            wanted.clone()
+        };
+        self.moves.slot = None;
         if let Some(request) = request {
             self.start_moves(request);
         }
@@ -176,23 +183,30 @@ impl Model {
         }
         self.moves.running = true;
         let wanted = Arc::clone(&self.moves.wanted);
-        self.spawn(
+        self.spawn_with(
             Lane::Background,
             Subject::Always(Because::Live),
-            move || {
+            move |parts| {
                 let cancelled = || {
-                    !wanted
+                    wanted
                         .lock()
                         .as_ref()
-                        .is_some_and(|latest| request.matches(latest))
+                        .is_none_or(|latest| request.sequence != latest.sequence)
                 };
                 let base_obsolete = |tree: &ObjectId| {
-                    !wanted
-                        .lock()
-                        .as_ref()
-                        .is_some_and(|latest| request.needs_base(latest, tree))
+                    !wanted.lock().as_ref().is_some_and(|latest| {
+                        latest.instance == request.instance
+                            && (latest.draft.base_tree() == tree
+                                || latest.draft.base() == request.draft.base())
+                    })
                 };
-                let result = request.draft.annotate(&cancelled, &base_obsolete);
+                let result = if cancelled() {
+                    Err(review_core::Error::AnalysisCancelled)
+                } else if let Some(completed) = parts.review.cached_completion(&request.draft) {
+                    Ok(completed)
+                } else {
+                    request.draft.complete(&cancelled, &base_obsolete)
+                };
                 Outcome::Moves(Box::new(MoveResult { request, result }))
             },
         );
@@ -202,8 +216,8 @@ impl Model {
         self.moves.running = false;
         let wanted = self.moves.wanted.lock().clone();
         if let Some(wanted) = wanted {
-            if wanted.matches(&result.request) {
-                self.moves.arrived = Some(result);
+            if wanted.sequence == result.request.sequence {
+                self.moves.slot = Some(MoveSlot::Ready(result));
             } else {
                 self.start_moves(wanted);
             }
@@ -211,51 +225,56 @@ impl Model {
     }
 
     fn publish_moves(&mut self) {
-        let Some(MoveResult { request, result }) = self.moves.arrived.take() else {
+        if !matches!(self.moves.slot, Some(MoveSlot::Ready(_))) {
+            return;
+        }
+        let Some(MoveSlot::Ready(result)) = self.moves.slot.take() else {
             return;
         };
         if !self
-            .move_request()
-            .is_some_and(|shown| shown.matches(&request))
+            .shown_draft()
+            .is_some_and(|draft| draft.key() == result.request.draft.key())
         {
             return;
         }
-        let completed = match result {
-            Ok(completed) => completed,
-            Err(review_core::Error::AnalysisCancelled) => return,
+        match &result.result {
+            Err(review_core::Error::AnalysisCancelled) => {}
             Err(err) => {
-                self.moves.unavailable = Some(request);
                 self.effect(Effect::Log(format!(
                     "move analysis unavailable: {}",
-                    causes(&err)
+                    causes(err)
                 )));
-                return;
+                self.moves.slot = Some(MoveSlot::Shown(result));
             }
-        };
-        let provisional = if let Some(checking) = &mut self.checking {
-            if !checking.attach_moves(&completed) {
-                return;
+            Ok(completed) => {
+                let provisional = self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.history.is_provisional(snapshot.revision));
+                let sequence = result.request.sequence;
+                let wanted = Arc::clone(&self.moves.wanted);
+                let completed = completed.clone();
+                self.moves.slot = Some(MoveSlot::Shown(result));
+                self.spawn_with(
+                    Lane::Background,
+                    Subject::Always(Because::Content),
+                    move |parts| {
+                        let current = || {
+                            wanted
+                                .lock()
+                                .as_ref()
+                                .is_some_and(|request| request.sequence == sequence)
+                        };
+                        parts
+                            .review
+                            .cache_annotations(&completed, provisional, &current);
+                        Outcome::MovesCached
+                    },
+                );
+                self.refresh_tree();
+                self.rebuild_in_place();
             }
-            false
-        } else if let Some(snapshot) = &mut self.snapshot {
-            if !Arc::make_mut(&mut snapshot.history).attach_annotations(&completed) {
-                return;
-            }
-            self.revisions = super::overview::summarize(&snapshot.history, snapshot.policy);
-            snapshot.history.is_provisional(snapshot.revision)
-        } else {
-            return;
-        };
-        self.spawn_with(
-            Lane::Background,
-            Subject::Always(Because::Content),
-            move |parts| {
-                parts.review.cache_annotations(&completed, provisional);
-                Outcome::MovesCached
-            },
-        );
-        self.refresh_tree();
-        self.rebuild_in_place();
+        }
     }
 }
 
@@ -1074,6 +1093,7 @@ impl Model {
         if !self.live_waits() {
             self.publish_moves();
         }
+        self.publish_selected_layout();
     }
 
     fn publish_waiting(&mut self) {
@@ -1082,7 +1102,6 @@ impl Model {
             self.show_opened(opened);
             return;
         }
-        self.publish_selected_layout();
         if self.live_waits() {
             return;
         }
@@ -1118,7 +1137,7 @@ impl Model {
     #[must_use]
     pub fn publishes(&self) -> bool {
         let opened = self.opened.is_some() && !self.quitting.over();
-        let waiting = self.moves.arrived.is_some()
+        let waiting = matches!(self.moves.slot, Some(MoveSlot::Ready(_)))
             || self.text_waits
             || self.data.waits()
             || self.arrived()
@@ -1149,7 +1168,7 @@ impl Model {
     /// folds only of changes that stayed the same at a trusted position.
     fn show_capture(&mut self, captured: Captured) {
         let Captured {
-            mut history,
+            history,
             links,
             texts,
             subject,
@@ -1163,7 +1182,6 @@ impl Model {
         let (Some(old), Some(tip)) = (self.snapshot.clone(), history.current()) else {
             return;
         };
-        Arc::make_mut(&mut history).keep_annotations(&old.history);
         let old_tree = self.live.as_ref().and_then(|live| live.tree.as_ref());
         let same_code = same_code(&old, old_tree, &history, tip, tree.as_ref());
         let moved_to = subject
@@ -1683,17 +1701,15 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
         let shown = input
             .shown
             .view()
-            .map(|view| view.analysis())
+            .map(|view| *view)
             .ok_or_else(|| missing("the review on screen has no revision"))?;
         let captured = history
             .view(tip)
-            .map(|view| view.analysis())
+            .map(|view| *view)
             .map_err(|err| failed(&err))?;
         review
-            .correspond_analyses(shown, captured)
+            .correspond_changes(shown, captured)
             .map_err(|err| failed(&err))?
-            .links
-            .clone()
     };
     if superseded() {
         return Err(Missed::Superseded);
@@ -1779,7 +1795,7 @@ pub(super) fn read_new_texts(
     history.view(tip).map_or_else(
         |_| HashMap::new(),
         |view| {
-            super::head_texts(review, view.analysis(), |file| {
+            super::head_texts(review, view.diff(), |file| {
                 file.new
                     .as_ref()
                     .is_some_and(|side| !known.contains(&side.oid))

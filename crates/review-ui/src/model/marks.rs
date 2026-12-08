@@ -806,7 +806,7 @@ impl Model {
     ///
     /// A history read before the one installed knows less, such as a mark saved since, and one
     /// without the snapshot on screen would change what its rows mean, so neither is installed.
-    pub(super) fn take_history(&mut self, mut history: History) {
+    pub(super) fn take_history(&mut self, history: History) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
@@ -824,7 +824,6 @@ impl Model {
         let Some(snapshot) = &mut self.snapshot else {
             return;
         };
-        history.keep_annotations(&snapshot.history);
         snapshot.history = Arc::new(history);
         self.revisions = overview::summarize(&snapshot.history, snapshot.policy);
         let newer = snapshot.newer();
@@ -849,8 +848,11 @@ impl Model {
     /// target's latest state in the background; nothing before the review is verified, since
     /// a review of the checkout records its capture only once it follows the working tree.
     pub(super) fn refresh(&mut self) {
+        let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
-            self.set_status(checking.refusal());
+            if !retrying {
+                self.set_status(checking.refusal());
+            }
             return;
         }
         // A live review shows the newest snapshot as it captures it, keeping the place, and

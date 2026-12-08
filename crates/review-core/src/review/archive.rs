@@ -164,6 +164,11 @@ fn replay(
             }
         },
         links: &|_, older, newer| {
+            let (Some(older), Some(newer)) = (older.sealed(), newer.sealed()) else {
+                return Err(Error::InvalidTarget(
+                    "archive replay requires sealed analyses".to_owned(),
+                ));
+            };
             let span = tracing::info_span!("links", cached = tracing::field::Empty);
             let _entered = span.enter();
             let cached = cache.and_then(|dir| legacy_links(dir, older, newer));

@@ -42,6 +42,8 @@ struct SyncPart {
     rank: u8,
     /// The widest it says as time passes, when that is wider than what it says now.
     widest: Option<&'static str>,
+    /// A complete label for narrow status bars.
+    compact: Option<&'static str>,
 }
 
 /// The width of `parts` with separators between them, where `width` measures a text; with
@@ -214,6 +216,7 @@ pub fn bottom_bar(
                 piece: version,
                 rank: 0,
                 widest: None,
+                compact: None,
             },
         );
     }
@@ -263,6 +266,13 @@ fn fitted(
         };
         parts.remove(position);
     }
+    if parts_width(&parts, false, &width) > budget {
+        for part in &mut parts {
+            if let Some(compact) = part.compact {
+                part.piece.text = compact.to_owned();
+            }
+        }
+    }
     joined(parts, palette)
 }
 
@@ -272,7 +282,9 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
         piece,
         rank,
         widest: None,
+        compact: None,
     };
+    let moves = model.move_status();
     let mut parts = Vec::new();
     if let Some(record) = model.checking().and_then(|checking| checking.record) {
         parts.push(part(
@@ -302,7 +314,11 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
     // `loading` module).
     let spinner = SPINNER.get(spin_frame(now)).copied().unwrap_or_default();
     if let Some(activity) = model.shown_activity() {
-        parts.push(part(activity_piece(model, activity, spinner, palette), 0));
+        parts.push(SyncPart {
+            compact: (moves.is_some() && matches!(activity, Activity::Checking(_)))
+                .then_some("checking…"),
+            ..part(activity_piece(model, activity, spinner, palette), 0)
+        });
     } else if let Some(replaced) = model.replaced() {
         let label = match replaced {
             Replaced::Clone => "checkout replaced",
@@ -328,8 +344,15 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
             )
         });
     }
-    if let Some(status) = model.move_status() {
-        parts.push(part(Piece::new(status, palette.dim), 0));
+    if let Some(status) = moves {
+        parts.push(SyncPart {
+            compact: Some(if status == "finding moves and copies…" {
+                "finding moves…"
+            } else {
+                "moves unavailable"
+            }),
+            ..part(Piece::new(status, palette.dim), 0)
+        });
     }
     // Whether tools may run in the checkout, which is never trusted by default; a grant read
     // again shows dimmed, as the last one read, at the same width.

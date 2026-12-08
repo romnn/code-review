@@ -312,7 +312,7 @@ impl Model {
         };
         // Each changed file's head blob by display path, in one pass over the analysis.
         let heads: HashMap<&str, &ObjectId> = view
-            .analysis()
+            .diff()
             .files
             .iter()
             .filter_map(|file| Some((file.display_path(), &file.new.as_ref()?.oid)))

@@ -5,10 +5,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::analysis::build::SharedEvidenceCache;
-use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff};
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, DiffKey};
 use crate::correspond::Correspondence;
 use crate::error::Error;
-use crate::history::{History, HistoryOrder, Links};
+use crate::history::{History, HistoryOrder, Links, RevisionAnalysis};
 use crate::ids::ObjectId;
 use crate::store::ReviewDir;
 use crate::store::events::Event;
@@ -62,6 +62,8 @@ struct Kept {
     analysis: Option<Arc<Analysis>>,
     /// The first prepared diff, until replay has incorporated it.
     prepared: Option<Arc<AnalysisDraft>>,
+    /// The latest completion, keyed by its prepared inputs.
+    completed: Option<CompletedDiff>,
     /// The last history read with a provisional revision on top of a recorded one.
     live: Option<Arc<History>>,
     /// The last correspondence read or computed, reused between history derivation and display
@@ -94,9 +96,6 @@ impl Memo {
         older: &Analysis,
         newer: &Analysis,
     ) -> Option<Arc<Correspondence>> {
-        if older.digest.is_empty() || newer.digest.is_empty() {
-            return None;
-        }
         self.lock()
             .correspondence
             .as_ref()
@@ -108,9 +107,6 @@ impl Memo {
 
     /// Keeps `correspondence` in place of the previous one for the current capture.
     pub(super) fn keep_correspondence(&self, correspondence: Arc<Correspondence>) {
-        if correspondence.older.is_empty() || correspondence.newer.is_empty() {
-            return;
-        }
         self.lock().correspondence = Some(correspondence);
     }
 
@@ -129,18 +125,13 @@ impl Memo {
 
     /// Keeps `replayed` unless a history of more of the log is kept; what was read before any
     /// history was goes, as the history has it.
-    pub(super) fn keep_replayed(&self, mut replayed: Arc<Replayed>) {
+    pub(super) fn keep_replayed(&self, replayed: Arc<Replayed>) {
         let mut kept = self.lock();
         if kept
             .replayed
             .as_ref()
             .is_none_or(|kept| kept.history.version() <= replayed.history.version())
         {
-            if let Some(before) = &kept.replayed {
-                Arc::make_mut(&mut replayed)
-                    .history
-                    .keep_annotations(&before.history);
-            }
             kept.replayed = Some(replayed);
         }
         kept.read = None;
@@ -165,7 +156,7 @@ impl Memo {
             .or_else(|| {
                 kept.prepared
                     .as_ref()
-                    .filter(|draft| &draft.changes().base == base && &draft.changes().head == head)
+                    .filter(|draft| draft.diff().base == base && draft.diff().head == head)
             })
             .map(Arc::clone)
     }
@@ -174,23 +165,18 @@ impl Memo {
         self.lock().prepared = Some(draft);
     }
 
-    pub(super) fn attach_annotations(&self, completed: &CompletedDiff) {
-        let mut kept = self.lock();
-        if let Some(replayed) = &mut kept.replayed {
-            Arc::make_mut(replayed)
-                .history
-                .attach_annotations(completed);
-        }
-        if let Some(live) = &mut kept.live {
-            Arc::make_mut(live).attach_annotations(completed);
-        }
-        if kept
-            .prepared
+    pub(super) fn completed(&self, key: &DiffKey) -> Option<CompletedDiff> {
+        self.lock()
+            .completed
             .as_ref()
-            .is_some_and(|draft| completed.matches(draft))
-        {
-            kept.prepared = None;
-            kept.analysis = Some(Arc::clone(&completed.analysis));
+            .filter(|completed| completed.key() == key)
+            .cloned()
+    }
+
+    pub(super) fn keep_completed(&self, completed: &CompletedDiff, current: &dyn Fn() -> bool) {
+        let mut kept = self.lock();
+        if current() {
+            kept.completed = Some(completed.clone());
         }
     }
 
@@ -233,7 +219,11 @@ impl Memo {
 
     /// Returns the links between revisions analyzed as `older` and `newer` that a
     /// kept history has.
-    pub(super) fn links(&self, older: &Analysis, newer: &Analysis) -> Option<Arc<Links>> {
+    pub(super) fn links(
+        &self,
+        older: &RevisionAnalysis,
+        newer: &RevisionAnalysis,
+    ) -> Option<Arc<Links>> {
         let kept = self.lock().clone();
         kept.histories()
             .find_map(|history| history.links_between(older, newer))

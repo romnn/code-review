@@ -7,8 +7,8 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::analysis::{
-    Analysis, Chunk, Edit, EditKind, EntrySide, FileChange, FileUnit, LineRange, Move, MoveKind,
-    NoiseCategory, Unit, UnitKind,
+    Analysis, Chunk, Diff, Edit, EditKind, EntrySide, FileChange, FileUnit, LineRange, Move,
+    MoveKind, NoiseCategory, Unit, UnitKind,
 };
 use crate::correspond::{LinkKind, same_entry};
 use crate::error::Error;
@@ -35,7 +35,8 @@ pub struct RevisionView<'h> {
 /// unit stands.
 #[derive(Clone, Copy)]
 pub struct Changes<'h> {
-    analysis: &'h Analysis,
+    diff: Diff<'h>,
+    sealed: Option<&'h Analysis>,
     number: RevisionNumber,
 }
 
@@ -732,7 +733,7 @@ impl FileChangeSummary {
         }
     }
 
-    fn of(analysis: &Analysis, index: usize, file: &FileChange) -> Self {
+    fn of(analysis: Diff<'_>, index: usize, file: &FileChange) -> Self {
         let kind = ChangeKind::of(file.status);
         let units: Vec<&Unit> = file
             .units
@@ -834,7 +835,19 @@ impl<'h> Changes<'h> {
     /// The changes `analysis` found, as revision `number` has them.
     #[must_use]
     pub fn of(analysis: &'h Analysis, number: RevisionNumber) -> Self {
-        Self { analysis, number }
+        Self {
+            diff: analysis.diff(),
+            sealed: Some(analysis),
+            number,
+        }
+    }
+
+    pub(crate) fn draft(diff: Diff<'h>, number: RevisionNumber) -> Self {
+        Self {
+            diff,
+            sealed: None,
+            number,
+        }
     }
 
     /// Returns the revision's number.
@@ -843,16 +856,22 @@ impl<'h> Changes<'h> {
         self.number
     }
 
-    /// Returns the revision's analysis.
+    /// The revision's sealed analysis, when it has one.
     #[must_use]
-    pub fn analysis(&self) -> &'h Analysis {
-        self.analysis
+    pub fn analysis(&self) -> Option<&'h Analysis> {
+        self.sealed
+    }
+
+    /// The ordered changes and any annotations used by this view.
+    #[must_use]
+    pub fn diff(&self) -> Diff<'h> {
+        self.diff
     }
 
     /// Returns each changed file, with nothing counted.
     #[must_use]
     pub fn files(&self) -> Vec<FileStatus> {
-        self.analysis
+        self.diff
             .files
             .iter()
             .enumerate()
@@ -863,7 +882,7 @@ impl<'h> Changes<'h> {
                     (Some(old), Some(new)) if old.path != new.path => Some(old.path.clone()),
                     _ => None,
                 },
-                change: FileChangeSummary::of(self.analysis, index, file),
+                change: FileChangeSummary::of(self.diff, index, file),
             })
             .collect()
     }
@@ -871,7 +890,7 @@ impl<'h> Changes<'h> {
     /// Returns the IDs of every unit, in file and position order.
     #[must_use]
     pub fn unit_ids(&self) -> Vec<UnitId> {
-        (0..self.analysis.units.len())
+        (0..self.diff.units.len())
             .map(|index| UnitId::new(self.number, UnitIndex::new(index)))
             .collect()
     }
@@ -900,7 +919,7 @@ impl<'h> Changes<'h> {
     /// [`Error::UnknownUnit`] for an index out of range.
     pub fn unit(&self, id: UnitId) -> Result<&'h Unit, Error> {
         let index = self.index(id)?;
-        self.analysis.unit(index).ok_or(Error::UnknownUnit(id))
+        self.diff.unit(index).ok_or(Error::UnknownUnit(id))
     }
 
     /// Returns the file of unit `id`.
@@ -910,7 +929,7 @@ impl<'h> Changes<'h> {
     /// Returns the same errors as [`Self::unit`].
     pub fn file(&self, id: UnitId) -> Result<&'h FileChange, Error> {
         let unit = self.unit(id)?;
-        self.analysis.file_of(unit).ok_or(Error::UnknownUnit(id))
+        self.diff.file_of(unit).ok_or(Error::UnknownUnit(id))
     }
 
     /// Returns the digest of unit `id`'s full evidence.
@@ -920,7 +939,7 @@ impl<'h> Changes<'h> {
     /// Returns the same errors as [`Self::unit`].
     pub fn evidence_digest(&self, id: UnitId) -> Result<String, Error> {
         let index = self.index(id)?;
-        self.analysis
+        self.diff
             .evidence_digest(index)
             .ok_or(Error::UnknownUnit(id))
     }
@@ -985,7 +1004,7 @@ impl Changes<'_> {
             && let Some(chunk) = unit.chunk()
         {
             let covering = self
-                .analysis
+                .diff
                 .moves
                 .iter()
                 .find(|found| found.kind == MoveKind::Moved && found.covers(id.index(), chunk));
@@ -999,7 +1018,7 @@ impl Changes<'_> {
     /// Returns the moves whose source or target is unit `id`.
     #[must_use]
     pub fn moves_touching(&self, id: UnitId) -> Vec<MoveView> {
-        self.analysis
+        self.diff
             .moves
             .iter()
             .filter(|found| self.id(found.source.unit) == id || self.id(found.target.unit) == id)
@@ -1331,7 +1350,7 @@ impl Changes<'_> {
     /// Returns the copies whose lines unit `id` adds, in line order.
     #[must_use]
     pub fn copies_into(&self, id: UnitId) -> Vec<CopyView> {
-        self.analysis
+        self.diff
             .copies
             .iter()
             .filter(|copied| self.id(copied.target.unit) == id)
@@ -1360,7 +1379,7 @@ impl Changes<'_> {
     /// Returns every move of this revision.
     #[must_use]
     pub fn moves(&self) -> Vec<MoveView> {
-        self.analysis
+        self.diff
             .moves
             .iter()
             .filter_map(|found| self.move_view(found))
@@ -1433,7 +1452,7 @@ impl Changes<'_> {
     /// edits.
     pub fn units_covered_by_move(&self, id: MoveId) -> Result<Vec<UnitId>, Error> {
         let mut named = self
-            .analysis
+            .diff
             .moves
             .iter()
             .filter(|found| id.revision() == self.number && id.names(&found.evidence));
@@ -1464,7 +1483,7 @@ impl Changes<'_> {
     /// resolves through this; folder operations use [`Self::units_under`].
     #[must_use]
     pub fn units_of_file(&self, path: &str) -> Vec<UnitId> {
-        self.analysis
+        self.diff
             .files
             .iter()
             .filter(|file| file.display_path() == path)
@@ -1508,14 +1527,14 @@ impl Changes<'_> {
         let coverage = crate::structure::coverage::Coverage::new(old, new, diff, visible);
         let mut shown = UnitsShown::default();
         for file in self
-            .analysis
+            .diff
             .files
             .iter()
             .filter(|file| file.display_path() == path)
         {
             for &index in &file.units {
                 let whole = self
-                    .analysis
+                    .diff
                     .unit(index)
                     .and_then(Unit::chunk)
                     .is_some_and(|chunk| coverage.shows(chunk));
@@ -1664,13 +1683,13 @@ impl Changes<'_> {
     /// `side`.
     fn chunks_by_line(&self, path: &str, side: Side) -> Vec<(LineRange, &Chunk, UnitId)> {
         let mut chunks: Vec<(LineRange, &Chunk, UnitId)> = self
-            .analysis
+            .diff
             .files
             .iter()
             .filter(|file| file.display_path() == path)
             .flat_map(|file| &file.units)
             .filter_map(|&index| {
-                let chunk = self.analysis.unit(index).and_then(Unit::chunk)?;
+                let chunk = self.diff.unit(index).and_then(Unit::chunk)?;
                 let range = match side {
                     Side::Base => chunk.old,
                     Side::Head => chunk.new,
@@ -1687,7 +1706,7 @@ impl Changes<'_> {
     #[must_use]
     pub fn units_under(&self, paths: &[String]) -> Vec<UnitId> {
         let matches = |path: &str| paths.iter().any(|node| crate::tree::is_under(path, node));
-        self.analysis
+        self.diff
             .files
             .iter()
             .filter(|file| {
@@ -1759,12 +1778,8 @@ impl Changes<'_> {
     /// Returns an error when the unit does not exist in this revision.
     pub fn file_change(&self, unit: UnitId) -> Result<FileChangeSummary, Error> {
         let index = self.unit(unit)?.file;
-        let file = self
-            .analysis
-            .files
-            .get(index)
-            .ok_or(Error::UnknownUnit(unit))?;
-        Ok(FileChangeSummary::of(self.analysis, index, file))
+        let file = self.diff.files.get(index).ok_or(Error::UnknownUnit(unit))?;
+        Ok(FileChangeSummary::of(self.diff, index, file))
     }
 }
 
@@ -1774,7 +1789,7 @@ impl RevisionView<'_> {
     pub fn status(&self) -> Status {
         let mut total = Counts::default();
         let mut files = self.files();
-        for (status, file) in files.iter_mut().zip(&self.analysis.files) {
+        for (status, file) in files.iter_mut().zip(self.diff.files) {
             for &index in &file.units {
                 let id = self.id(index);
                 let (Ok(unit), Ok(standing)) = (self.unit(id), self.standing(id)) else {

@@ -407,7 +407,7 @@ impl Blobs {
 
 /// Every file version `view` shows, by blob and path, reviewed heads included.
 fn shown_sides<'a>(view: &'a rows::Source<'_>) -> impl Iterator<Item = state::SideKey> + 'a {
-    view.analysis().files.iter().flat_map(|file| {
+    view.diff().files.iter().flat_map(|file| {
         [file.old.as_ref(), file.new.as_ref()]
             .into_iter()
             .flatten()
@@ -430,9 +430,9 @@ fn move_sources(
     view: &rows::Source<'_>,
     file: &review_core::analysis::FileChange,
 ) -> Vec<state::SideKey> {
-    let analysis = view.analysis();
+    let analysis = view.diff();
     let mut sources: Vec<state::SideKey> = Vec::new();
-    for found in &analysis.moves {
+    for found in analysis.moves {
         if found.kind != review_core::analysis::MoveKind::MovedWithEdits
             || !file.units.contains(&found.target.unit)
         {
@@ -1125,15 +1125,23 @@ impl Model {
     /// or approves by review state, or marks, reads it.
     #[must_use]
     pub fn view(&self) -> Option<review_core::RevisionView<'_>> {
-        self.snapshot.as_ref()?.view()
+        let snapshot = self.snapshot.as_ref()?;
+        snapshot
+            .history
+            .view_under_with(snapshot.revision, snapshot.policy, self.shown_completion())
+            .ok()
     }
 
     /// What the tree and the diff lay out: the snapshot on screen, or before the review is
     /// verified, the changes of its last recorded revision once they are in.
     fn laid_out(&self) -> Option<pending::Laid> {
+        let completed = self.shown_completion().cloned();
         match &self.snapshot {
-            Some(snapshot) => Some(pending::Laid::Verified(snapshot.clone())),
-            None => self.checking.as_ref()?.laid_out(),
+            Some(snapshot) => Some(pending::Laid::Verified {
+                snapshot: snapshot.clone(),
+                completed,
+            }),
+            None => self.checking.as_ref()?.laid_out(completed),
         }
     }
 
@@ -1224,7 +1232,7 @@ impl Model {
     fn refresh_tree(&mut self) {
         let files = match (self.view(), &self.checking) {
             (Some(view), _) => state::statuses(&view, &self.pending),
-            (None, Some(checking)) => checking.files(),
+            (None, Some(checking)) => checking.files(self.shown_completion()),
             (None, None) => return,
         };
         self.reproject(|model| {
@@ -1411,7 +1419,7 @@ impl Model {
             return;
         };
         let unread: Vec<ObjectId> = view
-            .analysis()
+            .diff()
             .files
             .iter()
             .filter_map(|file| file.new.as_ref())
@@ -1652,7 +1660,7 @@ impl Model {
 
 /// The versions of `view`'s files that can be highlighted, in review order.
 fn highlight_files(view: &rows::Source<'_>) -> Vec<highlights::FileSides> {
-    view.analysis()
+    view.diff()
         .files
         .iter()
         .map(|file| highlights::FileSides {
@@ -1894,7 +1902,7 @@ fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (S
 /// lines, read from `review`'s snapshots; a file whose head is no text has none.
 fn head_texts(
     review: &Review,
-    analysis: &review_core::analysis::Analysis,
+    analysis: review_core::analysis::Diff<'_>,
     wanted: impl Fn(&review_core::analysis::FileChange) -> bool,
 ) -> HashMap<ObjectId, Arc<rows::FullText>> {
     let oids: Vec<ObjectId> = analysis

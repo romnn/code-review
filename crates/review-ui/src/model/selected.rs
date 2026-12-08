@@ -274,6 +274,7 @@ struct RequestStamp {
     id: u64,
     shown: u64,
     version: u64,
+    annotation: Option<review_core::analysis::DiffKey>,
     revision: Option<RevisionNumber>,
     policy: ReviewPolicy,
     presentation: Presentation,
@@ -636,7 +637,9 @@ impl Model {
         };
         match target {
             InstalledTarget::File(path) => self.prepare_file_request(laid, view, path, folds),
-            InstalledTarget::Folder(folder) => self.prepare_folder_request(laid, view, folder, folds),
+            InstalledTarget::Folder(folder) => {
+                self.prepare_folder_request(laid, view, folder, folds)
+            }
         }
     }
 
@@ -709,13 +712,12 @@ impl Model {
         let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
         let mut by_file: HashMap<&str, Vec<UnitId>> = HashMap::new();
         let mut est_lines = 0usize;
-        for file in &view.analysis().files {
+        for file in view.diff().files {
             let shown = file.display_path();
             let Some(&shown) = wanted.get(shown) else {
                 continue;
             };
-            let file_units: Vec<UnitId> =
-                file.units.iter().map(|&index| view.id(index)).collect();
+            let file_units: Vec<UnitId> = file.units.iter().map(|&index| view.id(index)).collect();
             if est_lines < ASYNC_LAYOUT_LINES {
                 est_lines += self.estimated_unit_lines(view, &file_units);
             }
@@ -731,8 +733,7 @@ impl Model {
             folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
         }
         folds.single_file = by_file.len() == 1;
-        let offload =
-            folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
+        let offload = folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
         let units: Vec<UnitId> = folder
             .files
             .iter()
@@ -818,6 +819,7 @@ impl Model {
             id,
             shown: request.shown,
             version: self.version,
+            annotation: request.laid.annotation_key().cloned(),
             revision: self.snapshot.as_ref().map(|snapshot| snapshot.revision),
             policy: self.policy(),
             presentation: request.presentation,
@@ -840,6 +842,10 @@ impl Model {
         if stamp.id != self.selected_layout.current_seq()
             || stamp.shown != self.shown
             || stamp.version != self.version
+            || stamp.annotation.as_ref()
+                != self
+                    .shown_completion()
+                    .map(review_core::analysis::CompletedDiff::key)
             || stamp.revision != self.snapshot.as_ref().map(|snapshot| snapshot.revision)
             || stamp.policy != self.policy()
             || stamp.context != self.folds.context
