@@ -19739,7 +19739,7 @@ fn startup_keeps_move_annotations_in_both_verification_orders() {
 }
 
 #[test]
-fn move_status_fits_the_thirty_cell_label_during_startup_and_live_updates() {
+fn move_status_fits_the_thirty_cell_label_during_startup_and_live_activity() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = cold_checkout_with_pending_move(dir.path());
     host.pass_loading();
@@ -19756,6 +19756,18 @@ fn move_status_fits_the_thirty_cell_label_during_startup_and_live_updates() {
     assert!(bar(host.model()).contains("updating…"));
     let label = kept_bar(host.model());
     assert!(label.contains(&format!("rev {revision}")), "{label}");
+    assert!(label.contains("finding moves…"), "{label}");
+    host.settle();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let branch = host.review.repo().branch_identity("feature").unwrap();
+    host.update(|model| model.associate(Some(branch)));
+    host.pass_loading();
+    let wide = bar(host.model());
+    assert!(wide.contains("Checking PR base…"), "{wide}");
+    assert!(wide.contains("finding moves and copies…"), "{wide}");
+    let label = kept_bar(host.model());
     assert!(label.contains("finding moves…"), "{label}");
     host.settle();
 }

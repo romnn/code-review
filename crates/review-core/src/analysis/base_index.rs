@@ -27,6 +27,8 @@ pub(super) struct SharedBaseIndex {
     limit: usize,
     #[cfg(test)]
     builds: Arc<AtomicUsize>,
+    #[cfg(test)]
+    contentions: Arc<AtomicUsize>,
 }
 
 impl Default for SharedBaseIndex {
@@ -36,6 +38,8 @@ impl Default for SharedBaseIndex {
             limit: BASE_INDEX_BYTES,
             #[cfg(test)]
             builds: Arc::default(),
+            #[cfg(test)]
+            contentions: Arc::default(),
         }
     }
 }
@@ -104,6 +108,11 @@ impl SharedBaseIndex {
     }
 
     #[cfg(test)]
+    pub(super) fn contentions(&self) -> usize {
+        self.contentions.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
     pub(super) fn summary_reads(&self) -> Option<usize> {
         let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let Slot::Kept(kept) = &*slot else {
@@ -149,7 +158,11 @@ impl SharedBaseIndex {
     ) -> Result<Option<super::copies::IndexedOrigins>, Error> {
         let mut slot = match self.slot.try_lock() {
             Ok(slot) => slot,
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                self.contentions.fetch_add(1, Ordering::Relaxed);
+                return Ok(None);
+            }
             Err(TryLockError::Poisoned(err)) => err.into_inner(),
         };
         match &*slot {

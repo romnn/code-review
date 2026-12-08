@@ -2024,7 +2024,6 @@ mod tests {
             (Path::new("origin.txt"), &origin),
             (Path::new("source.txt"), source.as_bytes()),
             (Path::new("target.txt"), TARGET_HEADER.as_bytes()),
-            (Path::new("copy.txt"), &[]),
         ];
         let head_files: &[(&Path, &[u8])] = &[
             (Path::new("source.txt"), SOURCE_HEADER.as_bytes()),
@@ -2041,6 +2040,7 @@ mod tests {
         assert_eq!(unique.copies[0].origin.lines.start, 1);
 
         testing::stage_bytes(dir, base_files)?;
+        testing::remove_from_index(dir, Path::new("copy.txt"))?;
         testing::stage_bytes(
             dir,
             &[
@@ -2148,7 +2148,7 @@ mod tests {
     }
 
     #[test]
-    fn a_contended_base_index_uses_the_cancellable_exact_scan() -> eyre::Result<()> {
+    fn a_contended_base_index_uses_the_exact_scan() -> eyre::Result<()> {
         let fixture = move_fixture()?;
         let repo = Repo::discover(fixture.path())?;
         let cache = SharedEvidenceCache::default();
@@ -2158,19 +2158,6 @@ mod tests {
             .while_locked(|| check_cached(&repo, &base, &head, &cache))?;
         assert_eq!(result.moves.len(), 1);
         assert_eq!(result.copies.len(), 1);
-        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
-        let checks = std::cell::Cell::new(0);
-        let stop_in_scan = draft.units().len() + 4;
-        let cancelled = cache.base.while_locked(|| {
-            draft.complete(
-                &|| {
-                    checks.set(checks.get() + 1);
-                    checks.get() == stop_in_scan
-                },
-                &|_| false,
-            )
-        });
-        assert!(matches!(cancelled, Err(Error::AnalysisCancelled)));
         assert_eq!(cache.base.builds(), 0);
         Ok(())
     }

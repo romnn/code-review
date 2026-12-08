@@ -605,6 +605,7 @@ mod tests {
     use indoc::indoc;
 
     use super::{BaseLines, BaseScope, LazyBlobs, MAX_ANCHOR_OCCURRENCES, bump};
+    use crate::analysis::base_index::SharedBaseIndex;
     use crate::analysis::{Chunk, EntrySide, FileChange, Unit, UnitKind};
     use crate::git::{ChangeStatus, Repo};
     use crate::ids::ObjectId;
@@ -699,6 +700,28 @@ mod tests {
                 .len(),
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_interrupts_the_exact_scan_of_a_contended_index() -> eyre::Result<()> {
+        let dir = committed(&[("original.txt", CODE)])?;
+        let repo = Repo::discover(dir.path())?;
+        let base = ObjectId::parse(&git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        let index = SharedBaseIndex::default();
+        let scope = BaseScope {
+            base: &base,
+            index: Some(&index),
+            cancelled: &|| index.contentions() > 0,
+            base_obsolete: &|_| false,
+        };
+
+        // A copy-only addition has no witnesses, so there are no head reads to cancel later.
+        let cancelled = index.while_locked(|| {
+            BaseLines::scan(&scope, &mut LazyBlobs::new(&repo), &[], &units("", CODE))
+        });
+        assert_eq!(index.contentions(), 1);
+        assert!(matches!(cancelled, Err(crate::Error::AnalysisCancelled)));
         Ok(())
     }
 
