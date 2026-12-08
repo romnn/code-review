@@ -1296,16 +1296,25 @@ impl Review {
         if recorded {
             self.publish(analysis);
         } else {
-            cache::install_if(
-                &self.dir,
-                &self.dir.provisional_analysis(),
-                &ProvisionalAnalysisRef {
-                    inputs_digest: completed.key().as_str(),
-                    analysis,
-                },
-                current,
-            );
+            self.publish_provisional(analysis, completed.key().as_str(), current);
         }
+    }
+
+    fn publish_provisional(
+        &self,
+        analysis: &Analysis,
+        inputs_digest: &str,
+        current: impl FnOnce() -> bool,
+    ) {
+        cache::install_if(
+            &self.dir,
+            &self.dir.provisional_analysis(),
+            &ProvisionalAnalysisRef {
+                inputs_digest,
+                analysis,
+            },
+            current,
+        );
     }
 
     fn revision_analysis(
@@ -1354,9 +1363,15 @@ impl Review {
             Some(self.memo.evidence_cache()),
         )?;
         if !draft.needs_detection() {
-            let completed = draft.complete(&|| false, &|_| false)?;
-            if publish == Publish::Now {
-                self.publish(&completed.analysis);
+            let completed = draft.into_completed(&|| false, &|_| false)?;
+            match publish {
+                Publish::Now => self.publish(&completed.analysis),
+                Publish::Provisional => {
+                    self.publish_provisional(&completed.analysis, completed.key().as_str(), || {
+                        true
+                    });
+                }
+                Publish::Recorded => {}
             }
             return Ok(RevisionAnalysis::Complete(completed.analysis));
         }
@@ -1399,14 +1414,7 @@ impl Review {
                 prepared,
                 Some(self.memo.evidence_cache()),
             )?;
-            cache::install(
-                &self.dir,
-                &self.dir.provisional_analysis(),
-                &ProvisionalAnalysisRef {
-                    inputs_digest: &inputs_digest,
-                    analysis: &analysis,
-                },
-            );
+            self.publish_provisional(&analysis, &inputs_digest, || true);
             return Ok(Arc::new(analysis));
         }
         progress(RefreshStep::Analyzing);

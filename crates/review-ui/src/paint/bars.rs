@@ -314,10 +314,11 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
     // `loading` module).
     let spinner = SPINNER.get(spin_frame(now)).copied().unwrap_or_default();
     if let Some(activity) = model.shown_activity() {
+        let rank = u8::from(moves.is_some() && activity == Activity::Updating);
         parts.push(SyncPart {
             compact: (moves.is_some() && matches!(activity, Activity::Checking(_)))
                 .then_some("checking…"),
-            ..part(activity_piece(model, activity, spinner, palette), 0)
+            ..part(activity_piece(model, activity, spinner, palette), rank)
         });
     } else if let Some(replaced) = model.replaced() {
         let label = match replaced {

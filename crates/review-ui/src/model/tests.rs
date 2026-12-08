@@ -15305,6 +15305,13 @@ fn a_late_analysis_shows_before_the_review_is_verified() {
     let verified = run_until(&mut host, |outcome| {
         matches!(outcome, Outcome::Verified(..))
     });
+    let Outcome::Verified(Ok(confirmed), _) = &*verified.outcome else {
+        panic!("the review should be verified");
+    };
+    assert!(
+        confirmed.texts.is_empty(),
+        "the prepared texts were requested again"
+    );
     host.complete(verified);
 }
 
@@ -16344,7 +16351,6 @@ fn pull_request_lookup(outcome: &Outcome) -> bool {
 
 /// The bottom bar's left side in the thirty cells both front ends keep for it, whatever the
 /// hints beside it take, so it never moves them.
-#[cfg(unix)]
 fn kept_bar(model: &Model) -> String {
     let label: String = crate::paint::bars::sync_label(
         model,
@@ -19520,11 +19526,6 @@ fn move_publication_preserves_a_mark_saved_while_pending() {
     assert_eq!(view.moves().len(), 1);
     assert!(view.state(unit).unwrap().is_reviewed());
     assert!(!view.is_provisional());
-    let draft = view.history().draft(view.number()).unwrap();
-    assert_eq!(
-        host.review.cached_completion(draft).unwrap().key(),
-        draft.key()
-    );
     let complete =
         review_core::analysis::analyze(host.review.snapshots(), &record.base, &record.head)
             .unwrap();
@@ -19533,10 +19534,6 @@ fn move_publication_preserves_a_mark_saved_while_pending() {
     assert_eq!(
         reopened.cached_analysis(&record).as_deref(),
         Some(&complete)
-    );
-    assert_eq!(
-        reopened.cached_completion(draft).unwrap().key(),
-        draft.key()
     );
 }
 
@@ -19742,23 +19739,23 @@ fn startup_keeps_move_annotations_in_both_verification_orders() {
 }
 
 #[test]
-fn move_status_fits_the_thirty_cell_startup_label() {
+fn move_status_fits_the_thirty_cell_label_during_startup_and_live_updates() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = cold_checkout_with_pending_move(dir.path());
     host.pass_loading();
-    let model = host.model();
-    let label: String = crate::paint::bars::sync_label(
-        model,
-        &crate::paint::Palette::of(model),
-        std::time::SystemTime::now(),
-        30.0,
-        |text| scroll::float(text.chars().count()),
-    )
-    .into_iter()
-    .map(|piece| piece.text)
-    .collect();
+    let label = kept_bar(host.model());
     assert!(label.contains("checking…"), "{label}");
     assert!(label.contains("finding moves…"), "{label}");
-    assert!(label.chars().count() <= 30, "{label}");
+    host.settle();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let revision = host.model().view().unwrap().number();
+    host.update(Model::recapture_for_subject);
+    host.pass_loading();
+    assert!(bar(host.model()).contains("updating…"));
+    let label = kept_bar(host.model());
+    assert!(label.contains(&format!("rev {revision}")), "{label}");
+    assert!(label.contains("finding moves…"), "{label}");
     host.settle();
 }

@@ -37,6 +37,50 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> eyre::Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// Stages bytes without writing any file to the working tree. Empty content removes the entry.
+#[cfg(unix)]
+pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    use color_eyre::eyre::OptionExt as _;
+
+    let command = || {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(dir).envs(GIT_ENV);
+        git
+    };
+    for &(path, bytes) in files {
+        let mut update = command();
+        if bytes.is_empty() {
+            update
+                .args(["update-index", "--force-remove", "--"])
+                .arg(path);
+        } else {
+            let mut hash = command()
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            hash.stdin
+                .take()
+                .ok_or_eyre("hash-object has no stdin")?
+                .write_all(bytes)?;
+            let output = hash.wait_with_output()?;
+            eyre::ensure!(output.status.success(), "git hash-object failed");
+            let oid = String::from_utf8(output.stdout)?;
+            update
+                .args(["update-index", "--add", "--cacheinfo", "100644", oid.trim()])
+                .arg(path);
+        }
+        eyre::ensure!(
+            update.status()?.success(),
+            "git update-index failed for {path:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A repository on `main` with `files` committed, written as given.
 pub(crate) fn committed(files: &[(&str, &str)]) -> eyre::Result<tempfile::TempDir> {
     let repo = tempfile::tempdir()?;

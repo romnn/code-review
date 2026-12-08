@@ -91,7 +91,7 @@ pub(crate) fn analyze_with_cache(
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
     Ok(analyze_diff(repo, base, head, alignment, cache)?
-        .complete(&|| false, &|_| false)?
+        .into_completed(&|| false, &|_| false)?
         .into_analysis())
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn analyze_prepared(
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
     Ok(build_diff(repo, base, head, alignment, prepared, cache)?
-        .complete(&|| false, &|_| false)?
+        .into_completed(&|| false, &|_| false)?
         .into_analysis())
 }
 
@@ -125,7 +125,7 @@ impl DiffKey {
 }
 
 /// The ordered files and units of a snapshot pair, before move and copy detection.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnalysisDraft {
     base: ObjectId,
     head: ObjectId,
@@ -236,13 +236,26 @@ impl AnalysisDraft {
         cancelled: &dyn Fn() -> bool,
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
     ) -> Result<CompletedDiff, Error> {
+        super::check_cancelled(cancelled)?;
+        self.clone().into_completed(cancelled, base_obsolete)
+    }
+
+    /// Seals a draft whose files and units can be taken over by the result.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::complete`].
+    pub(crate) fn into_completed(
+        mut self,
+        cancelled: &dyn Fn() -> bool,
+        base_obsolete: &dyn Fn(&ObjectId) -> bool,
+    ) -> Result<CompletedDiff, Error> {
         let stopped = Cell::new(false);
         let cancelled = &|| {
             stopped.set(stopped.get() || cancelled());
             stopped.get()
         };
         super::check_cancelled(cancelled)?;
-        let mut units = self.units.clone();
         let Annotations { moves, copies } = if self.needs_detection() {
             detect_moves(
                 &copies::BaseScope {
@@ -252,7 +265,7 @@ impl AnalysisDraft {
                     base_obsolete,
                 },
                 &self.files,
-                &mut units,
+                &mut self.units,
                 &self.regions,
                 &mut LazyBlobs::new(&self.repo),
             )?
@@ -262,11 +275,11 @@ impl AnalysisDraft {
         let analysis = tracing::info_span!("seal").in_scope(|| {
             let mut analysis = Analysis {
                 format: ANALYSIS_FORMAT,
-                base: self.base.clone(),
-                head: self.head.clone(),
+                base: self.base,
+                head: self.head,
                 alignment: self.alignment,
-                files: self.files.clone(),
-                units,
+                files: self.files,
+                units: self.units,
                 moves,
                 copies,
                 digest: String::new(),
@@ -289,7 +302,7 @@ impl AnalysisDraft {
         super::check_cancelled(cancelled)?;
         Ok(CompletedDiff {
             analysis: Arc::new(analysis),
-            key: self.key.clone(),
+            key: self.key,
         })
     }
 }
@@ -1853,6 +1866,10 @@ mod tests {
     /// Commits all files in `dir` and returns the new commit ID.
     fn commit_all(dir: &std::path::Path, message: &str) -> eyre::Result<ObjectId> {
         testing::git(dir, &["add", "-A"])?;
+        commit_staged(dir, message)
+    }
+
+    fn commit_staged(dir: &std::path::Path, message: &str) -> eyre::Result<ObjectId> {
         testing::git(dir, &["commit", "--quiet", "--no-verify", "-m", message])?;
         Ok(ObjectId::parse(&testing::git(
             dir,
@@ -1923,9 +1940,17 @@ mod tests {
     }
 
     fn check_base_index(repo: &Repo, cache: &SharedEvidenceCache) -> eyre::Result<Analysis> {
-        let SnapshotPair { base, head } = capture_pair(repo)?;
-        let indexed = analyze_with_cache(repo, &base, &head, Alignment::Code, Some(cache))?;
-        let scanned = analyze_with_cache(repo, &base, &head, Alignment::Code, None)?;
+        check_indexed_pair(repo, &capture_pair(repo)?, cache)
+    }
+
+    fn check_indexed_pair(
+        repo: &Repo,
+        pair: &SnapshotPair,
+        cache: &SharedEvidenceCache,
+    ) -> eyre::Result<Analysis> {
+        let SnapshotPair { base, head } = pair;
+        let indexed = analyze_with_cache(repo, base, head, Alignment::Code, Some(cache))?;
+        let scanned = analyze_with_cache(repo, base, head, Alignment::Code, None)?;
         assert_eq!(serde_json::to_vec(&indexed)?, serde_json::to_vec(&scanned)?);
         assert!(cache.base.is_indexed());
         Ok(indexed)
@@ -1985,24 +2010,51 @@ mod tests {
     fn base_index_counts_unnamed_paths_and_decodes_lines_individually() -> eyre::Result<()> {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
+        use std::path::Path;
 
-        let fixture = move_fixture()?;
+        let fixture = tempfile::tempdir()?;
         let dir = fixture.path();
+        testing::git(dir, &["init", "--quiet", "--initial-branch=main"])?;
         let repo = Repo::discover(dir)?;
         let cache = SharedEvidenceCache::default();
-        let origin = dir.join("origin.txt");
-        std::fs::write(&origin, [b"\xff\n", COPIED_CODE.as_bytes()].concat())?;
-        let unique = check_base_index(&repo, &cache)?;
+        let origin = [b"\xff\n", COPIED_CODE.as_bytes()].concat();
+        let source = [SOURCE_HEADER, MOVED_CODE].concat();
+        let target = [TARGET_HEADER, MOVED_CODE].concat();
+        let base_files: &[(&Path, &[u8])] = &[
+            (Path::new("origin.txt"), &origin),
+            (Path::new("source.txt"), source.as_bytes()),
+            (Path::new("target.txt"), TARGET_HEADER.as_bytes()),
+            (Path::new("copy.txt"), &[]),
+        ];
+        let head_files: &[(&Path, &[u8])] = &[
+            (Path::new("source.txt"), SOURCE_HEADER.as_bytes()),
+            (Path::new("target.txt"), target.as_bytes()),
+            (Path::new("copy.txt"), COPIED_CODE.as_bytes()),
+        ];
+        testing::stage_bytes(dir, base_files)?;
+        let base = commit_staged(dir, "unique base")?;
+        testing::stage_bytes(dir, head_files)?;
+        let head = commit_staged(dir, "move and copy")?;
+        let unique = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
         assert_eq!(unique.moves.len(), 1);
         assert_eq!(unique.copies.len(), 1);
         assert_eq!(unique.copies[0].origin.lines.start, 1);
 
-        std::fs::copy(&origin, dir.join(OsStr::from_bytes(b"copy-\xff")))?;
-        std::fs::copy(
-            dir.join("source.txt"),
-            dir.join(OsStr::from_bytes(b"move-\xff")),
+        testing::stage_bytes(dir, base_files)?;
+        testing::stage_bytes(
+            dir,
+            &[
+                (Path::new(OsStr::from_bytes(b"copy-\xff")), &origin),
+                (
+                    Path::new(OsStr::from_bytes(b"move-\xff")),
+                    source.as_bytes(),
+                ),
+            ],
         )?;
-        let unnamed = check_base_index(&repo, &cache)?;
+        let base = commit_staged(dir, "duplicate base")?;
+        testing::stage_bytes(dir, head_files)?;
+        let head = commit_staged(dir, "move and copy with duplicates")?;
+        let unnamed = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
         assert_eq!(unnamed.moves, []);
         assert_eq!(unnamed.copies, []);
         Ok(())
@@ -2217,6 +2269,22 @@ mod tests {
             unit.moved = false;
         }
         assert_eq!(complete.units, units);
+        Ok(())
+    }
+
+    #[test]
+    fn completing_an_owned_draft_reuses_its_files_and_units() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, None)?;
+        let files = draft.files().as_ptr();
+        let units = draft.units().as_ptr();
+        let complete = draft.into_completed(&|| false, &|_| false)?.into_analysis();
+        assert_eq!(complete.files.as_ptr(), files);
+        assert_eq!(complete.units.as_ptr(), units);
+        assert_eq!(complete.moves.len(), 1);
+        assert_eq!(complete.copies.len(), 1);
         Ok(())
     }
 

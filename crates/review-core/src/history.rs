@@ -224,6 +224,12 @@ impl RevisionAnalysis {
         }
     }
 
+    /// The changed entries, in display order.
+    #[must_use]
+    pub fn files(&self) -> &[crate::analysis::FileChange] {
+        self.diff().files
+    }
+
     fn same_diff(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Complete(left), Self::Complete(right)) => left.digest == right.digest,

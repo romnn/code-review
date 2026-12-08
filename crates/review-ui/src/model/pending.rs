@@ -234,7 +234,7 @@ pub(super) struct Verified {
     /// For a review of the checkout, what its capture saw.
     opening: Option<Opening>,
     /// The head text of its files that the window did not hold or read when it was asked for.
-    texts: HashMap<ObjectId, Arc<FullText>>,
+    pub(super) texts: HashMap<ObjectId, Arc<FullText>>,
 }
 
 /// Why a review could not be verified.
@@ -626,15 +626,7 @@ impl Model {
             .as_ref()
             .map_or_else(Vec::new, |analysis| {
                 analysis
-                    .changes(
-                        checking
-                            .record
-                            .as_ref()
-                            .map_or(RevisionNumber::FIRST, |record| record.number),
-                        None,
-                    )
-                    .diff()
-                    .files
+                    .files()
                     .iter()
                     .filter_map(|file| file.new.as_ref())
                     .filter(|side| super::is_regular(side))

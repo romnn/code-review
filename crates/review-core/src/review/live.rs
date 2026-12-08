@@ -518,6 +518,34 @@ mod tests {
         Ok((repo, data, review))
     }
 
+    #[test]
+    fn a_display_capture_without_move_candidates_is_cached_provisionally() -> eyre::Result<()> {
+        use super::super::Publish;
+
+        let (_repo, data, review) = edited_checkout()?;
+        let Some(Capture::Captured(captured)) =
+            review.capture_for_display(&[], false, &|| false)?
+        else {
+            eyre::bail!("expected a display capture");
+        };
+        let view = captured.history.current_view()?;
+        assert!(view.is_provisional());
+        let expected = sealed_analysis(view)?;
+
+        let reopened = Review::load(data.path(), review.key())?;
+        let mut steps = Vec::new();
+        let analysis = reopened.revision_analysis(
+            &expected.base,
+            &expected.head,
+            Publish::Provisional,
+            &mut |step| steps.push(step),
+            Preparation::Display,
+        )?;
+        assert_eq!(steps, [], "a fresh review should hit the provisional cache");
+        assert_eq!(analysis.sealed().map(Arc::as_ref), Some(expected));
+        Ok(())
+    }
+
     /// A capture taken while another window records a revision is discarded: its history
     /// would end in a revision the capture never saw, and a mark would take it for the
     /// capture's predecessor.
