@@ -791,7 +791,6 @@ mod tests {
                 .iter()
                 .map(|&size| PageRead {
                     text: String::new(),
-                    complete: true,
                     size,
                 })
                 .collect()
@@ -800,7 +799,6 @@ mod tests {
             pairs: pairs
                 .iter()
                 .map(|&(base, head)| PagePair {
-                    complete: true,
                     base,
                     head,
                     kind: PageKind::Same,
@@ -1050,30 +1048,5 @@ mod tests {
         assert_eq!(small.renders.len(), KEPT);
         assert!(small.render(&at(0)).is_none());
         assert!(small.render(&at(12)).is_some());
-    }
-
-    /// A render the reviewer scrolls past skips the superseded pair.
-    #[cfg(feature = "pdf")]
-    #[test]
-    fn a_superseded_render_skips_the_pair() {
-        let pdf = crate::pdf::testing::pdf(&["One"]);
-        let versions = super::super::pages::Versions {
-            base: Some(pdf.clone()),
-            head: Some(pdf),
-        };
-        let page = Page {
-            base: Some(0),
-            head: Some(0),
-        };
-        let cancel = crate::cancel::Cancellation::default();
-        let rendered = super::super::pages::render_pair(&versions, page, &cancel);
-        assert!(
-            rendered.is_some_and(|result| result.is_ok_and(|comparison| comparison.has_image()))
-        );
-        cancel.cancel();
-        assert_eq!(
-            super::super::pages::render_pair(&versions, page, &cancel),
-            None
-        );
     }
 }

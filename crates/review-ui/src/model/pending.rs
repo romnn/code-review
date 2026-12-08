@@ -820,6 +820,7 @@ impl Model {
         };
         checking.files = analysis.changes(number, None).files();
         checking.analysis = Some(analysis);
+        self.prune_pdf_failures();
         self.blobs.texts.extend(texts);
         self.shown += 1;
         self.request_texts();
@@ -869,6 +870,7 @@ impl Model {
             revision,
             policy: self.settings.policy,
         });
+        self.prune_pdf_failures();
         self.blobs.texts.extend(texts);
         self.request_texts();
         self.refresh_tree();

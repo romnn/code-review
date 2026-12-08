@@ -1,5 +1,6 @@
 //! Text extraction and rendering through the embedded pdfium WebAssembly module.
 
+use std::panic::catch_unwind;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -21,13 +22,22 @@ const DPI: u16 = 144;
 
 /// The compiled module, initialized by the first PDF job. A setup failure stays final for this
 /// process.
-static SANDBOX: OnceLock<Result<Sandbox, Error>> = OnceLock::new();
+static SANDBOX: OnceLock<Result<Sandbox, Fallback>> = OnceLock::new();
 
 fn sandbox() -> Result<&'static Sandbox, Fallback> {
     SANDBOX
-        .get_or_init(|| Sandbox::builder().cache(None).build())
+        .get_or_init(|| {
+            catch_unwind(|| {
+                Sandbox::builder()
+                    .cache(None)
+                    .fallback_font(include_bytes!("../../fonts/DroidSansFallbackFull.ttf").to_vec())
+                    .build()
+            })
+            .map_err(|_| Fallback::Unavailable("PDF support panicked during setup".to_owned()))?
+            .map_err(|err| Fallback::Unavailable(format!("PDF support failed to start: {err}")))
+        })
         .as_ref()
-        .map_err(|err| Fallback::Unavailable(format!("PDF support failed to start: {err}")))
+        .map_err(Clone::clone)
 }
 
 fn limits(cancel: CancelToken) -> Limits {
@@ -70,7 +80,6 @@ fn read(bytes: &[u8], limits: Limits) -> Result<Vec<PageRead>, Fallback> {
         let size = document.page_size(page)?;
         read.push(PageRead {
             text,
-            complete: true,
             size: Extent {
                 width: size.width_pts,
                 height: size.height_pts,
@@ -87,24 +96,30 @@ pub(crate) fn render(
     cancel: &Cancellation,
 ) -> Option<Result<Decoded, Fallback>> {
     let limits = limits(cancel.token()?);
-    let result = (|| {
-        let rendered = open(bytes, limits)?.render_page(page, DPI, DISPLAY_EDGE)?;
-        let image = RgbaImage::from_raw(rendered.width, rendered.height, rendered.rgba)
-            .ok_or(Fallback::Unreadable)?;
-        Ok(Decoded::sized(
-            format!("PDF page {}", page + 1),
-            image,
-            [rendered.size.width_pts, rendered.size.height_pts],
-        ))
-    })();
+    let result = open(bytes, limits).and_then(|mut document| render_page(&mut document, page));
     still_wanted(result, cancel)
+}
+
+fn render_page(document: &mut Document, page: u32) -> Result<Decoded, Fallback> {
+    let rendered = document.render_page(page, DPI, DISPLAY_EDGE)?;
+    let image = RgbaImage::from_raw(rendered.width, rendered.height, rendered.rgba)
+        .ok_or(Fallback::Unreadable)?;
+    Ok(Decoded::sized(
+        format!("PDF page {}", page + 1),
+        image,
+        [rendered.size.width_pts, rendered.size.height_pts],
+    ))
 }
 
 fn still_wanted<T>(
     result: Result<T, Fallback>,
     cancel: &Cancellation,
 ) -> Option<Result<T, Fallback>> {
-    (cancel.wanted() && !matches!(result, Err(Fallback::Cancelled))).then_some(result)
+    match result {
+        Err(Fallback::Cancelled) => None,
+        Err(_) => Some(result),
+        Ok(_) => cancel.wanted().then_some(result),
+    }
 }
 
 impl From<Error> for Fallback {
@@ -142,5 +157,61 @@ mod tests {
         let other = super::super::testing::pdf(&["Two"]);
         let pages = extract(&other, &Cancellation::default()).unwrap().unwrap();
         assert_eq!(pages[0].text, "Two");
+    }
+
+    /// The Japanese line uses a font that the PDF names without embedding.
+    #[test]
+    fn non_embedded_cjk_renders_ink() {
+        let pdf = include_bytes!("fixtures/fonts-nonembedded.pdf");
+        let page = render(pdf, 0, &Cancellation::default()).unwrap().unwrap();
+        let comparison =
+            crate::images::Comparison::between(Ok(page), Err(crate::images::Version::Absent));
+        let crate::images::Version::Image(page) = comparison.base else {
+            panic!("the page did not render");
+        };
+        let ink = page
+            .raster
+            .enumerate_pixels()
+            .filter(|&(_, y, pixel)| (330..390).contains(&y) && pixel[0] < 128)
+            .count();
+        assert!(ink > 1_000, "{ink} dark pixels in the Japanese line");
+    }
+
+    /// The document's memory grows inside the render before cancellation interrupts the call.
+    #[test]
+    fn cancelling_a_running_render_interrupts_pdfium() {
+        let pdf = include_bytes!("fixtures/hang.pdf");
+        let cancel = Cancellation::default();
+        let mut document = open(pdf, limits(cancel.token().unwrap())).unwrap();
+        let opened = document.memory_bytes();
+        let (rendering, started) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            let cancellation = &cancel;
+            let canceller = scope.spawn(move || {
+                started.recv().unwrap();
+                std::thread::sleep(Duration::from_millis(500));
+                cancellation.cancel();
+            });
+            rendering.send(()).unwrap();
+            let result = render_page(&mut document, 0);
+            canceller.join().unwrap();
+            assert!(matches!(result, Err(Fallback::Cancelled)));
+            assert!(document.memory_bytes() > opened, "the render never started");
+            assert!(still_wanted(result, &cancel).is_none());
+        });
+    }
+
+    /// A reported sandbox failure survives the supersession that discards a successful read.
+    #[test]
+    fn a_superseded_job_keeps_its_reported_failure() {
+        let cancel = Cancellation::default();
+        cancel.cancel();
+        let failure = Fallback::Sandbox("exceeded the PDF memory limit");
+        assert_eq!(
+            still_wanted::<()>(Err(failure.clone()), &cancel),
+            Some(Err(failure))
+        );
+        assert_eq!(still_wanted(Ok(()), &cancel), None);
     }
 }

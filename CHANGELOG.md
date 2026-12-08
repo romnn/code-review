@@ -4,7 +4,8 @@
 
 - **Breaking:** PDF previews now use pdfium-wasm on every release target, with memory and time
   limits and cancellation. Build with the default features for PDF support. Remove
-  `--features pdf-rust` and any `--no-default-features` used to select it.
+  `--features pdf-rust` and any `--no-default-features` used to select it. You can also remove
+  `PDFIUM_LIB_DIR` and the prebuilt pdfium setup.
 
 - Reviews open and update before move and copy detection finishes.
   The status bar says “finding moves and copies…” while move folds are pending.

@@ -106,4 +106,4 @@ derived from the Jinja grammar's (Apache-2.0), and the syntaxes the
 [bat](https://github.com/sharkdp/bat) project curates. Their notices are collected in
 [THIRD-PARTY-SYNTAXES](../THIRD-PARTY-SYNTAXES), which release archives ship next to `cr`. All
 release archives also ship [THIRD-PARTY-PDFIUM](../THIRD-PARTY-PDFIUM), which holds the notices
-for the PDF sandbox and the libraries linked into its WebAssembly module.
+for the PDF sandbox, its bundled Droid Sans Fallback font and the libraries it links.

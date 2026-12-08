@@ -1641,7 +1641,9 @@ it, muted, so it never reads as code.
   pages, such as scanned ones, and duplicated pages never anchor, and every page stays
   reachable. The first changed pair shows first. Each document gets a sandbox instance with
   256 MiB of linear memory and a ten-second deadline. Moving past a file or page cancels its
-  running sandbox calls and discards the superseded job's result. Where the front end shows images, the selected pair renders into the image
+  running sandbox calls and discards superseded successes. PDF failures stay attached to their
+  blob pair while the pair remains in the review data. Where the front end shows images, the
+  selected pair renders into the image
   comparison above its text, and `P` hides or shows it again for the rest of the session;
   nothing renders while it is hidden. A job renders it, keyed by both page
   indices next to both blobs, labeled with each page's size in points, with "none: the page is
@@ -1650,9 +1652,9 @@ it, muted, so it never reads as code.
   for the image comparison, unless that comparison is kept already, so no blob is read twice. Terminals without graphics show the text diff alone. Review state stays the file's: the one unit is approved as
   "Approve PDF", any blob change reopens it, and the page rows are for reading. Bounds: the
   blob's 8 MiB ceiling before it is read, 500 pages, 100,000 characters a page and a million a
-  version, checked before the text is copied. A PDF that exceeds these bounds, is encrypted,
-  cannot be read, or fails in the sandbox shows an error on its file row. Sandbox failures stay
-  final for that blob pair. Out of scope: OCR, fuzzy matching of moved pages, page-level
+  version. The sandbox bounds the UTF-16 copy and checks the decoded character count. A PDF
+  that exceeds these bounds, is encrypted, cannot be read, or fails in the sandbox shows an
+  error on its file row. Out of scope: OCR, fuzzy matching of moved pages, page-level
   review state, prefetching and a persistent cache.
 - **Settings.** `T` or `,` opens a keyboard-first settings list in the files pane's place (over the
   left of the diff when the files pane is hidden), so the diff keeps its exact geometry: themes,

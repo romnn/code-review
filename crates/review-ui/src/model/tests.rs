@@ -6986,7 +6986,7 @@ fn a_queued_job_holds_its_capture_until_it_ends() {
         if let Outcome::PdfRead(pdf) = &*completion.outcome {
             read = Some(
                 pdf.as_ref()
-                    .is_some_and(|pdf| matches!(pdf.read, super::pages::Read::Pages { .. })),
+                    .is_some_and(|pdf| matches!(pdf.read, Ok(super::pages::Read::Pages { .. }))),
             );
         }
     }
@@ -14920,6 +14920,50 @@ fn the_page_viewer_renders_only_what_shows() {
     assert!(host.model().comparison().is_some());
 }
 
+/// A failure delivered after another PDF's viewer is measured releases the render slot.
+#[cfg(feature = "pdf")]
+#[test]
+fn a_late_render_failure_starts_the_viewers_waiting_render() {
+    use super::compare::{CompareResult, Compared};
+    use super::pages::Failure;
+    use crate::pdf::testing::pdf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("a.pdf", pdf(&["A"])), ("b.pdf", pdf(&["B"]))],
+        &[("a.pdf", pdf(&["Alpha"])), ("b.pdf", pdf(&["Beta"]))],
+    );
+    let mut host = Host::open(review);
+    let view = |host: &mut Host, path| {
+        host.update(|model| model.show_file(path));
+        host.settle();
+        host.dispatch(Action::ViewPages);
+        host.update(|model| model.measure_pages(PAGES_VIEWPORT));
+    };
+    view(&mut host, "a.pdf");
+    let mut late = run_until(&mut host, |outcome| {
+        matches!(outcome, Outcome::Compared(Some(_)))
+    });
+    let Outcome::Compared(Some(render)) = &mut *late.outcome else {
+        panic!("the render did not finish");
+    };
+    let CompareResult::Image(Compared { pair, .. }) = &**render else {
+        panic!("the fixture did not render");
+    };
+    **render = CompareResult::Failed {
+        pair: pair.clone(),
+        failure: Failure::Binary("head exceeded the PDF time limit".to_owned()),
+    };
+
+    view(&mut host, "b.pdf");
+    assert_eq!(host.model().page_rasters().count(), 0);
+    host.complete(late);
+    host.settle();
+    let rows = viewer_rows(&host);
+    assert!(rows[0].2.ends_with("[rendered]"), "{rows:#?}");
+}
+
 /// In a terminal, the selected page pair renders above the text, a page only the head has
 /// saying so, `P` shows and hides it, and no viewer opens.
 #[cfg(feature = "pdf")]
@@ -15868,6 +15912,61 @@ fn a_superseded_preview_reads_nothing_and_lands_nothing() {
     assert!(navigator(&host).is_empty(), "{}", navigator(&host));
     host.settle();
     assert!(navigator(&host).contains("1/2"), "{}", navigator(&host));
+}
+
+/// A page-count failure delivered after navigation still belongs to the failing pair.
+/// Once a new capture replaces that provisional pair, the failure leaves the review data.
+#[cfg(feature = "pdf")]
+#[test]
+fn a_late_pdf_failure_stays_until_its_capture_is_replaced() {
+    use crate::pdf::testing::pdf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let small = String::from_utf8(pdf(&["Readable"])).unwrap();
+    let many = pdf(&vec![
+        "";
+        usize::try_from(crate::pdf::MAX_PAGES).unwrap() + 1
+    ]);
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[("a.rs", "fn a() {}")],
+        &[("a.rs", "fn a() { a(); }"), ("good.pdf", &small)],
+    );
+    let mut host = Host::open(review);
+    let path = repo.join("large.pdf");
+    std::fs::write(&path, many).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+
+    host.update(|model| model.show_file("large.pdf"));
+    let pair = host.model().pdfs.wanted.clone().unwrap();
+    let late = run_until(
+        &mut host,
+        |outcome| matches!(outcome, Outcome::PdfRead(Some(read)) if read.read.is_err()),
+    );
+    host.update(|model| model.show_file("good.pdf"));
+    host.complete(late);
+    host.settle();
+    assert!(host.model().shows_pdf());
+
+    host.update(|model| model.show_file("large.pdf"));
+    assert!(matches!(host.model().read_pdf(&pair), Some(Err(_))));
+    assert!(
+        row_texts(&host)
+            .iter()
+            .any(|text| text.contains("more than 500 to read"))
+    );
+    assert!(
+        !settle_lanes(&mut host)
+            .iter()
+            .any(|(_, kind)| kind.starts_with("pdf"))
+    );
+
+    std::fs::write(&path, small).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    assert!(host.model().read_pdf(&pair).is_none());
+    assert!(host.model().shows_pdf());
 }
 
 /// In a terminal, stepping through a PDF's pages faster than they render renders only the page

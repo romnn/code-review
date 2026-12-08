@@ -31,7 +31,7 @@ use review_core::{ObjectId, Review};
 
 use super::Model;
 use super::effects::{Because, Outcome, Subject};
-use super::pages::{Read, ReadPdf, render_pair};
+use super::pages::{Failure, Read, render_pair};
 use super::pool::Lane;
 use crate::cancel::Cancellation;
 use crate::images::{Changes, Comparison, Encoded, MAX_BYTES};
@@ -46,6 +46,13 @@ pub struct Pair {
     pub head: Option<ObjectId>,
     /// For a PDF, the page of each version rendered and compared; none for an image.
     pub page: Option<Page>,
+}
+
+impl Pair {
+    /// The file's blob IDs, without the render's page indices.
+    pub(super) fn blobs(&self) -> (Option<&ObjectId>, Option<&ObjectId>) {
+        (self.base.as_ref(), self.head.as_ref())
+    }
 }
 
 /// The page of each version of a PDF that its comparison renders, zero-based; either is
@@ -65,6 +72,20 @@ pub struct Compared {
     pub pair: Pair,
     /// What comparing it found.
     pub comparison: Comparison,
+}
+
+/// The outcome of comparing an image or rendering a PDF page pair.
+#[derive(Debug)]
+pub enum CompareResult {
+    /// The two versions were compared.
+    Image(Compared),
+    /// A terminal PDF render failure, with the pair the job rendered.
+    Failed {
+        /// The page pair whose render failed.
+        pair: Pair,
+        /// What the PDF's row shows.
+        failure: Failure,
+    },
 }
 
 /// The selected file's comparison, and the job that makes it.
@@ -220,17 +241,12 @@ impl Model {
         let viewer = self.settings.front_end.capabilities().page_viewer;
         let shows_pages = self.images.pages && !viewer;
         let wanted = opaque.and_then(|pair| match self.read_pdf(&pair) {
-            Some(Read::Pages { .. }) => shows_pages.then(|| Pair {
+            Some(Ok(Read::Pages { .. })) => shows_pages.then(|| Pair {
                 page: self.selected_page(),
                 ..pair
             }),
-            Some(
-                Read::Binary(_) | Read::SandboxFailed(_) | Read::Unavailable(_) | Read::TooLarge(_),
-            ) => None,
-            // Where PDFs open in the viewer, a file named as one takes no image's place while
-            // it is read, as it will not take one once it is.
-            None if viewer && self.names_pdf() => None,
-            Some(Read::NotPdf) | None => Some(pair),
+            Some(Err(_)) => None,
+            Some(Ok(Read::NotPdf)) | None => Some(pair),
         });
         if wanted != self.images.wanted {
             self.images.wanted = wanted;
@@ -280,21 +296,15 @@ impl Model {
             Lane::Selected,
             Subject::Always(Because::Content),
             move |parts| {
-                if let Some((page, versions)) = pages {
-                    match render_pair(&versions, page, &wanted) {
-                        Some(Ok(comparison)) => {
-                            Outcome::Compared(Some(Box::new(Compared { pair, comparison })))
-                        }
-                        Some(Err(why)) => {
-                            Outcome::PdfRenderFailed(Box::new(ReadPdf::render_failed(pair, why)))
-                        }
-                        None => Outcome::Compared(None),
-                    }
+                let result = if let Some((page, versions)) = pages {
+                    render_pair(&versions, page, &wanted).map(|result| match result {
+                        Ok(comparison) => CompareResult::Image(Compared { pair, comparison }),
+                        Err(failure) => CompareResult::Failed { pair, failure },
+                    })
                 } else {
-                    Outcome::Compared(
-                        compare(&parts.review, pair, &|| wanted.wanted()).map(Box::new),
-                    )
-                }
+                    compare(&parts.review, pair, &|| wanted.wanted()).map(CompareResult::Image)
+                };
+                Outcome::Compared(result.map(Box::new))
             },
         );
     }
@@ -302,13 +312,20 @@ impl Model {
     /// Takes in what a job's comparison found, if it ran to its end: keeps it while its pair is
     /// the one shown, or in the viewer's renders while the viewer shows its pages, and starts
     /// the pair shown now.
-    pub(super) fn compared(&mut self, compared: Option<Compared>) {
-        if let Some(compared) = compared {
-            if self.images.wanted.as_ref() == Some(&compared.pair) {
-                self.images.compared = Some(compared);
-            } else {
-                self.page_pair_rendered(compared);
+    pub(super) fn compared(&mut self, compared: Option<CompareResult>) {
+        match compared {
+            Some(CompareResult::Image(compared)) => {
+                if self.images.wanted.as_ref() == Some(&compared.pair) {
+                    self.images.compared = Some(compared);
+                } else {
+                    self.page_pair_rendered(compared);
+                }
             }
+            Some(CompareResult::Failed { pair, failure }) => {
+                self.pdf_failed(pair, failure);
+                self.rebuild_in_place();
+            }
+            None => {}
         }
         self.compare_wanted();
         self.render_pages();

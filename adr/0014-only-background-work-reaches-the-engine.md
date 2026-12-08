@@ -122,14 +122,17 @@ state.
   render took stay known after its render goes, and it renders again only once it fits beside
   the renders in view, so no pair renders again only to be refused. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
   reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
-  next boundary and lands nothing. The same cancellation handle interrupts running pdfium
-  calls at Wasmtime's epoch checks. Once superseded, a job stays stopped.
+  next boundary. The same cancellation handle interrupts running pdfium calls at Wasmtime's
+  epoch checks. Cancelled work and superseded successes are discarded. Reported PDF failures
+  survive navigation and are kept while the blob pair remains in the review data.
   The first PDF job compiles pdfium-wasm's module once per process, with the disk cache disabled.
   Each document opens in its own instance, with 256 MiB of linear memory and ten seconds to
-  finish. Other bounds guard a blob before it is read, the page count before any page and each
-  page's characters before copying its text. The viewer takes row heights from the page sizes
-  measured during extraction. A PDF that exceeds a bound, is encrypted or breaks in the sandbox
-  shows a reason on its file row. Sandbox failures stay final for that blob pair.
+  finish. The blob size is checked before reading it and the page count before extraction.
+  The sandbox bounds the UTF-16 data copied to the host and then counts the decoded characters
+  against the per-page and remaining document limits. The viewer takes row heights from the
+  page sizes measured during extraction. A PDF that exceeds a bound, is encrypted or breaks in
+  the sandbox shows a reason on its file row. Renders use the bundled Droid Sans Fallback font
+  for CJK text whose font the PDF does not embed.
 - **Language servers run only in the checkout, on the code on disk.** A server runs in the
   checkout's working tree, its current directory and workspace root, with rust-analyzer's builds
   on and the project's own target directory. It is the one exception to cr writing nothing into

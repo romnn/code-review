@@ -9,8 +9,6 @@
 //! A page's text is compared as extracted, in order, with only its line-break encodings made
 //! one: nothing else is dropped, joined or reordered before deciding whether two pages say the
 //! same, so different extracts never compare equal.
-//! A page whose extract is incomplete, with glyphs that map to no text, could differ where its
-//! text cannot say, so it never compares equal either.
 //! A page's words are then aligned in order, and the changes read a sentence a row, with the
 //! words that changed marked and characters that never show written out as the code rows write
 //! them. Pages that differ only in a line break on one
@@ -23,7 +21,7 @@
 //! another's was reordered. Between the anchors in order, the pages left pair by position
 //! where both versions have as many, show as added or removed where only one has any, and as
 //! unmatched otherwise.
-//! Duplicated and blank pages, such as scanned ones, never anchor, nor do incomplete ones.
+//! Duplicated and blank pages, such as scanned ones, never anchor.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -86,10 +84,10 @@ pub enum Fallback {
 
 impl Fallback {
     /// Why the version named `side` shows no pages, as the binary line says it, or, when no
-    /// engine reads PDFs, what the PDF's row says instead.
+    /// engine reads PDFs, what the PDF's row says instead. Cancelled work has no row.
     #[must_use]
-    pub fn reason(&self, side: &str) -> String {
-        match self {
+    pub fn reason(&self, side: &str) -> Option<String> {
+        let reason = match self {
             Self::TooLarge(bytes) => {
                 let tenths = bytes / 100_000;
                 format!(
@@ -105,9 +103,10 @@ impl Fallback {
             Self::Encrypted => format!("{side} is encrypted"),
             Self::Unreadable => format!("{side} could not be read as a PDF"),
             Self::Sandbox(why) => format!("{side} {why}"),
-            Self::Cancelled => format!("{side} PDF preview was cancelled"),
+            Self::Cancelled => return None,
             Self::Unavailable(why) => why.clone(),
-        }
+        };
+        Some(reason)
     }
 }
 
@@ -125,9 +124,6 @@ pub enum PageKind {
     Moved,
     /// The pages' text changed.
     Changed,
-    /// Pages whose texts read alike, at least one of them incomplete, so they could differ in
-    /// glyphs that map to no text.
-    Incomplete,
     /// A page only the head has.
     Added,
     /// A page only the base has.
@@ -150,9 +146,6 @@ pub struct PagePair {
     /// What their rows show: the changes from the base page's text to the head page's, a
     /// missing page's text empty, or the sentences that moved.
     pub rows: PageRows,
-    /// Whether both pages' extracts are complete, as [`PageRead::complete`] says; a missing
-    /// page's is.
-    pub complete: bool,
 }
 
 /// A page as the engine reads it.
@@ -160,10 +153,6 @@ pub struct PagePair {
 pub struct PageRead {
     /// Its text, as extracted.
     pub text: String,
-    /// Whether the text holds all the page shows, as far as the engine can tell.
-    ///
-    /// pdfium's text API supplies no completeness signal.
-    pub complete: bool,
     /// Its width and height in points as it displays, turned as its rotation says, which is
     /// the size it renders at.
     pub size: Extent,
@@ -190,14 +179,11 @@ impl Pages {
     /// version.
     #[must_use]
     pub fn of(base: Option<&[PageRead]>, head: Option<&[PageRead]>) -> Self {
-        let read = |pages: Option<&[PageRead]>| -> Vec<PageText> {
+        let read = |pages: Option<&[PageRead]>| -> Vec<String> {
             pages
                 .unwrap_or_default()
                 .iter()
-                .map(|page| PageText {
-                    text: page.text.replace("\r\n", "\n").replace('\r', "\n"),
-                    complete: page.complete,
-                })
+                .map(|page| page.text.replace("\r\n", "\n").replace('\r', "\n"))
                 .collect()
         };
         let sizes = |pages: Option<&[PageRead]>| -> Vec<Extent> {
@@ -209,23 +195,18 @@ impl Pages {
         };
         let (base_sizes, head_sizes) = (sizes(base), sizes(head));
         let (base, head) = (read(base), read(head));
-        let count = |pages: &[PageText]| u32::try_from(pages.len()).unwrap_or(u32::MAX);
-        // A missing page has no text, all of it read.
-        let text = |pages: &[PageText], page: Option<usize>| -> PageText {
-            page.and_then(|page| pages.get(page))
-                .cloned()
-                .unwrap_or(PageText {
-                    text: String::new(),
-                    complete: true,
-                })
-        };
+        let count = |pages: &[String]| u32::try_from(pages.len()).unwrap_or(u32::MAX);
         let pairs = pair(&base, &head)
             .into_iter()
             .map(|(old, new, kind)| {
-                let (old_text, new_text) = (text(&base, old), text(&head, new));
-                let (compared, rows) = compare(&old_text, &new_text);
+                let old_text = old
+                    .and_then(|page| base.get(page))
+                    .map_or("", String::as_str);
+                let new_text = new
+                    .and_then(|page| head.get(page))
+                    .map_or("", String::as_str);
+                let (compared, rows) = compare(old_text, new_text);
                 PagePair {
-                    complete: old_text.complete && new_text.complete,
                     base: old.and_then(|page| u32::try_from(page).ok()),
                     head: new.and_then(|page| u32::try_from(page).ok()),
                     // Only a pair of pages compares as a pair; a page alone is added, removed
@@ -282,28 +263,13 @@ impl Pages {
             PageKind::LineBreaks => "only the line breaks differ",
             PageKind::Moved => "same text, different order",
             PageKind::Changed => "text changed",
-            PageKind::Incomplete => "extracted text incomplete",
             PageKind::Added => "added page",
             PageKind::Removed => "removed page",
             PageKind::Reordered => "reordered · extracted text identical",
             PageKind::Unmatched => "no page to compare with",
         };
-        // Pages whose texts compare alike say they are incomplete in their kind.
-        let incomplete = if pair.complete || pair.kind == PageKind::Incomplete {
-            ""
-        } else {
-            " · extracted text incomplete"
-        };
-        Some(format!("{} · {kind}{incomplete}", sides.join(" → ")))
+        Some(format!("{} · {kind}", sides.join(" → ")))
     }
-}
-
-/// A page's text as its pages pair and compare: as extracted, its line breaks made one.
-#[derive(Clone)]
-struct PageText {
-    text: String,
-    /// Whether every glyph mapped to text, as [`PageRead::complete`] says.
-    complete: bool,
 }
 
 /// How often a text is on a page of each version, and the last page it is on in each.
@@ -317,30 +283,22 @@ struct Seen {
 
 /// Pairs the pages `base` and `head`, by index, as the module says; each pair's kind is
 /// [`PageKind::Same`] until [`compare`] says how its texts compare.
-fn pair(base: &[PageText], head: &[PageText]) -> Vec<(Option<usize>, Option<usize>, PageKind)> {
-    // The texts on exactly one page of each version, not blank, both pages complete.
+fn pair(base: &[String], head: &[String]) -> Vec<(Option<usize>, Option<usize>, PageKind)> {
+    // The texts on exactly one page of each version, not blank.
     let mut seen: HashMap<&str, Seen> = HashMap::new();
     for (page, read) in base.iter().enumerate() {
-        let entry = seen.entry(&read.text).or_default();
+        let entry = seen.entry(read).or_default();
         entry.base += 1;
         entry.base_page = page;
     }
     for (page, read) in head.iter().enumerate() {
-        let entry = seen.entry(&read.text).or_default();
+        let entry = seen.entry(read).or_default();
         entry.head += 1;
         entry.head_page = page;
     }
-    let complete =
-        |pages: &[PageText], page: usize| pages.get(page).is_some_and(|read| read.complete);
     let mut anchors: Vec<(usize, usize)> = seen
         .iter()
-        .filter(|&(text, seen)| {
-            seen.base == 1
-                && seen.head == 1
-                && !text.trim().is_empty()
-                && complete(base, seen.base_page)
-                && complete(head, seen.head_page)
-        })
+        .filter(|&(text, seen)| seen.base == 1 && seen.head == 1 && !text.trim().is_empty())
         .map(|(_, seen)| (seen.base_page, seen.head_page))
         .collect();
     anchors.sort_unstable();
@@ -405,44 +363,23 @@ fn pair(base: &[PageText], head: &[PageText]) -> Vec<(Option<usize>, Option<usiz
 
 /// How the page text `old` compares with `new`, each as extracted with its line breaks made
 /// one, and the rows that show it.
-///
-/// Where either is incomplete, the glyphs that map to no text could differ: texts that read
-/// alike, or differ only in their line breaks, are [`PageKind::Incomplete`], and passages in
-/// another order are changed, never moved, since a move says the passage is the same.
-fn compare(old: &PageText, new: &PageText) -> (PageKind, PageRows) {
+fn compare(old: &str, new: &str) -> (PageKind, PageRows) {
     let none = || PageRows::Edits(Arc::new(Vec::new()));
-    let complete = old.complete && new.complete;
-    let alike = if complete {
-        PageKind::Same
-    } else {
-        PageKind::Incomplete
-    };
-    let (old, new) = (old.text.as_str(), new.text.as_str());
-    if old.trim().is_empty() && new.trim().is_empty() && complete {
+    if old.trim().is_empty() && new.trim().is_empty() {
         return (PageKind::NoText, none());
     }
     if old == new {
-        return (alike, none());
+        return (PageKind::Same, none());
     }
     // A line break where the other has a space is the only difference passed over; every other
     // whitespace shows, as extracted.
     let (old, new) = (old.replace('\n', " "), new.replace('\n', " "));
     if old == new {
-        let kind = if complete {
-            PageKind::LineBreaks
-        } else {
-            alike
-        };
-        return (kind, none());
+        return (PageKind::LineBreaks, none());
     }
     let (old, new) = (rows(&old), rows(&new));
     let chunks = Chunk::between(&old, &new);
-    let passages = if complete {
-        moved(&old, &new, &chunks)
-    } else {
-        None
-    };
-    match passages {
+    match moved(&old, &new, &chunks) {
         Some(passages) => (PageKind::Moved, PageRows::Moved(Arc::new(passages))),
         None => (PageKind::Changed, PageRows::Edits(Arc::new(chunks))),
     }
@@ -519,7 +456,6 @@ mod tests {
             .iter()
             .map(|page| PageRead {
                 text: (*page).to_owned(),
-                complete: true,
                 size: Extent {
                     width: 200.0,
                     height: 280.0,
@@ -765,101 +701,6 @@ mod tests {
         assert_eq!(marked, ["slow"]);
     }
 
-    /// A page with a glyph that maps to no text anchors nothing, though its text is on one page
-    /// of each version, and never reads as unchanged, though its text reads alike or differs
-    /// only in its line breaks; where its text differs, even only in its order, it changed.
-    #[test]
-    fn incomplete_pages_never_anchor_or_compare_equal() {
-        use PageKind::{Changed, Incomplete, Same, Unmatched};
-        let unmapped = |pages: &[&str], page: usize| {
-            let mut read = texts(pages);
-            read[page].complete = false;
-            read
-        };
-        let paired = |base: &[PageRead], head: &[PageRead]| {
-            Pages::of(Some(base), Some(head))
-                .pairs
-                .into_iter()
-                .map(|pair| {
-                    (
-                        pair.base.map(|page| page + 1),
-                        pair.head.map(|page| page + 1),
-                        pair.kind,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        // Complete, the second page anchors and the inserted one is added; incomplete, nothing
-        // pairs the pages around the insertion.
-        let base = ["Cover", "B\u{fffd}D"];
-        let head = ["Cover", "Inserted", "B\u{fffd}D"];
-        assert_eq!(
-            paired(&unmapped(&base, 1), &unmapped(&head, 2)),
-            [
-                (Some(1), Some(1), Same),
-                (Some(2), None, Unmatched),
-                (None, Some(2), Unmatched),
-                (None, Some(3), Unmatched),
-            ]
-        );
-        // The same text on both sides, or with other line breaks.
-        let broken = ["A", "\u{fffd}"].join("\n");
-        for (old, new) in [
-            ("B\u{fffd}D", "B\u{fffd}D"),
-            ("A \u{fffd}", broken.as_str()),
-        ] {
-            let pairs = paired(&unmapped(&[old], 0), &texts(&[new]));
-            assert_eq!(pairs, [(Some(1), Some(1), Incomplete)], "{old:?} → {new:?}");
-        }
-        let swapped = Pages::of(
-            Some(&unmapped(&[&["One \u{fffd}.", "Two."].join("\n")], 0)),
-            Some(&texts(&[&["Two.", "One \u{fffd}."].join("\n")])),
-        );
-        assert_eq!(swapped.pairs[0].kind, Changed);
-        assert_ne!(edits(&swapped.pairs[0].rows), []);
-        let pages = Pages::of(
-            Some(&unmapped(&["B\u{fffd}D"], 0)),
-            Some(&texts(&["B\u{fffd}D"])),
-        );
-        assert_eq!(pages.first_changed(), 0);
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · extracted text incomplete")
-        );
-        let pages = Pages::of(Some(&unmapped(&["B\u{fffd}D"], 0)), Some(&texts(&["BED"])));
-        assert_eq!(pages.pairs[0].kind, Changed);
-        assert_eq!(edits(&pages.pairs[0].rows)[0].added, "BED\n");
-    }
-
-    /// A page whose text changed where it maps and is incomplete elsewhere says both, so the
-    /// edit shown never hides that the text may differ where it does not map.
-    #[test]
-    fn a_changed_incomplete_page_says_both() {
-        let unmapped = |text: &str| {
-            let mut read = texts(&[text]);
-            read[0].complete = false;
-            read
-        };
-        let pages = Pages::of(
-            Some(&unmapped("Alpha \u{fffd} beta.")),
-            Some(&unmapped("Alpha \u{fffd} gamma.")),
-        );
-        assert_eq!(pages.pairs[0].kind, PageKind::Changed);
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · text changed · extracted text incomplete")
-        );
-        // A complete pair says only how its text compares.
-        let pages = Pages::of(
-            Some(&texts(&["Alpha beta."])),
-            Some(&texts(&["Alpha gamma."])),
-        );
-        assert_eq!(
-            pages.describe(0).as_deref(),
-            Some("Base 1/1 → Head 1/1 · text changed")
-        );
-    }
-
     /// An encrypted PDF never reads or renders, even one whose user password is empty, which
     /// pdfium could open without asking.
     #[cfg(feature = "pdf")]
@@ -903,7 +744,6 @@ mod tests {
             texts,
             [["Hello", "world"].join("\n"), "second page".to_owned()]
         );
-        assert!(read.iter().all(|page| page.complete));
         // Each page's size in points, which its render's size follows.
         let page = Extent {
             width: 200.0,

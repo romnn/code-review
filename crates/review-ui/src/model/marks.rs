@@ -827,6 +827,7 @@ impl Model {
         snapshot.history = Arc::new(history);
         self.revisions = overview::summarize(&snapshot.history, snapshot.policy);
         let newer = snapshot.newer();
+        self.prune_pdf_failures();
         match newer {
             Some(_) if self.following() => self.capture(false),
             Some(newer) => {
