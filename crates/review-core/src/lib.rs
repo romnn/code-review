@@ -72,7 +72,7 @@ pub mod walkthrough;
 
 pub use error::Error;
 pub use git::{BranchIdentity, Busy, Head, Repo, WorktreeCapture};
-pub use history::{History, RevisionRecord, UnitState, Verdict};
+pub use history::{History, RevisionAnalysis, RevisionRecord, UnitState, Verdict};
 pub use ids::{
     MoveId, ObjectId, ParseIdError, ReviewKey, ReviewTag, RevisionNumber, Tagged, UnitId, UnitIndex,
 };

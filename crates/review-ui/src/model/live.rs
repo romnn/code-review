@@ -41,6 +41,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
+use review_core::analysis::{AnalysisDraft, CompletedDiff};
 use review_core::correspond::{Link, LinkKind};
 use review_core::{
     Busy, Capture, Commit, History, LiveCapture, ObjectId, ReviewInfo, ReviewTarget, RevisionView,
@@ -58,6 +60,204 @@ use super::{Effect, Mode, Model, Phase, Quitting};
 use crate::rows::FullText;
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
+
+/// The one running annotation job and the latest diff wanted by the window.
+#[derive(Default)]
+pub(super) struct Moves {
+    instance: Arc<()>,
+    wanted: Arc<Mutex<Option<MoveRequest>>>,
+    pub(super) running: bool,
+    arrived: Option<MoveResult>,
+    unavailable: Option<MoveRequest>,
+}
+
+impl Moves {
+    pub(super) fn opened(&mut self) {
+        self.cancel();
+        self.instance = Arc::new(());
+    }
+
+    pub(super) fn cancel(&mut self) {
+        *self.wanted.lock() = None;
+        self.arrived = None;
+        self.unavailable = None;
+    }
+}
+
+impl Drop for Moves {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[derive(Clone)]
+struct MoveRequest {
+    instance: Arc<()>,
+    generation: u64,
+    draft: Arc<AnalysisDraft>,
+}
+
+impl MoveRequest {
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.instance, &other.instance)
+            && self.generation == other.generation
+            && self.draft.same_diff(&other.draft)
+    }
+
+    fn needs_base(&self, other: &Self, tree: &ObjectId) -> bool {
+        Arc::ptr_eq(&self.instance, &other.instance)
+            && (other.draft.base_tree() == tree || self.draft.base() == other.draft.base())
+    }
+}
+
+pub(super) struct MoveResult {
+    request: MoveRequest,
+    pub(super) result: Result<CompletedDiff, review_core::Error>,
+}
+
+impl Model {
+    fn shown_draft(&self) -> Option<&Arc<AnalysisDraft>> {
+        if let Some(checking) = &self.checking {
+            return checking.draft();
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        snapshot.history.draft(snapshot.revision)
+    }
+
+    fn move_request(&self) -> Option<MoveRequest> {
+        if self.engine.is_none() || self.replaced.is_some() || self.quitting.over() {
+            return None;
+        }
+        Some(MoveRequest {
+            instance: Arc::clone(&self.moves.instance),
+            generation: self.shown,
+            draft: Arc::clone(self.shown_draft()?),
+        })
+    }
+
+    pub(crate) fn move_status(&self) -> Option<&'static str> {
+        let request = self.move_request()?;
+        if self
+            .moves
+            .unavailable
+            .as_ref()
+            .is_some_and(|failed| request.matches(failed))
+        {
+            Some("move analysis unavailable")
+        } else {
+            Some("finding moves and copies…")
+        }
+    }
+
+    pub(super) fn request_moves(&mut self) {
+        let request = self.move_request();
+        {
+            let mut wanted = self.moves.wanted.lock();
+            let same = match (&*wanted, &request) {
+                (Some(before), Some(now)) => before.matches(now),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                return;
+            }
+            *wanted = request.clone();
+        }
+        self.moves.arrived = None;
+        self.moves.unavailable = None;
+        if let Some(request) = request {
+            self.start_moves(request);
+        }
+    }
+
+    fn start_moves(&mut self, request: MoveRequest) {
+        if self.moves.running || self.engine.is_none() {
+            return;
+        }
+        self.moves.running = true;
+        let wanted = Arc::clone(&self.moves.wanted);
+        self.spawn(
+            Lane::Background,
+            Subject::Always(Because::Live),
+            move || {
+                let cancelled = || {
+                    !wanted
+                        .lock()
+                        .as_ref()
+                        .is_some_and(|latest| request.matches(latest))
+                };
+                let base_obsolete = |tree: &ObjectId| {
+                    !wanted
+                        .lock()
+                        .as_ref()
+                        .is_some_and(|latest| request.needs_base(latest, tree))
+                };
+                let result = request.draft.annotate(&cancelled, &base_obsolete);
+                Outcome::Moves(Box::new(MoveResult { request, result }))
+            },
+        );
+    }
+
+    pub(super) fn moves_finished(&mut self, result: MoveResult) {
+        self.moves.running = false;
+        let wanted = self.moves.wanted.lock().clone();
+        if let Some(wanted) = wanted {
+            if wanted.matches(&result.request) {
+                self.moves.arrived = Some(result);
+            } else {
+                self.start_moves(wanted);
+            }
+        }
+    }
+
+    fn publish_moves(&mut self) {
+        let Some(MoveResult { request, result }) = self.moves.arrived.take() else {
+            return;
+        };
+        if !self
+            .move_request()
+            .is_some_and(|shown| shown.matches(&request))
+        {
+            return;
+        }
+        let completed = match result {
+            Ok(completed) => completed,
+            Err(review_core::Error::AnalysisCancelled) => return,
+            Err(err) => {
+                self.moves.unavailable = Some(request);
+                self.effect(Effect::Log(format!(
+                    "move analysis unavailable: {}",
+                    causes(&err)
+                )));
+                return;
+            }
+        };
+        let provisional = if let Some(checking) = &mut self.checking {
+            if !checking.attach_moves(&completed) {
+                return;
+            }
+            false
+        } else if let Some(snapshot) = &mut self.snapshot {
+            if !Arc::make_mut(&mut snapshot.history).attach_annotations(&completed) {
+                return;
+            }
+            self.revisions = super::overview::summarize(&snapshot.history, snapshot.policy);
+            snapshot.history.is_provisional(snapshot.revision)
+        } else {
+            return;
+        };
+        self.spawn_with(
+            Lane::Background,
+            Subject::Always(Because::Content),
+            move |parts| {
+                parts.review.cache_annotations(&completed, provisional);
+                Outcome::MovesCached
+            },
+        );
+        self.refresh_tree();
+        self.rebuild_in_place();
+    }
+}
 
 /// How often the working tree is captured whatever the watch saw, catching what it cannot see:
 /// a ref moving without the index changing, a submodule's commit, events the system dropped.
@@ -725,6 +925,7 @@ impl Model {
     /// `unsaved` says a mark being saved was not; when marks were lost, quitting that waited
     /// for them stops, so the reviewer learns of it.
     pub(super) fn stop(&mut self, replaced: Replaced, unsaved: bool) {
+        self.moves.cancel();
         let stopped = self.replaced.is_some();
         let replaced = *self.replaced.get_or_insert(replaced);
         if replaced == Replaced::Clone && !stopped {
@@ -868,6 +1069,14 @@ impl Model {
     /// One taken before a change seen since it waited never shows: the capture of that change
     /// is running or follows, and the view on screen is updating until it lands.
     pub fn publish(&mut self) {
+        self.publish_waiting();
+        self.request_moves();
+        if !self.live_waits() {
+            self.publish_moves();
+        }
+    }
+
+    fn publish_waiting(&mut self) {
         // Before the review opened, no rows showed that it could pull from under the reviewer.
         if let Some(opened) = self.opened.take() {
             self.show_opened(opened);
@@ -909,7 +1118,8 @@ impl Model {
     #[must_use]
     pub fn publishes(&self) -> bool {
         let opened = self.opened.is_some() && !self.quitting.over();
-        let waiting = self.text_waits
+        let waiting = self.moves.arrived.is_some()
+            || self.text_waits
             || self.data.waits()
             || self.arrived()
             || self
@@ -939,7 +1149,7 @@ impl Model {
     /// folds only of changes that stayed the same at a trusted position.
     fn show_capture(&mut self, captured: Captured) {
         let Captured {
-            history,
+            mut history,
             links,
             texts,
             subject,
@@ -953,6 +1163,7 @@ impl Model {
         let (Some(old), Some(tip)) = (self.snapshot.clone(), history.current()) else {
             return;
         };
+        Arc::make_mut(&mut history).keep_annotations(&old.history);
         let old_tree = self.live.as_ref().and_then(|live| live.tree.as_ref());
         let same_code = same_code(&old, old_tree, &history, tip, tree.as_ref());
         let moved_to = subject
@@ -1529,20 +1740,17 @@ fn live_capture(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let captured = if confirm {
-            review.confirmed_live_history_unless(input.pull_requests, superseded)
-        } else {
-            review.live_history_unless(input.pull_requests, superseded)
-        }
-        .map_err(|err| {
-            if let Some(replaced) = replaced(&err) {
-                Missed::Replaced(replaced)
-            } else if matches!(err, review_core::Error::StorageFull { .. }) {
-                Missed::Full(err.to_string())
-            } else {
-                Missed::Failed(causes(&err))
-            }
-        })?;
+        let captured = review
+            .capture_for_display(input.pull_requests, confirm, superseded)
+            .map_err(|err| {
+                if let Some(replaced) = replaced(&err) {
+                    Missed::Replaced(replaced)
+                } else if matches!(err, review_core::Error::StorageFull { .. }) {
+                    Missed::Full(err.to_string())
+                } else {
+                    Missed::Failed(causes(&err))
+                }
+            })?;
         let Some(captured) = captured else {
             return Err(Missed::Superseded);
         };

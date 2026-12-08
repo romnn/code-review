@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::analysis::Analysis;
 use crate::analysis::build::SharedEvidenceCache;
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff};
 use crate::correspond::Correspondence;
 use crate::error::Error;
 use crate::history::{History, HistoryOrder, Links};
@@ -60,6 +60,8 @@ struct Kept {
     /// An analysis read or computed before any history was, which the history read next takes
     /// rather than reading or computing it again.
     analysis: Option<Arc<Analysis>>,
+    /// The first prepared diff, until replay has incorporated it.
+    prepared: Option<Arc<AnalysisDraft>>,
     /// The last history read with a provisional revision on top of a recorded one.
     live: Option<Arc<History>>,
     /// The last correspondence read or computed, reused between history derivation and display
@@ -127,17 +129,23 @@ impl Memo {
 
     /// Keeps `replayed` unless a history of more of the log is kept; what was read before any
     /// history was goes, as the history has it.
-    pub(super) fn keep_replayed(&self, replayed: Arc<Replayed>) {
+    pub(super) fn keep_replayed(&self, mut replayed: Arc<Replayed>) {
         let mut kept = self.lock();
         if kept
             .replayed
             .as_ref()
             .is_none_or(|kept| kept.history.version() <= replayed.history.version())
         {
+            if let Some(before) = &kept.replayed {
+                Arc::make_mut(&mut replayed)
+                    .history
+                    .keep_annotations(&before.history);
+            }
             kept.replayed = Some(replayed);
         }
         kept.read = None;
         kept.analysis = None;
+        kept.prepared = None;
     }
 
     /// Keeps `read`, the log as read before any history was.
@@ -148,6 +156,42 @@ impl Memo {
     /// Keeps `analysis`, read or computed before any history was.
     pub(super) fn keep_analysis(&self, analysis: Arc<Analysis>) {
         self.lock().analysis = Some(analysis);
+    }
+
+    pub(super) fn prepared(&self, base: &ObjectId, head: &ObjectId) -> Option<Arc<AnalysisDraft>> {
+        let kept = self.lock().clone();
+        kept.histories()
+            .find_map(|history| history.prepared_of(base, head))
+            .or_else(|| {
+                kept.prepared
+                    .as_ref()
+                    .filter(|draft| &draft.changes().base == base && &draft.changes().head == head)
+            })
+            .map(Arc::clone)
+    }
+
+    pub(super) fn keep_prepared(&self, draft: Arc<AnalysisDraft>) {
+        self.lock().prepared = Some(draft);
+    }
+
+    pub(super) fn attach_annotations(&self, completed: &CompletedDiff) {
+        let mut kept = self.lock();
+        if let Some(replayed) = &mut kept.replayed {
+            Arc::make_mut(replayed)
+                .history
+                .attach_annotations(completed);
+        }
+        if let Some(live) = &mut kept.live {
+            Arc::make_mut(live).attach_annotations(completed);
+        }
+        if kept
+            .prepared
+            .as_ref()
+            .is_some_and(|draft| completed.matches(draft))
+        {
+            kept.prepared = None;
+            kept.analysis = Some(Arc::clone(&completed.analysis));
+        }
     }
 
     /// Returns the last history read with a provisional revision on top.

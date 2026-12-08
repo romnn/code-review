@@ -598,6 +598,7 @@ pub struct Model {
     version: u64,
     /// Following the working tree, for a live review of it.
     live: Option<live::Live>,
+    moves: live::Moves,
     /// The lookups of the checked-out branch's pull request, which start as the checkout's
     /// review opens.
     pulls: pulls::Pulls,
@@ -752,6 +753,7 @@ impl Model {
             shown: 0,
             version: 0,
             live: None,
+            moves: live::Moves::default(),
             pulls: pulls::Pulls::default(),
             replaced: None,
             saves: VecDeque::new(),
@@ -851,6 +853,7 @@ impl Model {
         self.sync.synced = synced;
         self.trust = trust;
         self.meta = Some(meta);
+        self.moves.opened();
         self.engine = Some(engine);
         if self.has_checkout() {
             self.watch_grant();
@@ -889,6 +892,7 @@ impl Model {
     /// to, and hands over the effects queued since the last update.
     fn after_update(&mut self, now: Instant) -> Vec<Effect> {
         // First, as a search's result it commits moves the selection the rest saves.
+        self.request_moves();
         self.follow_loading(now);
         self.sync_folder_preview();
         self.save_view_state();
@@ -916,6 +920,7 @@ impl Model {
             || self.picker.as_ref().is_some_and(picker::Picker::busy)
             || self.sync.step().is_some()
             || self.live.as_ref().is_some_and(live::Live::capturing)
+            || self.moves.running
             || self.folders.busy()
             || self.selecting.copied.is_some()
             || List::ALL

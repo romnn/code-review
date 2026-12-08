@@ -29,11 +29,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use review_core::analysis::Analysis;
+use review_core::analysis::{AnalysisDraft, CompletedDiff};
 use review_core::tree::NodeKind;
 use review_core::{
     BranchIdentity, Busy, Capture, Changes, FileStatus, History, LiveCapture, ObjectId, Replay,
-    Review, RevisionNumber, RevisionRecord,
+    Review, RevisionAnalysis, RevisionNumber, RevisionRecord,
 };
 
 use super::buffer::Origin;
@@ -84,7 +84,7 @@ pub(super) struct Pending {
     /// Its changed files, with nothing counted.
     files: Vec<FileStatus>,
     /// Its analysis, once read or made, whose changes then show.
-    analysis: Option<Arc<Analysis>>,
+    analysis: Option<RevisionAnalysis>,
     /// The head text of the file it shows first, read with the analysis so that file's diff
     /// lays out once, with its context; taken when the view shows.
     texts: HashMap<ObjectId, Arc<FullText>>,
@@ -146,7 +146,7 @@ enum Arrived {
     /// The revision's analysis, whose changes then show, with the head text of the selected
     /// file.
     Analysis {
-        analysis: Arc<Analysis>,
+        analysis: RevisionAnalysis,
         texts: HashMap<ObjectId, Arc<FullText>>,
     },
     /// The review verified, which takes the pending view's place, or why it could not be.
@@ -161,7 +161,7 @@ pub(super) enum Laid {
     Verified(Snapshot),
     /// The pending view's revision, `number`, as `analysis` found it.
     Pending {
-        analysis: Arc<Analysis>,
+        analysis: RevisionAnalysis,
         number: RevisionNumber,
     },
 }
@@ -238,7 +238,7 @@ impl Unverified {
 pub(super) struct Analyzed {
     /// The revision it is of.
     record: RevisionRecord,
-    analysis: Result<Arc<Analysis>, String>,
+    analysis: Result<RevisionAnalysis, String>,
     /// The head text of the file selected when it was asked for.
     texts: HashMap<ObjectId, Arc<FullText>>,
 }
@@ -273,7 +273,9 @@ impl Pending {
                 view_state: None,
             });
         };
-        let analysis = review.cached_analysis(&record);
+        let analysis = review
+            .cached_analysis(&record)
+            .map(RevisionAnalysis::Complete);
         let files = match &analysis {
             Some(analysis) => Changes::of(analysis, record.number).files(),
             None => review.changed_files(&record).map_err(failed)?,
@@ -323,12 +325,27 @@ impl Pending {
     /// What the tree and the diff lay out, once the changes are in.
     pub(super) fn laid_out(&self) -> Option<Laid> {
         Some(Laid::Pending {
-            analysis: Arc::clone(self.analysis.as_ref()?),
+            analysis: self.analysis.as_ref()?.clone(),
             number: self.record.as_ref()?.number,
         })
     }
 
     /// What the verification does, until it fails.
+    pub(super) fn draft(&self) -> Option<&Arc<AnalysisDraft>> {
+        self.analysis.as_ref()?.draft()
+    }
+
+    pub(super) fn attach_moves(&mut self, completed: &CompletedDiff) -> bool {
+        let (Some(analysis), Some(record)) = (&mut self.analysis, &self.record) else {
+            return false;
+        };
+        if !analysis.attach(completed) {
+            return false;
+        }
+        self.files = Changes::of(analysis, record.number).files();
+        true
+    }
+
     fn step(&self) -> Option<Step> {
         Some(match (self.verifying(), self.replayed, &self.comparing) {
             (false, ..) => return None,
@@ -375,7 +392,7 @@ impl Verified {
 #[tracing::instrument(skip_all)]
 fn replay(review: &Review, progress: &dyn Fn(Replay)) -> Result<(), Unverified> {
     review
-        .history_reporting(progress)
+        .history_for_display(progress)
         .map(|_| ())
         .map_err(|err| Unverified::of(&err))
 }
@@ -400,17 +417,19 @@ fn confirm(
 ) -> Result<Verified, Unverified> {
     let mut moved = 0;
     let recorded = |busy| {
-        let history = review.history().map_err(|err| Unverified::of(&err))?;
+        let history = review
+            .history_for_display(&|_| {})
+            .map_err(|err| Unverified::of(&err))?;
         let opening = Opening::read(review, &history, None, Vec::new(), busy, false);
         Ok((history, opening))
     };
     let (history, opening) = loop {
-        let captured = match review.confirmed_live_history(given.pull_requests()) {
+        let captured = match review.capture_for_display(given.pull_requests(), true, &|| false) {
             // At its limit, cr's data takes no capture; the window's first capture says why.
             Err(review_core::Error::StorageFull { .. }) => break recorded(None)?,
             captured => captured.map_err(|err| Unverified::of(&err))?,
         };
-        match captured {
+        match captured.ok_or(Unverified::Retry(None))? {
             Capture::Captured(captured) => {
                 let LiveCapture {
                     history,
@@ -496,7 +515,7 @@ impl Model {
             move |parts| {
                 let analysis = parts
                     .review
-                    .analyze_recorded(&record)
+                    .recorded_diff(&record)
                     .map_err(|err| causes(&err));
                 let texts = analysis.as_ref().map_or_else(
                     |_| HashMap::new(),
@@ -764,7 +783,11 @@ impl Model {
     /// changed files, with `texts`, the head text of the selected file, then verifies the
     /// review, which reads no text the window now holds or reads.
     #[tracing::instrument(skip_all)]
-    fn show_changes(&mut self, analysis: Arc<Analysis>, texts: HashMap<ObjectId, Arc<FullText>>) {
+    fn show_changes(
+        &mut self,
+        analysis: RevisionAnalysis,
+        texts: HashMap<ObjectId, Arc<FullText>>,
+    ) {
         let Some(checking) = &mut self.checking else {
             return;
         };

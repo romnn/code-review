@@ -66,6 +66,7 @@ impl Review {
             opened,
             capture.clone(),
             &|_| {},
+            super::Preparation::Display,
         )?;
         let now = history.view(view.number())?;
         let at = store::now_seconds();
@@ -133,7 +134,13 @@ impl Review {
                     "the revision shown is not a capture of the checkout's HEAD",
                 ));
             }
-            let committed = self.analysis(&record.base, head, Publish::Recorded, &mut |_| {})?;
+            let committed = self.revision_analysis(
+                &record.base,
+                head,
+                Publish::Recorded,
+                &mut |_| {},
+                super::Preparation::Display,
+            )?;
             let shown = view.analysis();
             self.correspondence(&committed, shown, Publish::Recorded)?
                 .links

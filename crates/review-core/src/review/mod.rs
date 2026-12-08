@@ -34,14 +34,16 @@ use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
 use crate::analysis::build::{
-    analyze_diff, analyze_prepared, analyze_with_cache, prepare_analysis,
+    analyze_diff, analyze_prepared, analyze_with_cache, draft_prepared, prepare_analysis,
 };
-use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, CompletedDiff};
 use crate::correspond::{CORRESPONDENCE_FORMAT, Correspondence, correspond};
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
 use crate::git::{IgnoreRules, PrivateRepo, Repo};
-use crate::history::{History, HistoryInput, HistoryOrder, Links, RevisionRecord};
+use crate::history::{
+    History, HistoryInput, HistoryOrder, Links, RevisionAnalysis, RevisionRecord,
+};
 use crate::ids::{MoveId, ObjectId, ReviewKey, RevisionNumber, UnitId};
 use crate::store::events::{
     AlignedEvent, Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent, RevisionEvent,
@@ -268,6 +270,12 @@ pub enum RefreshStep {
     Analyzing,
     /// Fetching the pull request's metadata or reading the range's commits.
     Describing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preparation {
+    Synchronous,
+    Display,
 }
 
 /// Who writes a freshly computed analysis or correspondence to the cache.
@@ -590,6 +598,27 @@ impl Review {
         pull_request: Option<&github::CheckoutPullRequest>,
         progress: &mut dyn FnMut(RefreshStep),
     ) -> Result<Recorded, Error> {
+        self.refresh_preparing(pull_request, progress, Preparation::Synchronous)
+    }
+
+    /// Records a refreshed target after its ordered diff is available for display.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::refresh`].
+    pub fn refresh_for_display(
+        &self,
+        progress: &mut dyn FnMut(RefreshStep),
+    ) -> Result<Recorded, Error> {
+        self.refresh_preparing(None, progress, Preparation::Display)
+    }
+
+    fn refresh_preparing(
+        &self,
+        pull_request: Option<&github::CheckoutPullRequest>,
+        progress: &mut dyn FnMut(RefreshStep),
+        preparation: Preparation,
+    ) -> Result<Recorded, Error> {
         progress(RefreshStep::Fetching);
         let pull_requests: Vec<github::CheckoutPullRequest> =
             pull_request.into_iter().cloned().collect();
@@ -601,7 +630,7 @@ impl Review {
         let mut attempts = 0;
         let mut recorded = loop {
             attempts += 1;
-            match self.record_target(&pull_requests, progress) {
+            match self.record_target(&pull_requests, progress, preparation) {
                 Err(Error::Raced(_)) if attempts < limit => {}
                 result => break result?,
             }
@@ -751,6 +780,7 @@ impl Review {
         &self,
         pull_requests: &[github::CheckoutPullRequest],
         progress: &mut dyn FnMut(RefreshStep),
+        preparation: Preparation,
     ) -> Result<Recorded, Error> {
         let last = self.last_revision()?;
         let observed = last.as_ref().map(|last| last.number);
@@ -781,6 +811,7 @@ impl Review {
                     RevisionMeta::default(),
                     After::Revision(observed),
                     progress,
+                    preparation,
                 )
             }
             ReviewTarget::Worktree { .. } | ReviewTarget::Checkout { .. } => {
@@ -800,6 +831,7 @@ impl Review {
                     meta,
                     After::Revision(observed),
                     progress,
+                    preparation,
                 )?;
                 recorded.subject = Some(Box::new(subject));
                 recorded.filtered = filtered;
@@ -822,6 +854,7 @@ impl Review {
                     RevisionMeta::default(),
                     After::Revision(observed),
                     progress,
+                    preparation,
                 )
             }
         }
@@ -1060,7 +1093,13 @@ impl Review {
         {
             self.admit()?;
         }
-        self.record_revision_reporting(input, RevisionMeta::default(), After::Anything, &mut |_| {})
+        self.record_revision_reporting(
+            input,
+            RevisionMeta::default(),
+            After::Anything,
+            &mut |_| {},
+            Preparation::Synchronous,
+        )
     }
 
     /// Records `input`, described by `meta`, while the log's last revision is the one `after`
@@ -1072,12 +1111,19 @@ impl Review {
         meta: RevisionMeta,
         after: After,
         progress: &mut dyn FnMut(RefreshStep),
+        preparation: Preparation,
     ) -> Result<Recorded, Error> {
         // A capture or a fetch already put both snapshots in the archive; a revision given by
         // the caller has them in the reviewed repository.
         self.archive
             .import(&self.repo, &[input.base.clone(), input.head.clone()])?;
-        let analysis = self.analysis(&input.base, &input.head, Publish::Recorded, progress)?;
+        let analysis = self.revision_analysis(
+            &input.base,
+            &input.head,
+            Publish::Recorded,
+            progress,
+            preparation,
+        )?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let mut log = self.open_log(&lock, None)?;
         let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
@@ -1123,7 +1169,9 @@ impl Review {
         )?;
         drop(log);
         drop(lock);
-        self.publish(&analysis);
+        if let Some(analysis) = analysis.sealed() {
+            self.publish(analysis);
+        }
         Ok(Recorded {
             number,
             created: true,
@@ -1189,12 +1237,6 @@ impl Review {
         }
     }
 
-    /// Returns the bytes charged to this review's in-memory base index, when one is available.
-    #[must_use]
-    pub fn base_index_bytes(&self) -> Option<usize> {
-        self.memo.evidence_cache().base_index_bytes()
-    }
-
     /// Computes the ordered diff of two snapshots in the review's archive.
     ///
     /// The draft can be shown before calling [`crate::analysis::AnalysisDraft::complete`].
@@ -1214,6 +1256,95 @@ impl Review {
             self.alignment,
             Some(self.memo.evidence_cache()),
         )
+    }
+
+    /// The last recorded revision's diff for display, using the sealed cache when available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the ordered diff cannot be built.
+    pub fn recorded_diff(&self, record: &RevisionRecord) -> Result<RevisionAnalysis, Error> {
+        self.revision_analysis(
+            &record.base,
+            &record.head,
+            Publish::Now,
+            &mut |_| {},
+            Preparation::Display,
+        )
+    }
+
+    /// Saves the result accepted for display, and attaches it to any matching memoized drafts.
+    pub fn cache_annotations(&self, completed: &CompletedDiff, provisional: bool) {
+        self.memo.attach_annotations(completed);
+        if !provisional {
+            self.publish(&completed.analysis);
+        } else if let Some(inputs_digest) = &completed.inputs_digest {
+            cache::install(
+                &self.dir,
+                &self.dir.provisional_analysis(),
+                &ProvisionalAnalysisRef {
+                    inputs_digest,
+                    analysis: &completed.analysis,
+                },
+            );
+        }
+    }
+
+    fn revision_analysis(
+        &self,
+        base: &ObjectId,
+        head: &ObjectId,
+        publish: Publish,
+        progress: &mut dyn FnMut(RefreshStep),
+        preparation: Preparation,
+    ) -> Result<RevisionAnalysis, Error> {
+        if preparation == Preparation::Synchronous {
+            return self
+                .analysis(base, head, publish, progress)
+                .map(RevisionAnalysis::Complete);
+        }
+        if let Some(analysis) = self
+            .memo
+            .analysis(base, head)
+            .or_else(|| cached_analysis(&self.dir, base, head, self.alignment).map(Arc::new))
+        {
+            return Ok(RevisionAnalysis::Complete(analysis));
+        }
+        if let Some(draft) = self.memo.prepared(base, head) {
+            return Ok(RevisionAnalysis::Draft(draft));
+        }
+        let repo = self.archive.repo();
+        let prepared = prepare_analysis(repo, base, head, self.alignment)?;
+        if publish == Publish::Provisional
+            && let Some(analysis) = cached_provisional_analysis(
+                &self.dir,
+                base,
+                head,
+                self.alignment,
+                prepared.inputs_digest(),
+            )
+        {
+            return Ok(RevisionAnalysis::Complete(Arc::new(analysis)));
+        }
+        progress(RefreshStep::Analyzing);
+        let mut draft = draft_prepared(
+            repo,
+            base,
+            head,
+            self.alignment,
+            prepared,
+            self.memo.evidence_cache(),
+        )?;
+        if let Some(completed) = draft.seal_without_moves()? {
+            if publish != Publish::Recorded {
+                self.cache_annotations(&completed, publish == Publish::Provisional);
+            }
+            return Ok(RevisionAnalysis::Complete(completed.analysis));
+        }
+        draft.base_tree = repo.tree_of(base).ok();
+        let draft = Arc::new(draft);
+        self.memo.keep_prepared(Arc::clone(&draft));
+        Ok(RevisionAnalysis::Draft(draft))
     }
 
     /// Loads the analysis of `(base, head)` from the memo or the cache, or computes it,
@@ -1298,6 +1429,9 @@ impl Review {
         newer: &Analysis,
         publish: Publish,
     ) -> Result<Arc<Correspondence>, Error> {
+        if older.digest.is_empty() || newer.digest.is_empty() {
+            return Ok(Arc::new(correspond(self.archive.repo(), older, newer)?));
+        }
         if let Some(remembered) = self.memo.correspondence(older, newer) {
             return Ok(remembered);
         }
@@ -1339,6 +1473,23 @@ impl Review {
     ///
     /// Returns the errors of [`Self::history`].
     pub fn history_reporting(&self, progress: &dyn Fn(Replay)) -> Result<History, Error> {
+        self.history_preparing(progress, Preparation::Synchronous)
+    }
+
+    /// Verifies the log and reads its unit history without waiting for move and copy detection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::history`].
+    pub fn history_for_display(&self, progress: &dyn Fn(Replay)) -> Result<History, Error> {
+        self.history_preparing(progress, Preparation::Display)
+    }
+
+    fn history_preparing(
+        &self,
+        progress: &dyn Fn(Replay),
+        preparation: Preparation,
+    ) -> Result<History, Error> {
         if self.memo.replaced() {
             return Err(self.log_replaced());
         }
@@ -1355,19 +1506,38 @@ impl Review {
             None => (Replayed::start(&self.dir, self.history_order()), Vec::new()),
         };
         events.extend(self.memo.note_replaced(replayed.tail.poll())?);
-        if events.is_empty() {
+        if events.is_empty()
+            && (preparation == Preparation::Display || replayed.history.drafts().next().is_none())
+        {
             return Ok(replayed.history);
         }
-        replayed.history = self.extend_history(
-            &replayed.history,
-            events,
-            replayed.tail.prefix(),
-            None,
-            progress,
-        )?;
+        if !events.is_empty() {
+            replayed.history = self.extend_history(
+                &replayed.history,
+                events,
+                replayed.tail.prefix(),
+                None,
+                progress,
+                preparation,
+            )?;
+        }
+        if preparation == Preparation::Synchronous {
+            self.complete_history(&mut replayed.history, false)?;
+        }
         let history = replayed.history.clone();
         self.memo.keep_replayed(Arc::new(replayed));
         Ok(history)
+    }
+
+    fn complete_history(&self, history: &mut History, provisional: bool) -> Result<(), Error> {
+        let drafts: Vec<_> = history.drafts().cloned().collect();
+        for draft in drafts {
+            let completed = draft.sealed()?;
+            if history.attach_annotations(&completed) {
+                self.cache_annotations(&completed, provisional);
+            }
+        }
+        Ok(())
     }
 
     /// Opens the log under `lock` to append to it, unless this review or a clone of it found
@@ -1420,6 +1590,7 @@ impl Review {
         prefix: Prefix,
         live: Option<RevisionEvent>,
         progress: &dyn Fn(Replay),
+        preparation: Preparation,
     ) -> Result<History, Error> {
         let provisional = live.as_ref().map(|live| live.number);
         events.extend(live.map(Event::Revision));
@@ -1449,11 +1620,12 @@ impl Review {
                 progress(Replay { replayed, total });
                 replayed += 1;
                 tracing::info_span!("analysis").in_scope(|| {
-                    self.analysis(
+                    self.revision_analysis(
                         &revision.base,
                         &revision.head,
                         analysis_publish(revision),
                         &mut |_| {},
+                        preparation,
                     )
                 })
             },
@@ -1577,6 +1749,7 @@ impl Review {
             opened,
             capture.clone(),
             &|_| {},
+            Preparation::Display,
         )?;
         let now = history.view(view.number())?;
         if now.evidence_digest(unit)? != evidence {
@@ -1692,8 +1865,13 @@ impl Review {
     /// Publishes the analysis of `view`'s revision to the cache when it was `recorded` just now,
     /// as a capture a mark, an approval or a note recorded; see [`Self::publish`].
     fn published(&self, view: &RevisionView<'_>, recorded: bool) {
-        if recorded {
-            self.publish(view.analysis());
+        if recorded
+            && let Some(analysis) = view
+                .history()
+                .revision(view.number())
+                .and_then(|revision| revision.analysis.sealed())
+        {
+            self.publish(analysis);
         }
     }
 

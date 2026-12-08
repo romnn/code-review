@@ -66,7 +66,7 @@ state.
   data view's read, keyed by both blobs as a preview's is, a picker's search); then `Shown`, the rest of what shows (the other files' texts, a few at a
   time and one read after another, their highlights, captures of the working tree and the
   watch's start, readings of trust); then `Background`, what checks or fetches behind it (the
-  review's verification, fetches), which never takes the last worker. So a replay of the
+  review's verification, move and copy completion, fetches), which never takes the last worker. So a replay of the
   whole history never keeps what shows waiting for a worker: at worst it waits for another
   job that shows to end. A job that waits outside the app (for the working tree, a language
   server, or `gh` looking up a pull request, one at a time), a save, the jobs that stop the
@@ -80,6 +80,15 @@ state.
   claimed: moving across files while it waits retargets it, and the selected file never waits
   for a read of others. It looks the blob's size up first, so an oversized one, such as a
   large asset's, holds it only for that lookup, never while git streams its bytes.
+- **Move and copy completion keeps one running job and the latest diff wanted.**
+  The model's existing capture and frame publication path supplies the latest prepared diff to
+  the pool.
+  A superseded job checks at blob and detector boundaries.
+  An index build continues while the latest diff needs the same base tree, and stops when the
+  base becomes obsolete.
+  Capture preparation and save readback use the ordered units without acquiring the index lock.
+  A detector encountering another builder or a contended index slot scans independently.
+  It reads candidate origin blobs after releasing the slot.
 - **Nothing that blocks is dropped on the UI thread.** As the app quits, the job that stops the
   engine closes the language servers' owner for good, stopping them, and lets go of the watch, and
   quitting waits for it as it waits for saves. A job still running keeps the review, and a capture

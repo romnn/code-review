@@ -157,14 +157,10 @@ fn replay(
                 .and_then(|dir| cached_analysis(dir, &revision.base, &revision.head, alignment));
             span.record("cached", cached.is_some());
             match cached {
-                Some(cached) => Ok(Arc::new(cached)),
-                None => Ok(Arc::new(analyze_with_cache(
-                    repo,
-                    &revision.base,
-                    &revision.head,
-                    alignment,
-                    None,
-                )?)),
+                Some(cached) => Ok(crate::RevisionAnalysis::Complete(Arc::new(cached))),
+                None => Ok(crate::RevisionAnalysis::Complete(Arc::new(
+                    analyze_with_cache(repo, &revision.base, &revision.head, alignment, None)?,
+                ))),
             }
         },
         links: &|_, older, newer| {

@@ -101,9 +101,11 @@ impl Model {
                         && selected.is_some()
                         && self.selected_layout.has_active()
                     {
-                        return Err("The file's diff is still loading; wait for it to show before \
+                        return Err(
+                            "The file's diff is still loading; wait for it to show before \
                                     marking it."
-                            .to_owned());
+                                .to_owned(),
+                        );
                     }
                     return Err(nothing());
                 }
@@ -175,9 +177,11 @@ impl Model {
                             before marking it."
                     .to_owned());
             }
-            return Err("The folder's diff is not the one shown; move the cursor to \
+            return Err(
+                "The folder's diff is not the one shown; move the cursor to \
                         show it first."
-                .to_owned());
+                    .to_owned(),
+            );
         }
         if let Some(view) = installed
             && self.folder.is_none()
@@ -194,9 +198,11 @@ impl Model {
             && selected == Some(node.path.as_str())
             && self.selected_layout.has_active()
         {
-            return Err("The file's diff is still loading; wait for it to show before \
+            return Err(
+                "The file's diff is still loading; wait for it to show before \
                         marking it."
-                .to_owned());
+                    .to_owned(),
+            );
         }
         Err(
             "The file under the cursor is not the one shown; move the cursor to show it \
@@ -319,10 +325,12 @@ impl Model {
             state::toggled(&badges, toward)
         };
         let data = self.shows_data();
-        let advance = (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data)
-            .then(|| ApprovalAdvance {
-                approved: units.clone(),
-                after: self.hunks_after(),
+        let advance =
+            (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data).then(|| {
+                ApprovalAdvance {
+                    approved: units.clone(),
+                    after: self.hunks_after(),
+                }
             });
         if !self.queue_mark(units, verdict, &what) {
             return;
@@ -684,7 +692,7 @@ impl Model {
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
                     let saved = job.save(&parts.review);
-                    let history = parts.review.history();
+                    let history = parts.review.history_for_display(&|_| {});
                     Outcome::Marked(Marked {
                         job,
                         saved,
@@ -798,7 +806,7 @@ impl Model {
     ///
     /// A history read before the one installed knows less, such as a mark saved since, and one
     /// without the snapshot on screen would change what its rows mean, so neither is installed.
-    pub(super) fn take_history(&mut self, history: History) {
+    pub(super) fn take_history(&mut self, mut history: History) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
@@ -816,6 +824,7 @@ impl Model {
         let Some(snapshot) = &mut self.snapshot else {
             return;
         };
+        history.keep_annotations(&snapshot.history);
         snapshot.history = Arc::new(history);
         self.revisions = overview::summarize(&snapshot.history, snapshot.policy);
         let newer = snapshot.newer();
@@ -870,9 +879,9 @@ impl Model {
             move |parts| {
                 let review = &parts.review;
                 let recorded =
-                    review.refresh_reporting(&mut |done| step.set(Some(SyncStep::Refresh(done))));
+                    review.refresh_for_display(&mut |done| step.set(Some(SyncStep::Refresh(done))));
                 step.set(Some(SyncStep::Carrying));
-                let history = review.history();
+                let history = review.history_for_display(&|_| {});
                 let synced = review.synced();
                 Outcome::Refreshed(Refreshed {
                     recorded,

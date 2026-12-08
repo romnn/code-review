@@ -328,6 +328,9 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
             )
         });
     }
+    if let Some(status) = model.move_status() {
+        parts.push(part(Piece::new(status, palette.dim), 0));
+    }
     // Whether tools may run in the checkout, which is never trusted by default; a grant read
     // again shows dimmed, as the last one read, at the same width.
     if model.has_checkout() {

@@ -10,6 +10,7 @@ mod edits;
 mod moves;
 mod noise;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::BufWriter;
 use std::ops::Range;
@@ -17,7 +18,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-pub use build::{AnalysisDraft, analyze};
+pub use build::{AnalysisDraft, CompletedDiff, analyze};
 pub use noise::NoiseCategory;
 
 pub(crate) use build::CONTEXT_LINES;
@@ -32,6 +33,33 @@ fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         return Err(Error::AnalysisCancelled);
     }
     Ok(())
+}
+
+/// Polls for cancellation within a search without calling across threads for every comparison.
+struct Checkpoints<'a> {
+    cancelled: &'a dyn Fn() -> bool,
+    remaining: Cell<usize>,
+}
+
+impl<'a> Checkpoints<'a> {
+    const INTERVAL: usize = 256;
+
+    fn new(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            cancelled,
+            remaining: Cell::new(0),
+        }
+    }
+
+    fn step(&self) -> Result<(), Error> {
+        if let Some(remaining) = self.remaining.get().checked_sub(1) {
+            self.remaining.set(remaining);
+            return Ok(());
+        }
+        check_cancelled(self.cancelled)?;
+        self.remaining.set(Self::INTERVAL - 1);
+        Ok(())
+    }
 }
 
 /// The version of the analysis format and algorithm; cached analyses of another version are

@@ -111,33 +111,105 @@ pub(crate) fn analyze_prepared(
 }
 
 /// The ordered files and units of a snapshot pair, before move and copy detection.
-///
-/// Completion consumes the draft and adds annotations to the same files and units.
+#[derive(Debug)]
 pub struct AnalysisDraft {
-    base: ObjectId,
-    head: ObjectId,
-    alignment: Alignment,
-    builder: Builder,
+    changes: Analysis,
+    regions: HashMap<UnitIndex, usize>,
+    repo: Repo,
     index: Option<SharedBaseIndex>,
+    identity: Arc<()>,
+    pub(crate) base_tree: Option<ObjectId>,
+    pub(crate) inputs_digest: Option<String>,
+}
+
+/// A sealed analysis and the identity of the draft it annotates.
+#[derive(Debug, Clone)]
+pub struct CompletedDiff {
+    pub(crate) analysis: Arc<Analysis>,
+    identity: Arc<()>,
+    pub(crate) inputs_digest: Option<String>,
+}
+
+impl CompletedDiff {
+    pub(crate) fn matches(&self, draft: &AnalysisDraft) -> bool {
+        Arc::ptr_eq(&self.identity, &draft.identity)
+            || self
+                .inputs_digest
+                .as_ref()
+                .is_some_and(|digest| draft.inputs_digest.as_ref() == Some(digest))
+    }
 }
 
 impl AnalysisDraft {
     /// The changed entries, in display order.
     #[must_use]
     pub fn files(&self) -> &[FileChange] {
-        &self.builder.files
+        &self.changes.files
     }
 
     /// The review units, in the same order and with the same evidence as in the complete analysis.
     #[must_use]
     pub fn units(&self) -> &[Unit] {
-        &self.builder.units
+        &self.changes.units
+    }
+
+    pub(crate) fn changes(&self) -> &Analysis {
+        &self.changes
+    }
+
+    /// The base snapshot of the draft.
+    #[must_use]
+    pub fn base(&self) -> &ObjectId {
+        &self.changes.base
+    }
+
+    /// The base tree used to share index builds across captures.
+    #[must_use]
+    pub fn base_tree(&self) -> &ObjectId {
+        self.base_tree.as_ref().unwrap_or(&self.changes.base)
+    }
+
+    /// Whether both drafts were prepared from the same effective Git inputs.
+    #[must_use]
+    pub fn same_diff(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.identity, &other.identity)
+            || self
+                .inputs_digest
+                .as_ref()
+                .is_some_and(|digest| other.inputs_digest.as_ref() == Some(digest))
+    }
+
+    pub(crate) fn seal_without_moves(&self) -> Result<Option<CompletedDiff>, Error> {
+        if copies::could_have_evidence(self.units()) {
+            return Ok(None);
+        }
+        Ok(Some(self.completed(self.changes.clone().sealed()?)))
+    }
+
+    pub(crate) fn sealed(&self) -> Result<CompletedDiff, Error> {
+        let analysis = Self::finish(
+            self.changes.clone(),
+            &self.regions,
+            &self.repo,
+            self.index.as_ref(),
+            &|| false,
+            &|_| false,
+            false,
+        )?;
+        Ok(self.completed(analysis))
+    }
+
+    fn completed(&self, analysis: Analysis) -> CompletedDiff {
+        CompletedDiff {
+            analysis: Arc::new(analysis),
+            identity: Arc::clone(&self.identity),
+            inputs_digest: self.inputs_digest.clone(),
+        }
     }
 
     /// Detects moves and copies and seals the analysis.
     ///
     /// Checks `cancelled` between blob reads and detector steps.
-    /// The caller can cache the returned analysis after successful completion.
     ///
     /// # Errors
     ///
@@ -145,42 +217,87 @@ impl AnalysisDraft {
     /// analysis cannot be encoded.
     pub fn complete(self, cancelled: &dyn Fn() -> bool) -> Result<Analysis, Error> {
         let Self {
-            base,
-            head,
-            alignment,
-            builder:
-                Builder {
-                    files,
-                    mut units,
-                    mut blobs,
-                    regions,
-                },
+            changes,
+            regions,
+            repo,
             index,
+            ..
         } = self;
+        Self::finish(
+            changes,
+            &regions,
+            &repo,
+            index.as_ref(),
+            cancelled,
+            &|_| cancelled(),
+            false,
+        )
+    }
+
+    /// Completes this draft for display, keeping a reusable base-tree build going while
+    /// `base_obsolete` says the tree is still needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AnalysisCancelled`] when the work is superseded, or an error when
+    /// the move evidence cannot be read or the analysis cannot be encoded.
+    pub fn annotate(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+        base_obsolete: &dyn Fn(&ObjectId) -> bool,
+    ) -> Result<CompletedDiff, Error> {
+        let analysis = Self::finish(
+            self.changes.clone(),
+            &self.regions,
+            &self.repo,
+            self.index.as_ref(),
+            cancelled,
+            base_obsolete,
+            true,
+        )?;
+        Ok(self.completed(analysis))
+    }
+
+    fn finish(
+        mut analysis: Analysis,
+        regions: &HashMap<UnitIndex, usize>,
+        repo: &Repo,
+        index: Option<&SharedBaseIndex>,
+        cancelled: &dyn Fn() -> bool,
+        base_obsolete: &dyn Fn(&ObjectId) -> bool,
+        report_unavailable: bool,
+    ) -> Result<Analysis, Error> {
         let stopped = Cell::new(false);
         let cancelled = &|| {
             stopped.set(stopped.get() || cancelled());
             stopped.get()
         };
         let scope = copies::BaseScope {
-            base: &base,
-            index: index.as_ref(),
+            base: &analysis.base,
+            index,
             cancelled,
+            base_obsolete,
         };
-        let Annotations { moves, copies } =
-            detect_moves(&scope, &files, &mut units, &regions, &mut blobs)?;
+        let annotations = detect_moves(
+            &scope,
+            &analysis.files,
+            &mut analysis.units,
+            regions,
+            &mut LazyBlobs::new(repo),
+        );
+        let Annotations { moves, copies } = match annotations {
+            Ok(annotations) => annotations,
+            Err(err) if report_unavailable || matches!(err, Error::AnalysisCancelled) => {
+                return Err(err);
+            }
+            Err(err) => {
+                tracing::warn!("no moves or copies, as the base tree could not be read: {err}");
+                Annotations::default()
+            }
+        };
+        analysis.moves = moves;
+        analysis.copies = copies;
         let analysis = tracing::info_span!("seal").in_scope(|| {
-            let mut analysis = Analysis {
-                format: ANALYSIS_FORMAT,
-                base,
-                head,
-                alignment,
-                files,
-                units,
-                moves,
-                copies,
-                digest: String::new(),
-            };
             let mut digests = HashMap::new();
             let evidence: Vec<String> = analysis
                 .moves
@@ -199,6 +316,20 @@ impl AnalysisDraft {
         super::check_cancelled(cancelled)?;
         Ok(analysis)
     }
+}
+
+/// Builds the display draft from the same Git inputs used to validate a provisional cache hit.
+pub(crate) fn draft_prepared(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    prepared: PreparedAnalysis,
+    cache: &SharedEvidenceCache,
+) -> Result<AnalysisDraft, Error> {
+    let mut draft = build_diff(repo, base, head, alignment, prepared.keys, Some(cache))?;
+    draft.inputs_digest = Some(prepared.inputs_digest);
+    Ok(draft)
 }
 
 /// Builds the ordered files and units of a pinned snapshot pair.
@@ -257,11 +388,23 @@ fn build_diff(
     })?;
 
     Ok(AnalysisDraft {
-        base: base.clone(),
-        head: head.clone(),
-        alignment,
-        builder,
+        changes: Analysis {
+            format: ANALYSIS_FORMAT,
+            base: base.clone(),
+            head: head.clone(),
+            alignment,
+            files: builder.files,
+            units: builder.units,
+            moves: Vec::new(),
+            copies: Vec::new(),
+            digest: String::new(),
+        },
+        regions: builder.regions,
+        repo: builder.blobs.repo,
         index: cache.map(|cache| cache.base.clone()),
+        identity: Arc::new(()),
+        base_tree: None,
+        inputs_digest: None,
     })
 }
 
@@ -401,16 +544,9 @@ fn moves_and_copies(
 ) -> Result<Annotations, Error> {
     super::check_cancelled(scope.cancelled)?;
     let revision = moves::Revision::of(units, regions);
-    let base_lines = match copies::BaseLines::scan(scope, blobs, files, units) {
-        Ok(base_lines) => base_lines,
-        Err(err @ Error::AnalysisCancelled) => return Err(err),
-        Err(err) => {
-            tracing::warn!("no moves or copies, as the base tree could not be read: {err}");
-            return Ok(Annotations::default());
-        }
-    };
+    let base_lines = copies::BaseLines::scan(scope, blobs, files, units)?;
     super::check_cancelled(scope.cancelled)?;
-    let moves = revision.detect(|text| base_lines.witness(text));
+    let moves = revision.detect(|text| base_lines.witness(text), scope.cancelled)?;
     super::check_cancelled(scope.cancelled)?;
     let copies = base_lines.copies(
         units,
@@ -795,7 +931,8 @@ pub(crate) struct SharedEvidenceCache {
 }
 
 impl SharedEvidenceCache {
-    pub(crate) fn base_index_bytes(&self) -> Option<usize> {
+    #[cfg(test)]
+    fn base_index_bytes(&self) -> Option<usize> {
         self.base.charged_bytes()
     }
 
@@ -1862,7 +1999,8 @@ mod tests {
 
         let repeated = dir.join("repeated");
         std::fs::create_dir(&repeated)?;
-        for index in 0..300 {
+        // The source and its first duplicate already contribute two occurrences.
+        for index in 0..255 {
             std::fs::copy(dir.join("source.txt"), repeated.join(index.to_string()))?;
             std::fs::copy(
                 dir.join("renamed.txt"),
@@ -1926,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn base_index_reinterns_when_a_base_change_leaves_garbage() -> eyre::Result<()> {
+    fn base_index_compacts_dead_ids_without_rereading_surviving_blobs() -> eyre::Result<()> {
         use std::fmt::Write as _;
 
         let fixture = move_fixture()?;
@@ -1965,8 +2103,90 @@ mod tests {
             check_cached(&repo, &old_base, &old_head, &cache)?;
             assert_eq!(cache.base_index_bytes(), Some(old_bytes));
             check_cached(&repo, &base, &head, &cache)?;
-            assert_eq!(cache.base_index_bytes(), Some(bytes));
+            assert_eq!(cache.base.summary_reads(), Some(1));
+            let compacted = cache
+                .base_index_bytes()
+                .ok_or_else(|| eyre::eyre!("missing compacted index"))?;
+            assert!(compacted <= bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn warm_base_tree_reuses_the_aggregate_and_summaries() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let cache = SharedEvidenceCache::default();
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        check_cached(&repo, &base, &head, &cache)?;
+        let reads = cache
+            .base
+            .summary_reads()
+            .ok_or_else(|| eyre::eyre!("missing index"))?;
+        assert!(reads > 0);
+
+        let next = capture_pair(&repo)?;
+        assert_ne!(base, next.base);
+        assert_eq!(repo.tree_of(&base)?, repo.tree_of(&next.base)?);
+        check_cached(&repo, &next.base, &next.head, &cache)?;
+        assert_eq!(cache.base.builds(), 1);
+        assert_eq!(cache.base.summary_reads(), Some(reads));
+        Ok(())
+    }
+
+    #[test]
+    fn a_contended_base_index_uses_the_cancellable_exact_scan() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let cache = SharedEvidenceCache::default();
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let result = cache
+            .base
+            .while_locked(|| check_cached(&repo, &base, &head, &cache))?;
+        assert_eq!(result.moves.len(), 1);
+        assert_eq!(result.copies.len(), 1);
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
+        let checks = std::cell::Cell::new(0);
+        let stop_in_scan = draft.units().len() + 3;
+        let cancelled = cache.base.while_locked(|| {
+            draft.annotate(
+                &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() == stop_in_scan
+                },
+                &|_| false,
+            )
+        });
+        assert!(matches!(cancelled, Err(Error::AnalysisCancelled)));
+        assert_eq!(cache.base.builds(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn build_and_origin_callbacks_run_outside_the_index_lock() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let cache = SharedEvidenceCache::default();
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
+        let during_build = std::cell::Cell::new(false);
+        let completed = draft.annotate(
+            &|| {
+                assert!(cache.base.lock_is_free());
+                false
+            },
+            &|_| {
+                assert!(cache.base.lock_is_free());
+                if !during_build.replace(true) {
+                    let independent = check_cached(&repo, &base, &head, &cache);
+                    assert!(independent.is_ok());
+                    assert_eq!(cache.base.builds(), 1);
+                }
+                false
+            },
+        )?;
+        assert!(during_build.get());
+        assert_eq!(completed.analysis.copies.len(), 1);
         Ok(())
     }
 
@@ -2010,6 +2230,23 @@ mod tests {
         assert!(cache.base.is_indexed());
         assert_eq!(retried.moves.len(), 1);
         assert_eq!(retried.copies.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_superseded_head_can_finish_the_base_index() -> eyre::Result<()> {
+        let fixture = move_fixture()?;
+        let repo = Repo::discover(fixture.path())?;
+        let SnapshotPair { base, head } = capture_pair(&repo)?;
+        let cache = SharedEvidenceCache::default();
+        let draft = analyze_diff(&repo, &base, &head, Alignment::Code, Some(&cache))?;
+        let superseded = std::cell::Cell::new(false);
+        let result = draft.annotate(&|| superseded.get(), &|_| {
+            superseded.set(true);
+            false
+        });
+        assert!(matches!(result, Err(Error::AnalysisCancelled)));
+        assert!(cache.base.is_indexed());
         Ok(())
     }
 

@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::mem::size_of;
-use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use super::build::LazyBlobs;
 use super::check_cancelled;
@@ -17,21 +19,33 @@ const BASE_INDEX_BYTES: usize = 512 << 20;
 
 /// The single tree index that the review's memo shares with its clones.
 ///
-/// The lock covers rebuilding and reading out a revision's evidence.
-/// This lets a rebuild release the old aggregate before it allocates the new one.
+/// A builder owns the catalog until it installs the replacement.
+/// Contending readers scan independently.
 #[derive(Debug, Clone)]
 pub(super) struct SharedBaseIndex {
-    kept: Arc<Mutex<Option<Kept>>>,
+    slot: Arc<Mutex<Slot>>,
     limit: usize,
+    #[cfg(test)]
+    builds: Arc<AtomicUsize>,
 }
 
 impl Default for SharedBaseIndex {
     fn default() -> Self {
         Self {
-            kept: Arc::default(),
+            slot: Arc::default(),
             limit: BASE_INDEX_BYTES,
+            #[cfg(test)]
+            builds: Arc::default(),
         }
     }
+}
+
+#[derive(Debug, Default)]
+enum Slot {
+    #[default]
+    Empty,
+    Building,
+    Kept(Box<Kept>),
 }
 
 #[derive(Debug)]
@@ -39,6 +53,26 @@ struct Kept {
     tree: ObjectId,
     /// None when the tree's complete index exceeded the budget.
     index: Option<BaseIndex>,
+}
+
+/// Reserves the slot without holding its mutex across Git or cancellation callbacks.
+struct BuildSlot<'a>(Option<&'a Mutex<Slot>>);
+
+impl BuildSlot<'_> {
+    fn install(mut self, kept: Kept) {
+        if let Some(slot) = self.0.take() {
+            let kept = Box::new(kept);
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Kept(kept);
+        }
+    }
+}
+
+impl Drop for BuildSlot<'_> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.0.take() {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Empty;
+        }
+    }
 }
 
 impl SharedBaseIndex {
@@ -50,19 +84,43 @@ impl SharedBaseIndex {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn charged_bytes(&self) -> Option<usize> {
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()?
-            .index
-            .as_ref()
-            .map(|index| index.charged_bytes)
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let Slot::Kept(kept) = &*slot else {
+            return None;
+        };
+        Some(kept.index.as_ref()?.charged_bytes)
     }
 
     #[cfg(test)]
     pub(super) fn is_indexed(&self) -> bool {
         self.charged_bytes().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn builds(&self) -> usize {
+        self.builds.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary_reads(&self) -> Option<usize> {
+        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let Slot::Kept(kept) = &*slot else {
+            return None;
+        };
+        Some(kept.index.as_ref()?.summary_reads)
+    }
+
+    #[cfg(test)]
+    pub(super) fn while_locked<T>(&self, work: impl FnOnce() -> T) -> T {
+        let _slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        work()
+    }
+
+    #[cfg(test)]
+    pub(super) fn lock_is_free(&self) -> bool {
+        self.slot.try_lock().is_ok()
     }
 
     /// Populates revision-local evidence, returning false when the base needs an exact scan.
@@ -74,19 +132,61 @@ impl SharedBaseIndex {
     ) -> Result<bool, Error> {
         check_cancelled(scope.cancelled)?;
         let tree = blobs.repo().tree_of(scope.base)?;
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        check_cancelled(scope.cancelled)?;
-        if kept.as_ref().is_none_or(|kept| kept.tree != tree) {
-            let previous = kept.take().and_then(|kept| kept.index);
-            let index = BaseIndex::rebuild(scope, &tree, blobs, previous, self.limit)?;
-            check_cancelled(scope.cancelled)?;
-            *kept = Some(Kept { tree, index });
-        }
-        let Some(index) = kept.as_ref().and_then(|kept| kept.index.as_ref()) else {
+        let origins = self.project(&tree, blobs, evidence, scope.base_obsolete)?;
+        let Some(origins) = origins else {
             return Ok(false);
         };
-        evidence.read_index(index, blobs, scope.cancelled)?;
+        evidence.read_origins(origins, blobs, scope.cancelled)?;
         Ok(true)
+    }
+
+    fn project(
+        &self,
+        tree: &ObjectId,
+        blobs: &mut LazyBlobs,
+        evidence: &mut BaseLines,
+        base_obsolete: &dyn Fn(&ObjectId) -> bool,
+    ) -> Result<Option<super::copies::IndexedOrigins>, Error> {
+        let mut slot = match self.slot.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(err)) => err.into_inner(),
+        };
+        match &*slot {
+            Slot::Building => return Ok(None),
+            Slot::Kept(kept) if &kept.tree == tree => {
+                return kept
+                    .index
+                    .as_ref()
+                    .map(|index| evidence.project_index(index))
+                    .transpose();
+            }
+            Slot::Empty | Slot::Kept(_) => {}
+        }
+        let previous = std::mem::replace(&mut *slot, Slot::Building);
+        drop(slot);
+        let building = BuildSlot(Some(&self.slot));
+        let previous = match previous {
+            Slot::Kept(kept) => kept.index.map(|index| index.catalog),
+            _ => None,
+        };
+        #[cfg(test)]
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        let obsolete = || base_obsolete(tree);
+        let index = BaseIndex::rebuild(&obsolete, tree, blobs, previous, self.limit)?;
+        check_cancelled(&obsolete)?;
+        let origins = index
+            .as_ref()
+            .map(|index| evidence.project_index(index))
+            .transpose()?;
+        if let Some(index) = &index {
+            tracing::info!(base_index_bytes = index.charged_bytes, "built base index");
+        }
+        building.install(Kept {
+            tree: tree.clone(),
+            index,
+        });
+        Ok(origins)
     }
 }
 
@@ -98,33 +198,28 @@ pub(super) struct BaseIndex {
     anchors: Vec<Anchors>,
     origins: Vec<TreeBlob>,
     charged_bytes: usize,
+    #[cfg(test)]
+    summary_reads: usize,
 }
 
 impl BaseIndex {
     fn rebuild(
-        scope: &BaseScope<'_>,
+        obsolete: &dyn Fn() -> bool,
         tree: &ObjectId,
         blobs: &mut LazyBlobs,
-        previous: Option<Self>,
+        previous: Option<BlobCatalog>,
         limit: usize,
     ) -> Result<Option<Self>, Error> {
-        let catalog = previous.map(|index| index.catalog);
+        check_cancelled(obsolete)?;
         let entries = blobs.repo().tree_blobs(tree)?;
-        check_cancelled(scope.cancelled)?;
-        if let Some(mut catalog) = catalog {
-            catalog.keep_referenced(&entries);
-            if let Some(index) = Self::build(scope, tree, blobs, &entries, catalog, limit)?
-                && !index.garbage_dominates()
-            {
-                return Ok(Some(index));
-            }
-            check_cancelled(scope.cancelled)?;
-        }
-        Self::build(scope, tree, blobs, &entries, BlobCatalog::default(), limit)
+        check_cancelled(obsolete)?;
+        let mut catalog = previous.unwrap_or_default();
+        catalog.keep_referenced(&entries, obsolete)?;
+        Self::build(obsolete, tree, blobs, &entries, catalog, limit)
     }
 
     fn build(
-        scope: &BaseScope<'_>,
+        obsolete: &dyn Fn() -> bool,
         tree: &ObjectId,
         blobs: &mut LazyBlobs,
         entries: &[TreeBlob],
@@ -143,11 +238,15 @@ impl BaseIndex {
             ..Self::default()
         };
         for entry in entries {
-            check_cancelled(scope.cancelled)?;
+            check_cancelled(obsolete)?;
             if entry.size > MAX_TEXT_BLOB_BYTES {
                 continue;
             }
             if !index.catalog.summaries.contains_key(&entry.oid) {
+                #[cfg(test)]
+                {
+                    index.summary_reads += 1;
+                }
                 let content = blobs.read(&entry.oid)?;
                 if index
                     .catalog
@@ -163,15 +262,6 @@ impl BaseIndex {
         }
         index.charged_bytes = limit - budget.0;
         Ok(Some(index))
-    }
-
-    fn garbage_dominates(&self) -> bool {
-        let used = self
-            .anchors
-            .iter()
-            .filter(|anchors| !matches!(anchors, Anchors::Absent))
-            .count();
-        used < self.catalog.lines.exact.len().div_ceil(2)
     }
 
     fn add_path(&mut self, entry: &TreeBlob, budget: &mut Budget) -> Option<()> {
@@ -249,10 +339,59 @@ struct BlobCatalog {
 }
 
 impl BlobCatalog {
-    fn keep_referenced(&mut self, entries: &[TreeBlob]) {
+    fn keep_referenced(
+        &mut self,
+        entries: &[TreeBlob],
+        obsolete: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        if self.summaries.is_empty() {
+            return Ok(());
+        }
+        let before = self.summaries.len();
         let referenced: HashSet<_> = entries.iter().map(|entry| &entry.oid).collect();
         self.summaries.retain(|oid, _| referenced.contains(oid));
+        if self.summaries.len() == before {
+            return Ok(());
+        }
         self.summaries.shrink_to_fit();
+        self.compact_lines(obsolete)
+    }
+
+    /// Drops dead IDs and rewrites surviving summaries in place.
+    fn compact_lines(&mut self, obsolete: &dyn Fn() -> bool) -> Result<(), Error> {
+        let mut exact = Remap::new(self.lines.exact.len());
+        let mut trimmed = Remap::new(self.lines.trimmed.len());
+        for summary in self.summaries.values() {
+            check_cancelled(obsolete)?;
+            for line in summary {
+                exact.keep(line.exact);
+            }
+        }
+        exact.number();
+        let mut exact_id = 0;
+        self.lines.trim_by_exact.retain(|&trimmed_id| {
+            let keep = exact.get(exact_id).is_some();
+            exact_id += 1;
+            if keep {
+                trimmed.keep(trimmed_id);
+            }
+            keep
+        });
+        trimmed.number();
+        for trimmed_id in &mut self.lines.trim_by_exact {
+            trimmed.rewrite(trimmed_id);
+        }
+        self.lines.trim_by_exact.shrink_to_fit();
+        self.lines.text_bytes =
+            exact.compact(&mut self.lines.exact) + trimmed.compact(&mut self.lines.trimmed);
+
+        for summary in self.summaries.values_mut() {
+            check_cancelled(obsolete)?;
+            for line in summary {
+                exact.rewrite(&mut line.exact);
+            }
+        }
+        Ok(())
     }
 
     fn charged_bytes(&self) -> usize {
@@ -287,6 +426,53 @@ impl BlobCatalog {
         }
         self.summaries.insert(oid.clone(), summary);
         Some(())
+    }
+}
+
+/// The new IDs of the surviving entries of one dense line table.
+struct Remap(Vec<u32>);
+
+impl Remap {
+    const DEAD: u32 = u32::MAX;
+
+    fn new(count: usize) -> Self {
+        Self(vec![Self::DEAD; count])
+    }
+
+    fn keep(&mut self, old: u32) {
+        if let Some(id) = self.0.get_mut(old as usize) {
+            *id = 0;
+        }
+    }
+
+    fn number(&mut self) {
+        for (next, id) in (0..).zip(self.0.iter_mut().filter(|id| **id != Self::DEAD)) {
+            *id = next;
+        }
+    }
+
+    fn get(&self, old: usize) -> Option<u32> {
+        self.0.get(old).copied().filter(|&id| id != Self::DEAD)
+    }
+
+    fn rewrite(&self, id: &mut u32) {
+        if let Some(next) = self.get(*id as usize) {
+            *id = next;
+        }
+    }
+
+    fn compact(&self, table: &mut HashMap<Box<str>, u32>) -> usize {
+        let mut text_bytes = 0;
+        table.retain(|text, id| {
+            let Some(next) = self.get(*id as usize) else {
+                return false;
+            };
+            *id = next;
+            text_bytes += text.len();
+            true
+        });
+        table.shrink_to_fit();
+        text_bytes
     }
 }
 

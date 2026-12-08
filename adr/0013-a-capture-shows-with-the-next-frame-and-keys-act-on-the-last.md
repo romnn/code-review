@@ -27,8 +27,9 @@ read no unit may show as reviewed.
 - **The checkout's review shows its last recorded revision at once, its review state pending.**
   The pending view reads nothing derived: the log's last complete revision record, and that
   revision's analysis when the cache holds it in this version's format, or else the files one
-  comparison of its trees in the archive finds, renames not looked for, while a job analyzes the
-  revision. It shows the actual files, restores the selection saved with the review, and shows
+  comparison of its trees in the archive finds, renames not looked for, while a job builds the
+  revision's ordered diff.
+  It shows the actual files, restores the selection saved with the review, and shows
   each file's changes in full once they are analyzed; the files pane says "Last recorded
   revision · checking review state". The file it shows first comes with its text, read with
   the analysis, and a file whose text is still being read shows nothing until it lands, so
@@ -46,8 +47,10 @@ read no unit may show as reviewed.
 - **The model waits for two jobs, and then the confirmed capture runs.** One job reads the
   history, as opening did before, reading on from what the pending view read of the log, so
   records appended meanwhile show and a log replaced meanwhile ends the review over the
-  pending view; after a cache miss it starts once the revision's analysis landed, which the
-  history takes rather than reading or computing it again. The first lookup of the branch's
+  pending view.
+  After a cache miss it starts once the revision's ordered diff has landed, and takes those
+  units without waiting for move and copy detection.
+  The first lookup of the branch's
   pull request ([ADR 5](0005-bare-cr-reviews-the-checkout-whatever-is-checked-out.md)) starts as
   the opened checkout reaches the model, for the branch the opener read. Neither job waits for
   the other; once both ended, the model queues one confirmed capture on top of the history,
@@ -65,6 +68,18 @@ read no unit may show as reviewed.
   `gh`, on a thread of its own. A lookup that lands with other news before that capture shows,
   as a retarget, has the capture taken again, and only the newest capture asked for shows; one that
   finds the checkout detached looks up the branch the capture finds.
+- **The ordered diff can show and take marks before move and copy detection finishes.**
+  Cold opens, refreshes and live captures verify the unit history and publish the diff first when
+  the sealed analysis is unavailable.
+  The bar says “finding moves and copies…” while the shown diff awaits evidence.
+  Move folds wait for that evidence, and folds based on generated files and approvals still apply.
+  Completion attaches its annotations to the exact prepared diff in the current history, at the
+  next frame, preserving any marks saved meanwhile.
+  It matches the open review instance, the capture generation and the effective Git inputs of the
+  prepared diff.
+  A read failure leaves the code visible and the bar says “move analysis unavailable”.
+  Saves and their readback use unit evidence and the log.
+  CLI commands continue to wait for sealed analyses, which are what the analysis caches store.
 - **A slow, missing or failing `gh` delays only the first view that takes marks.** The
   pending view stays navigable until the lookup's 10-second timeout. One that `gh` could not
   answer, missing, not logged in, failing, timed out or naming a pull request the branch does

@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::analysis::Analysis;
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff};
 use crate::correspond::{Link, LinkKind};
 use crate::error::Error;
 use crate::ids::{ObjectId, RevisionNumber, UnitId, UnitIndex};
@@ -190,11 +190,68 @@ struct Predecessor {
     links: Arc<Links>,
 }
 
+/// A revision's ordered changes, with move and copy evidence when it is available.
+#[derive(Debug, Clone)]
+pub enum RevisionAnalysis {
+    /// A sealed analysis read or computed synchronously.
+    Complete(Arc<Analysis>),
+    /// The files and units, ready to verify and display.
+    Draft(Arc<AnalysisDraft>),
+    /// A sealed analysis completed for this exact draft.
+    Annotated(CompletedDiff),
+}
+
+impl std::ops::Deref for RevisionAnalysis {
+    type Target = Analysis;
+
+    fn deref(&self) -> &Analysis {
+        match self {
+            Self::Complete(analysis) => analysis,
+            Self::Draft(draft) => draft.changes(),
+            Self::Annotated(completed) => &completed.analysis,
+        }
+    }
+}
+
+impl PartialEq for RevisionAnalysis {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl RevisionAnalysis {
+    pub(crate) fn sealed(&self) -> Option<&Arc<Analysis>> {
+        match self {
+            Self::Complete(analysis) => Some(analysis),
+            Self::Annotated(completed) => Some(&completed.analysis),
+            Self::Draft(_) => None,
+        }
+    }
+
+    /// The prepared diff awaiting move and copy detection, if there is one.
+    #[must_use]
+    pub fn draft(&self) -> Option<&Arc<AnalysisDraft>> {
+        match self {
+            Self::Draft(draft) => Some(draft),
+            _ => None,
+        }
+    }
+
+    /// Installs the move and copy evidence if it was computed for this exact draft.
+    pub fn attach(&mut self, completed: &CompletedDiff) -> bool {
+        if self.draft().is_some_and(|draft| completed.matches(draft)) {
+            *self = Self::Annotated(completed.clone());
+            return true;
+        }
+        false
+    }
+}
+
 /// One revision's data within a [`History`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RevisionData {
     pub record: RevisionRecord,
-    pub analysis: Arc<Analysis>,
+    pub analysis: RevisionAnalysis,
     predecessor: Option<Predecessor>,
     /// The latest valid review action on each unit that has one: a later mark replaces a
     /// partial approval and the other way around.
@@ -255,7 +312,7 @@ pub(crate) struct HistoryInput<'a> {
     /// Whether the last revision is provisional.
     pub provisional: bool,
     /// Returns the analysis of a revision.
-    pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<Arc<Analysis>, Error>,
+    pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<RevisionAnalysis, Error>,
     /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
 }
@@ -649,17 +706,69 @@ impl History {
     pub(crate) fn analysis_of(&self, base: &ObjectId, head: &ObjectId) -> Option<&Arc<Analysis>> {
         self.revisions
             .iter()
-            .map(|revision| &revision.analysis)
+            .filter_map(|revision| revision.analysis.sealed())
             .find(|analysis| &analysis.base == base && &analysis.head == head)
+    }
+
+    pub(crate) fn prepared_of(
+        &self,
+        base: &ObjectId,
+        head: &ObjectId,
+    ) -> Option<&Arc<AnalysisDraft>> {
+        self.revisions
+            .iter()
+            .find(|revision| &revision.analysis.base == base && &revision.analysis.head == head)?
+            .analysis
+            .draft()
+    }
+
+    /// The exact pending diff of a revision, if it is awaiting move and copy analysis.
+    #[must_use]
+    pub fn draft(&self, number: RevisionNumber) -> Option<&Arc<AnalysisDraft>> {
+        self.revision(number)?.analysis.draft()
+    }
+
+    /// Attaches annotations to this history's matching drafts, preserving its log and marks.
+    pub fn attach_annotations(&mut self, completed: &CompletedDiff) -> bool {
+        let mut attached = false;
+        for revision in &mut self.revisions {
+            if revision
+                .analysis
+                .draft()
+                .is_some_and(|draft| completed.matches(draft))
+            {
+                attached |= Arc::make_mut(revision).analysis.attach(completed);
+            }
+        }
+        attached
+    }
+
+    /// Keeps annotations from an earlier read of the same prepared diffs.
+    pub fn keep_annotations(&mut self, before: &Self) {
+        for (now, before) in self.revisions.iter_mut().zip(&before.revisions) {
+            if let RevisionAnalysis::Annotated(completed) = &before.analysis
+                && now
+                    .analysis
+                    .draft()
+                    .is_some_and(|draft| completed.matches(draft))
+            {
+                Arc::make_mut(now).analysis.attach(completed);
+            }
+        }
+    }
+
+    pub(crate) fn drafts(&self) -> impl Iterator<Item = &Arc<AnalysisDraft>> {
+        self.revisions
+            .iter()
+            .filter_map(|revision| revision.analysis.draft())
     }
 
     /// Returns the links between the two analyses if the history links them.
     pub(crate) fn links_between(&self, older: &Analysis, newer: &Analysis) -> Option<&Arc<Links>> {
         // Links index the units of the very analyses they were proven between.
         let same = |revision: &RevisionData, analysis: &Analysis| {
-            revision.analysis.base == analysis.base
-                && revision.analysis.head == analysis.head
-                && revision.analysis.digest == analysis.digest
+            std::ptr::eq(&raw const *revision.analysis, analysis)
+                || (!analysis.digest.is_empty() && revision.analysis.digest == analysis.digest)
         };
         self.revisions
             .iter()
@@ -838,7 +947,7 @@ mod tests {
     fn each_revision_gets_its_own_analysis_and_links_from_the_one_before() -> eyre::Result<()> {
         let linked = RefCell::new(Vec::new());
         let mut analysis = |revision: &RevisionEvent| {
-            Ok(Arc::new(Analysis {
+            Ok(RevisionAnalysis::Complete(Arc::new(Analysis {
                 format: ANALYSIS_FORMAT,
                 base: revision.base.clone(),
                 head: revision.head.clone(),
@@ -848,7 +957,7 @@ mod tests {
                 moves: Vec::new(),
                 copies: Vec::new(),
                 digest: String::new(),
-            }))
+            })))
         };
         let links = |revision: &RevisionEvent, older: &Analysis, newer: &Analysis| {
             linked.borrow_mut().push(Linked {
