@@ -27,13 +27,14 @@ read no unit may show as reviewed.
 - **The checkout's review shows its last recorded revision at once, its review state pending.**
   The pending view reads nothing derived: the log's last complete revision record, and that
   revision's analysis when the cache holds it in this version's format, or else the files one
-  comparison of its trees in the archive finds, renames not looked for, while a job analyzes the
-  revision. It shows the actual files, restores the selection saved with the review, and shows
-  each file's changes in full once they are analyzed; the files pane says "Last recorded
-  revision · checking review state". The file it shows first comes with its text, read with
-  the analysis, and a file whose text is still being read shows nothing until it lands, so
-  every diff lays out once, with its context. It withholds everything review state decides: reviewed
-  totals, automatic approval, folds by review state and what changed since a review. The file
+  comparison of its trees in the archive finds, renames not looked for, while a job builds the
+  revision's ordered diff.
+  It shows the actual files and restores the selection saved with the review.
+  The ordered changes show as their files are prepared.
+  The files pane says "Last recorded revision · checking review state". The first file comes with
+  its text, read with the analysis. A file whose text is still being read waits for that text so
+  its diff lays out with context. The initial view withholds reviewed totals, automatic approval,
+  folds by review state and changes since review. The file
   header keeps the place of the meter it withholds, blank and as wide as the meter that shows
   there once the review is verified, so nothing in the header moves then. A review without a
   recorded revision shows its panes empty, with no card, until it is verified.
@@ -46,8 +47,10 @@ read no unit may show as reviewed.
 - **The model waits for two jobs, and then the confirmed capture runs.** One job reads the
   history, as opening did before, reading on from what the pending view read of the log, so
   records appended meanwhile show and a log replaced meanwhile ends the review over the
-  pending view; after a cache miss it starts once the revision's analysis landed, which the
-  history takes rather than reading or computing it again. The first lookup of the branch's
+  pending view.
+  After a cache miss it starts once the revision's ordered diff has landed, and takes those
+  units without waiting for move and copy detection.
+  The first lookup of the branch's
   pull request ([ADR 5](0005-bare-cr-reviews-the-checkout-whatever-is-checked-out.md)) starts as
   the opened checkout reaches the model, for the branch the opener read. Neither job waits for
   the other; once both ended, the model queues one confirmed capture on top of the history,
@@ -65,6 +68,22 @@ read no unit may show as reviewed.
   `gh`, on a thread of its own. A lookup that lands with other news before that capture shows,
   as a retarget, has the capture taken again, and only the newest capture asked for shows; one that
   finds the checkout detached looks up the branch the capture finds.
+- **The model presents moves and copies through one slot for the shown diff.**
+  The initial checkout view can show an ordered diff while the log is still being verified.
+  It withholds approvals and keeps review keys inactive.
+  The verified view takes marks as soon as its unit history is ready, including while move and
+  copy detection is running.
+  Move folds wait for that evidence, and folds based on generated files and approvals still apply.
+  The bar says “finding moves and copies…” while the shown diff awaits evidence.
+  It uses a shorter complete label when space is tight.
+  Completion publishes to the model's slot with the next frame and invalidates layouts prepared
+  without its annotation key.
+  The request is keyed by the exact prepared diff.
+  Verification of the same diff keeps that request and its result.
+  Saves and their readback use unit evidence and the log.
+  A read failure leaves the code visible, the bar says “move analysis unavailable”, and refresh
+  retries detection.
+  CLI commands use sealed analyses, which are what the analysis caches store.
 - **A slow, missing or failing `gh` delays only the first view that takes marks.** The
   pending view stays navigable until the lookup's 10-second timeout. One that `gh` could not
   answer, missing, not logged in, failing, timed out or naming a pull request the branch does
@@ -133,18 +152,19 @@ read no unit may show as reviewed.
 
 ## Consequences
 
-- Saves, watch events and timers land as soon as they finish; only the opened review, what the
-  pending view waits for and a capture wait for a frame.
+- Saves, watch events and timers land as soon as they finish.
+  The opened review, its verification, new captures and move annotations wait for the next frame.
 - The capture is taken once the history is read and the pull request looked up, so the
   verified review shows the working tree as it is then rather than as it was when the replay
   began.
-- Both front ends keep 30 cells for the bar's left side, room for the count of a review of up
-  to 999 revisions, so a narrow window drops a key hint two cells sooner.
+- Both front ends keep room for the verification count in the bottom bar.
+  When move detection is also pending, the 30-cell terminal label fits both through compact text.
 - On a scratch review of 100 revisions over 200 files and 3,313 units, the first frame that can
   be navigated shows 50 ms after start, warm or after a change of the analysis format, where
   the review used to show after 0.6 s warm and 24 s after a format change; after the format
-  change the selected file's changes show at 0.35 s. The verified review takes as long as the
-  whole review used to.
+  change the selected file's changes show at 0.35 s.
+  Verification of the unit history and the current capture gates review keys.
+  The move pass runs independently of that gate.
 - Opening still maintains the review when nothing else has it open, compacting the archive
   when due, and moves a review an earlier version kept into its archive, before the pending
   view shows.

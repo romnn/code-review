@@ -157,17 +157,18 @@ fn replay(
                 .and_then(|dir| cached_analysis(dir, &revision.base, &revision.head, alignment));
             span.record("cached", cached.is_some());
             match cached {
-                Some(cached) => Ok(Arc::new(cached)),
-                None => Ok(Arc::new(analyze_with_cache(
-                    repo,
-                    &revision.base,
-                    &revision.head,
-                    alignment,
-                    None,
-                )?)),
+                Some(cached) => Ok(crate::RevisionAnalysis::Complete(Arc::new(cached))),
+                None => Ok(crate::RevisionAnalysis::Complete(Arc::new(
+                    analyze_with_cache(repo, &revision.base, &revision.head, alignment, None)?,
+                ))),
             }
         },
         links: &|_, older, newer| {
+            let (Some(older), Some(newer)) = (older.sealed(), newer.sealed()) else {
+                return Err(Error::InvalidTarget(
+                    "archive replay requires sealed analyses".to_owned(),
+                ));
+            };
             let span = tracing::info_span!("links", cached = tracing::field::Empty);
             let _entered = span.enter();
             let cached = cache.and_then(|dir| legacy_links(dir, older, newer));

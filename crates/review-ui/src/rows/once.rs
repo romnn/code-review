@@ -1455,7 +1455,7 @@ pub(super) mod tests {
             let (_dir, review) = super::super::tests::demo_review(revision);
             let history = review.history().unwrap();
             let view = history.current_view().unwrap();
-            for chunk in view.analysis().units.iter().filter_map(|unit| unit.chunk()) {
+            for chunk in view.diff().units.iter().filter_map(|unit| unit.chunk()) {
                 let (inserted, deleted) = read_back(Script::of(chunk));
                 inserting += inserted;
                 deleting += deleted;
@@ -1603,7 +1603,7 @@ pub(super) mod tests {
         let review = crate::testing::review_of(dir.path(), &[(path, old)], &[(path, new)]);
         let history = review.history().unwrap();
         let view = history.current_view().unwrap();
-        view.analysis()
+        view.diff()
             .units
             .iter()
             .filter_map(|unit| unit.chunk())

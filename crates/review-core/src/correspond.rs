@@ -37,7 +37,8 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{
-    Analysis, CONTEXT_LINES, Chunk, EntrySide, FileChange, FileUnit, LineRange, Unit, UnitKind,
+    Analysis, CONTEXT_LINES, Chunk, Diff, EntrySide, FileChange, FileUnit, LineRange, Unit,
+    UnitKind,
 };
 use crate::error::Error;
 use crate::git::{Blob, BlobReader, ChangeStatus, Repo};
@@ -215,10 +216,34 @@ fn correspond_with(
     rules: Rules,
     allow_fast_path: bool,
 ) -> Result<Correspondence, Error> {
+    let links = links_with(repo, older.diff(), newer.diff(), rules, allow_fast_path)?;
+    Ok(Correspondence {
+        format: CORRESPONDENCE_FORMAT,
+        older: older.digest.clone(),
+        newer: newer.digest.clone(),
+        links,
+    })
+}
+
+pub(crate) fn correspond_diffs(
+    repo: &Repo,
+    older: Diff<'_>,
+    newer: Diff<'_>,
+) -> Result<Vec<Link>, Error> {
+    links_with(repo, older, newer, Rules::Current, true)
+}
+
+fn links_with(
+    repo: &Repo,
+    older: Diff<'_>,
+    newer: Diff<'_>,
+    rules: Rules,
+    allow_fast_path: bool,
+) -> Result<Vec<Link>, Error> {
     let mut texts = Texts::new(repo);
     let renames = rules.renames();
-    let head_map = path_map(repo, &mut texts, &older.head, &newer.head, renames)?;
-    let base_map = path_map(repo, &mut texts, &older.base, &newer.base, renames)?;
+    let head_map = path_map(repo, &mut texts, older.head, newer.head, renames)?;
+    let base_map = path_map(repo, &mut texts, older.base, newer.base, renames)?;
     let pairs = file_pairs(older, newer, &head_map, &base_map);
 
     let mut edges = CandidateEdges::default();
@@ -290,12 +315,7 @@ fn correspond_with(
         })
         .collect();
     links.sort_by_key(|link| (link.newer, link.older));
-    Ok(Correspondence {
-        format: CORRESPONDENCE_FORMAT,
-        older: older.digest.clone(),
-        newer: newer.digest.clone(),
-        links,
-    })
+    Ok(links)
 }
 
 /// Candidate edges collected across file pairs before filtering.
@@ -311,8 +331,8 @@ struct CandidateEdges {
 /// `allow_fast_path` holds and an unambiguous same-entry file pairs every unit on both sides by
 /// unique evidence.
 fn collect_pair_edges(
-    older: &Analysis,
-    newer: &Analysis,
+    older: Diff<'_>,
+    newer: Diff<'_>,
     pair: &FilePair,
     pair_index: usize,
     texts: &mut Texts<'_>,
@@ -504,8 +524,8 @@ struct FilePair {
 }
 
 fn file_pairs(
-    older: &Analysis,
-    newer: &Analysis,
+    older: Diff<'_>,
+    newer: Diff<'_>,
     head_map: &PathMap,
     base_map: &PathMap,
 ) -> Vec<FilePair> {
@@ -625,11 +645,8 @@ struct ChunkRef<'a> {
     chunk: &'a Chunk,
 }
 
-fn chunk_units<'a>(
-    analysis: &'a Analysis,
-    file: &'a FileChange,
-) -> impl Iterator<Item = ChunkRef<'a>> {
-    file.units.iter().filter_map(|&unit| {
+fn chunk_units<'a>(analysis: Diff<'a>, file: &'a FileChange) -> impl Iterator<Item = ChunkRef<'a>> {
+    file.units.iter().filter_map(move |&unit| {
         Some(ChunkRef {
             unit,
             chunk: analysis.unit(unit)?.chunk()?,
@@ -639,9 +656,9 @@ fn chunk_units<'a>(
 
 /// Finds candidate links between the chunks of two paired files.
 fn chunk_edges(
-    older: &Analysis,
+    older: Diff<'_>,
     older_file: &FileChange,
-    newer: &Analysis,
+    newer: Diff<'_>,
     newer_file: &FileChange,
     maps: &SideMaps,
 ) -> BTreeSet<Edge> {
@@ -681,12 +698,12 @@ fn chunk_edges(
 
 /// Pairs file units of the same kind in two paired files.
 fn file_unit_edges(
-    older: &Analysis,
+    older: Diff<'_>,
     older_file: &FileChange,
-    newer: &Analysis,
+    newer: Diff<'_>,
     newer_file: &FileChange,
 ) -> Vec<Edge> {
-    let file_units = |analysis: &Analysis, file: &FileChange| -> Vec<FileUnitRef> {
+    let file_units = |analysis: Diff<'_>, file: &FileChange| -> Vec<FileUnitRef> {
         file.units
             .iter()
             .filter_map(|&unit| match analysis.unit(unit)?.kind {
@@ -762,7 +779,7 @@ fn unit_evidence(unit: &Unit) -> UnitEvidence<'_> {
 
 /// Maps each unique unit evidence in `file` to its unit index, marking duplicates as `None`.
 fn evidence_table<'a>(
-    analysis: &'a Analysis,
+    analysis: Diff<'a>,
     file: &'a FileChange,
 ) -> HashMap<UnitEvidence<'a>, Option<UnitIndex>> {
     let mut map: HashMap<UnitEvidence<'a>, Option<UnitIndex>> =
@@ -784,9 +801,9 @@ fn evidence_table<'a>(
 /// A digest that is not unique within its file pairs nothing and leaves the unit to the
 /// positional rules.
 fn identical_edges(
-    older: &Analysis,
+    older: Diff<'_>,
     older_file: &FileChange,
-    newer: &Analysis,
+    newer: Diff<'_>,
     newer_file: &FileChange,
 ) -> Vec<Edge> {
     // When both `EntrySide`s are completely equal (including symlink targets), comparing the
@@ -817,7 +834,7 @@ fn identical_edges(
             })
             .collect();
     }
-    let digests = |analysis: &Analysis, file: &FileChange| -> HashMap<String, Option<UnitIndex>> {
+    let digests = |analysis: Diff<'_>, file: &FileChange| -> HashMap<String, Option<UnitIndex>> {
         let mut digests: HashMap<String, Option<UnitIndex>> = HashMap::new();
         for &unit in &file.units {
             if let Some(digest) = analysis.evidence_digest(unit) {
@@ -864,13 +881,13 @@ impl<'a> ChangeKey<'a> {
 /// Counts of identical changes per file, populated lazily only for files whose units enter
 /// positional classification.
 struct Duplicates<'a> {
-    analysis: &'a Analysis,
+    analysis: Diff<'a>,
     indexed: Vec<bool>,
     counts: HashMap<ChangeKey<'a>, usize>,
 }
 
 impl<'a> Duplicates<'a> {
-    fn new(analysis: &'a Analysis) -> Self {
+    fn new(analysis: Diff<'a>) -> Self {
         Self {
             analysis,
             indexed: vec![false; analysis.files.len()],
@@ -918,7 +935,7 @@ impl<'a> Duplicates<'a> {
 
 /// One end of a link, with what is needed to judge it.
 struct Side<'a, 'd> {
-    analysis: &'a Analysis,
+    analysis: Diff<'a>,
     unit: UnitIndex,
     duplicates: &'d mut Duplicates<'a>,
 }
@@ -1289,15 +1306,21 @@ mod tests {
         let analysis = analyze(&repo, &base, &head)?;
         let mut texts = Texts::new(&repo);
         let pairs = file_pairs(
-            &analysis,
-            &analysis,
+            analysis.diff(),
+            analysis.diff(),
             &PathMap::identity(),
             &PathMap::identity(),
         );
         let mut edges = CandidateEdges::default();
         for (index, pair) in pairs.iter().enumerate() {
             collect_pair_edges(
-                &analysis, &analysis, pair, index, &mut texts, &mut edges, true,
+                analysis.diff(),
+                analysis.diff(),
+                pair,
+                index,
+                &mut texts,
+                &mut edges,
+                true,
             )?;
         }
         assert!(

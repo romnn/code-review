@@ -49,6 +49,9 @@ pub enum Error {
         /// What was wrong with it.
         detail: String,
     },
+    /// The caller stopped move and copy detection before the analysis could complete.
+    #[error("analysis cancelled")]
+    AnalysisCancelled,
     /// An object needed for analysis is not in the repository.
     #[error("object {0} is missing from the repository")]
     MissingObject(ObjectId),

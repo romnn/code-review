@@ -51,9 +51,32 @@ pub(super) fn read<T: DeserializeOwned>(
     }
 }
 
+/// Reads a shared cache slot without removing entries for other inputs.
+pub(super) fn read_slot<T: DeserializeOwned>(
+    path: &Path,
+    usable: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    let entry = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if !usable(&entry) {
+        return None;
+    }
+    touch(path);
+    Some(entry)
+}
+
 /// Writes `entry` to `path` in the cache of the review in `dir`, unless it alone exceeds the
 /// budget, and keeps the data directory's caches within the budget.
 pub(super) fn install<T: Serialize>(dir: &ReviewDir, path: &Path, entry: &T) {
+    install_if(dir, path, entry, || true);
+}
+
+/// Tests freshness under the same cache lock that serializes the slot writes.
+pub(super) fn install_if<T: Serialize>(
+    dir: &ReviewDir,
+    path: &Path,
+    entry: &T,
+    current: impl FnOnce() -> bool,
+) {
     let Ok(bytes) = serde_json::to_vec(entry) else {
         return;
     };
@@ -61,8 +84,10 @@ pub(super) fn install<T: Serialize>(dir: &ReviewDir, path: &Path, entry: &T) {
         return;
     }
     let installed = locked(dir.data_dir()).and_then(|lock| {
-        store::write_atomic(path, &bytes)?;
-        evict_locked(dir.data_dir(), BUDGET)?;
+        if current() {
+            store::write_atomic(path, &bytes)?;
+            evict_locked(dir.data_dir(), BUDGET)?;
+        }
         drop(lock);
         Ok(())
     });
@@ -163,6 +188,29 @@ mod tests {
     use crate::review::Review;
     use crate::review::retention::tests::Recorded;
     use crate::testing::git;
+
+    #[test]
+    fn a_late_provisional_writer_cannot_replace_the_latest_slot() -> eyre::Result<()> {
+        let data = tempfile::tempdir()?;
+        let dir = ReviewDir::listed(data.path(), data.path().join("review"));
+        let path = dir.provisional_analysis();
+        std::fs::create_dir_all(
+            path.parent()
+                .ok_or_else(|| eyre::eyre!("missing cache directory"))?,
+        )?;
+        install_if(&dir, &path, &"newer", || true);
+        install_if(&dir, &path, &"older", || false);
+        assert_eq!(
+            read_slot::<String>(&path, |value| value == "newer").as_deref(),
+            Some("newer")
+        );
+        assert_eq!(read_slot::<String>(&path, |value| value == "older"), None);
+        assert_eq!(
+            read_slot::<String>(&path, |_| true).as_deref(),
+            Some("newer")
+        );
+        Ok(())
+    }
 
     /// Eviction removes the entries used least recently until the caches fit their budget,
     /// across reviews, a read counting as a use, and keeps the cache of a review whose move
@@ -275,7 +323,7 @@ mod tests {
 
         let history = Review::load(recorded.data.path(), recorded.review.key())?.history()?;
         let view = history.current_view()?;
-        let analysis = view.analysis();
+        let analysis = view.diff();
         for unit in view.unit_ids() {
             let changed_again = analysis
                 .unit(unit.index())

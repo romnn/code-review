@@ -42,6 +42,8 @@ struct SyncPart {
     rank: u8,
     /// The widest it says as time passes, when that is wider than what it says now.
     widest: Option<&'static str>,
+    /// A complete label for narrow status bars.
+    compact: Option<&'static str>,
 }
 
 /// The width of `parts` with separators between them, where `width` measures a text; with
@@ -214,6 +216,7 @@ pub fn bottom_bar(
                 piece: version,
                 rank: 0,
                 widest: None,
+                compact: None,
             },
         );
     }
@@ -232,7 +235,8 @@ pub fn bottom_bar(
 ///
 /// When room runs out, the commit makes way first, then the time since the sync, then the
 /// newer revision; the revision and what a fetch is doing stay, and while the review state is
-/// checked, the revision makes way for how far that got.
+/// checked, the revision makes way for how far that got. While a move status is present,
+/// activity labels can make way for it.
 #[must_use]
 pub fn sync_label(
     model: &Model,
@@ -244,7 +248,7 @@ pub fn sync_label(
     fitted(sync_parts(model, palette, now), palette, budget, width)
 }
 
-/// The pieces of the `parts` that fit `budget`, the highest ranks making way first.
+/// The pieces that fit `budget`, shortening compact labels before they make way.
 fn fitted(
     mut parts: Vec<SyncPart>,
     palette: &Palette,
@@ -252,16 +256,26 @@ fn fitted(
     width: impl Fn(&str) -> f32,
 ) -> Vec<Piece> {
     while parts_width(&parts, false, &width) > budget {
-        let Some(position) = parts
+        if let Some(position) = parts
             .iter()
             .enumerate()
-            .filter(|(_, part)| part.rank > 0)
+            .filter(|(_, part)| part.rank > 0 && part.compact.is_none())
             .max_by_key(|(_, part)| part.rank)
             .map(|(position, _)| position)
-        else {
+        {
+            parts.remove(position);
+            continue;
+        }
+        let mut shortened = false;
+        for part in &mut parts {
+            if let Some(compact) = part.compact.take() {
+                part.piece.text = compact.to_owned();
+                shortened = true;
+            }
+        }
+        if !shortened {
             break;
-        };
-        parts.remove(position);
+        }
     }
     joined(parts, palette)
 }
@@ -272,7 +286,9 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
         piece,
         rank,
         widest: None,
+        compact: None,
     };
+    let moves = model.move_status();
     let mut parts = Vec::new();
     if let Some(record) = model.checking().and_then(|checking| checking.record) {
         parts.push(part(
@@ -302,7 +318,12 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
     // `loading` module).
     let spinner = SPINNER.get(spin_frame(now)).copied().unwrap_or_default();
     if let Some(activity) = model.shown_activity() {
-        parts.push(part(activity_piece(model, activity, spinner, palette), 0));
+        let rank = u8::from(moves.is_some());
+        parts.push(SyncPart {
+            compact: (moves.is_some() && matches!(activity, Activity::Checking(_)))
+                .then_some("checking…"),
+            ..part(activity_piece(model, activity, spinner, palette), rank)
+        });
     } else if let Some(replaced) = model.replaced() {
         let label = match replaced {
             Replaced::Clone => "checkout replaced",
@@ -326,6 +347,16 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
                 Piece::new(format!("synced {}", ago(synced, now)), palette.faint),
                 2,
             )
+        });
+    }
+    if let Some(status) = moves {
+        parts.push(SyncPart {
+            compact: Some(if status == "finding moves and copies…" {
+                "finding moves…"
+            } else {
+                "moves unavailable"
+            }),
+            ..part(Piece::new(status, palette.dim), 0)
         });
     }
     // Whether tools may run in the checkout, which is never trusted by default; a grant read

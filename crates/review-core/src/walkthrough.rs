@@ -327,7 +327,7 @@ fn assign_steps(
     written: &RevisionView<'_>,
     warnings: &mut Vec<String>,
 ) -> Assignment {
-    let analysis = written.analysis();
+    let analysis = written.diff();
     let mut origins: Vec<Origin> = vec![Origin::Unassigned; written.unit_ids().len()];
     let mut referenced = Vec::new();
     for (step_index, step) in walkthrough.steps.iter().enumerate() {

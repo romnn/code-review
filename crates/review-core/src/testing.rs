@@ -37,6 +37,55 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> eyre::Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+/// Stages bytes without writing any file to the working tree, including for empty blobs.
+#[cfg(unix)]
+pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    use color_eyre::eyre::OptionExt as _;
+
+    let command = || {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(dir).envs(GIT_ENV);
+        git
+    };
+    for &(path, bytes) in files {
+        let mut hash = command()
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        hash.stdin
+            .take()
+            .ok_or_eyre("hash-object has no stdin")?
+            .write_all(bytes)?;
+        let output = hash.wait_with_output()?;
+        eyre::ensure!(output.status.success(), "git hash-object failed");
+        let oid = String::from_utf8(output.stdout)?;
+        let status = command()
+            .args(["update-index", "--add", "--cacheinfo", "100644", oid.trim()])
+            .arg(path)
+            .status()?;
+        eyre::ensure!(status.success(), "git update-index failed for {path:?}");
+    }
+    Ok(())
+}
+
+/// Removes an entry from the index, leaving the working tree alone.
+#[cfg(unix)]
+pub(crate) fn remove_from_index(dir: &Path, path: &Path) -> eyre::Result<()> {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .envs(GIT_ENV)
+        .args(["update-index", "--force-remove", "--"])
+        .arg(path)
+        .status()?;
+    eyre::ensure!(status.success(), "git update-index failed for {path:?}");
+    Ok(())
+}
+
 /// A repository on `main` with `files` committed, written as given.
 pub(crate) fn committed(files: &[(&str, &str)]) -> eyre::Result<tempfile::TempDir> {
     let repo = tempfile::tempdir()?;
@@ -57,4 +106,21 @@ pub(crate) fn private(source: &Repo) -> eyre::Result<(tempfile::TempDir, Private
     let data = tempfile::tempdir()?;
     let private = PrivateRepo::open(&data.path().join("archive"), source)?;
     Ok((data, private))
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_empty_bytes_keeps_the_entry_until_explicit_removal() -> eyre::Result<()> {
+    let repo = tempfile::tempdir()?;
+    let dir = repo.path();
+    let path = Path::new("empty.txt");
+    git(dir, &["init", "--quiet", "--initial-branch=main"])?;
+    stage_bytes(dir, &[(path, b"")])?;
+    assert_eq!(git(dir, &["ls-files"])?, "empty.txt");
+    assert_eq!(git(dir, &["cat-file", "-s", ":empty.txt"])?, "0");
+    assert!(!dir.join(path).exists());
+
+    remove_from_index(dir, path)?;
+    assert_eq!(git(dir, &["ls-files"])?, "");
+    Ok(())
 }

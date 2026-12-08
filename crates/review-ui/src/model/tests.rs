@@ -6287,7 +6287,7 @@ fn enter_and_p_show_a_folded_hunk() {
 /// The highlights of the version of `path` in the shown revision, head or base.
 fn side_syntax(model: &Model, path: &str, head: bool) -> Option<Arc<SideSyntax>> {
     let view = model.view().unwrap();
-    let analysis = view.analysis();
+    let analysis = view.diff();
     analysis
         .files
         .iter()
@@ -6612,7 +6612,7 @@ fn a_cancelled_highlight_is_highlighted_again() {
 /// The blob of `path`'s head in the shown revision.
 fn head_blob(model: &Model, path: &str) -> ObjectId {
     let view = model.view().unwrap();
-    view.analysis()
+    view.diff()
         .files
         .iter()
         .filter_map(|file| file.new.as_ref())
@@ -15305,6 +15305,13 @@ fn a_late_analysis_shows_before_the_review_is_verified() {
     let verified = run_until(&mut host, |outcome| {
         matches!(outcome, Outcome::Verified(..))
     });
+    let Outcome::Verified(Ok(confirmed), _) = &*verified.outcome else {
+        panic!("the review should be verified");
+    };
+    assert!(
+        confirmed.texts.is_empty(),
+        "the prepared texts were requested again"
+    );
     host.complete(verified);
 }
 
@@ -15462,9 +15469,31 @@ fn the_verified_review_is_the_one_read_from_the_start() {
         let shown = &model.snapshot.as_ref().unwrap().history;
         let fresh = Review::load(&dir.path().join("data"), host.review.key())
             .unwrap()
-            .history()
+            .history_for_display(&|_| {})
             .unwrap();
-        assert_eq!(**shown, fresh, "stale: {stale}");
+        assert_eq!(shown.revisions(), fresh.revisions(), "stale: {stale}");
+        assert_eq!(shown.version(), fresh.version());
+        assert_eq!(shown.warnings(), fresh.warnings());
+        for record in fresh.revisions() {
+            let expected = fresh.view(record.number).unwrap();
+            let actual = shown.view(record.number).unwrap();
+            assert_eq!(actual.notes(), expected.notes());
+            assert_eq!(actual.unit_ids(), expected.unit_ids());
+            for unit in expected.unit_ids() {
+                assert_eq!(
+                    actual.evidence_digest(unit).unwrap(),
+                    expected.evidence_digest(unit).unwrap()
+                );
+                assert_eq!(
+                    actual.standing(unit).unwrap(),
+                    expected.standing(unit).unwrap()
+                );
+                assert_eq!(
+                    actual.since_reviewed(unit).unwrap(),
+                    expected.since_reviewed(unit).unwrap()
+                );
+            }
+        }
         let view = fresh.current_view().unwrap();
         assert_eq!(view.notes().len(), 1);
         assert!(matches!(
@@ -16322,7 +16351,6 @@ fn pull_request_lookup(outcome: &Outcome) -> bool {
 
 /// The bottom bar's left side in the thirty cells both front ends keep for it, whatever the
 /// hints beside it take, so it never moves them.
-#[cfg(unix)]
 fn kept_bar(model: &Model) -> String {
     let label: String = crate::paint::bars::sync_label(
         model,
@@ -19004,7 +19032,7 @@ fn unrelated_background_texts_read_does_not_rebuild_selected_view() {
         .model()
         .view()
         .unwrap()
-        .analysis()
+        .diff()
         .files
         .iter()
         .find(|file| file.display_path() == "b.rs")
@@ -19187,7 +19215,11 @@ fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
     let dir = tempfile::tempdir().unwrap();
     let base_big = numbered_lines(1_600, &[], "0");
     let head_big = numbered_lines(1_600, &[10, 800, 1_550], "1");
-    let review = review_of(dir.path(), &[("big.rs", &base_big)], &[("big.rs", &head_big)]);
+    let review = review_of(
+        dir.path(),
+        &[("big.rs", &base_big)],
+        &[("big.rs", &head_big)],
+    );
     let mut host = Host::open_with(review, whole_file());
     host.settle();
     lay_out(&mut host);
@@ -19377,4 +19409,365 @@ fn synchronous_and_structured_layouts_do_not_duplicate_request_work() {
     );
     host.settle();
     assert!(host.model().shows_data());
+}
+
+const MOVE_SOURCE: &str = "let source_context = 0;\n";
+const MOVE_TARGET: &str = "let target_context = 1;\n";
+const MOVE_CODE: &str = indoc! {"
+    let key = record(0);
+    let value = lookup(key);
+    store(key, value);
+"};
+
+fn move_block(repo: &Path, code: &str) {
+    std::fs::write(repo.join("source.txt"), MOVE_SOURCE).unwrap();
+    std::fs::write(repo.join("target.txt"), [MOVE_TARGET, code].concat()).unwrap();
+}
+
+fn moved_capture_of(dir: &Path, code: &str) -> (Host, std::path::PathBuf) {
+    let before = [MOVE_SOURCE, code].concat();
+    let files = [("source.txt", before.as_str()), ("target.txt", MOVE_TARGET)];
+    let (review, repo) = worktree_review_of(dir, &files, &files);
+    let mut host = Host::open(review);
+    move_block(&repo, code);
+    capture_before_moves(&mut host);
+    (host, repo)
+}
+
+fn moved_capture(dir: &Path) -> (Host, std::path::PathBuf) {
+    let (mut host, repo) = moved_capture_of(dir, MOVE_CODE);
+    host.update(|model| model.show_file("target.txt"));
+    host.dispatch(Action::FocusDiff);
+    (host, repo)
+}
+
+fn capture_before_moves(host: &mut Host) {
+    host.update(|model| model.capture(false));
+    let capture = run_until(host, |outcome| matches!(outcome, Outcome::Captured(_)));
+    host.complete(capture);
+    host.draw();
+}
+
+#[test]
+fn the_diff_shows_before_move_annotations_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    assert!(selected_text(host.model()).contains("lookup(key)"));
+    assert_eq!(host.model().view().unwrap().moves(), []);
+    assert!(
+        host.model()
+            .view()
+            .unwrap()
+            .diff()
+            .units
+            .iter()
+            .all(|unit| !unit.moved)
+    );
+
+    let history = Arc::clone(&host.model().snapshot.as_ref().unwrap().history);
+    let overview = host.model().revisions.as_ptr();
+    let moves = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
+    host.complete(moves);
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    assert_eq!(host.model().view().unwrap().moves(), []);
+
+    host.draw();
+    assert_eq!(host.model().view().unwrap().moves().len(), 1);
+    assert!(Arc::ptr_eq(
+        &history,
+        &host.model().snapshot.as_ref().unwrap().history
+    ));
+    assert_eq!(overview, host.model().revisions.as_ptr());
+    assert!(
+        host.model()
+            .view()
+            .unwrap()
+            .diff()
+            .units
+            .iter()
+            .any(|unit| unit.moved)
+    );
+    assert!(!bar(host.model()).contains("finding moves and copies…"));
+    host.settle();
+}
+
+#[test]
+fn move_publication_preserves_a_mark_saved_while_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let unit = host.model().view().unwrap().units_of_file("target.txt")[0];
+    host.dispatch(Action::ToggleApprove);
+    let saved = host.run_newest_job();
+    assert!(matches!(*saved.outcome, Outcome::Marked(_)));
+    host.complete(saved);
+    assert!(host.model().moves.running);
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    assert!(
+        host.model()
+            .view()
+            .unwrap()
+            .state(unit)
+            .unwrap()
+            .is_reviewed()
+    );
+
+    let record = host.model().view().unwrap().record().unwrap().clone();
+    assert!(
+        !host
+            .review
+            .dir()
+            .analysis(&record.base, &record.head)
+            .exists()
+    );
+
+    host.settle();
+    let view = host.model().view().unwrap();
+    assert_eq!(view.moves().len(), 1);
+    assert!(view.state(unit).unwrap().is_reviewed());
+    assert!(!view.is_provisional());
+    let complete =
+        review_core::analysis::analyze(host.review.snapshots(), &record.base, &record.head)
+            .unwrap();
+    assert_eq!(view.analysis(), Some(&complete));
+    let reopened = Review::load(&dir.path().join("data"), host.review.key()).unwrap();
+    assert_eq!(
+        reopened.cached_analysis(&record).as_deref(),
+        Some(&complete)
+    );
+}
+
+#[test]
+fn a_superseded_move_result_never_annotates_the_new_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = moved_capture(dir.path());
+    let stale = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
+    std::fs::write(
+        repo.join("target.txt"),
+        indoc! {"
+        let target_context = 1;
+        prepare_different_item();
+        update_different_entry();
+        finish_different_record();
+    "},
+    )
+    .unwrap();
+    capture_before_moves(&mut host);
+    let current = host.model().view().unwrap().diff().head.clone();
+    host.complete(stale);
+    host.draw();
+
+    assert_eq!(host.model().view().unwrap().diff().head, &current);
+    assert_eq!(host.model().view().unwrap().moves(), []);
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    host.settle();
+    assert_eq!(host.model().view().unwrap().moves(), []);
+    assert!(!bar(host.model()).contains("finding moves and copies…"));
+}
+
+#[test]
+fn a_superseded_cache_job_leaves_the_newer_provisional_analysis() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = moved_capture(dir.path());
+    let first = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
+    host.settle();
+    host.complete(first);
+    host.draw();
+    let stale_write = host.jobs.pop_front().unwrap();
+
+    move_block(&repo, &[MOVE_CODE, "record_extra_item();\n"].concat());
+    capture_before_moves(&mut host);
+    host.settle();
+    let view = host.model().view().unwrap();
+    assert!(view.is_provisional());
+    let draft = view.history().draft(view.number()).unwrap();
+    let path = host.review.dir().provisional_analysis();
+    let newer = std::fs::read(&path).unwrap();
+    let reopened = Review::load(&dir.path().join("data"), host.review.key()).unwrap();
+    assert!(reopened.cached_completion(draft).is_some());
+
+    assert!(matches!(*stale_write.run().outcome, Outcome::MovesCached));
+    assert_eq!(std::fs::read(path).unwrap(), newer);
+}
+
+#[test]
+fn a_move_read_failure_leaves_the_diff_visible() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let mut moves = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
+    let Outcome::Moves(result) = &mut *moves.outcome else {
+        panic!("the move job just ran");
+    };
+    result.result = Err(review_core::Error::MissingObject(
+        host.model().view().unwrap().diff().base.clone(),
+    ));
+    host.complete(moves);
+    host.draw();
+
+    assert!(bar(host.model()).contains("move analysis unavailable"));
+    assert!(selected_text(host.model()).contains("lookup(key)"));
+    assert_eq!(host.model().view().unwrap().moves(), []);
+    assert!(
+        host.logged
+            .iter()
+            .any(|line| line.contains("move analysis unavailable"))
+    );
+    let before = host.model().view().unwrap().diff().head.clone();
+    host.dispatch(Action::Refresh);
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    host.settle();
+    assert_eq!(host.model().view().unwrap().diff().head, &before);
+    assert!(has_move_rows(&host));
+    assert!(host.model().move_status().is_none());
+}
+
+fn has_move_rows(host: &Host) -> bool {
+    host.model()
+        .rows
+        .rows
+        .iter()
+        .any(|row| row.kind() == crate::rows::RowKind::Moved)
+}
+
+#[test]
+fn an_offloaded_draft_layout_cannot_land_after_moves_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture_of(dir.path(), &numbered_lines(1_600, &[], "0"));
+    let mut layout = None;
+    let mut moves = None;
+    while layout.is_none() || moves.is_none() {
+        let completion = host.run_job();
+        match *completion.outcome {
+            Outcome::LaidOut(_) => layout = Some(completion),
+            Outcome::Moves(_) => moves = Some(completion),
+            _ => host.complete(completion),
+        }
+    }
+    assert_eq!(host.model().rows.rows, []);
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+
+    host.complete(moves.unwrap());
+    host.draw();
+    assert!(host.model().move_status().is_none());
+    host.complete(layout.unwrap());
+    host.draw();
+    assert_eq!(
+        host.model().rows.rows,
+        [],
+        "the held draft rows were installed"
+    );
+    host.settle();
+    assert!(has_move_rows(&host));
+    assert!(host.model().move_status().is_none());
+}
+
+fn cold_checkout_with_pending_move(dir: &Path) -> Host {
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("source.txt"), [MOVE_SOURCE, MOVE_CODE].concat()).unwrap();
+    std::fs::write(repo.join("target.txt"), MOVE_TARGET).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    move_block(&repo, MOVE_CODE);
+
+    let data = dir.join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    drop(review);
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    let analyzed = run_until(&mut host, |outcome| matches!(outcome, Outcome::Analyzed(_)));
+    host.complete(analyzed);
+    host.draw();
+    assert!(host.model().checking().is_some());
+    assert!(bar(host.model()).contains("finding moves and copies…"));
+    host
+}
+
+#[test]
+fn startup_keeps_move_annotations_in_both_verification_orders() {
+    for moves_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = cold_checkout_with_pending_move(dir.path());
+        let moves = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
+        let verified = run_until(&mut host, |outcome| {
+            matches!(outcome, Outcome::Verified(..))
+        });
+        assert!(
+            host.model()
+                .rows
+                .rows
+                .iter()
+                .any(|row| row.text().contains("lookup(key)"))
+        );
+
+        if moves_first {
+            host.complete(moves);
+            host.draw();
+            assert!(has_move_rows(&host));
+            assert!(host.model().checking().is_some());
+            assert!(host.model().move_status().is_none());
+            host.complete(verified);
+            host.draw();
+        } else {
+            host.complete(verified);
+            host.draw();
+            assert!(host.model().checking().is_none());
+            assert!(bar(host.model()).contains("finding moves and copies…"));
+            assert!(
+                host.model()
+                    .rows
+                    .rows
+                    .iter()
+                    .any(|row| row.text().contains("lookup(key)"))
+            );
+            host.complete(moves);
+            host.draw();
+        }
+
+        assert!(host.model().checking().is_none());
+        assert!(has_move_rows(&host), "moves first: {moves_first}");
+        assert!(host.model().move_status().is_none());
+        assert!(!host.model().moves.running);
+        host.settle();
+    }
+}
+
+#[test]
+fn move_status_fits_the_thirty_cell_label_during_startup_and_live_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = cold_checkout_with_pending_move(dir.path());
+    host.pass_loading();
+    let label = kept_bar(host.model());
+    assert!(label.contains("checking…"), "{label}");
+    assert!(label.contains("finding moves…"), "{label}");
+    host.settle();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let revision = host.model().view().unwrap().number();
+    host.update(Model::recapture_for_subject);
+    host.pass_loading();
+    assert!(bar(host.model()).contains("updating…"));
+    let label = kept_bar(host.model());
+    assert!(label.contains(&format!("rev {revision}")), "{label}");
+    assert!(label.contains("finding moves…"), "{label}");
+    host.settle();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = moved_capture(dir.path());
+    let branch = host.review.repo().branch_identity("feature").unwrap();
+    host.update(|model| model.associate(Some(branch)));
+    host.pass_loading();
+    let wide = bar(host.model());
+    assert!(wide.contains("Checking PR base…"), "{wide}");
+    assert!(wide.contains("finding moves and copies…"), "{wide}");
+    let label = kept_bar(host.model());
+    assert!(label.contains("finding moves…"), "{label}");
+    host.settle();
 }

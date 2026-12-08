@@ -433,6 +433,7 @@ impl Model {
     /// the job closes the set; a job still running keeps the review, and a capture the watch,
     /// until it ends.
     pub(super) fn dispose_engine(&mut self) -> bool {
+        self.moves.cancel();
         let Some(Engine { parts }) = self.engine.take() else {
             return false;
         };

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre;
 use indoc::{formatdoc, indoc, writedoc};
 use review_core::analysis::analyze;
-use review_core::{ObjectId, Repo};
+use review_core::{Capture, ObjectId, Repo, Review, ReviewTarget};
 
 use crate::common::TestRepo;
 
@@ -470,5 +470,83 @@ fn analyzes_records_after_a_million_blank_lines_quickly() -> eyre::Result<()> {
     if cfg!(not(debug_assertions)) {
         eyre::ensure!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
+    Ok(())
+}
+
+/// Re-captures a working tree against a large, unchanged base with a warm and a cold index.
+///
+/// Each pair of paths holds the same blob, and most lines recur across distinct blobs.
+///
+/// Run in release mode with `cargo nextest run --release --run-ignored only -E 'test(perf)'`.
+#[test]
+#[ignore = "performance measurement; run in release mode"]
+fn recaptures_a_large_base_with_and_without_a_warm_index() -> eyre::Result<()> {
+    const BLOBS: usize = 18_000;
+    const FILES: usize = BLOBS * 2;
+    let repo = TestRepo::new()?;
+    let mut shared = String::new();
+    for line in 0..100 {
+        writeln!(
+            shared,
+            "    report.add(sharedField{line}, lookupDefaultValue(schema, {line}));"
+        )?;
+    }
+    for blob in 0..BLOBS {
+        let mut content = shared.clone();
+        for line in 0..20 {
+            writeln!(
+                content,
+                "    report.add(field{blob}_{line}, lookupValue(schema, {blob}, {line}));"
+            )?;
+        }
+        repo.write(&format!("base/first/{blob}.txt"), &content)?;
+        repo.write(&format!("base/second/{blob}.txt"), &content)?;
+    }
+    repo.write("origin.txt", &[record(0), record(1)].concat())?;
+    repo.commit("base")?;
+    let git = Repo::discover(repo.path())?;
+    let open = |name| {
+        Review::open(
+            &repo.data_dir().join(name),
+            git.clone(),
+            ReviewTarget::Worktree {
+                base: "HEAD".to_owned(),
+            },
+        )
+    };
+    let capture = |review: &Review| {
+        let Capture::Captured(captured) = review.live_history(&[])? else {
+            eyre::bail!("fixture could not be captured");
+        };
+        Ok(captured)
+    };
+    let warm = open("warm")?;
+    let cold = open("cold")?;
+    repo.write("added.txt", &record(0))?;
+    assert_eq!(
+        capture(&warm)?.history.current_view()?.diff().copies.len(),
+        1
+    );
+    assert_eq!(
+        capture(&cold)?.history.current_view()?.diff().copies.len(),
+        1
+    );
+    drop(cold);
+
+    let cold = open("cold")?;
+    repo.write("added.txt", &record(1))?;
+    let started = Instant::now();
+    let warm_capture = capture(&warm)?;
+    let warm_elapsed = started.elapsed();
+    let started = Instant::now();
+    let cold_capture = capture(&cold)?;
+    let cold_elapsed = started.elapsed();
+    let warm_view = warm_capture.history.current_view()?;
+    let cold_view = cold_capture.history.current_view()?;
+    assert_eq!(warm_view.analysis(), cold_view.analysis());
+    assert_eq!(warm_view.diff().copies.len(), 1);
+    println!(
+        "re-captured {FILES} base paths across {BLOBS} fixture blobs: {warm_elapsed:?} warm, {cold_elapsed:?} cold"
+    );
     Ok(())
 }

@@ -245,7 +245,9 @@ pub fn find<'a>(units: &'a [UnitSummary], needle: &str) -> eyre::Result<&'a Unit
 pub fn latest_analysis(review: &Review) -> eyre::Result<Analysis> {
     let history = review.history()?;
     let view = history.current_view()?;
-    Ok(view.analysis().clone())
+    view.analysis()
+        .cloned()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))
 }
 
 /// Builds a Rust file of `count` small functions, `f0` to `f{count-1}`, each returning its index.

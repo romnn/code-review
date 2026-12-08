@@ -333,7 +333,7 @@ fn open_review(
     )?;
     let review = Review::open(&data_dir, repo, target)?;
     if matches!(review.target(), ReviewTarget::PullRequest { .. }) {
-        let history = review.history()?;
+        let history = review.history_for_display(&|_| {})?;
         if history.current().is_some() {
             return Ok(Loaded {
                 review,
@@ -344,7 +344,7 @@ fn open_review(
     }
     // At its limit, cr's data takes no new revision, and the review opens on its last recorded
     // one, saying why.
-    let found = match review.refresh() {
+    let found = match review.refresh_for_display(&mut |_| {}) {
         Ok(_) => None,
         Err(err @ review_core::Error::StorageFull { .. }) => Some(err.to_string()),
         Err(err) => return Err(err.into()),
@@ -355,7 +355,7 @@ fn open_review(
 /// The review with its history, for a review that is not of the checkout.
 #[tracing::instrument(skip_all)]
 fn loaded(review: Review, found: Option<String>) -> Result<Loaded, OpenError> {
-    let history = review.history()?;
+    let history = review.history_for_display(&|_| {})?;
     Ok(Loaded {
         review,
         initial: InitialReview::Verified(history),

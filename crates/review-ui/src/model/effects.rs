@@ -232,6 +232,10 @@ pub(super) enum Outcome {
     Waited(Box<WaitedFor>),
     /// A capture of the working tree, or why it shows nothing new.
     Captured(Result<Box<Captured>, Missed>),
+    /// The annotation job ended for its prepared diff.
+    Moves(Box<super::live::MoveResult>),
+    /// A published analysis was offered to the cache.
+    MovesCached,
     /// A lookup of the checked-out branch's pull request.
     PullRequest(Box<Looked>),
     /// The watch on the working tree stopped.
@@ -518,6 +522,8 @@ impl Model {
             | Outcome::Watching(_)
             | Outcome::Waited(_)
             | Outcome::Captured(_)
+            | Outcome::Moves(_)
+            | Outcome::MovesCached
             | Outcome::PullRequest(_)
             | Outcome::Unwatched
             | Outcome::Disposed => {}
@@ -591,9 +597,10 @@ impl Model {
             Outcome::Watching(started) => self.watching(started),
             Outcome::Waited(waited) => self.waited(*waited),
             Outcome::Captured(captured) => self.captured(captured),
+            Outcome::Moves(result) => self.moves_finished(*result),
             Outcome::PullRequest(looked) => self.looked_up(*looked),
             Outcome::Revoked => self.revoked(),
-            Outcome::Unwatched => {}
+            Outcome::MovesCached | Outcome::Unwatched => {}
             Outcome::Disposed => self.closed(),
         }
     }

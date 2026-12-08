@@ -3,12 +3,14 @@
 //! An analysis is a pure function of its `(base, head)` snapshot pair.
 //! It is content-addressed by those IDs, cached on disk, and knows nothing about revision numbers.
 
+mod base_index;
 pub(crate) mod build;
 mod copies;
 mod edits;
 mod moves;
 mod noise;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::BufWriter;
 use std::ops::Range;
@@ -16,7 +18,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-pub use build::analyze;
+pub use build::{AnalysisDraft, CompletedDiff, DiffKey, analyze};
 pub use noise::NoiseCategory;
 
 pub(crate) use build::CONTEXT_LINES;
@@ -25,6 +27,40 @@ use crate::error::Error;
 use crate::git::{ChangeStatus, FileMode};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::Language;
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+    if cancelled() {
+        return Err(Error::AnalysisCancelled);
+    }
+    Ok(())
+}
+
+/// Polls for cancellation within a search without calling across threads for every comparison.
+struct Checkpoints<'a> {
+    cancelled: &'a dyn Fn() -> bool,
+    remaining: Cell<usize>,
+}
+
+impl<'a> Checkpoints<'a> {
+    const INTERVAL: usize = 256;
+
+    fn new(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            cancelled,
+            remaining: Cell::new(0),
+        }
+    }
+
+    fn step(&self) -> Result<(), Error> {
+        if let Some(remaining) = self.remaining.get().checked_sub(1) {
+            self.remaining.set(remaining);
+            return Ok(());
+        }
+        check_cancelled(self.cancelled)?;
+        self.remaining.set(Self::INTERVAL - 1);
+        Ok(())
+    }
+}
 
 /// The version of the analysis format and algorithm; cached analyses of another version are
 /// recomputed.
@@ -96,6 +132,25 @@ pub struct Analysis {
     /// snapshots; see [`Analysis::sealed`].
     #[serde(default)]
     pub digest: String,
+}
+
+/// The ordered changes of a snapshot pair, with any available annotations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Diff<'a> {
+    /// The base snapshot.
+    pub base: &'a ObjectId,
+    /// The head snapshot.
+    pub head: &'a ObjectId,
+    /// How the chunks were cut.
+    pub alignment: Alignment,
+    /// The changed entries in display order.
+    pub files: &'a [FileChange],
+    /// The review units in file and line order.
+    pub units: &'a [Unit],
+    /// Detected moves.
+    pub moves: &'a [Move],
+    /// Detected copies.
+    pub copies: &'a [Copied],
 }
 
 /// One side of a changed tree entry.
@@ -630,41 +685,36 @@ impl Analysis {
         })
     }
 
+    /// Borrows the ordered changes and annotations of this analysis.
+    #[must_use]
+    pub fn diff(&self) -> Diff<'_> {
+        Diff {
+            base: &self.base,
+            head: &self.head,
+            alignment: self.alignment,
+            files: &self.files,
+            units: &self.units,
+            moves: &self.moves,
+            copies: &self.copies,
+        }
+    }
+
     /// Returns the unit at `index`, if it exists.
     #[must_use]
     pub fn unit(&self, index: UnitIndex) -> Option<&Unit> {
-        self.units.get(index.get())
+        self.diff().unit(index)
     }
 
     /// Returns the file a unit belongs to.
     #[must_use]
     pub fn file_of(&self, unit: &Unit) -> Option<&FileChange> {
-        self.files.get(unit.file)
+        self.diff().file_of(unit)
     }
 
-    /// Returns a digest of the unit's full evidence.
-    ///
-    /// Marks and notes store it, so a recomputed analysis that numbers units differently can
-    /// never attach a mark to the wrong code.
+    /// Returns a digest of a unit's full evidence.
     #[must_use]
     pub fn evidence_digest(&self, index: UnitIndex) -> Option<String> {
-        let unit = self.unit(index)?;
-        let file = self.file_of(unit)?;
-        let change = match &unit.kind {
-            UnitKind::Chunk(chunk) => EvidenceChange::Chunk {
-                old: chunk.old,
-                new: chunk.new,
-                removed: &chunk.removed,
-                added: &chunk.added,
-            },
-            UnitKind::File(kind) => EvidenceChange::File(*kind),
-        };
-        let evidence = Evidence {
-            old: file.old.as_ref(),
-            new: file.new.as_ref(),
-            change,
-        };
-        json_digest(&evidence).ok()
+        self.diff().evidence_digest(index)
     }
 
     /// Returns the digest of the evidence of `found`, a move of this analysis, which its ID
@@ -699,11 +749,7 @@ impl Analysis {
     /// Finds the unit whose evidence has `digest`, if exactly one has.
     #[must_use]
     pub fn find_by_digest(&self, digest: &str) -> Option<UnitIndex> {
-        let mut found = (0..self.units.len())
-            .map(UnitIndex::new)
-            .filter(|&index| self.evidence_digest(index).as_deref() == Some(digest));
-        let first = found.next()?;
-        found.next().is_none().then_some(first)
+        self.diff().find_by_digest(digest)
     }
 
     /// Groups the units of each file into display hunks: units within
@@ -777,6 +823,55 @@ fn format_digest(digest: &[u8]) -> String {
         write!(hex, "{byte:02x}").ok();
     }
     hex
+}
+
+impl<'a> Diff<'a> {
+    /// Returns the unit at `index`, if it exists.
+    #[must_use]
+    pub fn unit(&self, index: UnitIndex) -> Option<&'a Unit> {
+        self.units.get(index.get())
+    }
+
+    /// Returns the file a unit belongs to.
+    #[must_use]
+    pub fn file_of(&self, unit: &Unit) -> Option<&'a FileChange> {
+        self.files.get(unit.file)
+    }
+
+    /// Returns a digest of the unit's full evidence.
+    ///
+    /// Marks and notes store it, so a recomputed analysis that numbers units differently can
+    /// never attach a mark to the wrong code.
+    #[must_use]
+    pub fn evidence_digest(&self, index: UnitIndex) -> Option<String> {
+        let unit = self.unit(index)?;
+        let file = self.file_of(unit)?;
+        let change = match &unit.kind {
+            UnitKind::Chunk(chunk) => EvidenceChange::Chunk {
+                old: chunk.old,
+                new: chunk.new,
+                removed: &chunk.removed,
+                added: &chunk.added,
+            },
+            UnitKind::File(kind) => EvidenceChange::File(*kind),
+        };
+        let evidence = Evidence {
+            old: file.old.as_ref(),
+            new: file.new.as_ref(),
+            change,
+        };
+        json_digest(&evidence).ok()
+    }
+
+    /// Finds the unit whose evidence has `digest`, if exactly one has.
+    #[must_use]
+    pub fn find_by_digest(&self, digest: &str) -> Option<UnitIndex> {
+        let mut found = (0..self.units.len())
+            .map(UnitIndex::new)
+            .filter(|&index| self.evidence_digest(index).as_deref() == Some(digest));
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
 }
 
 #[cfg(test)]

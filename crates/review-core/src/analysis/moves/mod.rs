@@ -30,6 +30,8 @@ mod solve;
 use std::collections::{HashMap, HashSet};
 
 use super::{Move, MoveKind, MoveSide, Unit, UnitKind};
+use crate::analysis::{Checkpoints, check_cancelled};
+use crate::error::Error;
 use crate::ids::UnitIndex;
 use crate::text::{anchorable, split_lines};
 use candidates::Span;
@@ -114,22 +116,31 @@ impl<'a> Revision<'a> {
     /// Each move is [`MoveKind::Moved`] when its two spans are equal byte for byte and
     /// [`MoveKind::MovedWithEdits`] otherwise; the caller may still prove one with edits only
     /// reformatted.
-    pub(super) fn detect(&self, witness: impl Fn(&str) -> bool) -> Vec<Move> {
+    pub(super) fn detect(
+        &self,
+        witness: impl Fn(&str) -> bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<Move>, Error> {
         let chunks = &self.chunks;
-        // Candidates that stop short of the whole revision cannot say what competes with what,
-        // so no move shows.
-        let Ok(found) = candidates::generate(chunks, witness) else {
-            return Vec::new();
+        let checkpoints = Checkpoints::new(cancelled);
+        // An incomplete set of candidates cannot say what competes with what.
+        let found = match candidates::generate(chunks, witness, &checkpoints) {
+            Ok(found) => found,
+            Err(candidates::Stopped::Budget) => return Ok(Vec::new()),
+            Err(candidates::Stopped::Cancelled) => return Err(Error::AnalysisCancelled),
         };
-        let selected: Vec<&candidates::Block> = solve::select(&found)
+        check_cancelled(cancelled)?;
+        let selected: Vec<&candidates::Block> = solve::select(&found, &checkpoints)?
             .into_iter()
             .filter_map(|block| found.get(block))
             .collect();
-        let mut moves: Vec<Move> = selected
-            .iter()
-            .zip(grown(&selected))
-            .filter_map(|(block, spans)| finish(chunks, block, &spans))
-            .collect();
+        let mut moves = Vec::new();
+        for (block, spans) in selected.iter().zip(grown(&selected, &checkpoints)?) {
+            checkpoints.step()?;
+            if let Some(found) = finish(chunks, block, &spans) {
+                moves.push(found);
+            }
+        }
         moves.sort_by_key(|found| {
             (
                 found.source.unit,
@@ -138,7 +149,8 @@ impl<'a> Revision<'a> {
                 found.target.offset,
             )
         });
-        moves
+        check_cancelled(cancelled)?;
+        Ok(moves)
     }
 }
 
@@ -208,14 +220,23 @@ fn take_what_may_have_stayed(chunks: &mut [ChunkLines<'_>]) {
 /// The spans each of the `selected` blocks shows: its core, grown back over the lines at its
 /// two ends that are no code wherever no other selected block takes them, block by block in
 /// order of their removed lines.
-fn grown(selected: &[&candidates::Block]) -> Vec<(Span, Span)> {
+fn grown(
+    selected: &[&candidates::Block],
+    checkpoints: &Checkpoints<'_>,
+) -> Result<Vec<(Span, Span)>, Error> {
     // The lines each side's chosen blocks take, by chunk and line.
     let mut sources: HashSet<(usize, usize)> = HashSet::new();
     let mut targets: HashSet<(usize, usize)> = HashSet::new();
     for block in selected {
         let (source, target) = &block.core;
-        sources.extend(source.lines.clone().map(|line| (source.chunk, line)));
-        targets.extend(target.lines.clone().map(|line| (target.chunk, line)));
+        for line in source.lines.clone() {
+            checkpoints.step()?;
+            sources.insert((source.chunk, line));
+        }
+        for line in target.lines.clone() {
+            checkpoints.step()?;
+            targets.insert((target.chunk, line));
+        }
     }
     let mut order: Vec<usize> = (0..selected.len()).collect();
     order.sort_by_key(|&index| {
@@ -226,6 +247,7 @@ fn grown(selected: &[&candidates::Block]) -> Vec<(Span, Span)> {
     });
     let mut spans: Vec<(Span, Span)> = selected.iter().map(|block| block.core.clone()).collect();
     for index in order {
+        checkpoints.step()?;
         let (Some(block), Some((source, target))) = (selected.get(index), spans.get_mut(index))
         else {
             continue;
@@ -243,6 +265,7 @@ fn grown(selected: &[&candidates::Block]) -> Vec<(Span, Span)> {
             && target.lines.start > block.target.lines.start
             && free(source.lines.start - 1, target.lines.start - 1)
         {
+            checkpoints.step()?;
             source.lines.start -= 1;
             target.lines.start -= 1;
         }
@@ -250,11 +273,12 @@ fn grown(selected: &[&candidates::Block]) -> Vec<(Span, Span)> {
             && target.lines.end < block.target.lines.end
             && free(source.lines.end, target.lines.end)
         {
+            checkpoints.step()?;
             source.lines.end += 1;
             target.lines.end += 1;
         }
     }
-    spans
+    Ok(spans)
 }
 
 /// Turns a selected block, showing `spans`, into a move: a plain one when it is one run of

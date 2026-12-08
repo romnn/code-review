@@ -96,7 +96,9 @@ fn function_moved_to_another_file_is_one_move() -> eyre::Result<()> {
     assert_that!(moves[0].kind, eq(MoveKind::Moved));
     assert_that!(moves[0].source.location.path.as_str(), eq("a.rs"));
     assert_that!(moves[0].target.location.path.as_str(), eq("b.rs"));
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert!(analysis.units.iter().all(|unit| unit.moved));
 
     // Acknowledging the move marks both units, and nothing else.
@@ -160,7 +162,9 @@ fn a_block_copied_to_two_places_is_no_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     assert_that!(view.moves(), is_empty());
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert_that!(analysis.units.len(), eq(3));
     for unit in view.unit_ids() {
         assert!(!view.unit(unit)?.moved);
@@ -232,7 +236,9 @@ fn moved_block_with_edit_is_expanded() -> eyre::Result<()> {
         moves[0].source.location.end_line - moves[0].source.location.line,
         eq(6)
     );
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert!(analysis.units.iter().all(|unit| !unit.moved));
     assert!(matches!(
         review.acknowledge_move(&view, moves[0].id),
@@ -283,7 +289,9 @@ fn renested_yaml_block_is_not_a_plain_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     assert_that!(view.moves(), is_empty());
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert!(
         analysis
             .units
@@ -398,7 +406,9 @@ fn python_moved_into_a_class_keeps_its_edits() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     assert_that!(view.moves(), is_empty());
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     let reindented = analysis.units.iter().find(|unit| {
         unit.chunk()
             .is_some_and(|chunk| chunk.removed.starts_with("def moved_function"))
@@ -488,7 +498,9 @@ fn code_crossing_only_a_closing_line_is_no_move() -> eyre::Result<()> {
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     let chunks: Vec<bool> = analysis
         .units
         .iter()
@@ -632,7 +644,9 @@ fn a_chunk_two_moves_cover_together_is_not_folded() -> eyre::Result<()> {
     let moves = view.moves();
     assert_that!(moves.len(), eq(2));
     assert!(moves.iter().all(|found| found.kind == MoveKind::Moved));
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     let destination = view
         .units_of_file("b.rs")
         .into_iter()
@@ -729,7 +743,9 @@ fn a_copy_of_reformatted_code_is_no_move() -> eyre::Result<()> {
     )?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert!(
         view.units_of_file("a.rs").iter().all(|unit| analysis
             .unit(unit.index())
@@ -884,7 +900,9 @@ fn move_source_uses_old_path_after_rename() -> eyre::Result<()> {
     refresh(&review)?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let analysis = view.analysis();
+    let analysis = view
+        .analysis()
+        .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
     assert!(
         analysis
             .files

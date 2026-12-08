@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reviews open and update before move and copy detection finishes.
+  The status bar says “finding moves and copies…” while move folds are pending.
+  Recaptures reuse an in-memory base index.
+
 - **Faster startup, live updates and scrolling on large working-tree reviews.** Unchanged files
   reuse their pre-move evidence across captures while keeping full move detection and formatting
   proofs, correspondences reuse unchanged-file links and cached pairs, continuous edits skip

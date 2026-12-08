@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use super::{ChunkLines, MIN_LINES, MIN_TOKENS, Position};
+use crate::analysis::Checkpoints;
 use crate::text::{anchorable, generic_tokens};
 
 /// The longest gap, in lines on either side, a block bridges between two runs: an entry
@@ -84,30 +85,44 @@ pub(super) struct Block {
     pub equal: usize,
 }
 
-/// Generation ran past one of its bounds, so the candidates are incomplete.
+/// Why the generation returned without a complete set of candidates.
 #[derive(Debug)]
-pub(super) struct Overflow;
+pub(super) enum Stopped {
+    Budget,
+    Cancelled,
+}
 
 /// What is left of the bounds on a revision's generation.
-struct Budget {
+struct Budget<'a> {
+    checkpoints: &'a Checkpoints<'a>,
     seeds: usize,
     steps: usize,
     expansion: usize,
     blocks: usize,
 }
 
-impl Budget {
+impl Budget<'_> {
+    fn poll(&self) -> Result<(), Stopped> {
+        poll(self.checkpoints)
+    }
+
     /// Spends a step of finding or bridging runs.
-    fn step(&mut self) -> Result<(), Overflow> {
-        self.steps = self.steps.checked_sub(1).ok_or(Overflow)?;
+    fn step(&mut self) -> Result<(), Stopped> {
+        self.poll()?;
+        self.steps = self.steps.checked_sub(1).ok_or(Stopped::Budget)?;
         Ok(())
     }
 
     /// Spends a step of searching beside a run for more.
-    fn expand(&mut self) -> Result<(), Overflow> {
-        self.expansion = self.expansion.checked_sub(1).ok_or(Overflow)?;
+    fn expand(&mut self) -> Result<(), Stopped> {
+        self.poll()?;
+        self.expansion = self.expansion.checked_sub(1).ok_or(Stopped::Budget)?;
         Ok(())
     }
+}
+
+fn poll(checkpoints: &Checkpoints<'_>) -> Result<(), Stopped> {
+    checkpoints.step().map_err(|_| Stopped::Cancelled)
 }
 
 /// Finds every run through a witness and beside one, and every block of them, among the chunks'
@@ -115,21 +130,23 @@ impl Budget {
 ///
 /// # Errors
 ///
-/// Returns [`Overflow`] when the runs, the steps to find and bridge them, or the blocks exceed
-/// the revision's bounds.
+/// Returns [`Stopped::Budget`] when the revision exceeds a bound and [`Stopped::Cancelled`]
+/// when a newer capture supersedes this one.
 pub(super) fn generate(
     chunks: &[ChunkLines<'_>],
     witness: impl Fn(&str) -> bool,
-) -> Result<Vec<Block>, Overflow> {
+    checkpoints: &Checkpoints<'_>,
+) -> Result<Vec<Block>, Stopped> {
     let mut budget = Budget {
+        checkpoints,
         seeds: MAX_SEEDS,
         steps: MAX_STEPS,
         expansion: MAX_EXPANSION,
         blocks: MAX_BLOCKS,
     };
-    let lines = Lines::of(chunks, witness);
+    let lines = Lines::of(chunks, witness, checkpoints)?;
     let seeds = seeds(&lines, &mut budget)?;
-    let prefixes = Prefixes::of(chunks, &seeds, &lines);
+    let prefixes = Prefixes::of(chunks, &seeds, &lines, checkpoints)?;
     blocks(&seeds, &prefixes, &mut budget)
 }
 
@@ -146,16 +163,21 @@ struct Lines {
 }
 
 impl Lines {
-    fn of<'a>(chunks: &[ChunkLines<'a>], witness: impl Fn(&str) -> bool) -> Self {
+    fn of<'a>(
+        chunks: &[ChunkLines<'a>],
+        witness: impl Fn(&str) -> bool,
+        checkpoints: &Checkpoints<'_>,
+    ) -> Result<Self, Stopped> {
         let mut interned: HashMap<&'a str, u32> = HashMap::new();
-        let mut side = |lines: &[&'a str], stays: &[bool]| -> Vec<Option<u32>> {
+        let mut side = |lines: &[&'a str], stays: &[bool]| -> Result<Vec<Option<u32>>, Stopped> {
             lines
                 .iter()
                 .zip(stays)
                 .map(|(line, &stays)| {
+                    poll(checkpoints)?;
                     let next = u32::try_from(interned.len()).unwrap_or(u32::MAX);
                     let id = *interned.entry(line.trim()).or_insert(next);
-                    (!stays).then_some(id)
+                    Ok((!stays).then_some(id))
                 })
                 .collect()
         };
@@ -163,12 +185,22 @@ impl Lines {
         let mut added = Vec::with_capacity(chunks.len());
         let mut code = Vec::with_capacity(chunks.len());
         for chunk in chunks {
-            removed.push(side(&chunk.removed, &chunk.removed_stays));
-            added.push(side(&chunk.added, &chunk.added_stays));
-            code.push(chunk.removed.iter().map(|line| anchorable(line)).collect());
+            removed.push(side(&chunk.removed, &chunk.removed_stays)?);
+            added.push(side(&chunk.added, &chunk.added_stays)?);
+            code.push(
+                chunk
+                    .removed
+                    .iter()
+                    .map(|line| {
+                        poll(checkpoints)?;
+                        Ok(anchorable(line))
+                    })
+                    .collect::<Result<_, Stopped>>()?,
+            );
         }
         let mut witnesses = vec![false; interned.len()];
         for (text, id) in interned {
+            poll(checkpoints)?;
             if let Some(slot) = usize::try_from(id)
                 .ok()
                 .and_then(|id| witnesses.get_mut(id))
@@ -176,12 +208,12 @@ impl Lines {
                 *slot = anchorable(text) && witness(text);
             }
         }
-        Self {
+        Ok(Self {
             removed,
             added,
             code,
             witnesses,
-        }
+        })
     }
 
     /// Whether the text `id` is a witness.
@@ -242,8 +274,8 @@ impl Found {
         lines: &Lines,
         mut source: Position,
         mut target: Position,
-        budget: &mut Budget,
-    ) -> Result<(), Overflow> {
+        budget: &mut Budget<'_>,
+    ) -> Result<(), Stopped> {
         if self.paired.contains(&(source, target)) {
             return Ok(());
         }
@@ -278,7 +310,7 @@ impl Found {
             self.paired.insert(at);
             len += 1;
         }
-        budget.seeds = budget.seeds.checked_sub(1).ok_or(Overflow)?;
+        budget.seeds = budget.seeds.checked_sub(1).ok_or(Stopped::Budget)?;
         self.pending.push(self.seeds.len());
         self.seeds.push(Seed {
             source,
@@ -293,11 +325,12 @@ impl Found {
 /// that may move: the maximal run through each witness, which is removed once and added once,
 /// and every maximal run through a line of code within [`MAX_GAP`] lines of a run found, on both
 /// sides, so a block bridges to the runs beside it however common their lines are.
-fn seeds(lines: &Lines, budget: &mut Budget) -> Result<Vec<Seed>, Overflow> {
+fn seeds(lines: &Lines, budget: &mut Budget<'_>) -> Result<Vec<Seed>, Stopped> {
     // Where each witness is added, among the lines that may move.
     let mut index: HashMap<u32, Position> = HashMap::new();
     for (chunk, side) in lines.added.iter().enumerate() {
         for (line, &id) in side.iter().enumerate() {
+            budget.poll()?;
             if let Some(id) = id.filter(|&id| lines.witness(id)) {
                 index.insert(id, Position { chunk, line });
             }
@@ -306,6 +339,7 @@ fn seeds(lines: &Lines, budget: &mut Budget) -> Result<Vec<Seed>, Overflow> {
     let mut found = Found::default();
     for (chunk, side) in lines.removed.iter().enumerate() {
         for (line, &id) in side.iter().enumerate() {
+            budget.poll()?;
             let Some(&target) = id.and_then(|id| index.get(&id)) else {
                 continue;
             };
@@ -367,18 +401,28 @@ struct Prefixes {
 impl Prefixes {
     /// The sums of the chunks that `seeds` take lines of, on the side they take them of, and
     /// none of the others, which no block reads.
-    fn of(chunks: &[ChunkLines<'_>], seeds: &[Seed], lines: &Lines) -> Self {
-        fn sums(values: impl Iterator<Item = usize>) -> Vec<usize> {
+    fn of(
+        chunks: &[ChunkLines<'_>],
+        seeds: &[Seed],
+        lines: &Lines,
+        checkpoints: &Checkpoints<'_>,
+    ) -> Result<Self, Stopped> {
+        fn sums(
+            values: impl Iterator<Item = usize>,
+            checkpoints: &Checkpoints<'_>,
+        ) -> Result<Vec<usize>, Stopped> {
             let mut sums = vec![0];
             let mut total = 0;
             for value in values {
+                poll(checkpoints)?;
                 total += value;
                 sums.push(total);
             }
-            sums
+            Ok(sums)
         }
         let (mut sources, mut targets) = (vec![false; chunks.len()], vec![false; chunks.len()]);
         for seed in seeds {
+            poll(checkpoints)?;
             if let Some(source) = sources.get_mut(seed.source.chunk) {
                 *source = true;
             }
@@ -386,47 +430,63 @@ impl Prefixes {
                 *target = true;
             }
         }
-        let each = |wanted: &[bool], side: &dyn Fn(&ChunkLines<'_>) -> Vec<usize>| {
-            chunks
-                .iter()
-                .zip(wanted)
-                .map(|(lines, &wanted)| if wanted { side(lines) } else { Vec::new() })
-                .collect()
-        };
-        Self {
+        let each =
+            |wanted: &[bool], side: &dyn Fn(&ChunkLines<'_>) -> Result<Vec<usize>, Stopped>| {
+                chunks
+                    .iter()
+                    .zip(wanted)
+                    .map(|(lines, &wanted)| {
+                        poll(checkpoints)?;
+                        if wanted { side(lines) } else { Ok(Vec::new()) }
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
+        Ok(Self {
             removed_stays: each(&sources, &|lines| {
-                sums(lines.removed_stays.iter().map(|&stays| usize::from(stays)))
-            }),
+                sums(
+                    lines.removed_stays.iter().map(|&stays| usize::from(stays)),
+                    checkpoints,
+                )
+            })?,
             added_stays: each(&targets, &|lines| {
-                sums(lines.added_stays.iter().map(|&stays| usize::from(stays)))
-            }),
+                sums(
+                    lines.added_stays.iter().map(|&stays| usize::from(stays)),
+                    checkpoints,
+                )
+            })?,
             removed_tokens: each(&sources, &|lines| {
-                sums(lines.removed.iter().map(|line| generic_tokens(line).len()))
-            }),
+                sums(
+                    lines.removed.iter().map(|line| generic_tokens(line).len()),
+                    checkpoints,
+                )
+            })?,
             removed_code: each(&sources, &|lines| {
                 sums(
                     lines
                         .removed
                         .iter()
                         .map(|line| usize::from(anchorable(line))),
+                    checkpoints,
                 )
-            }),
+            })?,
             removed_witnesses: chunks
                 .iter()
                 .zip(&sources)
                 .enumerate()
                 .map(|(chunk, (side, &wanted))| {
+                    poll(checkpoints)?;
                     if wanted {
                         sums(
                             (0..side.removed.len())
                                 .map(|line| usize::from(lines.removed_witness(chunk, line))),
+                            checkpoints,
                         )
                     } else {
-                        Vec::new()
+                        Ok(Vec::new())
                     }
                 })
-                .collect(),
-        }
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// The sum over `lines` of one chunk's values whose prefix sums are `sums`.
@@ -525,8 +585,8 @@ struct Group<'a, 'b> {
 fn blocks(
     seeds: &[Seed],
     prefixes: &Prefixes,
-    budget: &mut Budget,
-) -> Result<Vec<Block>, Overflow> {
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Block>, Stopped> {
     let mut order: Vec<&Seed> = seeds.iter().collect();
     order.sort_by_key(|seed| {
         (
@@ -548,7 +608,9 @@ fn blocks(
         };
         let mut onward: Vec<Vec<usize>> = vec![Vec::new(); runs.len()];
         for (position, bridges) in group.into.iter().enumerate() {
+            budget.poll()?;
             for bridge in bridges {
+                budget.poll()?;
                 if let Some(next) = onward.get_mut(bridge.from) {
                     next.push(position);
                 }
@@ -641,8 +703,8 @@ impl Group<'_, '_> {
         start: usize,
         reached: &[usize],
         cap: usize,
-        budget: &mut Budget,
-    ) -> Result<BTreeMap<State, Best>, Overflow> {
+        budget: &mut Budget<'_>,
+    ) -> Result<BTreeMap<State, Best>, Stopped> {
         let mut states: BTreeMap<State, Best> = BTreeMap::new();
         let Some(first) = self.run(start) else {
             return Ok(states);
@@ -665,6 +727,7 @@ impl Group<'_, '_> {
                 continue;
             };
             for bridge in self.into.get(end).map(Vec::as_slice).unwrap_or_default() {
+                budget.poll()?;
                 if !in_reach.contains(&bridge.from) {
                     continue;
                 }
@@ -713,8 +776,8 @@ impl Group<'_, '_> {
         &self,
         states: &BTreeMap<State, Best>,
         mut state: State,
-        budget: &mut Budget,
-    ) -> Result<(usize, usize), Overflow> {
+        budget: &mut Budget<'_>,
+    ) -> Result<(usize, usize), Stopped> {
         let (mut runs, mut equal) = (0, 0);
         loop {
             budget.step()?;
@@ -736,9 +799,9 @@ impl Group<'_, '_> {
         &self,
         start: usize,
         reached: &[usize],
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
         blocks: &mut Vec<Block>,
-    ) -> Result<(), Overflow> {
+    ) -> Result<(), Stopped> {
         let mut needs: Vec<(usize, usize)> = Vec::new();
         for &end in reached {
             budget.step()?;
@@ -780,7 +843,7 @@ impl Group<'_, '_> {
                 }
             }
             for (core, state, substantive) in cores {
-                budget.blocks = budget.blocks.checked_sub(1).ok_or(Overflow)?;
+                budget.blocks = budget.blocks.checked_sub(1).ok_or(Stopped::Budget)?;
                 let (runs, equal) = self.chain(&states, state, budget)?;
                 let Some((source, target)) = self.spans(start, end) else {
                     continue;
@@ -807,8 +870,8 @@ impl Group<'_, '_> {
 fn bridges(
     group: &[&Seed],
     prefixes: &Prefixes,
-    budget: &mut Budget,
-) -> Result<Vec<Vec<Bridge>>, Overflow> {
+    budget: &mut Budget<'_>,
+) -> Result<Vec<Vec<Bridge>>, Stopped> {
     // The runs by where their removed lines end, so those within reach of a run are a range.
     let mut by_end: Vec<(usize, usize)> = group
         .iter()
@@ -818,6 +881,7 @@ fn bridges(
     by_end.sort_unstable();
     let mut bridges = Vec::with_capacity(group.len());
     for (position, seed) in group.iter().enumerate() {
+        budget.poll()?;
         let reach = seed.source.line.saturating_sub(MAX_GAP);
         let first = by_end.partition_point(|&(end, _)| end < reach);
         let mut into = Vec::new();
@@ -859,7 +923,7 @@ fn bridges(
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, Lines, Prefixes, Seed, blocks, generate};
+    use super::{Budget, Checkpoints, Lines, Prefixes, Seed, blocks, generate};
     use crate::analysis::moves::tests::{chunk, line};
     use crate::analysis::moves::{MoveKind, Position, Revision};
 
@@ -877,7 +941,9 @@ mod tests {
         let revision = Revision {
             chunks: vec![chunk(0, &removed, &[]), chunk(1, &[], &added)],
         };
-        let found = revision.detect(|text| text == witness.trim());
+        let found = revision
+            .detect(|text| text == witness.trim(), &|| false)
+            .unwrap();
 
         let [found] = found.as_slice() else {
             panic!("expected one full-span move: {found:?}");
@@ -896,17 +962,48 @@ mod tests {
             target: Position { chunk: 1, line: 0 },
             len: lines.len(),
         }];
+        let checkpoints = Checkpoints::new(&|| false);
         let mut budget = Budget {
+            checkpoints: &checkpoints,
             seeds: 1,
             steps: 100,
             expansion: 100,
             blocks: 1,
         };
-        let prefixes = Prefixes::of(&chunks, &seeds, &Lines::of(&chunks, |_| false));
+        let lines = Lines::of(&chunks, |_| false, &checkpoints).unwrap();
+        let prefixes = Prefixes::of(&chunks, &seeds, &lines, &checkpoints).unwrap();
 
         let found = blocks(&seeds, &prefixes, &mut budget).unwrap();
 
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_maximal_move_run() {
+        let text: Vec<String> = (0..4096).map(line).collect();
+        let chunks = [chunk(0, &text, &[]), chunk(1, &[], &text)];
+        let lines = Lines::of(&chunks, |_| true, &Checkpoints::new(&|| false)).unwrap();
+        let checked = std::cell::Cell::new(0);
+        let cancel = || {
+            checked.set(checked.get() + 1);
+            checked.get() == 2
+        };
+        let checkpoints = Checkpoints::new(&cancel);
+        let mut budget = Budget {
+            checkpoints: &checkpoints,
+            seeds: 1,
+            steps: 8192,
+            expansion: 1,
+            blocks: 1,
+        };
+        let result = super::Found::default().run_through(
+            &lines,
+            Position { chunk: 0, line: 0 },
+            Position { chunk: 1, line: 0 },
+            &mut budget,
+        );
+        assert!(matches!(result, Err(super::Stopped::Cancelled)));
+        assert_eq!(8192 - budget.steps, Checkpoints::INTERVAL);
     }
 
     /// A line that may have stayed, among the removed lines or among the added ones, splits the
@@ -923,7 +1020,7 @@ mod tests {
                 &mut chunks[1].added_stays
             };
             stays[3] = true;
-            let Ok(found) = generate(&chunks, |_| true) else {
+            let Ok(found) = generate(&chunks, |_| true, &Checkpoints::new(&|| false)) else {
                 panic!("generation stays within its bounds");
             };
             let spans: Vec<_> = found

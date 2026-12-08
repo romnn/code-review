@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::checkout::{self, Looks, Observed};
 use super::github::CheckoutPullRequest;
-use super::{Review, ReviewTarget, RevisionMeta, Subject, revision_events};
+use super::{Preparation, Review, ReviewTarget, RevisionMeta, Subject, revision_events};
 use crate::error::Error;
 use crate::git::Busy;
 use crate::history::{History, RevisionRecord};
@@ -80,8 +80,14 @@ impl Review {
     /// more than its limit, so nothing is captured, and an error when the capture, git or the
     /// log fails.
     pub fn live_history(&self, pull_requests: &[CheckoutPullRequest]) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Once, &|| false, &mut || Ok(()))?
-            .ok_or(Error::Raced("superseded"))
+        self.live_history_with(
+            pull_requests,
+            Looks::Once,
+            &|| false,
+            &mut || Ok(()),
+            Preparation::Synchronous,
+        )?
+        .ok_or(Error::Raced("superseded"))
     }
 
     /// Does what [`Self::live_history`] does, returning `Ok(None)` without deriving history or
@@ -95,7 +101,13 @@ impl Review {
         pull_requests: &[CheckoutPullRequest],
         superseded: &dyn Fn() -> bool,
     ) -> Result<Option<Capture>, Error> {
-        self.live_history_with(pull_requests, Looks::Once, superseded, &mut || Ok(()))
+        self.live_history_with(
+            pull_requests,
+            Looks::Once,
+            superseded,
+            &mut || Ok(()),
+            Preparation::Synchronous,
+        )
     }
 
     /// Does what [`Self::live_history`] does, capturing the working tree twice and keeping the
@@ -108,8 +120,14 @@ impl Review {
         &self,
         pull_requests: &[CheckoutPullRequest],
     ) -> Result<Capture, Error> {
-        self.live_history_with(pull_requests, Looks::Twice, &|| false, &mut || Ok(()))?
-            .ok_or(Error::Raced("superseded"))
+        self.live_history_with(
+            pull_requests,
+            Looks::Twice,
+            &|| false,
+            &mut || Ok(()),
+            Preparation::Synchronous,
+        )?
+        .ok_or(Error::Raced("superseded"))
     }
 
     /// Does what [`Self::confirmed_live_history`] does, returning `Ok(None)` without deriving
@@ -123,7 +141,37 @@ impl Review {
         pull_requests: &[CheckoutPullRequest],
         superseded: &dyn Fn() -> bool,
     ) -> Result<Option<Capture>, Error> {
-        self.live_history_with(pull_requests, Looks::Twice, superseded, &mut || Ok(()))
+        self.live_history_with(
+            pull_requests,
+            Looks::Twice,
+            superseded,
+            &mut || Ok(()),
+            Preparation::Synchronous,
+        )
+    }
+
+    /// Captures a working tree for display and verifies its unit history.
+    ///
+    /// When `confirm` is set, both observations must agree.
+    /// Returns `None` if a newer capture is owed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::live_history`].
+    pub fn capture_for_display(
+        &self,
+        pull_requests: &[CheckoutPullRequest],
+        confirm: bool,
+        superseded: &dyn Fn() -> bool,
+    ) -> Result<Option<Capture>, Error> {
+        let looks = if confirm { Looks::Twice } else { Looks::Once };
+        self.live_history_with(
+            pull_requests,
+            looks,
+            superseded,
+            &mut || Ok(()),
+            Preparation::Display,
+        )
     }
 
     /// See [`Self::live_history`]; `captured` runs as [`Self::capture`] says, where a test makes
@@ -135,6 +183,7 @@ impl Review {
         looks: Looks,
         superseded: &dyn Fn() -> bool,
         captured: &mut dyn FnMut() -> Result<(), Error>,
+        preparation: Preparation,
     ) -> Result<Option<Capture>, Error> {
         if !matches!(
             self.meta.target,
@@ -163,7 +212,7 @@ impl Review {
         if superseded() {
             return Ok(None);
         }
-        let recorded = self.history()?;
+        let recorded = self.history_preparing(&|_| {}, preparation)?;
         if recorded.current() != expected {
             return Ok(Some(Capture::Moved));
         }
@@ -193,7 +242,7 @@ impl Review {
                 head_commit,
                 pull_request,
             };
-            self.live_on(&recorded, live)?
+            self.live_on(&recorded, live, preparation)?
         };
         Ok(Some(Capture::Captured(Box::new(LiveCapture {
             history,
@@ -205,7 +254,12 @@ impl Review {
     /// Returns `recorded`, a history of the recorded revisions, with the provisional revision
     /// `live` on top: the one the memo keeps when it is of the same log and the same capture,
     /// whenever that was taken.
-    fn live_on(&self, recorded: &History, live: RevisionEvent) -> Result<History, Error> {
+    fn live_on(
+        &self,
+        recorded: &History,
+        live: RevisionEvent,
+        preparation: Preparation,
+    ) -> Result<History, Error> {
         if let Some(kept) = self.memo.live()
             && kept.prefix() == recorded.prefix()
             && kept.revisions().last().is_some_and(|&shown| {
@@ -216,7 +270,11 @@ impl Review {
                     }
             })
         {
-            return Ok(History::clone(&kept));
+            return if preparation == Preparation::Synchronous {
+                self.complete_history(&kept)
+            } else {
+                Ok(History::clone(&kept))
+            };
         }
         let history = self.extend_history(
             recorded,
@@ -224,6 +282,7 @@ impl Review {
             *recorded.prefix(),
             Some(live),
             &|_| {},
+            preparation,
         )?;
         self.memo.keep_live(Arc::new(history.clone()));
         Ok(history)
@@ -326,6 +385,7 @@ mod tests {
     use indoc::writedoc;
 
     use super::*;
+    use crate::analysis::Analysis;
     use crate::git::Repo;
     use crate::ids::{RevisionNumber, UnitId};
     use crate::review::Replay;
@@ -439,7 +499,13 @@ mod tests {
             tail.prefix(),
             live,
             &|_| {},
+            Preparation::Synchronous,
         )?)
+    }
+
+    fn sealed_analysis(view: RevisionView<'_>) -> eyre::Result<&Analysis> {
+        view.analysis()
+            .ok_or_else(|| eyre::eyre!("missing sealed analysis"))
     }
 
     /// A checkout of one commit on `main` with `a.rs` edited, and the review of it, with the
@@ -452,6 +518,34 @@ mod tests {
         Ok((repo, data, review))
     }
 
+    #[test]
+    fn a_display_capture_without_move_candidates_is_cached_provisionally() -> eyre::Result<()> {
+        use super::super::Publish;
+
+        let (_repo, data, review) = edited_checkout()?;
+        let Some(Capture::Captured(captured)) =
+            review.capture_for_display(&[], false, &|| false)?
+        else {
+            eyre::bail!("expected a display capture");
+        };
+        let view = captured.history.current_view()?;
+        assert!(view.is_provisional());
+        let expected = sealed_analysis(view)?;
+
+        let reopened = Review::load(data.path(), review.key())?;
+        let mut steps = Vec::new();
+        let analysis = reopened.revision_analysis(
+            &expected.base,
+            &expected.head,
+            Publish::Provisional,
+            &mut |step| steps.push(step),
+            Preparation::Display,
+        )?;
+        assert_eq!(steps, [], "a fresh review should hit the provisional cache");
+        assert_eq!(analysis.sealed().map(Arc::as_ref), Some(expected));
+        Ok(())
+    }
+
     /// A capture taken while another window records a revision is discarded: its history
     /// would end in a revision the capture never saw, and a mark would take it for the
     /// capture's predecessor.
@@ -460,9 +554,13 @@ mod tests {
         let (_repo, _data, review) = edited_checkout()?;
         // An earlier capture leaves its history in the memo, which the next one starts from.
         capture(&review)?;
-        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
-            review.refresh().map(drop)
-        })?;
+        let captured = review.live_history_with(
+            &[],
+            Looks::Once,
+            &|| false,
+            &mut || review.refresh().map(drop),
+            Preparation::Synchronous,
+        )?;
         assert!(matches!(captured, Some(Capture::Moved)));
         Ok(())
     }
@@ -471,10 +569,16 @@ mod tests {
     #[test]
     fn a_capture_is_discarded_when_the_clone_is_replaced_meanwhile() -> eyre::Result<()> {
         let (_repo, _data, review) = edited_checkout()?;
-        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
-            let clones = review.dir.data_dir().join("clones");
-            std::fs::remove_dir_all(&clones).map_err(|err| Error::io("remove", clones, err))
-        })?;
+        let captured = review.live_history_with(
+            &[],
+            Looks::Once,
+            &|| false,
+            &mut || {
+                let clones = review.dir.data_dir().join("clones");
+                std::fs::remove_dir_all(&clones).map_err(|err| Error::io("remove", clones, err))
+            },
+            Preparation::Synchronous,
+        )?;
         assert!(matches!(captured, Some(Capture::Replaced)));
         Ok(())
     }
@@ -486,8 +590,12 @@ mod tests {
         let checkout = Checkout::recorded_twice()?;
         let review = &checkout.review;
         let history = review.history()?;
-        let first = history.view(RevisionNumber::FIRST)?.analysis().clone();
-        let second = history.current_view()?.analysis().clone();
+        let first = history
+            .view(RevisionNumber::FIRST)?
+            .analysis()
+            .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?
+            .clone();
+        let second = sealed_analysis(history.current_view()?)?.clone();
 
         let once = review.correspond_analyses(&first, &second)?;
         let again = review.correspond_analyses(&first, &second)?;
@@ -498,7 +606,7 @@ mod tests {
 
         checkout.write(&[3; VALUES])?;
         let live = capture(review)?;
-        let third = live.current_view()?.analysis().clone();
+        let third = sealed_analysis(live.current_view()?)?.clone();
         let other = review.correspond_analyses(&first, &third)?;
         assert!(!Arc::ptr_eq(&once, &other));
         assert_eq!(other.newer, third.digest);
@@ -526,6 +634,7 @@ mod tests {
                 superseded.store(true, std::sync::atomic::Ordering::Relaxed);
                 Ok(())
             },
+            Preparation::Synchronous,
         )?;
         assert!(result.is_none());
         Ok(())
@@ -572,14 +681,14 @@ mod tests {
         assert_eq!(hit.as_ref(), &direct);
 
         let warm = capture(&checkout.another()?)?;
-        assert_eq!(warm.current_view()?.analysis(), &direct);
+        assert_eq!(sealed_analysis(warm.current_view()?)?, &direct);
 
         // Editing again overwrites the same single slot; no per-pair provisional files appear.
         checkout.write(&[2; VALUES])?;
         let second = capture(&checkout.review)?;
         assert_ne!(
-            second.current_view()?.analysis().digest,
-            first.current_view()?.analysis().digest
+            sealed_analysis(second.current_view()?)?.digest,
+            sealed_analysis(first.current_view()?)?.digest
         );
         let analysis_files: Vec<_> =
             std::fs::read_dir(checkout.review.dir.root().join("analysis"))?
@@ -594,8 +703,8 @@ mod tests {
         std::fs::write(&slot, serde_json::to_vec(&raw)?)?;
         let after_format = capture(&checkout.another()?)?;
         assert_eq!(
-            after_format.current_view()?.analysis().digest,
-            second.current_view()?.analysis().digest
+            sealed_analysis(after_format.current_view()?)?.digest,
+            sealed_analysis(second.current_view()?)?.digest
         );
         let refreshed: serde_json::Value = serde_json::from_slice(&std::fs::read(&slot)?)?;
         assert_eq!(
@@ -609,7 +718,7 @@ mod tests {
         std::fs::write(&info_attrs, "a.rs linguist-generated=true\n")?;
         let with_attr = capture(&checkout.another()?)?;
         assert_eq!(
-            with_attr.current_view()?.analysis().files[0].noise,
+            sealed_analysis(with_attr.current_view()?)?.files[0].noise,
             Some(crate::analysis::NoiseCategory::Generated)
         );
         let with_attr_record = with_attr
@@ -623,7 +732,10 @@ mod tests {
             checkout.review.alignment,
             None,
         )?;
-        assert_eq!(with_attr.current_view()?.analysis(), &with_attr_direct);
+        assert_eq!(
+            sealed_analysis(with_attr.current_view()?)?,
+            &with_attr_direct
+        );
         std::fs::remove_file(&info_attrs)?;
 
         // Alignment mismatch invalidates the cached provisional slot.
@@ -632,7 +744,7 @@ mod tests {
         std::fs::write(&slot, serde_json::to_vec(&aligned)?)?;
         let after_alignment = capture(&checkout.another()?)?;
         assert_eq!(
-            after_alignment.current_view()?.analysis().alignment,
+            sealed_analysis(after_alignment.current_view()?)?.alignment,
             crate::analysis::Alignment::Code
         );
 
@@ -720,7 +832,7 @@ mod tests {
             Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
         let with_renames = capture(&with_renames_review)?;
         assert_eq!(
-            with_renames.current_view()?.analysis().files.len(),
+            sealed_analysis(with_renames.current_view()?)?.files.len(),
             2,
             "default diff detects both inexact renames"
         );
@@ -730,7 +842,9 @@ mod tests {
             Review::open_checkout(rename_data.path(), Repo::discover(rename_repo.path())?)?;
         let without_renames = capture(&limited_review)?;
         assert_eq!(
-            without_renames.current_view()?.analysis().files.len(),
+            sealed_analysis(without_renames.current_view()?)?
+                .files
+                .len(),
             4,
             "diff.renameLimit=1 must invalidate cached provisional analysis"
         );
@@ -745,7 +859,7 @@ mod tests {
             limited_review.alignment,
             None,
         )?;
-        assert_eq!(without_renames.current_view()?.analysis(), &direct);
+        assert_eq!(sealed_analysis(without_renames.current_view()?)?, &direct);
         Ok(())
     }
 
@@ -759,11 +873,17 @@ mod tests {
         let other = checkout.another()?;
         checkout.write(&[3; VALUES])?;
         let before = capture(review)?;
-        let captured = review.live_history_with(&[], Looks::Once, &|| false, &mut || {
-            let history = other.history()?;
-            let view = history.current_view()?;
-            other.mark(&view, &view.unit_ids(), MarkVerdict::Accepted)
-        })?;
+        let captured = review.live_history_with(
+            &[],
+            Looks::Once,
+            &|| false,
+            &mut || {
+                let history = other.history()?;
+                let view = history.current_view()?;
+                other.mark(&view, &view.unit_ids(), MarkVerdict::Accepted)
+            },
+            Preparation::Synchronous,
+        )?;
         let Some(Capture::Captured(captured)) = captured else {
             eyre::bail!("the capture was discarded");
         };

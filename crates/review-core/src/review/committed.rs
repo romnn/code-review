@@ -7,7 +7,7 @@
 //! open.
 
 use super::{BaseRef, Publish, Review, ReviewTarget, Subject};
-use crate::analysis::Analysis;
+use crate::analysis::Diff;
 use crate::correspond::LinkKind;
 use crate::error::Error;
 use crate::history::{History, UnitState};
@@ -66,6 +66,7 @@ impl Review {
             opened,
             capture.clone(),
             &|_| {},
+            super::Preparation::Display,
         )?;
         let now = history.view(view.number())?;
         let at = store::now_seconds();
@@ -133,14 +134,19 @@ impl Review {
                     "the revision shown is not a capture of the checkout's HEAD",
                 ));
             }
-            let committed = self.analysis(&record.base, head, Publish::Recorded, &mut |_| {})?;
-            let shown = view.analysis();
-            self.correspondence(&committed, shown, Publish::Recorded)?
-                .links
+            let committed = self.revision_analysis(
+                &record.base,
+                head,
+                Publish::Recorded,
+                &mut |_| {},
+                super::Preparation::Display,
+            )?;
+            let committed = committed.changes(view.number(), None);
+            self.correspond_changes(committed, **view)?
                 .iter()
                 .filter(|link| {
                     link.kind == LinkKind::Unchanged
-                        && same_head_path(&committed, link.older, shown, link.newer)
+                        && same_head_path(committed.diff(), link.older, view.diff(), link.newer)
                 })
                 .map(|link| view.id(link.newer))
                 .collect()
@@ -163,9 +169,9 @@ impl Review {
 /// An unchanged link carries a chunk into a file the newer revision renames, whose rename unit
 /// reviews the path; here the working tree made that rename, so the chunk is not the commits'.
 fn same_head_path(
-    older: &Analysis,
+    older: Diff<'_>,
     older_unit: UnitIndex,
-    newer: &Analysis,
+    newer: Diff<'_>,
     newer_unit: UnitIndex,
 ) -> bool {
     let older_file = older.unit(older_unit).and_then(|unit| older.file_of(unit));
