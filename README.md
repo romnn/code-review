@@ -241,5 +241,5 @@ everything committed, and dropping a review.
 
 The engine, `review-core`, is [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 The shared app model, `review-ui`, the apps and `cr` are
-[GPL-3.0-or-later](crates/review-ui/LICENSE). The syntaxes, pdfium and hayro they embed keep their
-own licenses, which the [guide](docs/guide.md#third-party-licenses) lists.
+[GPL-3.0-or-later](crates/review-ui/LICENSE). The embedded syntaxes and the pdfium-wasm sandbox
+keep their own licenses, which the [guide](docs/guide.md#third-party-licenses) lists.

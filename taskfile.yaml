@@ -119,13 +119,11 @@ tasks:
             - uv run --script scripts/grammars/sync.py --self-test
 
     third-party:
-        desc: "write THIRD-PARTY-SYNTAXES again from review-languages' query and grammar licenses and the bat syntaxes two-face embeds, and THIRD-PARTY-HAYRO from the locked hayro crates"
+        desc: "write THIRD-PARTY-SYNTAXES again from review-languages' query and grammar licenses and the bat syntaxes two-face embeds"
         env:
             REVIEW_WRITE_THIRD_PARTY: "1"
         cmds:
             - cargo nextest run -P default -p review-ui -E 'test(third_party_syntaxes_are_acknowledged)' {{.CLI_ARGS}}
-            # THIRD-PARTY-HAYRO checks in the build that reads PDFs with hayro alone.
-            - cargo nextest run -P default -p review-ui --no-default-features --features pdf-rust -E 'test(third_party_hayro_is_acknowledged)' {{.CLI_ARGS}}
 
     lint:actions:
         desc: "lint GitHub Actions workflows"

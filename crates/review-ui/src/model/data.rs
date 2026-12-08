@@ -328,7 +328,7 @@ impl Model {
             Lane::Selected,
             Subject::Always(Because::Content),
             move |parts| {
-                let shows = read_data(&parts.review, &pair, &still);
+                let shows = read_data(&parts.review, &pair, &|| still.wanted());
                 Outcome::DataRead(shows.map(|shows| Box::new(DataRead { pair, shows })))
             },
         );

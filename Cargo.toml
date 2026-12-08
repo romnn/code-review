@@ -13,9 +13,7 @@ publish = false
 review-core = { path = "crates/review-core" }
 review-grammar-sources = { path = "crates/review-grammar-sources" }
 review-languages = { path = "crates/review-languages" }
-# Each front end turns on the default features it forwards, `pdf` among them, so
-# `--no-default-features` on any of them drops pdfium all the way down, and `pdf-rust` with it,
-# on `cr` or review-tui, reads PDFs with hayro instead.
+# The front ends forward the default `pdf` feature, which `--no-default-features` disables.
 review-ui = { path = "crates/review-ui", default-features = false }
 review-tui = { path = "crates/review-tui", default-features = false }
 
@@ -110,16 +108,8 @@ toml_parser = "1.1"
 # Decodes a changed image's versions for its comparison in review-ui, which each front end draws;
 # only the formats review-ui names, the version gpui links.
 image = { version = "0.25.10", default-features = false }
-# Reads a changed PDF's page text and renders its pages, with the pdfium library embedded at build
-# time, for review-ui's `pdf` feature. Not on crates.io yet, so pinned to the owner's merge commit
-# that reports encrypted documents and bounds page text.
-pdfium-embed = { git = "https://github.com/romnn/pdfium-embed", rev = "586f89909273008d08241f40c955ed6acfadedd6" }
-# Reads a changed PDF's page text and renders its pages in pure Rust, for review-ui's `pdf-rust`
-# feature, which the static Linux release builds in pdfium's place: hayro-interpret runs a page's
-# content through a device, and hayro rasterizes it. Their default features embed the standard
-# fonts, Foxit's, and Adobe's predefined CMaps, whose notices THIRD-PARTY-HAYRO holds.
-hayro = "0.9"
-hayro-interpret = "0.9"
+# Reads and renders changed PDFs in a WebAssembly sandbox.
+pdfium-wasm = { git = "https://github.com/romnn/pdfium-wasm", tag = "v0.1.0" }
 # Display widths of code lines, which set how far the views scroll sideways, in the grapheme
 # clusters ratatui's buffer draws.
 unicode-segmentation = "1.13"
@@ -160,6 +150,34 @@ tempfile = "3"
 tree-sitter = { git = "https://github.com/romnn/tree-sitter", branch = "main" }
 tree-sitter-language = { git = "https://github.com/romnn/tree-sitter", branch = "main" }
 
+# Carries the December 4 security fixes. Delete these patches when 51.0.1 passes the crates.io cooldown on 2026-12-18.
+cranelift-assembler-x64 = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-assembler-x64-meta = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-bforest = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-bitset = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-codegen-meta = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-codegen-shared = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-control = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-entity = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-frontend = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-isle = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-native = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+cranelift-srcgen = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+pulley-interpreter = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+pulley-macros = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-environ = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-cache = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-component-util = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-core = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-cranelift = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-fiber = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-jit-debug = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-jit-icache-coherence = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-unwinder = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+wasmtime-internal-versioned-export-macros = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
+
 [workspace.lints.rust]
 warnings = { level = "warn", priority = -1 }
 unsafe_code = "deny"
@@ -199,3 +217,22 @@ targets = [
 
 [workspace.metadata.cargo-fc.subcommands.udeps]
 maximal_features = true
+
+# Optimize the compiler in debug builds so the first PDF preview and PDF tests start promptly.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmparser]
+opt-level = 3
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3

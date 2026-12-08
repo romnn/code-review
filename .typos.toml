@@ -6,7 +6,6 @@ extend-exclude = [
   "crates/*/LICENSE",
   "THIRD-PARTY-SYNTAXES",
   "THIRD-PARTY-PDFIUM",
-  "THIRD-PARTY-HAYRO",
   "crates/*/licenses/*",
 ]
 

@@ -188,6 +188,8 @@ pub(super) enum Outcome {
     /// A changed file's versions, compared as images, or nothing once the selected file
     /// showed another pair before the job ended.
     Compared(Option<Box<super::compare::Compared>>),
+    /// The sandbox failed while rendering a PDF page.
+    PdfRenderFailed(Box<super::pages::ReadPdf>),
     /// A changed file's versions, read as PDFs, or nothing once the selected file showed
     /// another pair before the job ended.
     PdfRead(Option<Box<super::pages::ReadPdf>>),
@@ -494,7 +496,7 @@ impl Model {
                     self.opening_unchanged = None;
                 }
             }
-            Outcome::Compared(_) => self.images.ended(),
+            Outcome::Compared(_) | Outcome::PdfRenderFailed(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
             Outcome::DataRead(_) => self.data.ended(),
             Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
@@ -574,6 +576,7 @@ impl Model {
             Outcome::Highlighted(highlighted) => self.highlighted(highlighted),
             Outcome::LaidOut(laid_out) => self.laid_out_selected(*laid_out),
             Outcome::Compared(compared) => self.compared(compared.map(|compared| *compared)),
+            Outcome::PdfRenderFailed(read) => self.pdf_read(Some(*read)),
             Outcome::PdfRead(read) => self.pdf_read(read.map(|read| *read)),
             Outcome::DataRead(read) => self.data_read(read.map(|read| *read)),
             Outcome::Marked(marked) => self.marked(marked),

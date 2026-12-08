@@ -1616,10 +1616,10 @@ it, muted, so it never reads as code.
 - **Changed PDFs.** The engine makes a PDF, known by its `%PDF-` header, that would otherwise be
   text one opaque binary unit, with or without PDF support (analysis format 14); a PDF that was
   already binary or not UTF-8 keeps that unit, so its review state carries. With
-  review-ui's `pdf` feature, on by default, a job reads each version's page text through
-  pdfium (the `pdfium-embed` crate, which embeds the library at build time and loads it from a
-  temporary directory the first time a PDF is read, never at startup), pairs the pages and diffs
-  each pair's text with the engine's line and token diff (`Chunk::between`). Equality is
+  review-ui's default `pdf` feature, a background job reads each version's page text through
+  pdfium-wasm, pairs the pages and diffs each pair's text with the engine's line and token diff
+  (`Chunk::between`). The first PDF job compiles the embedded module once for the process
+  with Wasmtime's disk cache disabled. Equality is
   decided on the text as extracted, in order, with only its line-break encodings made one:
   nothing is dropped, joined or reordered first, so different extracts never compare equal
   ("extracted text identical", or "no text extracted" for two blank pages). The same words in
@@ -1639,10 +1639,9 @@ it, muted, so it never reads as code.
   reordered; between anchors in order, the pages left pair by position when both versions have
   as many, show as added or removed when only one has any, and as unmatched otherwise. Blank
   pages, such as scanned ones, and duplicated pages never anchor, and every page stays
-  reachable. The first changed pair shows first. A read or render whose pair the selected file
-  no longer shows stops before it reads, between versions and before each page, and lands
-  nothing, so stepping past files and pages reads and renders only what shows and lets go of
-  pdfium soon. Where the front end shows images, the selected pair renders into the image
+  reachable. The first changed pair shows first. Each document gets a sandbox instance with
+  256 MiB of linear memory and a ten-second deadline. Moving past a file or page cancels its
+  running sandbox calls and discards the superseded job's result. Where the front end shows images, the selected pair renders into the image
   comparison above its text, and `P` hides or shows it again for the rest of the session;
   nothing renders while it is hidden. A job renders it, keyed by both page
   indices next to both blobs, labeled with each page's size in points, with "none: the page is
@@ -1651,9 +1650,9 @@ it, muted, so it never reads as code.
   for the image comparison, unless that comparison is kept already, so no blob is read twice. Terminals without graphics show the text diff alone. Review state stays the file's: the one unit is approved as
   "Approve PDF", any blob change reopens it, and the page rows are for reading. Bounds: the
   blob's 8 MiB ceiling before it is read, 500 pages, 100,000 characters a page and a million a
-  version, checked before the text is copied; a PDF over them, encrypted (even one that opens
-  without a password), unreadable, or pdfium failing to load, shows as a binary file whose
-  header says why. Out of scope: a PDF viewer, OCR, fuzzy matching of moved pages, page-level
+  version, checked before the text is copied. A PDF that exceeds these bounds, is encrypted,
+  cannot be read, or fails in the sandbox shows an error on its file row. Sandbox failures stay
+  final for that blob pair. Out of scope: OCR, fuzzy matching of moved pages, page-level
   review state, prefetching and a persistent cache.
 - **Settings.** `T` or `,` opens a keyboard-first settings list in the files pane's place (over the
   left of the diff when the files pane is hidden), so the diff keeps its exact geometry: themes,

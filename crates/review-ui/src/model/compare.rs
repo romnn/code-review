@@ -25,17 +25,15 @@
 //! decodes or renders what it read, and lands nothing, so it holds back the pair shown now as
 //! little as it can.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use review_core::analysis::{FileUnit, UnitKind};
 use review_core::git::Blob;
 use review_core::{ObjectId, Review};
 
 use super::Model;
 use super::effects::{Because, Outcome, Subject};
-use super::pages::{Read, render_pair};
+use super::pages::{Read, ReadPdf, render_pair};
 use super::pool::Lane;
+use crate::cancel::Cancellation;
 use crate::images::{Changes, Comparison, Encoded, MAX_BYTES};
 
 /// The blobs of a changed file's base and head, in that order; either is absent for an
@@ -118,38 +116,32 @@ impl Images {
     }
 }
 
-/// A job that reads or compares a pair of the selected file, with the flag that tells it the
-/// selected file shows another pair now, which ends it at its next boundary with nothing to
-/// land.
+/// A job that reads or compares a pair of the selected file, with its cancellation handle.
 ///
 /// The pair is whatever names what the job reads: its blobs, or for a data view its blobs and
 /// the format they are compared in.
 #[derive(Debug)]
 pub(super) struct Running<P = Pair> {
     pair: P,
-    superseded: Arc<AtomicBool>,
+    cancel: Cancellation,
 }
 
 impl<P: Clone> Running<P> {
     /// A job for `pair`, with what it asks at its boundaries: whether it is still wanted.
-    pub(super) fn start(pair: &P) -> (Self, impl Fn() -> bool + Send + use<P>) {
-        let superseded = Arc::new(AtomicBool::new(false));
-        let wanted = {
-            let superseded = Arc::clone(&superseded);
-            move || !superseded.load(Ordering::Relaxed)
-        };
+    pub(super) fn start(pair: &P) -> (Self, Cancellation) {
+        let cancel = Cancellation::default();
         let running = Self {
             pair: pair.clone(),
-            superseded,
+            cancel: cancel.clone(),
         };
-        (running, wanted)
+        (running, cancel)
     }
 
     /// Tells the job it is superseded unless `wanted` says its pair still shows; once told, it
     /// stays superseded, even if its pair shows again before it ends.
     pub(super) fn follow(&self, wanted: impl FnOnce(&P) -> bool) {
         if !wanted(&self.pair) {
-            self.superseded.store(true, Ordering::Relaxed);
+            self.cancel.cancel();
         }
     }
 }
@@ -232,7 +224,9 @@ impl Model {
                 page: self.selected_page(),
                 ..pair
             }),
-            Some(Read::Binary(_) | Read::Unavailable(_) | Read::TooLarge(_)) => None,
+            Some(
+                Read::Binary(_) | Read::SandboxFailed(_) | Read::Unavailable(_) | Read::TooLarge(_),
+            ) => None,
             // Where PDFs open in the viewer, a file named as one takes no image's place while
             // it is read, as it will not take one once it is.
             None if viewer && self.names_pdf() => None,
@@ -286,12 +280,21 @@ impl Model {
             Lane::Selected,
             Subject::Always(Because::Content),
             move |parts| {
-                let compared = match pages {
-                    Some((page, versions)) => render_pair(&versions, page, &wanted)
-                        .map(|comparison| Compared { pair, comparison }),
-                    None => compare(&parts.review, pair, &wanted),
-                };
-                Outcome::Compared(compared.map(Box::new))
+                if let Some((page, versions)) = pages {
+                    match render_pair(&versions, page, &wanted) {
+                        Some(Ok(comparison)) => {
+                            Outcome::Compared(Some(Box::new(Compared { pair, comparison })))
+                        }
+                        Some(Err(why)) => {
+                            Outcome::PdfRenderFailed(Box::new(ReadPdf::render_failed(pair, why)))
+                        }
+                        None => Outcome::Compared(None),
+                    }
+                } else {
+                    Outcome::Compared(
+                        compare(&parts.review, pair, &|| wanted.wanted()).map(Box::new),
+                    )
+                }
             },
         );
     }

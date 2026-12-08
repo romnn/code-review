@@ -24,6 +24,7 @@
 //! Review state is untouched: the PDF is one opaque unit, approved as a whole, and its page
 //! rows are for reading.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -36,6 +37,7 @@ use super::compare::{Page, Pair, compare_versions, read};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::viewer::{Kept, Viewer};
+use crate::cancel::Cancellation;
 use crate::images::{Comparison, Encoded, Version};
 use crate::pdf::{Fallback, Pages, extract, is_pdf};
 use crate::rows::{PdfRows, PdfShows};
@@ -54,6 +56,8 @@ pub enum Read {
     },
     /// A PDF that shows as a binary file, and why.
     Binary(String),
+    /// A PDF whose sandbox failed. Its blob pair stays failed for this review.
+    SandboxFailed(String),
     /// A PDF no engine reads, with what its row says instead.
     Unavailable(String),
     /// A version too large to read and none read as a PDF, and why: a PDF that says so when
@@ -92,6 +96,18 @@ pub struct ReadPdf {
     pub(super) comparison: Option<Comparison>,
 }
 
+impl ReadPdf {
+    /// A render that failed the file, keyed by its blobs alone.
+    pub(super) fn render_failed(mut pair: Pair, why: String) -> Self {
+        pair.page = None;
+        Self {
+            pair,
+            read: Read::SandboxFailed(why),
+            comparison: None,
+        }
+    }
+}
+
 /// The selected PDF's pages, and the job that reads them.
 #[derive(Debug, Default)]
 pub(super) struct Pdfs {
@@ -99,6 +115,8 @@ pub(super) struct Pdfs {
     pub(super) wanted: Option<Pair>,
     /// The pair read last, and what reading it found.
     read: Option<(Pair, Read)>,
+    /// Terminal sandbox failures, keyed by the immutable blob pair.
+    failed: HashMap<Pair, Read>,
     /// The job that reads a pair now.
     reading: Option<Running>,
     /// The page pair the navigator selects, by index into the pages read last.
@@ -146,7 +164,13 @@ impl Pdfs {
 impl Model {
     /// What reading `pair` found, once it was read.
     pub(super) fn read_pdf(&self, pair: &Pair) -> Option<&Read> {
-        let (_, read) = self.pdfs.read.as_ref().filter(|(read, _)| read == pair)?;
+        let read = self.pdfs.failed.get(pair).or_else(|| {
+            self.pdfs
+                .read
+                .as_ref()
+                .filter(|(read, _)| read == pair)
+                .map(|(_, read)| read)
+        })?;
         match read {
             Read::TooLarge(_) if !self.names_pdf() => Some(&Read::NotPdf),
             read => Some(read),
@@ -218,10 +242,24 @@ impl Model {
             read,
             comparison,
         } = read;
-        if self.pdfs.wanted.as_ref() == Some(&pair) {
+        if matches!(read, Read::SandboxFailed(_)) {
+            if self
+                .pdfs
+                .read
+                .as_ref()
+                .is_some_and(|(read, _)| read == &pair)
+            {
+                self.pdfs.read = None;
+            }
+            if self.pdfs.wanted.as_ref() == Some(&pair) {
+                self.close_viewer();
+                self.pdfs.page = 0;
+            }
+            self.pdfs.failed.insert(pair.clone(), read);
+        } else if self.pdfs.wanted.as_ref() == Some(&pair) {
             self.pdfs.page = match &read {
                 Read::Pages { pages, .. } => pages.first_changed(),
-                Read::NotPdf | Read::Binary(_) | Read::Unavailable(_) | Read::TooLarge(_) => 0,
+                _ => 0,
             };
             self.pdfs.read = Some((pair.clone(), read));
         }
@@ -287,7 +325,9 @@ impl Model {
             .filter(|_| self.folder.is_none())?;
         let shows = match self.read_pdf(wanted)? {
             Read::NotPdf => return None,
-            Read::Binary(why) | Read::TooLarge(why) => PdfShows::Binary(why.clone()),
+            Read::Binary(why) | Read::SandboxFailed(why) | Read::TooLarge(why) => {
+                PdfShows::Binary(why.clone())
+            }
             Read::Unavailable(why) => PdfShows::Unavailable(why.clone()),
             Read::Pages { pages, .. } => {
                 let mut navigator = pages.describe(self.pdfs.page)?;
@@ -398,13 +438,13 @@ fn read_pages(
     review: &Review,
     pair: &Pair,
     decode: bool,
-    wanted: &dyn Fn() -> bool,
+    wanted: &Cancellation,
 ) -> Option<(Read, Option<Comparison>)> {
-    if !wanted() {
+    if !wanted.wanted() {
         return None;
     }
     let (base, head) = read(review, pair, crate::images::MAX_BYTES);
-    if !wanted() {
+    if !wanted.wanted() {
         return None;
     }
     let pdf = [&base, &head]
@@ -418,7 +458,7 @@ fn read_pages(
                 _ => None,
             });
         let comparison = if decode {
-            Some(compare_versions(base, head, wanted)?)
+            Some(compare_versions(base, head, &|| wanted.wanted())?)
         } else {
             None
         };
@@ -430,7 +470,11 @@ fn read_pages(
         Encoded::TooLarge(size) => Some(Err(Fallback::TooLarge(*size))),
         Encoded::Unreadable => Some(Err(Fallback::Unreadable)),
     };
-    let read = match (texts(&base)?, texts(&head)?) {
+    let base_text = texts(&base)?;
+    if let Err(fallback @ Fallback::Sandbox(_)) = base_text {
+        return Some((Read::SandboxFailed(fallback.reason("base")), None));
+    }
+    let read = match (base_text, texts(&head)?) {
         (Ok(base_pages), Ok(head_pages)) => {
             let bytes = |version: Encoded| match version {
                 Encoded::Bytes(bytes) => Some(bytes),
@@ -448,30 +492,41 @@ fn read_pages(
         (Err(Fallback::Unavailable(why)), _) | (_, Err(Fallback::Unavailable(why))) => {
             Read::Unavailable(why)
         }
+        (_, Err(fallback @ Fallback::Sandbox(_))) => Read::SandboxFailed(fallback.reason("head")),
         (Err(fallback), _) => Read::Binary(fallback.reason("base")),
         (_, Err(fallback)) => Read::Binary(fallback.reason("head")),
     };
     Some((read, None))
 }
 
-/// Renders the pages `page` of `versions` and compares them; runs in the background, and ends
-/// with nothing once the pair is no longer `wanted` before it renders each page or compares
-/// them.
+/// Renders the page pair in the background. A sandbox failure ends the file's preview.
 pub(super) fn render_pair(
     versions: &Versions,
     page: Page,
-    wanted: &dyn Fn() -> bool,
-) -> Option<Comparison> {
-    let side = |bytes: Option<&Vec<u8>>, page: Option<u32>| {
-        if !wanted() {
+    wanted: &Cancellation,
+) -> Option<Result<Comparison, String>> {
+    let side = |bytes: Option<&Vec<u8>>, page: Option<u32>, side| {
+        if !wanted.wanted() {
             return None;
         }
-        match (bytes, page) {
-            (Some(bytes), Some(page)) => crate::pdf::render(bytes, page, wanted),
-            _ => Some(Err(Version::Absent)),
-        }
+        let (Some(bytes), Some(page)) = (bytes, page) else {
+            return Some(Ok(Err(Version::Absent)));
+        };
+        Some(match crate::pdf::render(bytes, page, wanted)? {
+            Ok(decoded) => Ok(Ok(decoded)),
+            Err(failure @ Fallback::Sandbox(_)) => Err(failure.reason(side)),
+            Err(_) => Ok(Err(Version::Unreadable(Some(format!(
+                "PDF page {}",
+                page + 1
+            ))))),
+        })
     };
-    let base = side(versions.base.as_ref(), page.base)?;
-    let head = side(versions.head.as_ref(), page.head)?;
-    wanted().then(|| Comparison::between(base, head))
+    let base = match side(versions.base.as_ref(), page.base, "base")? {
+        Ok(base) => base,
+        Err(why) => return Some(Err(why)),
+    };
+    let head = side(versions.head.as_ref(), page.head, "head")?;
+    wanted
+        .wanted()
+        .then(|| head.map(|head| Comparison::between(base, head)))
 }

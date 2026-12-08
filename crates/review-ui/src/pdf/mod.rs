@@ -2,17 +2,9 @@
 //! pairs of pages the navigator steps through with each pair's text diff, and a page pair
 //! rendered for the image comparison and the page viewer.
 //!
-//! One engine reads and renders, chosen as the crate is built: pdfium behind the `pdf` feature,
-//! loaded the first time a PDF is read, never before, and otherwise hayro, in pure Rust, behind
-//! `pdf-rust`.
-//! Both versions of a PDF are therefore always read by the same engine.
-//! A build with neither reads no PDF: a changed PDF's row says the build has no preview.
-//! The bounds cap what cr reads and keeps: the blob's size before it is read, the page count
-//! before any page's text is read, and each page's characters, before pdfium copies its text
-//! out and as hayro's text grows.
-//! What an engine allocates as it opens a document or works within a page is not capped, and a
-//! read no longer wanted stops only between pages, and with hayro between glyph runs; isolating
-//! that work is #194.
+//! The background preview job reads and renders through pdfium-wasm, with a memory cap and
+//! deadline for each document. Superseding the job interrupts its running calls. Blob size,
+//! page count and text bounds limit what the app reads and keeps.
 //!
 //! A page's text is compared as extracted, in order, with only its line-break encodings made
 //! one: nothing else is dropped, joined or reordered before deciding whether two pages say the
@@ -38,53 +30,25 @@ use std::sync::Arc;
 
 use review_core::analysis::Chunk;
 
-use crate::images::{Decoded, Extent, Version};
+use crate::images::Extent;
 use crate::rows::{MovedPassage, PageRows};
 
 cfg_select! {
     feature = "pdf" => {
         mod pdfium;
-        use self::pdfium as engine;
-        // pdfium reads even where `pdf-rust` puts hayro in the build as well, unused.
-        #[cfg(feature = "pdf-rust")]
-        use {hayro as _, hayro_interpret as _};
-    }
-    feature = "pdf-rust" => {
-        mod hayro;
-        use self::hayro as engine;
+        pub(crate) use self::pdfium::{extract, render};
     }
     _ => {
         mod no_engine;
-        use self::no_engine as engine;
+        pub(crate) use self::no_engine::{extract, render};
     }
 }
 
 /// Whether this build has an engine that reads and renders PDFs.
-pub const READS_PDFS: bool = engine::READS_PDFS;
+pub const READS_PDFS: bool = cfg!(feature = "pdf");
 
 /// The most pages a version may have to be read.
 pub const MAX_PAGES: u32 = 500;
-
-/// The most characters one page may hold to be read.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine's reading meets it")
-)]
-pub const MAX_PAGE_CHARS: usize = 100_000;
-
-/// The most characters a version's pages may hold together to be read.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine's reading meets it")
-)]
-pub const MAX_CHARS: usize = 1_000_000;
-
-/// The resolution a page renders at, in dots per inch, within the comparison's display edge.
-#[cfg_attr(
-    not(any(feature = "pdf", feature = "pdf-rust")),
-    expect(dead_code, reason = "only an engine renders pages")
-)]
-const DPI: u16 = 144;
 
 /// Whether `bytes` are a PDF, by its header.
 #[must_use]
@@ -97,7 +61,7 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     not(feature = "pdf"),
     expect(
         dead_code,
-        reason = "hayro never fails to start, and a build without an engine meets no page bound"
+        reason = "a build without an engine cannot fail inside a document"
     )
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,15 +70,17 @@ pub enum Fallback {
     TooLarge(u64),
     /// More pages than [`MAX_PAGES`], with the count.
     TooManyPages(u32),
-    /// A page with more characters than [`MAX_PAGE_CHARS`], or pages with more than
-    /// [`MAX_CHARS`] together.
+    /// A page or document with more text than the preview allows.
     TooMuchText,
     /// An encrypted PDF, whether or not it opens without a password.
     Encrypted,
     /// A blob that could not be read, or a PDF the engine cannot load.
     Unreadable,
-    /// No engine reads PDFs, with what the PDF's row says instead: pdfium could not be loaded,
-    /// or the build has no engine.
+    /// The document failed in the sandbox, with the reason to show for this version.
+    Sandbox(&'static str),
+    /// A preview job was superseded while a document call was running.
+    Cancelled,
+    /// The sandbox could not start or the build has no PDF support.
     Unavailable(String),
 }
 
@@ -138,6 +104,8 @@ impl Fallback {
             Self::TooMuchText => format!("{side} has too much text to read"),
             Self::Encrypted => format!("{side} is encrypted"),
             Self::Unreadable => format!("{side} could not be read as a PDF"),
+            Self::Sandbox(why) => format!("{side} {why}"),
+            Self::Cancelled => format!("{side} PDF preview was cancelled"),
             Self::Unavailable(why) => why.clone(),
         }
     }
@@ -194,10 +162,7 @@ pub struct PageRead {
     pub text: String,
     /// Whether the text holds all the page shows, as far as the engine can tell.
     ///
-    /// hayro's extract is incomplete where a glyph maps to no text, which reads as U+FFFD, and
-    /// where hayro leaves content out that can be told, as the `hayro` module says.
-    /// pdfium's text API reports neither unmapped glyphs nor content it leaves out, so pdfium's
-    /// pages are always complete: an unmapped glyph reads as whatever pdfium makes of it.
+    /// pdfium's text API supplies no completeness signal.
     pub complete: bool,
     /// Its width and height in points as it displays, turned as its rotation says, which is
     /// the size it renders at.
@@ -538,37 +503,15 @@ fn rows(text: &str) -> String {
     rows
 }
 
-/// Each page of the PDF `bytes` as the engine reads it, within the bounds, or why the PDF shows
-/// no pages instead; runs in the background.
-///
-/// Before each page it asks whether its text is still `wanted`, and once it is not, it stops
-/// and returns `None`.
-pub fn extract(bytes: &[u8], wanted: &dyn Fn() -> bool) -> Option<Result<Vec<PageRead>, Fallback>> {
-    engine::extract(bytes, wanted)
-}
-
-/// Page `page` of the PDF `bytes` rendered on white within the comparison's display edge, or
-/// what shows in its place; runs in the background.
-///
-/// Its size is the page's in points, so pages of other sizes are never compared
-/// pixel by pixel, even where both renders reach the display edge at one size.
-/// Once the page is no longer `wanted` as the engine has the document open, before it renders,
-/// it returns `None`.
-pub(crate) fn render(
-    bytes: &[u8],
-    page: u32,
-    wanted: &dyn Fn() -> bool,
-) -> Option<Result<Decoded, Version>> {
-    engine::render(bytes, page, wanted)
-}
-
 /// Tiny PDFs written out for tests, which only an engine reads.
-#[cfg(all(test, any(feature = "pdf", feature = "pdf-rust")))]
+#[cfg(all(test, feature = "pdf"))]
 pub(crate) mod testing;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "pdf")]
+    use crate::{cancel::Cancellation, images::Version};
 
     /// Pages as the reading finds them, each 200 × 280 points large, every glyph mapped.
     fn texts(pages: &[&str]) -> Vec<PageRead> {
@@ -918,15 +861,18 @@ mod tests {
     }
 
     /// An encrypted PDF never reads or renders, even one whose user password is empty, which
-    /// either engine could open without asking.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    /// pdfium could open without asking.
+    #[cfg(feature = "pdf")]
     #[test]
     fn an_encrypted_pdf_that_opens_without_a_password_is_refused() {
         let pdf = testing::OPENS_WITHOUT_PASSWORD;
-        assert_eq!(extract(pdf, &|| true), Some(Err(Fallback::Encrypted)));
+        assert_eq!(
+            extract(pdf, &Cancellation::default()),
+            Some(Err(Fallback::Encrypted))
+        );
         assert!(matches!(
-            render(pdf, 0, &|| true),
-            Some(Err(Version::Unreadable(_)))
+            render(pdf, 0, &Cancellation::default()),
+            Some(Err(Fallback::Encrypted))
         ));
     }
 
@@ -943,11 +889,11 @@ mod tests {
     /// The engine reads each page's text, every glyph mapped, with its lines ending in
     /// newlines, refuses an encrypted PDF and one with too many pages, and renders a page within
     /// the display edge.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn the_engine_reads_renders_and_refuses() {
         let pdf = testing::pdf(&[&["Hello", "world"].join("\n"), "second page"]);
-        let wanted = || true;
+        let wanted = Cancellation::default();
         let read = extract(&pdf, &wanted).unwrap().unwrap();
         let texts: Vec<String> = read
             .iter()
@@ -995,7 +941,9 @@ mod tests {
             Some(Err(Fallback::Unreadable))
         );
         // A read no longer wanted stops before its first page.
-        assert_eq!(extract(&pdf, &|| false), None);
+        let superseded = Cancellation::default();
+        superseded.cancel();
+        assert_eq!(extract(&pdf, &superseded), None);
         let rendered = render(&pdf, 1, &wanted).unwrap().ok().unwrap();
         let version = crate::images::Comparison::between(Ok(rendered), Err(Version::Absent));
         let crate::images::Version::Image(picture) = version.base else {
@@ -1009,7 +957,7 @@ mod tests {
     /// Text filled and stroked at once reads once, text only stroked or drawn invisibly, as a
     /// scan's recognized text is, reads too, and a run stroked right after another of as many
     /// glyphs was filled is text of its own.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn filled_and_stroked_text_reads_once() {
         let pdf = testing::drawn(&[
@@ -1018,7 +966,7 @@ mod tests {
             "BT /F1 12 Tf 20 260 Td 3 Tr (Hidden) Tj ET",
             "BT /F1 12 Tf 20 260 Td (ab) Tj 1 Tr (cd) Tj ET",
         ]);
-        let texts: Vec<String> = extract(&pdf, &|| true)
+        let texts: Vec<String> = extract(&pdf, &Cancellation::default())
             .unwrap()
             .unwrap()
             .into_iter()
@@ -1027,22 +975,18 @@ mod tests {
         assert_eq!(texts, ["Both", "Outline", "Hidden", "abcd"]);
     }
 
-    /// With both engines built, pdfium reads: it maps a glyph hayro would read as U+FFFD, and
-    /// marks no page incomplete.
-    #[cfg(all(feature = "pdf", feature = "pdf-rust"))]
-    #[test]
-    fn pdfium_wins_when_both_engines_are_built() {
-        let pdf = testing::drawn(&["BT /F2 12 Tf 20 260 Td (BAD) Tj ET"]);
-        let read = extract(&pdf, &|| true).unwrap().unwrap();
-        assert!(read[0].complete, "{read:?}");
-    }
-
     /// A page far narrower than it is tall renders a pixel wide, labeled with its size in
     /// points.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn a_thin_page_renders_a_pixel_wide() {
-        let thin = render(&testing::boxed(&["Thin"], "0 0 1 5000"), 0, &|| true).unwrap();
+        let thin = render(
+            &testing::boxed(&["Thin"], "0 0 1 5000"),
+            0,
+            &Cancellation::default(),
+        )
+        .unwrap()
+        .map_err(|_| Version::Unreadable(None));
         let version = crate::images::Comparison::between(thin, Err(Version::Absent));
         let crate::images::Version::Image(picture) = version.base else {
             panic!("the thin page did not render");
@@ -1053,12 +997,18 @@ mod tests {
 
     /// Pages of other sizes in one aspect, both rendered at the display edge, compare no
     /// pixels: their sizes differ.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    #[cfg(feature = "pdf")]
     #[test]
     fn pages_of_other_sizes_compare_no_pixels() {
         let compared = |base: (f32, f32), head: (f32, f32)| {
             let render = |(width, height)| {
-                render(&testing::sized(&["Same"], width, height), 0, &|| true).unwrap()
+                render(
+                    &testing::sized(&["Same"], width, height),
+                    0,
+                    &Cancellation::default(),
+                )
+                .unwrap()
+                .map_err(|_| Version::Unreadable(None))
             };
             crate::images::Comparison::between(render(base), render(head)).changes
         };

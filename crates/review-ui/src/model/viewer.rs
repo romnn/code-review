@@ -1052,13 +1052,10 @@ mod tests {
         assert!(small.render(&at(12)).is_some());
     }
 
-    /// A render the reviewer scrolls past stops at each of its boundaries: before each page,
-    /// once the engine has opened the document and before it renders the page, and before the
-    /// pages are compared, letting go of the engine and the slot.
-    /// Within a page's render it cannot stop, which #194 is about.
-    #[cfg(any(feature = "pdf", feature = "pdf-rust"))]
+    /// A render the reviewer scrolls past skips the superseded pair.
+    #[cfg(feature = "pdf")]
     #[test]
-    fn a_render_superseded_between_its_pages_stops() {
+    fn a_superseded_render_skips_the_pair() {
         let pdf = crate::pdf::testing::pdf(&["One"]);
         let versions = super::super::pages::Versions {
             base: Some(pdf.clone()),
@@ -1068,20 +1065,15 @@ mod tests {
             base: Some(0),
             head: Some(0),
         };
-        let rendered = super::super::pages::render_pair(&versions, page, &|| true);
-        assert!(rendered.is_some_and(|comparison| comparison.has_image()));
-        // Wanted until each boundary in turn, the last before the pages are compared.
-        for boundary in 1..=5 {
-            let asked = std::cell::Cell::new(0);
-            let wanted = || {
-                asked.set(asked.get() + 1);
-                asked.get() < boundary
-            };
-            assert_eq!(
-                super::super::pages::render_pair(&versions, page, &wanted),
-                None,
-                "boundary {boundary}"
-            );
-        }
+        let cancel = crate::cancel::Cancellation::default();
+        let rendered = super::super::pages::render_pair(&versions, page, &cancel);
+        assert!(
+            rendered.is_some_and(|result| result.is_ok_and(|comparison| comparison.has_image()))
+        );
+        cancel.cancel();
+        assert_eq!(
+            super::super::pages::render_pair(&versions, page, &cancel),
+            None
+        );
     }
 }
