@@ -180,23 +180,24 @@ impl ScannedOrigins {
         });
     }
 
-    /// Indexes a scanned base blob's copy anchors, including when its path is not UTF-8.
-    fn add(&mut self, path: Option<String>, bytes: &[u8]) {
-        let Ok(file) = u32::try_from(self.files.len()) else {
-            return;
-        };
+    /// Counts witnesses and records copy anchors, including for blobs with non-UTF-8 paths.
+    fn add(&mut self, path: Option<String>, bytes: &[u8], counts: &mut HashMap<String, (u8, u8)>) {
+        let file = u32::try_from(self.files.len()).ok();
         let mut has_anchor = false;
         for (line, text) in lines(bytes).enumerate() {
             let Some(text) = text else {
                 continue;
             };
-            let Ok(line) = u32::try_from(line) else {
-                break;
-            };
-            if let Some(anchor) = self
-                .interned
-                .get(text)
-                .and_then(|&id| self.occurrences.get_mut(id.index()))
+            if !counts.is_empty()
+                && let Some((base, _)) = counts.get_mut(text.trim())
+            {
+                bump(base);
+            }
+            if let (Some(file), Ok(line)) = (file, u32::try_from(line))
+                && let Some(anchor) = self
+                    .interned
+                    .get(text)
+                    .and_then(|&id| self.occurrences.get_mut(id.index()))
                 && let Some(positions) = anchor
             {
                 if positions.len() == MAX_ANCHOR_OCCURRENCES {
@@ -366,14 +367,7 @@ impl BaseLines {
                 ScannedOrigins::default()
             };
             scan_scope(scope, blobs, |path, bytes| {
-                for text in lines(bytes).flatten() {
-                    if let Some((base, _)) = counts.get_mut(text.trim()) {
-                        bump(base);
-                    }
-                }
-                if has_copy_anchor {
-                    scanned.add(path, bytes);
-                }
+                scanned.add(path, bytes, &mut counts);
             })?;
             scanned.keep_origins();
             if has_copy_anchor {
@@ -648,6 +642,9 @@ struct Run<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
     use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
@@ -776,12 +773,56 @@ mod tests {
     }
 
     #[test]
+    fn a_borrowed_base_index_stays_in_the_slot_during_another_bases_scan() -> eyre::Result<()> {
+        let first = committed(&[("first.txt", CODE)])?;
+        let second = committed(&[("second.txt", CODE)])?;
+        let first_repo = Repo::discover(first.path())?;
+        let second_repo = Repo::discover(second.path())?;
+        let first_base = ObjectId::parse(&git(first.path(), &["rev-parse", "HEAD"])?)?;
+        let second_base = ObjectId::parse(&git(second.path(), &["rev-parse", "HEAD"])?)?;
+        let index = SharedBaseIndex::default();
+        let mut first_blobs = LazyBlobs::new(&first_repo);
+        let borrowed = index
+            .get_or_build(&first_base, &mut first_blobs, &|_| false)?
+            .ok_or_else(|| eyre::eyre!("missing first index"))?;
+
+        let scope = BaseScope {
+            base: &second_base,
+            index: Some(&index),
+            cancelled: &|| false,
+            base_obsolete: &|_| false,
+        };
+        let units = units("", CODE);
+        let mut second_blobs = LazyBlobs::new(&second_repo);
+        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &units)?;
+        assert!(matches!(evidence.origins, CopyOrigins::Scanned(_)));
+        let copies = evidence.copies(&units, &[], |_| Vec::new(), &|| false)?;
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].origin.path, "second.txt");
+        let still_kept = index
+            .get_or_build(&first_base, &mut first_blobs, &|_| false)?
+            .ok_or_else(|| eyre::eyre!("missing borrowed index"))?;
+        assert!(Arc::ptr_eq(&borrowed, &still_kept));
+        drop(still_kept);
+        drop(borrowed);
+
+        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &units)?;
+        assert!(matches!(evidence.origins, CopyOrigins::Indexed(_)));
+        assert_eq!(index.summary_reads(), Some(0));
+        Ok(())
+    }
+
+    #[test]
     fn cancellation_interrupts_the_copy_walk_and_origin_verification() -> eyre::Result<()> {
         let added = [CODE, &"\n".repeat(4096)].concat();
         let units = units("", &added);
         let mut scanned = ScannedOrigins::from_units(&units, &|| false)?;
         for index in 0..MAX_ANCHOR_OCCURRENCES {
-            scanned.add(Some(format!("origin-{index}.txt")), added.as_bytes());
+            scanned.add(
+                Some(format!("origin-{index}.txt")),
+                added.as_bytes(),
+                &mut HashMap::new(),
+            );
         }
         let evidence = BaseLines {
             origins: CopyOrigins::Scanned(scanned),
@@ -824,11 +865,16 @@ mod tests {
         scanned.add(
             Some("common.txt".to_owned()),
             "common();\n".repeat(MAX_ANCHOR_OCCURRENCES + 1).as_bytes(),
+            &mut HashMap::new(),
         );
         let kept = scanned.files.len();
 
-        scanned.add(Some("blank.txt".to_owned()), b"\n");
-        scanned.add(Some("saturated.txt".to_owned()), b"common();\n");
+        scanned.add(Some("blank.txt".to_owned()), b"\n", &mut HashMap::new());
+        scanned.add(
+            Some("saturated.txt".to_owned()),
+            b"common();\n",
+            &mut HashMap::new(),
+        );
 
         assert_eq!(scanned.files.len(), kept);
         scanned.keep_origins();
@@ -938,20 +984,13 @@ mod tests {
         assert_eq!(indexed_copies[1].origin.lines.start, 1);
         assert_eq!(indexed_copies[1].origin.lines.len, 5);
 
-        // Reusing the warm index serves copy origins with no additional builds or blob reads.
-        let reads = index.summary_reads();
-        let warm = BaseLines::scan(
-            &indexed_scope,
-            &mut LazyBlobs::new(&repo),
-            &[],
-            &mixed_units,
-        )?;
+        let mut blobs = LazyBlobs::new(&repo);
+        let warm = BaseLines::scan(&indexed_scope, &mut blobs, &[], &mixed_units)?;
         assert_eq!(
             warm.copies(&mixed_units, &[], |_| Vec::new(), &|| false)?,
             scanned_copies
         );
-        assert_eq!(index.builds(), 1);
-        assert_eq!(index.summary_reads(), reads);
+        assert!(!blobs.reader_started());
         Ok(())
     }
 

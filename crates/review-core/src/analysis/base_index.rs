@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use super::build::LazyBlobs;
-use super::check_cancelled;
 use super::copies::{BaseLine, LineId, MAX_ANCHOR_OCCURRENCES, OriginFile, lines, text};
+use super::{Checkpoints, check_cancelled};
 use crate::error::Error;
 use crate::git::{Blob, MAX_TEXT_BLOB_BYTES, TreeBlob};
 use crate::ids::ObjectId;
@@ -157,16 +157,22 @@ impl SharedBaseIndex {
             }
             Slot::Empty | Slot::Kept(_) => {}
         }
-        let previous = std::mem::replace(&mut *slot, Slot::Building);
+        let previous = match std::mem::replace(&mut *slot, Slot::Building) {
+            Slot::Kept(mut kept) => match kept.index.take().map(Arc::try_unwrap) {
+                Some(Ok(index)) => Some(index),
+                Some(Err(index)) => {
+                    kept.index = Some(index);
+                    *slot = Slot::Kept(kept);
+                    return Ok(None);
+                }
+                None => None,
+            },
+            Slot::Empty | Slot::Building => None,
+        };
         drop(slot);
         let building = BuildSlot(Some(&self.slot));
-        let previous = match previous {
-            Slot::Kept(kept) => kept
-                .index
-                .and_then(|index| Arc::try_unwrap(index).ok())
-                .map(|index| index.catalog),
-            _ => None,
-        };
+        let previous = previous.map(|index| index.catalog);
+        let reused_catalog = previous.is_some();
         #[cfg(test)]
         self.builds.fetch_add(1, Ordering::Relaxed);
         let obsolete = || base_obsolete(&tree);
@@ -177,7 +183,10 @@ impl SharedBaseIndex {
             tracing::info!(base_index_bytes = index.charged_bytes, "built base index");
         }
         let result = index.as_ref().map(Arc::clone);
-        building.install(Kept { tree, index });
+        // A reused catalog can use up the budget before a fresh build would.
+        if index.is_some() || !reused_catalog {
+            building.install(Kept { tree, index });
+        }
         Ok(result)
     }
 }
@@ -237,6 +246,7 @@ impl BaseIndex {
             catalog,
             ..Self::default()
         };
+        let checkpoints = Checkpoints::new(obsolete);
         for entry in entries {
             check_cancelled(obsolete)?;
             if entry.size > MAX_TEXT_BLOB_BYTES {
@@ -248,15 +258,14 @@ impl BaseIndex {
                     index.summary_reads += 1;
                 }
                 let content = blobs.read(&entry.oid)?;
-                if index
+                if !index
                     .catalog
-                    .summarize(&entry.oid, content, &mut budget)
-                    .is_none()
+                    .summarize(&entry.oid, content, &mut budget, &checkpoints)?
                 {
                     return Ok(None);
                 }
             }
-            if index.add_path(entry, &mut budget).is_none() {
+            if !index.add_path(entry, &mut budget, &checkpoints)? {
                 return Ok(None);
             }
         }
@@ -264,40 +273,68 @@ impl BaseIndex {
         Ok(Some(index))
     }
 
-    fn add_path(&mut self, entry: &TreeBlob, budget: &mut Budget) -> Option<()> {
-        let Some(summary) = self.catalog.summaries.get(&entry.oid)?.as_ref() else {
-            return Some(());
+    fn add_path(
+        &mut self,
+        entry: &TreeBlob,
+        budget: &mut Budget,
+        checkpoints: &Checkpoints<'_>,
+    ) -> Result<bool, Error> {
+        let Some(summary) = self.catalog.summaries.get(&entry.oid) else {
+            return Ok(false);
+        };
+        let Some(summary) = summary else {
+            return Ok(true);
         };
         let lines = &self.catalog.lines;
-        budget.grow_vec(&mut self.counts, lines.trimmed.len())?;
+        let Ok(file) = u32::try_from(self.origins.len()) else {
+            return Ok(false);
+        };
+        let needed = self.origins.len() + 1;
+        if budget
+            .grow_vec(&mut self.counts, lines.trimmed.len())
+            .is_none()
+            || budget
+                .grow_vec(&mut self.anchors, lines.exact.len())
+                .is_none()
+            || budget.grow_vec(&mut self.origins, needed).is_none()
+            || budget
+                .take(entry.path.as_ref().map_or(0, String::len))
+                .is_none()
+        {
+            return Ok(false);
+        }
         self.counts.resize(lines.trimmed.len(), 0);
-        budget.grow_vec(&mut self.anchors, lines.exact.len())?;
         self.anchors
             .resize_with(lines.exact.len(), || Anchors::Absent);
-        let file = u32::try_from(self.origins.len()).ok()?;
-        let needed = self.origins.len() + 1;
-        budget.grow_vec(&mut self.origins, needed)?;
-        budget.take(entry.path.as_ref().map_or(0, String::len))?;
         self.origins.push(OriginEntry {
             path: entry.path.clone(),
             lines: Arc::clone(summary),
         });
         // Every path contributes its occurrences, even when it shares a summary with another.
         for (line, exact) in summary.iter().enumerate() {
+            checkpoints.step()?;
             let Some(exact) = *exact else {
                 continue;
             };
-            let Some(trimmed) = *lines.trim_by_exact.get(exact.index())? else {
+            let Some(&trimmed) = lines.trim_by_exact.get(exact.index()) else {
+                return Ok(false);
+            };
+            let Some(trimmed) = trimmed else {
                 continue;
             };
-            let count = self.counts.get_mut(trimmed.index())?;
+            let (Some(count), Some(anchors), Ok(line)) = (
+                self.counts.get_mut(trimmed.index()),
+                self.anchors.get_mut(exact.index()),
+                u32::try_from(line),
+            ) else {
+                return Ok(false);
+            };
             *count = count.saturating_add(1);
-            let line = u32::try_from(line).ok()?;
-            self.anchors
-                .get_mut(exact.index())?
-                .push(BaseLine { file, line }, budget)?;
+            if anchors.push(BaseLine { file, line }, budget).is_none() {
+                return Ok(false);
+            }
         }
-        Some(())
+        Ok(true)
     }
 
     pub(super) fn count(&self, trimmed: &str) -> u8 {
@@ -365,10 +402,14 @@ impl BlobCatalog {
     fn compact_lines(&mut self, obsolete: &dyn Fn() -> bool) -> Result<(), Error> {
         let mut exact = Remap::new(self.lines.exact.len());
         let mut trimmed = Remap::new(self.lines.trimmed.len());
+        let checkpoints = Checkpoints::new(obsolete);
         for summary in self.summaries.values().flatten() {
             check_cancelled(obsolete)?;
-            for line in summary.iter().flatten() {
-                exact.keep(*line);
+            for line in summary.iter() {
+                checkpoints.step()?;
+                if let Some(line) = *line {
+                    exact.keep(line);
+                }
             }
         }
         exact.number();
@@ -391,8 +432,11 @@ impl BlobCatalog {
 
         for summary in self.summaries.values_mut().flatten() {
             check_cancelled(obsolete)?;
-            for line in Arc::make_mut(summary).iter_mut().flatten() {
-                exact.rewrite(line);
+            for line in Arc::make_mut(summary) {
+                checkpoints.step()?;
+                if let Some(line) = line {
+                    exact.rewrite(line);
+                }
             }
         }
         Ok(())
@@ -415,31 +459,57 @@ impl BlobCatalog {
                 .sum::<usize>()
     }
 
-    fn summarize(&mut self, oid: &ObjectId, content: Blob, budget: &mut Budget) -> Option<()> {
-        budget.grow_map(&mut self.summaries)?;
-        budget.take(oid.as_str().len())?;
-        // A blob with no anchorable line can neither witness a move nor anchor a copy.
-        let summary = if let Blob::Content(bytes) = content
-            && text(&bytes)
-            && lines(&bytes).any(|line| line.is_some_and(anchorable))
+    fn summarize(
+        &mut self,
+        oid: &ObjectId,
+        content: Blob,
+        budget: &mut Budget,
+        checkpoints: &Checkpoints<'_>,
+    ) -> Result<bool, Error> {
+        if budget.grow_map(&mut self.summaries).is_none()
+            || budget.take(oid.as_str().len()).is_none()
         {
-            budget.take(ARC_HEADER_BYTES + size_of::<Vec<Option<LineId>>>())?;
-            let mut summary = Vec::new();
-            for exact in lines(&bytes) {
-                let id = match exact {
-                    Some(exact) => Some(self.lines.intern(exact, budget)?),
-                    None => None,
-                };
-                let needed = summary.len() + 1;
-                budget.grow_vec(&mut summary, needed)?;
-                summary.push(id);
+            return Ok(false);
+        }
+        // A blob with no anchorable line can neither witness a move nor anchor a copy.
+        let mut summary = None;
+        if let Blob::Content(bytes) = content
+            && text(&bytes)
+        {
+            for line in lines(&bytes) {
+                checkpoints.step()?;
+                if line.is_some_and(anchorable) {
+                    summary = Some(Vec::new());
+                    break;
+                }
             }
-            Some(Arc::new(summary))
-        } else {
-            None
-        };
-        self.summaries.insert(oid.clone(), summary);
-        Some(())
+            if let Some(summary) = &mut summary {
+                if budget
+                    .take(ARC_HEADER_BYTES + size_of::<Vec<Option<LineId>>>())
+                    .is_none()
+                {
+                    return Ok(false);
+                }
+                for exact in lines(&bytes) {
+                    checkpoints.step()?;
+                    let id = if let Some(exact) = exact {
+                        let Some(id) = self.lines.intern(exact, budget) else {
+                            return Ok(false);
+                        };
+                        Some(id)
+                    } else {
+                        None
+                    };
+                    let needed = summary.len() + 1;
+                    if budget.grow_vec(summary, needed).is_none() {
+                        return Ok(false);
+                    }
+                    summary.push(id);
+                }
+            }
+        }
+        self.summaries.insert(oid.clone(), summary.map(Arc::new));
+        Ok(true)
     }
 }
 
@@ -629,4 +699,118 @@ fn table_bytes_for<K, V>(capacity: usize) -> usize {
         _ => (capacity + capacity.div_ceil(7)).next_power_of_two(),
     };
     (size_of::<(K, V)>() + 1) * buckets + 16
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use color_eyre::eyre;
+
+    use super::{BaseIndex, BlobCatalog, Budget, Checkpoints, LazyBlobs, SharedBaseIndex};
+    use crate::error::Error;
+    use crate::git::{Blob, Repo, TreeBlob};
+    use crate::ids::ObjectId;
+    use crate::testing::{committed, git};
+
+    #[test]
+    fn a_budget_rejection_after_catalog_reuse_allows_a_fresh_build() -> eyre::Result<()> {
+        let survivor = ["survivor();\n", &"\n".repeat(512)].concat();
+        let common = "common();\n".repeat(super::MAX_ANCHOR_OCCURRENCES + 1);
+        let old = committed(&[("z-survivor.txt", &survivor)])?;
+        let new = committed(&[("a-common.txt", &common), ("z-survivor.txt", &survivor)])?;
+        let old_repo = Repo::discover(old.path())?;
+        let new_repo = Repo::discover(new.path())?;
+        let old_base = ObjectId::parse(&git(old.path(), &["rev-parse", "HEAD"])?)?;
+        let new_base = ObjectId::parse(&git(new.path(), &["rev-parse", "HEAD"])?)?;
+        let mut old_blobs = LazyBlobs::new(&old_repo);
+        let mut new_blobs = LazyBlobs::new(&new_repo);
+        let fresh = SharedBaseIndex::default()
+            .get_or_build(&new_base, &mut new_blobs, &|_| false)?
+            .ok_or_else(|| eyre::eyre!("missing fresh index"))?;
+        let index = SharedBaseIndex::with_limit(fresh.charged_bytes);
+
+        assert!(
+            index
+                .get_or_build(&old_base, &mut old_blobs, &|_| false)?
+                .is_some()
+        );
+        // A fresh build frees the common anchor positions before charging the survivor's summary.
+        assert!(
+            index
+                .get_or_build(&new_base, &mut new_blobs, &|_| false)?
+                .is_none()
+        );
+        assert!(
+            index
+                .get_or_build(&new_base, &mut new_blobs, &|_| false)?
+                .is_some()
+        );
+        assert_eq!(index.summary_reads(), Some(2));
+
+        let too_small = SharedBaseIndex::with_limit(fresh.charged_bytes - 1);
+        for _ in 0..2 {
+            assert!(
+                too_small
+                    .get_or_build(&new_base, &mut new_blobs, &|_| false)?
+                    .is_none()
+            );
+        }
+        assert_eq!(too_small.builds(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn dense_index_walks_check_cancellation_within_a_blob() -> eyre::Result<()> {
+        let oid = ObjectId::parse(&"1".repeat(40))?;
+        let blank = "\n".repeat(2 * Checkpoints::INTERVAL);
+        let dense = ["source();\n", &blank].concat();
+        let checks = &Cell::new(0);
+        let cancel_at = |limit| {
+            checks.set(0);
+            move || {
+                checks.set(checks.get() + 1);
+                checks.get() == limit
+            }
+        };
+        for bytes in [blank.as_bytes(), dense.as_bytes()] {
+            assert!(matches!(
+                BlobCatalog::default().summarize(
+                    &oid,
+                    Blob::Content(bytes.to_vec()),
+                    &mut Budget(usize::MAX),
+                    &Checkpoints::new(&cancel_at(2)),
+                ),
+                Err(Error::AnalysisCancelled)
+            ));
+        }
+
+        let mut index = BaseIndex::default();
+        let mut budget = Budget(usize::MAX);
+        assert!(index.catalog.summarize(
+            &oid,
+            Blob::Content(dense.as_bytes().to_vec()),
+            &mut budget,
+            &Checkpoints::new(&|| false),
+        )?);
+        let entry = TreeBlob {
+            oid,
+            path: Some("source.txt".to_owned()),
+            size: u64::try_from(dense.len())?,
+        };
+        assert!(matches!(
+            index.add_path(&entry, &mut budget, &Checkpoints::new(&cancel_at(2))),
+            Err(Error::AnalysisCancelled)
+        ));
+        drop(index.origins);
+        // The second walk starts after the first walk and both summary boundary checks.
+        let before_rewrite = 2 + dense.lines().count().div_ceil(Checkpoints::INTERVAL);
+        for limit in [3, before_rewrite + 1] {
+            assert!(matches!(
+                index.catalog.compact_lines(&cancel_at(limit)),
+                Err(Error::AnalysisCancelled)
+            ));
+        }
+        Ok(())
+    }
 }
