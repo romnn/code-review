@@ -131,6 +131,7 @@ pub struct AnalysisDraft {
     head: ObjectId,
     alignment: Alignment,
     files: Vec<FileChange>,
+    coverage: Vec<copies::FileCoverage>,
     units: Vec<Unit>,
     regions: HashMap<UnitIndex, usize>,
     repo: Repo,
@@ -169,6 +170,11 @@ impl AnalysisDraft {
     #[must_use]
     pub fn units(&self) -> &[Unit] {
         &self.units
+    }
+
+    #[cfg(test)]
+    pub(super) fn coverage(&self) -> &[copies::FileCoverage] {
+        &self.coverage
     }
 
     pub(crate) fn diff(&self) -> super::Diff<'_> {
@@ -265,6 +271,7 @@ impl AnalysisDraft {
                     base_obsolete,
                 },
                 &self.files,
+                &self.coverage,
                 &mut self.units,
                 &self.regions,
                 &mut LazyBlobs::new(&self.repo),
@@ -345,6 +352,7 @@ pub(crate) fn build_diff(
     let mut builder = Builder {
         blobs: LazyBlobs::new(repo),
         files: Vec::with_capacity(keys.len()),
+        coverage: Vec::with_capacity(keys.len()),
         units: Vec::new(),
         regions: HashMap::new(),
     };
@@ -371,6 +379,7 @@ pub(crate) fn build_diff(
         head: head.clone(),
         alignment,
         files: builder.files,
+        coverage: builder.coverage,
         units: builder.units,
         regions: builder.regions,
         repo: builder.blobs.repo,
@@ -461,12 +470,13 @@ struct Annotations {
 fn detect_moves(
     scope: &copies::BaseScope<'_>,
     files: &[FileChange],
+    coverage: &[copies::FileCoverage],
     units: &mut [Unit],
     regions: &HashMap<UnitIndex, usize>,
     blobs: &mut LazyBlobs,
 ) -> Result<Annotations, Error> {
     let mut annotations = tracing::info_span!("moves")
-        .in_scope(|| moves_and_copies(scope, blobs, files, units, regions))?;
+        .in_scope(|| moves_and_copies(scope, blobs, files, coverage, units, regions))?;
     let mut proof = MoveProof {
         blobs,
         cancelled: scope.cancelled,
@@ -510,12 +520,13 @@ fn moves_and_copies(
     scope: &copies::BaseScope<'_>,
     blobs: &mut LazyBlobs,
     files: &[FileChange],
+    coverage: &[copies::FileCoverage],
     units: &[Unit],
     regions: &HashMap<UnitIndex, usize>,
 ) -> Result<Annotations, Error> {
     super::check_cancelled(scope.cancelled)?;
     let revision = moves::Revision::of(units, regions);
-    let base_lines = copies::BaseLines::scan(scope, blobs, files, units)?;
+    let base_lines = copies::BaseLines::scan(scope, blobs, files, coverage, units)?;
     super::check_cancelled(scope.cancelled)?;
     let moves = revision.detect(|text| base_lines.witness(text), scope.cancelled)?;
     super::check_cancelled(scope.cancelled)?;
@@ -586,6 +597,7 @@ enum SideContent {
 struct Builder {
     blobs: LazyBlobs,
     files: Vec<FileChange>,
+    coverage: Vec<copies::FileCoverage>,
     units: Vec<Unit>,
     /// Each chunk unit's region in its file, see [`regions`].
     regions: HashMap<UnitIndex, usize>,
@@ -632,7 +644,6 @@ impl Builder {
         let old_type = old.as_ref().map(|side| side.mode.entry_type());
         let new_type = new.as_ref().map(|side| side.mode.entry_type());
         let oids_differ = old.as_ref().map(|side| &side.oid) != new.as_ref().map(|side| &side.oid);
-        let mut texts = None;
         let type_changed =
             matches!((old_type, new_type), (Some(before), Some(after)) if before != after);
         if type_changed {
@@ -659,11 +670,16 @@ impl Builder {
             old_content = regular(old_content);
             new_content = regular(new_content);
         }
-        match content_change(old_content, new_content, oids_differ || type_changed) {
-            ContentChange::None => {}
-            ContentChange::Unit(unit) => file_units.push(unit),
-            ContentChange::Text(file_texts) => texts = Some(file_texts),
-        }
+        let content = content_change(old_content, new_content, oids_differ || type_changed);
+        let coverage = file_coverage(old_type, new_type, oids_differ, &content);
+        let texts = match content {
+            ContentChange::None => None,
+            ContentChange::Unit(unit) => {
+                file_units.push(unit);
+                None
+            }
+            ContentChange::Text(file_texts) => Some(file_texts),
+        };
 
         let head_text = texts
             .as_ref()
@@ -713,6 +729,7 @@ impl Builder {
             new_target,
             noise,
             formatting_only,
+            coverage,
             units,
         })
     }
@@ -738,6 +755,7 @@ impl Builder {
             formatting_only: cached.formatting_only,
             units: indices,
         });
+        self.coverage.push(cached.coverage);
     }
 
     fn push_unit(&mut self, file: usize, kind: UnitKind, formatting_only: bool) -> UnitIndex {
@@ -852,6 +870,49 @@ fn content_change(
     }
 }
 
+/// Classifies how one changed entry's base and head blobs participate in head witness counting.
+///
+/// Once the removing chunk accounts for a candidate's sole eligible base occurrence, an unchanged
+/// line in a fully covered head blob cannot add another occurrence; only the added lines can.
+/// Both alignments keep lines outside chunks byte-identical and emit every changed line, including
+/// noise, generated, formatting-only, CRLF, and missing-final-newline changes.
+/// When a symlink or gitlink is replaced by regular text, `old_content` is cleared so the chunks
+/// are whole-file additions covering every line of `new`.
+/// Deleted entries, submodules, empty additions, and unchanged regular blobs contribute zero;
+/// every remaining head blob (symlinks, non-regular modes, binary/PDF, non-UTF-8, oversized) is
+/// scanned directly.
+fn file_coverage(
+    old_type: Option<EntryType>,
+    new_type: Option<EntryType>,
+    oids_differ: bool,
+    content: &ContentChange,
+) -> copies::FileCoverage {
+    let base_from_chunks = old_type == Some(EntryType::File)
+        && matches!(content, ContentChange::Text(texts) if texts.old.is_some());
+    let head = match new_type {
+        None | Some(EntryType::Submodule) => copies::HeadCoverage::Zero,
+        Some(EntryType::Symlink | EntryType::Other) => copies::HeadCoverage::Scan,
+        Some(EntryType::File) => match content {
+            ContentChange::Text(texts)
+                if texts.new.is_some() && old_type != Some(EntryType::Other) =>
+            {
+                copies::HeadCoverage::FromChunks
+            }
+            ContentChange::Unit(FileUnit::EmptyAdded) => copies::HeadCoverage::Zero,
+            ContentChange::None if !oids_differ && old_type == Some(EntryType::File) => {
+                copies::HeadCoverage::Zero
+            }
+            ContentChange::None | ContentChange::Unit(_) | ContentChange::Text(_) => {
+                copies::HeadCoverage::Scan
+            }
+        },
+    };
+    copies::FileCoverage {
+        base_from_chunks,
+        head,
+    }
+}
+
 /// Whether `content` is the text of a PDF.
 fn is_pdf_text(content: Option<&SideContent>) -> bool {
     matches!(content, Some(SideContent::Text(text)) if text.as_bytes().starts_with(PDF_HEADER))
@@ -874,6 +935,7 @@ struct CachedFile {
     new_target: Option<String>,
     noise: Option<NoiseCategory>,
     formatting_only: bool,
+    coverage: copies::FileCoverage,
     units: Vec<CachedUnit>,
 }
 

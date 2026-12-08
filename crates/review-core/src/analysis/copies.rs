@@ -181,7 +181,12 @@ impl ScannedOrigins {
     }
 
     /// Counts witnesses and records copy anchors, including for blobs with non-UTF-8 paths.
-    fn add(&mut self, path: Option<String>, bytes: &[u8], counts: &mut HashMap<String, (u8, u8)>) {
+    fn add(
+        &mut self,
+        path: Option<String>,
+        bytes: &[u8],
+        counts: &mut HashMap<String, WitnessCount>,
+    ) {
         let file = u32::try_from(self.files.len()).ok();
         let mut has_anchor = false;
         for (line, text) in lines(bytes).enumerate() {
@@ -189,9 +194,9 @@ impl ScannedOrigins {
                 continue;
             };
             if !counts.is_empty()
-                && let Some((base, _)) = counts.get_mut(text.trim())
+                && let Some(count) = counts.get_mut(text.trim())
             {
-                bump(base);
+                bump(&mut count.base);
             }
             if let (Some(file), Ok(line)) = (file, u32::try_from(line))
                 && let Some(anchor) = self
@@ -283,20 +288,173 @@ fn bump(count: &mut u8) {
     *count = count.saturating_add(1);
 }
 
+/// How one changed file's base and head blobs participate in head witness counting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileCoverage {
+    /// Whether this file's removed chunks came from an eligible regular base text blob.
+    pub base_from_chunks: bool,
+    /// How this file's head blob contributes to head witness counts.
+    pub head: HeadCoverage,
+}
+
+/// How a changed entry's head blob contributes to head witness counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeadCoverage {
+    /// Deleted, submodule, empty addition, or unchanged regular blob: contributes zero.
+    Zero,
+    /// Regular text diff whose chunks cover every changed line of the head blob.
+    FromChunks,
+    /// Unaccounted entry: read `file.new.oid` and scan its lines directly.
+    Scan,
+}
+
+/// Per-line multiplicities and coverage flags collected while scanning a revision's chunks.
+#[derive(Default)]
+struct Candidate {
+    removed: u8,
+    added: u8,
+    base_covered: bool,
+    head_from_chunks: bool,
+}
+
+/// Witness counts and coverage flags for one candidate removed once and added once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WitnessCount {
+    base: u8,
+    head: u8,
+    base_covered: bool,
+    head_from_chunks: bool,
+}
+
+/// Counts head witness occurrences in one changed entry by reading its head blob from Git.
+fn scan_head_file(
+    file: &FileChange,
+    counts: &mut HashMap<String, WitnessCount>,
+    blobs: &mut LazyBlobs,
+) -> Result<(), Error> {
+    let Some(new) = &file.new else {
+        return Ok(());
+    };
+    if matches!(new.mode.entry_type(), EntryType::Submodule) {
+        return Ok(());
+    }
+    if let Blob::Content(bytes) = blobs.read(&new.oid)?
+        && text(&bytes)
+    {
+        for line in lines(&bytes).flatten() {
+            if let Some(count) = counts.get_mut(line.trim()) {
+                bump(&mut count.head);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Counts head witness occurrences unconditionally across every changed entry in the domain.
+fn scan_all_head_files(
+    files: &[FileChange],
+    counts: &mut HashMap<String, WitnessCount>,
+    blobs: &mut LazyBlobs,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    for file in files {
+        check_cancelled(cancelled)?;
+        scan_head_file(file, counts, blobs)?;
+    }
+    Ok(())
+}
+
+/// Witness candidates and copy-anchor presence extracted from a revision's chunks.
+struct ChunkEvidence {
+    counts: HashMap<String, WitnessCount>,
+    has_copy_anchor: bool,
+}
+
+/// Collects witness candidates (trimmed anchorable lines removed once and added once) and whether
+/// any non-formatting-only chunk can anchor a copy.
+fn collect_chunk_evidence(
+    units: &[Unit],
+    coverage: &[FileCoverage],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<ChunkEvidence>, Error> {
+    let mut sides: HashMap<&str, Candidate> = HashMap::new();
+    let mut wanted = false;
+    let mut has_copy_anchor = false;
+    for unit in units {
+        check_cancelled(cancelled)?;
+        let Some(chunk) = unit.chunk() else {
+            continue;
+        };
+        let (removed, added) = (split_lines(&chunk.removed), split_lines(&chunk.added));
+        wanted |= removed.len() >= MIN_LINES || added.len() >= MIN_LINES;
+        let file = coverage.get(unit.file).copied();
+        let base_covered = file.is_some_and(|file| file.base_from_chunks);
+        let head_from_chunks = file.is_some_and(|file| file.head == HeadCoverage::FromChunks);
+        for line in removed
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| anchorable(line))
+        {
+            let entry = sides.entry(line).or_default();
+            bump(&mut entry.removed);
+            entry.base_covered = base_covered;
+        }
+        for line in added
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| anchorable(line))
+        {
+            let entry = sides.entry(line).or_default();
+            bump(&mut entry.added);
+            entry.head_from_chunks = head_from_chunks;
+        }
+        if !unit.formatting_only && added.len() >= MIN_LINES {
+            has_copy_anchor |= added.iter().any(|line| anchorable(line));
+        }
+    }
+    if !wanted {
+        return Ok(None);
+    }
+    let counts: HashMap<String, WitnessCount> = sides
+        .into_iter()
+        .filter(|(_, side)| side.removed == 1 && side.added == 1)
+        .map(|(line, side)| {
+            (
+                line.to_owned(),
+                WitnessCount {
+                    base: 0,
+                    head: 0,
+                    base_covered: side.base_covered,
+                    head_from_chunks: side.head_from_chunks,
+                },
+            )
+        })
+        .collect();
+    // Only an anchorable added line can find a copy; blank and bracket lines cannot.
+    if counts.is_empty() && !has_copy_anchor {
+        return Ok(None);
+    }
+    Ok(Some(ChunkEvidence {
+        counts,
+        has_copy_anchor,
+    }))
+}
+
 /// The evidence the base tree and the head blobs of the changed entries give: the witnesses,
 /// and where the base holds the added lines.
 #[derive(Default)]
 pub(super) struct BaseLines {
     /// Each line that may be a witness, trimmed, with how often the base tree holds it and how
     /// often the head blobs of the changed entries do.
-    counts: HashMap<String, (u8, u8)>,
+    counts: HashMap<String, WitnessCount>,
     origins: CopyOrigins,
 }
 
 impl BaseLines {
     /// Reads the evidence for the chunks of `units`, the changes `files` make to `base`.
+    ///
     /// Skips the base tree when no witness or copy is possible, and reads head blobs only
-    /// when a witness candidate occurs exactly once in the base.
+    /// when a witness candidate occurs exactly once in the base and an entry is unaccounted.
     ///
     /// # Errors
     ///
@@ -305,44 +463,16 @@ impl BaseLines {
         scope: &BaseScope<'_>,
         blobs: &mut LazyBlobs,
         files: &[FileChange],
+        coverage: &[FileCoverage],
         units: &[Unit],
     ) -> Result<Self, Error> {
-        let mut sides: HashMap<&str, (usize, usize)> = HashMap::new();
-        let mut wanted = false;
-        let mut has_copy_anchor = false;
-        for unit in units {
-            check_cancelled(scope.cancelled)?;
-            let Some(chunk) = unit.chunk() else {
-                continue;
-            };
-            let (removed, added) = (split_lines(&chunk.removed), split_lines(&chunk.added));
-            wanted |= removed.len() >= MIN_LINES || added.len() >= MIN_LINES;
-            for (lines, side) in [(&removed, 0), (&added, 1)] {
-                for line in lines
-                    .iter()
-                    .map(|line| line.trim())
-                    .filter(|line| anchorable(line))
-                {
-                    let (removed, added) = sides.entry(line).or_default();
-                    *if side == 0 { removed } else { added } += 1;
-                }
-            }
-            if !unit.formatting_only && added.len() >= MIN_LINES {
-                has_copy_anchor |= added.iter().any(|line| anchorable(line));
-            }
-        }
-        if !wanted {
+        let Some(ChunkEvidence {
+            mut counts,
+            has_copy_anchor,
+        }) = collect_chunk_evidence(units, coverage, scope.cancelled)?
+        else {
             return Ok(Self::default());
-        }
-        let mut counts: HashMap<String, (u8, u8)> = sides
-            .into_iter()
-            .filter(|&(_, sides)| sides == (1, 1))
-            .map(|(line, _)| (line.to_owned(), (0, 0)))
-            .collect();
-        // Only an anchorable added line can find a copy; blank and bracket lines cannot.
-        if counts.is_empty() && !has_copy_anchor {
-            return Ok(Self::default());
-        }
+        };
         let indexed = match scope.index {
             Some(index) => {
                 check_cancelled(scope.cancelled)?;
@@ -352,8 +482,8 @@ impl BaseLines {
         };
         check_cancelled(scope.cancelled)?;
         let origins = if let Some(index) = indexed {
-            for (text, (base, _)) in &mut counts {
-                *base = index.count(text);
+            for (text, count) in &mut counts {
+                count.base = index.count(text);
             }
             if has_copy_anchor {
                 CopyOrigins::Indexed(index)
@@ -377,27 +507,36 @@ impl BaseLines {
             }
         };
         let mut evidence = Self { counts, origins };
-        evidence.counts.retain(|_, (base, _)| *base == 1);
+        evidence.counts.retain(|_, count| count.base == 1);
         if evidence.counts.is_empty() {
             return Ok(evidence);
         }
-        for file in files {
-            check_cancelled(scope.cancelled)?;
-            let Some(new) = &file.new else {
-                continue;
-            };
-            if matches!(new.mode.entry_type(), EntryType::Submodule) {
-                continue;
-            }
-            if let Blob::Content(bytes) = blobs.read(&new.oid)?
-                && text(&bytes)
-            {
-                for line in lines(&bytes).flatten() {
-                    if let Some((_, head)) = evidence.counts.get_mut(line.trim()) {
-                        bump(head);
-                    }
+        let checkpoints = Checkpoints::new(scope.cancelled);
+        let mut shortcut = coverage.len() == files.len();
+        if shortcut {
+            for count in evidence.counts.values() {
+                checkpoints.step()?;
+                if !count.base_covered {
+                    shortcut = false;
+                    break;
                 }
             }
+        }
+        if shortcut {
+            for count in evidence.counts.values_mut() {
+                checkpoints.step()?;
+                if count.head_from_chunks {
+                    bump(&mut count.head);
+                }
+            }
+            for (file, file_coverage) in files.iter().zip(coverage) {
+                if file_coverage.head == HeadCoverage::Scan {
+                    check_cancelled(scope.cancelled)?;
+                    scan_head_file(file, &mut evidence.counts, blobs)?;
+                }
+            }
+        } else {
+            scan_all_head_files(files, &mut evidence.counts, blobs, scope.cancelled)?;
         }
         Ok(evidence)
     }
@@ -405,7 +544,9 @@ impl BaseLines {
     /// Whether the trimmed line of code `text` is a witness: it occurs exactly once in the base
     /// tree and exactly once in the head tree.
     pub(super) fn witness(&self, text: &str) -> bool {
-        self.counts.get(text) == Some(&(1, 1))
+        self.counts
+            .get(text)
+            .is_some_and(|count| count.base == 1 && count.head == 1)
     }
 
     /// The interned exact-line ID of each of `lines`, or `None` for a line absent from the base.
@@ -643,6 +784,7 @@ struct Run<'a> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
     use std::sync::Arc;
 
     use color_eyre::eyre;
@@ -650,13 +792,15 @@ mod tests {
 
     use super::{
         BaseLines, BaseScope, CopyOrigins, LazyBlobs, LineId, MAX_ANCHOR_OCCURRENCES,
-        ScannedOrigins, bump,
+        ScannedOrigins, WitnessCount, bump, collect_chunk_evidence, scan_all_head_files,
+        scan_scope,
     };
     use crate::analysis::base_index::SharedBaseIndex;
-    use crate::analysis::{Chunk, EntrySide, FileChange, Unit, UnitKind};
-    use crate::git::{ChangeStatus, Repo};
+    use crate::analysis::build::analyze_diff;
+    use crate::analysis::{Alignment, Chunk, EntrySide, FileChange, Unit, UnitKind};
+    use crate::git::{ChangeStatus, MAX_TEXT_BLOB_BYTES, Repo};
     use crate::ids::ObjectId;
-    use crate::testing::{committed, git};
+    use crate::testing::{committed, git, stage_mode_bytes};
 
     const CODE: &str = indoc! {"
         let key = record(0);
@@ -689,7 +833,7 @@ mod tests {
             cancelled: &|| false,
             base_obsolete: &|_| false,
         };
-        BaseLines::scan(&scope, &mut blobs, &[], &units(CODE, ""))?;
+        BaseLines::scan(&scope, &mut blobs, &[], &[], &units(CODE, ""))?;
         Ok(())
     }
 
@@ -707,7 +851,7 @@ mod tests {
             cancelled: &|| false,
             base_obsolete: &|_| false,
         };
-        BaseLines::scan(&scope, &mut blobs, &[], &units("", "\n\n\n"))?;
+        BaseLines::scan(&scope, &mut blobs, &[], &[], &units("", "\n\n\n"))?;
         Ok(())
     }
 
@@ -739,7 +883,7 @@ mod tests {
             cancelled: &|| false,
             base_obsolete: &|_| false,
         };
-        let evidence = BaseLines::scan(&scope, &mut blobs, &files, &units)?;
+        let evidence = BaseLines::scan(&scope, &mut blobs, &files, &[], &units)?;
 
         assert_eq!(
             evidence
@@ -765,7 +909,13 @@ mod tests {
 
         // A copy-only addition has no witnesses, so there are no head reads to cancel later.
         let cancelled = index.while_locked(|| {
-            BaseLines::scan(&scope, &mut LazyBlobs::new(&repo), &[], &units("", CODE))
+            BaseLines::scan(
+                &scope,
+                &mut LazyBlobs::new(&repo),
+                &[],
+                &[],
+                &units("", CODE),
+            )
         });
         assert_eq!(index.contentions(), 1);
         assert!(matches!(cancelled, Err(crate::Error::AnalysisCancelled)));
@@ -794,7 +944,7 @@ mod tests {
         };
         let units = units("", CODE);
         let mut second_blobs = LazyBlobs::new(&second_repo);
-        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &units)?;
+        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &[], &units)?;
         assert!(matches!(evidence.origins, CopyOrigins::Scanned(_)));
         let copies = evidence.copies(&units, &[], |_| Vec::new(), &|| false)?;
         assert_eq!(copies.len(), 1);
@@ -806,7 +956,7 @@ mod tests {
         drop(still_kept);
         drop(borrowed);
 
-        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &units)?;
+        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &[], &units)?;
         assert!(matches!(evidence.origins, CopyOrigins::Indexed(_)));
         assert_eq!(index.summary_reads(), Some(0));
         Ok(())
@@ -963,11 +1113,13 @@ mod tests {
             &indexed_scope,
             &mut LazyBlobs::new(&repo),
             &[],
+            &[],
             &mixed_units,
         )?;
         let scanned = BaseLines::scan(
             &scanned_scope,
             &mut LazyBlobs::new(&repo),
+            &[],
             &[],
             &mixed_units,
         )?;
@@ -985,7 +1137,7 @@ mod tests {
         assert_eq!(indexed_copies[1].origin.lines.len, 5);
 
         let mut blobs = LazyBlobs::new(&repo);
-        let warm = BaseLines::scan(&indexed_scope, &mut blobs, &[], &mixed_units)?;
+        let warm = BaseLines::scan(&indexed_scope, &mut blobs, &[], &[], &mixed_units)?;
         assert_eq!(
             warm.copies(&mixed_units, &[], |_| Vec::new(), &|| false)?,
             scanned_copies
@@ -1003,5 +1155,289 @@ mod tests {
             bump(&mut count);
         }
         assert_eq!(count, u8::MAX);
+    }
+
+    fn stage_commit(
+        dir: &Path,
+        message: &str,
+        entries: &[(&str, &str, &[u8])],
+    ) -> eyre::Result<ObjectId> {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|&(mode, path, bytes)| (mode, Path::new(path), bytes))
+            .collect();
+        stage_mode_bytes(dir, &entries)?;
+        git(dir, &["commit", "--quiet", "--no-verify", "-m", message])?;
+        Ok(ObjectId::parse(&git(dir, &["rev-parse", "HEAD"])?)?)
+    }
+
+    fn count_pairs(counts: &HashMap<String, WitnessCount>) -> HashMap<String, (u8, u8)> {
+        counts
+            .iter()
+            .map(|(line, count)| (line.clone(), (count.base, count.head)))
+            .collect()
+    }
+
+    /// Independently scans the base tree and every changed head blob without using `FileCoverage`.
+    fn full_head_scan(
+        repo: &Repo,
+        base: &ObjectId,
+        files: &[FileChange],
+        units: &[Unit],
+    ) -> eyre::Result<HashMap<String, (u8, u8)>> {
+        let mut counts = collect_chunk_evidence(units, &[], &|| false)?
+            .map_or_else(HashMap::new, |evidence| evidence.counts);
+        let scope = BaseScope {
+            base,
+            index: None,
+            cancelled: &|| false,
+            base_obsolete: &|_| false,
+        };
+        let mut blobs = LazyBlobs::new(repo);
+        scan_scope(&scope, &mut blobs, |_, bytes| {
+            for line in super::lines(bytes).flatten() {
+                if let Some(count) = counts.get_mut(line.trim()) {
+                    bump(&mut count.base);
+                }
+            }
+        })?;
+        counts.retain(|_, count| count.base == 1);
+        scan_all_head_files(files, &mut counts, &mut blobs, &|| false)?;
+        Ok(count_pairs(&counts))
+    }
+
+    /// Runs [`BaseLines::scan`] with builder coverage and verifies exact `(base, head)` counts
+    /// against [`full_head_scan`].
+    fn check_head_witnesses_against_full_scan(
+        repo: &Repo,
+        base: &ObjectId,
+        head: &ObjectId,
+        index: Option<&SharedBaseIndex>,
+    ) -> eyre::Result<(BaseLines, bool)> {
+        let draft = analyze_diff(repo, base, head, Alignment::Code, None)?;
+        let scope = BaseScope {
+            base,
+            index,
+            cancelled: &|| false,
+            base_obsolete: &|_| false,
+        };
+        let mut blobs = LazyBlobs::new(repo);
+        let shortcut = BaseLines::scan(
+            &scope,
+            &mut blobs,
+            draft.files(),
+            draft.coverage(),
+            draft.units(),
+        )?;
+        assert_eq!(
+            count_pairs(&shortcut.counts),
+            full_head_scan(repo, base, draft.files(), draft.units())?
+        );
+        Ok((shortcut, blobs.reader_started()))
+    }
+
+    /// Accounted changes (moves, symlink-to-text replacement, formatting-only, noise/lockfile,
+    /// pure rename, mode change, empty addition, CRLF, and missing final newline) derive exact
+    /// `(1, 1)` counts without starting a head blob reader and match an independent full scan.
+    #[test]
+    fn head_witness_shortcut_matches_full_scan_on_accounted_changes() -> eyre::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        git(root, &["init", "--quiet", "--initial-branch=main"])?;
+
+        let moved_body = indoc! {"
+            let witness_alpha = compute_primary(seed);
+            let witness_beta = combine_secondary(witness_alpha);
+            emit_result(witness_beta);
+        "};
+        let link_moved = "let link_witness = from_symlink(7);";
+        let source_base = formatdoc! {"
+            fn keep_source() {{}}
+            {moved_body}
+            {link_moved}
+        "};
+        let formatted_base = indoc! {"
+            fn reformat(a: u32, b: u32) {
+            let formatted_witness = a + b;
+            }
+        "};
+        let formatted_head = indoc! {"
+            fn reformat(a: u32, b: u32) {
+                let formatted_witness = a + b;
+            }
+        "};
+        let base = stage_commit(
+            root,
+            "base",
+            &[
+                ("100644", "source.rs", source_base.as_bytes()),
+                ("100644", "target.rs", b"fn keep_target() {}\n"),
+                ("120000", "was_link.rs", b"old_target"),
+                ("100644", "formatted.rs", formatted_base.as_bytes()),
+                ("100644", "Cargo.lock", b"name = \"lock_witness_crate\"\n"),
+                ("100644", "before_rename.txt", b"stay_same\n"),
+                ("100644", "script.sh", b"echo unchanged\n"),
+                ("100644", "crlf.txt", b"let crlf_witness = check(1);\r\n"),
+                ("100644", "no_eof.txt", b"let eof_witness = check(2);"),
+            ],
+        )?;
+
+        let target_head = formatdoc! {"
+            fn keep_target() {{}}
+            {moved_body}
+        "};
+        git(
+            root,
+            &["update-index", "--force-remove", "before_rename.txt"],
+        )?;
+        let head = stage_commit(
+            root,
+            "head",
+            &[
+                ("100644", "source.rs", b"fn keep_source() {}\n"),
+                ("100644", "target.rs", target_head.as_bytes()),
+                (
+                    "100644",
+                    "was_link.rs",
+                    b"let link_witness = from_symlink(7);\n",
+                ),
+                ("100644", "formatted.rs", formatted_head.as_bytes()),
+                ("100644", "Cargo.lock", b"  name = \"lock_witness_crate\"\n"),
+                ("100644", "after_rename.txt", b"stay_same\n"),
+                ("100755", "script.sh", b"echo unchanged\n"),
+                ("100644", "empty.txt", b""),
+                ("100644", "crlf.txt", b"let crlf_witness = check(1);\n"),
+                ("100644", "no_eof.txt", b"let eof_witness = check(2);\n"),
+            ],
+        )?;
+
+        let repo = Repo::discover(root)?;
+        let index = SharedBaseIndex::default();
+        // Warm the base index first so any reader startup during the check must come from head.
+        assert!(
+            index
+                .get_or_build(&base, &mut LazyBlobs::new(&repo), &|_| false)?
+                .is_some()
+        );
+        let (evidence, reader_started) =
+            check_head_witnesses_against_full_scan(&repo, &base, &head, Some(&index))?;
+        let counts = count_pairs(&evidence.counts);
+        for line in [
+            "let witness_alpha = compute_primary(seed);",
+            link_moved,
+            "let formatted_witness = a + b;",
+            r#"name = "lock_witness_crate""#,
+            "let crlf_witness = check(1);",
+            "let eof_witness = check(2);",
+        ] {
+            assert_eq!(counts.get(line), Some(&(1, 1)), "candidate {line}");
+            assert!(evidence.witness(line), "witness {line}");
+        }
+        assert!(!reader_started);
+        Ok(())
+    }
+
+    /// A unique base line moved to a destination and independently duplicated in an opaque or
+    /// symlink head blob is scanned directly and matches an independent full scan across all
+    /// opaque and symlink cases, asserting `(1, 2)` when counted and `(1, 1)` when excluded.
+    #[test]
+    fn head_witness_shortcut_scans_opaque_and_symlink_head_blobs() -> eyre::Result<()> {
+        let witness_line = "let unique_moved_witness = compute_unique_token(42);";
+        let moved_block = formatdoc! {"
+            {witness_line}
+            let companion_a = step_one(unique_moved_witness);
+            let companion_b = step_two(companion_a);
+        "};
+        let source_base = formatdoc! {"
+            fn source_header() {{}}
+            {moved_block}
+        "};
+        let target_head = formatdoc! {"
+            fn target_header() {{}}
+            {moved_block}
+        "};
+
+        let oversized_len = usize::try_from(MAX_TEXT_BLOB_BYTES)? + 64;
+        let mut oversized_with_witness = format!("{witness_line}\n").into_bytes();
+        oversized_with_witness.resize(oversized_len, b'a');
+        let oversized_base_filler = vec![b'z'; oversized_len];
+        let mixed_utf8 = [b"\xff\xfe\n", witness_line.as_bytes(), b"\n"].concat();
+        let ascii_pdf = [b"%PDF-1.4\n", witness_line.as_bytes(), b"\n"].concat();
+        let nul_binary = [b"\x00\x01\x02\n", witness_line.as_bytes(), b"\n"].concat();
+        let shrunk_text = format!("{witness_line}\n");
+
+        // Writing `("120000", "source.rs", ...)` last replaces the regular source file in place.
+        let cases = [
+            (
+                "mixed_utf8",
+                None,
+                ("100644", "mixed.txt", &mixed_utf8[..]),
+                2_u8,
+            ),
+            ("ascii_pdf", None, ("100644", "doc.pdf", &ascii_pdf[..]), 2),
+            (
+                "nul_binary",
+                None,
+                ("100644", "blob.bin", &nul_binary[..]),
+                1,
+            ),
+            (
+                "symlink",
+                None,
+                ("120000", "alias", witness_line.as_bytes()),
+                2,
+            ),
+            (
+                "file_replaced_by_symlink",
+                None,
+                ("120000", "source.rs", witness_line.as_bytes()),
+                2,
+            ),
+            (
+                "oversized_head",
+                None,
+                ("100644", "huge.txt", &oversized_with_witness[..]),
+                1,
+            ),
+            (
+                "oversized_base_shrunk_to_text",
+                Some(("100644", "shrunk.txt", &oversized_base_filler[..])),
+                ("100644", "shrunk.txt", shrunk_text.as_bytes()),
+                2,
+            ),
+        ];
+
+        for (name, base_extra, head_extra, expected_head) in cases {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            git(root, &["init", "--quiet", "--initial-branch=main"])?;
+            let mut base_entries = vec![
+                ("100644", "source.rs", source_base.as_bytes()),
+                ("100644", "target.rs", b"fn target_header() {}\n"),
+            ];
+            if let Some(extra) = base_extra {
+                base_entries.push(extra);
+            }
+            let base = stage_commit(root, "base", &base_entries)?;
+            let head = stage_commit(
+                root,
+                "head",
+                &[
+                    ("100644", "source.rs", b"fn source_header() {}\n"),
+                    ("100644", "target.rs", target_head.as_bytes()),
+                    head_extra,
+                ],
+            )?;
+
+            let repo = Repo::discover(root)?;
+            let (evidence, _) = check_head_witnesses_against_full_scan(&repo, &base, &head, None)?;
+            assert_eq!(
+                count_pairs(&evidence.counts).get(witness_line),
+                Some(&(1, expected_head)),
+                "{name}"
+            );
+            assert_eq!(evidence.witness(witness_line), expected_head == 1, "{name}");
+        }
+        Ok(())
     }
 }

@@ -37,9 +37,8 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> eyre::Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-/// Stages bytes without writing any file to the working tree, including for empty blobs.
-#[cfg(unix)]
-pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
+/// Stages bytes at `mode` without writing any file to the working tree, including for empty blobs.
+pub(crate) fn stage_mode_bytes(dir: &Path, files: &[(&str, &Path, &[u8])]) -> eyre::Result<()> {
     use std::io::Write as _;
     use std::process::Stdio;
 
@@ -50,7 +49,7 @@ pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<
         git.arg("-C").arg(dir).envs(GIT_ENV);
         git
     };
-    for &(path, bytes) in files {
+    for &(mode, path, bytes) in files {
         let mut hash = command()
             .args(["hash-object", "-w", "--stdin"])
             .stdin(Stdio::piped())
@@ -64,12 +63,22 @@ pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<
         eyre::ensure!(output.status.success(), "git hash-object failed");
         let oid = String::from_utf8(output.stdout)?;
         let status = command()
-            .args(["update-index", "--add", "--cacheinfo", "100644", oid.trim()])
+            .args(["update-index", "--add", "--cacheinfo", mode, oid.trim()])
             .arg(path)
             .status()?;
         eyre::ensure!(status.success(), "git update-index failed for {path:?}");
     }
     Ok(())
+}
+
+/// Stages regular-file bytes without writing any file to the working tree, including empty blobs.
+#[cfg(unix)]
+pub(crate) fn stage_bytes(dir: &Path, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|&(path, bytes)| ("100644", path, bytes))
+        .collect();
+    stage_mode_bytes(dir, &entries)
 }
 
 /// Removes an entry from the index, leaving the working tree alone.
