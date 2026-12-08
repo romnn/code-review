@@ -534,7 +534,9 @@ mod tests {
 
         let reopened = Review::load(data.path(), review.key())?;
         let mut steps = Vec::new();
+        let mut git = reopened.git_session();
         let analysis = reopened.revision_analysis(
+            &mut git,
             &expected.base,
             &expected.head,
             Publish::Provisional,
@@ -668,7 +670,9 @@ mod tests {
             None,
         )?;
         let mut steps = Vec::new();
+        let mut git = reopened.git_session();
         let hit = reopened.analysis(
+            &mut git,
             &record.base,
             &record.head,
             crate::review::Publish::Provisional,
@@ -784,7 +788,10 @@ mod tests {
         std::fs::write(&slot, serde_json::to_vec(&damaged)?)?;
 
         let mut steps = Vec::new();
-        let verified = checkout.another()?.analysis(
+        let another = checkout.another()?;
+        let mut git = another.git_session();
+        let verified = another.analysis(
+            &mut git,
             &record.base,
             &record.head,
             crate::review::Publish::Provisional,

@@ -16,6 +16,7 @@ mod ignore;
 mod private;
 mod refs;
 mod scratch;
+mod session;
 mod snapshot;
 mod state;
 
@@ -25,12 +26,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+pub(crate) use blobs::LazyBlobReader;
 pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
 #[cfg(test)]
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
 pub(crate) use private::{PrivateRepo, refuse_inside};
+pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::WorktreeCapture;
 pub(crate) use state::IndexStamp;
 pub use state::{BranchIdentity, Busy, Head};
@@ -175,6 +178,28 @@ pub struct GrepLine {
     /// The line's text, without its terminator.
     pub text: String,
 }
+
+/// Rename detection policy for batched `git diff-tree --stdin` tree-pair comparisons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffRenames {
+    /// Configured rename detection (`-M`), matching [`Repo::diff_tree`].
+    Configured,
+    /// Fixed rename limit (`-M -l1000`), matching [`Repo::diff_tree_fixed`].
+    Fixed,
+}
+
+impl DiffRenames {
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::Configured => &[],
+            Self::Fixed => &[RENAME_LIMIT],
+        }
+    }
+}
+
+/// Maximum stdout bytes buffered from one batched `git diff-tree --stdin` process before
+/// terminating and falling back to individual diffs.
+const MAX_DIFF_BATCH_STDOUT_BYTES: usize = 8 << 20;
 
 /// A git repository, addressed by its working tree or git directory, that commands only read.
 ///
@@ -645,7 +670,7 @@ impl Repo {
         let output = Self::run_command_with_input(
             self.command(),
             &["cat-file", "--batch-check", "--buffer"],
-            input.into_bytes(),
+            input.as_bytes(),
             &[0],
         )?;
         String::from_utf8_lossy(&output.stdout)
@@ -680,7 +705,7 @@ impl Repo {
                 "--missing=print",
                 "--stdin",
             ],
-            input.into_bytes(),
+            input.as_bytes(),
             &[0],
         )?;
         // `<object> [<path>]`, or `?<object>` for one the repository lacks.
@@ -759,6 +784,96 @@ impl Repo {
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
         self.diff_tree_with(base, head, &["--no-renames"])
+    }
+
+    /// Resolves each snapshot in `snapshots` to its root tree (`<oid>^{tree}`) via one
+    /// `git cat-file --batch-check` process.
+    ///
+    /// Commits, bare trees, and annotated tags all resolve to `tree <oid>`.
+    /// Missing objects are omitted; any stderr diagnostic (such as a blob that cannot peel to a
+    /// tree) or unexpected line count returns an empty map so callers fall back to individual
+    /// queries.
+    pub(crate) fn resolve_trees(&self, snapshots: &[&ObjectId]) -> HashMap<ObjectId, ObjectId> {
+        if snapshots.is_empty() {
+            return HashMap::new();
+        }
+        let mut input = String::with_capacity(snapshots.len() * 72);
+        for snapshot in snapshots {
+            input.push_str(snapshot.as_str());
+            input.push_str("^{tree}\n");
+        }
+        let Ok(output) = Self::run_command_with_input(
+            self.command(),
+            &[
+                "cat-file",
+                "--batch-check=%(objecttype) %(objectname)",
+                "--buffer",
+            ],
+            input.as_bytes(),
+            &[0],
+        ) else {
+            return HashMap::new();
+        };
+        if !output.stderr.is_empty() {
+            return HashMap::new();
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        if lines.len() != snapshots.len() {
+            return HashMap::new();
+        }
+        let mut trees = HashMap::with_capacity(snapshots.len());
+        for (&snapshot, line) in snapshots.iter().zip(lines) {
+            if let Some(tree) = line
+                .strip_prefix("tree ")
+                .and_then(|resolved| ObjectId::parse(resolved).ok())
+            {
+                trees.insert(snapshot.clone(), tree);
+            }
+        }
+        trees
+    }
+
+    /// Runs `git diff-tree --stdin` on resolved `(base_tree, head_tree)` pairs using Git's
+    /// documented tree-pair protocol under `renames`.
+    ///
+    /// Any command failure, non-empty stderr diagnostic, stdout exceeding
+    /// [`MAX_DIFF_BATCH_STDOUT_BYTES`], or unexpected header or record returns `None` so the
+    /// caller takes the ordinary [`Self::diff_tree_with`] path.
+    pub(crate) fn try_diff_tree_batch(
+        &self,
+        tree_pairs: &[(&ObjectId, &ObjectId)],
+        renames: DiffRenames,
+    ) -> Option<Vec<Vec<RawChange>>> {
+        self.try_diff_tree_batch_bounded(tree_pairs, renames, MAX_DIFF_BATCH_STDOUT_BYTES)
+    }
+
+    fn try_diff_tree_batch_bounded(
+        &self,
+        tree_pairs: &[(&ObjectId, &ObjectId)],
+        renames: DiffRenames,
+        max_stdout_bytes: usize,
+    ) -> Option<Vec<Vec<RawChange>>> {
+        if tree_pairs.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut args = vec!["diff-tree", "-r", "-z", "--raw", "-M"];
+        args.extend(renames.options());
+        args.extend(["--no-abbrev", "--no-ext-diff", "--stdin"]);
+        let mut input = String::with_capacity(tree_pairs.len() * 130);
+        for &(base_tree, head_tree) in tree_pairs {
+            input.push_str(base_tree.as_str());
+            input.push(' ');
+            input.push_str(head_tree.as_str());
+            input.push('\n');
+        }
+        let stdout = Self::run_diff_batch_bounded(
+            self.command(),
+            &args,
+            input.as_bytes(),
+            max_stdout_bytes,
+        )?;
+        diff_tree::parse_tree_batch(&stdout, tree_pairs).ok()
     }
 
     /// Lists the changed entries between two commits with the diff options `options`.
@@ -1141,7 +1256,7 @@ impl Repo {
             input.extend_from_slice(path);
             input.push(0);
         }
-        Self::run_command_with_input(command, args, input, success)
+        Self::run_command_with_input(command, args, &input, success)
     }
 
     /// Runs `command` with `args`, writing `input` to its standard input, and returns its
@@ -1149,48 +1264,45 @@ impl Repo {
     fn run_command_with_input(
         mut command: Command,
         args: &[&str],
-        input: Vec<u8>,
+        input: &[u8],
         success: &[i32],
     ) -> Result<Output, Error> {
         use std::io::Write as _;
 
         let shown = args.join(" ");
+        let spawn_err = |source| Error::Spawn {
+            program: "git",
+            args: shown.clone(),
+            source,
+        };
         let mut child = command
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|source| Error::Spawn {
-                program: "git",
-                args: shown.clone(),
-                source,
-            })?;
+            .map_err(spawn_err)?;
         // Feed stdin from a thread so a large input cannot deadlock against stdout.
         let stdin = child.stdin.take();
-        let writer = std::thread::spawn(move || -> std::io::Result<()> {
-            if let Some(mut stdin) = stdin {
-                stdin.write_all(&input)?;
-            }
-            Ok(())
+        let (output, written) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || -> std::io::Result<()> {
+                if let Some(mut stdin) = stdin {
+                    stdin.write_all(input)?;
+                }
+                Ok(())
+            });
+            let output = child.wait_with_output();
+            let written = writer.join();
+            (output, written)
         });
-        let output = child.wait_with_output().map_err(|source| Error::Spawn {
-            program: "git",
-            args: shown.clone(),
-            source,
-        })?;
-        let written = writer.join().map_err(|_| Error::UnexpectedOutput {
+        let output = output.map_err(spawn_err)?;
+        let written = written.map_err(|_| Error::UnexpectedOutput {
             program: "git",
             command: shown.clone(),
             detail: "stdin writer panicked".to_owned(),
         })?;
-        if let Err(source) = written {
-            return Err(Error::Spawn {
-                program: "git",
-                args: shown,
-                source,
-            });
-        }
+        // Check the child's exit status before any stdin `BrokenPipe` so an early-exiting child
+        // reports its command failure and full stderr instead of a transport error.
         if !output
             .status
             .code()
@@ -1202,10 +1314,76 @@ impl Repo {
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             });
         }
+        if let Err(source) = written {
+            return Err(spawn_err(source));
+        }
         Ok(Output {
             stdout: output.stdout,
             stderr: output.stderr,
         })
+    }
+
+    /// Runs a batched `git diff-tree --stdin` command with stdout capped at `max_stdout_bytes`.
+    ///
+    /// Returns `None` on spawn/I/O error, non-zero exit, any stderr diagnostic, or stdout
+    /// exceeding `max_stdout_bytes` (terminating and reaping the child), so callers fall back to
+    /// ordinary individual diff calls.
+    fn run_diff_batch_bounded(
+        mut command: Command,
+        args: &[&str],
+        input: &[u8],
+        max_stdout_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        use std::io::{Read as _, Write as _};
+
+        let mut child = command
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            drop(child.kill());
+            drop(child.wait());
+            return None;
+        };
+        let (out, exceeded, stderr_bytes, written, status) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.write_all(input));
+            let err_reader = scope.spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+            let mut out = Vec::new();
+            let cap = u64::try_from(max_stdout_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            let read_res = stdout.by_ref().take(cap).read_to_end(&mut out);
+            let exceeded = read_res.is_ok() && out.len() > max_stdout_bytes;
+            drop(stdout);
+            if exceeded || read_res.is_err() {
+                drop(child.kill());
+            }
+            let status = child.wait();
+            let written = writer.join();
+            let stderr_bytes = err_reader.join();
+            (
+                read_res.map(|_| out),
+                exceeded,
+                stderr_bytes,
+                written,
+                status,
+            )
+        });
+        let status = status.ok()?;
+        if exceeded || !status.success() {
+            return None;
+        }
+        let stderr_bytes = stderr_bytes.ok()?.ok()?;
+        if stderr_bytes != 0 {
+            return None;
+        }
+        written.ok()?.ok()?;
+        out.ok()
     }
 
     /// Returns the repository's default remote, which a shallow clone deepens from and whose
@@ -1538,6 +1716,116 @@ mod tests {
         assert_eq!(git.blob_size(&blob)?, 10);
         let missing = ObjectId::parse(&"1".repeat(40))?;
         assert!(git.blob_size(&missing).is_err());
+        Ok(())
+    }
+
+    /// Resolving snapshots to root trees and feeding tree pairs to `git diff-tree --stdin` handles
+    /// commits, bare trees (including `HEAD~2^{tree}` following `HEAD~2..HEAD~1`), empty diffs,
+    /// and reversed pairs under both rename policies; diagnostics and stdout overruns return
+    /// `None` so callers fall back to the ordinary path.
+    #[test]
+    fn tree_pair_batch_handles_bare_tree_after_commit_pair_and_falls_back_on_limit()
+    -> eyre::Result<()> {
+        let dir = testing::committed(&[("a.rs", "fn a() { 1 }\n")])?;
+        let c1 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() {}\n")?;
+        testing::git(dir.path(), &["add", "."])?;
+        testing::git(dir.path(), &["commit", "-m", "second"])?;
+        let c2 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() { 3 }\n")?;
+        std::fs::write(dir.path().join("c.rs"), "fn c() {}\n")?;
+        testing::git(dir.path(), &["add", "."])?;
+        testing::git(dir.path(), &["commit", "-m", "third"])?;
+        let c3 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        testing::git(
+            dir.path(),
+            &["tag", "-a", "v2", "-m", "annotated", c2.as_str()],
+        )?;
+        let tag = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "v2"])?)?;
+
+        let git = Repo::discover(dir.path())?;
+        let c1_tree = git.tree_of(&c1)?;
+        let blob = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD:a.rs"])?)?;
+        let missing = ObjectId::parse(&"1".repeat(40))?;
+
+        let resolved = git.resolve_trees(&[&c1, &c2, &c3, &c1_tree, &tag, &missing]);
+        let t1 = resolved
+            .get(&c1)
+            .ok_or_else(|| eyre::eyre!("missing c1 tree"))?;
+        let t2 = resolved
+            .get(&c2)
+            .ok_or_else(|| eyre::eyre!("missing c2 tree"))?;
+        let t3 = resolved
+            .get(&c3)
+            .ok_or_else(|| eyre::eyre!("missing c3 tree"))?;
+        let tag_tree = resolved
+            .get(&tag)
+            .ok_or_else(|| eyre::eyre!("missing annotated tag tree"))?;
+        assert_eq!(resolved.get(&c1_tree), Some(&c1_tree));
+        assert_eq!(t1, &c1_tree);
+        assert_eq!(tag_tree, t2);
+        assert!(!resolved.contains_key(&missing));
+        // A blob cannot peel to `^{tree}` and writes a git diagnostic, so the batch falls back.
+        assert_eq!(git.resolve_trees(&[&c1, &blob]).len(), 0);
+
+        let tree_pairs = [(t1, t2), (&c1_tree, t3), (tag_tree, t3), (t3, t3), (t3, t1)];
+        let snapshot_pairs = [
+            (&c1, &c2),
+            (&c1_tree, &c3),
+            (&tag, &c3),
+            (&c3, &c3),
+            (&c3, &c1),
+        ];
+        for renames in [DiffRenames::Configured, DiffRenames::Fixed] {
+            let batched = git
+                .try_diff_tree_batch(&tree_pairs, renames)
+                .ok_or_else(|| eyre::eyre!("expected tree-pair batch to succeed"))?;
+            for (got, (base, head)) in batched.iter().zip(snapshot_pairs) {
+                let expected = match renames {
+                    DiffRenames::Configured => git.diff_tree(base, head)?,
+                    DiffRenames::Fixed => git.diff_tree_fixed(base, head)?,
+                };
+                assert_eq!(got, &expected);
+            }
+            assert_ne!(batched[1].len(), 0);
+            assert_eq!(batched[3].len(), 0);
+        }
+
+        // Stdout exceeding the configured cap terminates git cleanly and returns `None`.
+        assert!(
+            git.try_diff_tree_batch_bounded(&tree_pairs, DiffRenames::Configured, 32)
+                .is_none()
+        );
+        // Any stderr diagnostic (such as an invalid tree OID) returns `None` for fallback.
+        assert!(
+            git.try_diff_tree_batch(&[(t1, t2), (&missing, t3)], DiffRenames::Configured)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    /// When a child exits non-zero before reading all of a large stdin payload, the writer's
+    /// `BrokenPipe` must not hide `Error::CommandFailed` and the child's stderr.
+    #[test]
+    fn run_command_with_input_reports_command_failed_before_broken_pipe() -> eyre::Result<()> {
+        let dir = testing::committed(&[("a.rs", "fn a() {}\n")])?;
+        let git = Repo::discover(dir.path())?;
+        let large_input = vec![b'x'; 256 * 1024];
+        let result = Repo::run_command_with_input(
+            git.command(),
+            &["diff-tree", "--definitely-not-a-git-flag"],
+            &large_input,
+            &[0],
+        );
+        let Err(err) = result else {
+            eyre::bail!("expected invalid diff-tree flag to fail");
+        };
+        assert!(
+            matches!(err, Error::CommandFailed { ref stderr, .. } if !stderr.is_empty()),
+            "expected CommandFailed with stderr, got {err:?}"
+        );
         Ok(())
     }
 }

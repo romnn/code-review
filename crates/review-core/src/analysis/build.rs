@@ -16,7 +16,9 @@ use super::{
     hex_digest, json_digest, moves, noise,
 };
 use crate::error::Error;
-use crate::git::{Blob, BlobReader, ChangeStatus, EntryType, RawChange, RawSide, Repo};
+use crate::git::{
+    Blob, ChangeStatus, EntryType, GitSession, LazyBlobReader, RawChange, RawSide, Repo, TreeMap,
+};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::{self, Language};
 use crate::text::{self, generic_tokens, split_lines};
@@ -61,12 +63,12 @@ impl PreparedAnalysis {
 ///
 /// Returns an error when git fails or the inputs cannot be encoded.
 pub(crate) fn prepare_analysis(
-    repo: &Repo,
+    git: &mut GitSession,
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
 ) -> Result<PreparedAnalysis, Error> {
-    let keys = file_evidence_keys(repo, base, head, alignment)?;
+    let keys = file_evidence_keys(git, base, head, alignment)?;
     let inputs_digest = inputs_digest(base, head, alignment, &keys)?;
     Ok(PreparedAnalysis {
         keys,
@@ -90,9 +92,28 @@ pub(crate) fn analyze_with_cache(
     alignment: Alignment,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
-    Ok(analyze_diff(repo, base, head, alignment, cache)?
-        .into_completed(&|| false, &|_| false)?
-        .into_analysis())
+    let mut git = match cache {
+        Some(cache) => GitSession::with_trees(repo, cache.trees()),
+        None => GitSession::new(repo),
+    };
+    analyze_in(&mut git, base, head, alignment, cache)
+}
+
+/// Computes an analysis through an existing [`GitSession`], reusing its lazy blob reader and any
+/// prefetched raw diff window across preparation, diff building, and completion.
+///
+/// # Errors
+///
+/// Returns the errors of [`analyze`].
+pub(crate) fn analyze_in(
+    git: &mut GitSession,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    cache: Option<&SharedEvidenceCache>,
+) -> Result<Analysis, Error> {
+    let prepared = prepare_analysis(git, base, head, alignment)?;
+    analyze_prepared(git, base, head, alignment, prepared, cache)
 }
 
 /// Finishes an analysis from already-prepared Git inputs, avoiding duplicate `diff_tree` and
@@ -102,15 +123,15 @@ pub(crate) fn analyze_with_cache(
 ///
 /// Returns the errors of [`analyze`].
 pub(crate) fn analyze_prepared(
-    repo: &Repo,
+    git: &mut GitSession,
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
     prepared: PreparedAnalysis,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<Analysis, Error> {
-    Ok(build_diff(repo, base, head, alignment, prepared, cache)?
-        .into_completed(&|| false, &|_| false)?
+    Ok(build_diff(git, base, head, alignment, prepared, cache)?
+        .into_completed(&|| false, &|_| false, git.blobs())?
         .into_analysis())
 }
 
@@ -244,7 +265,9 @@ impl AnalysisDraft {
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
     ) -> Result<CompletedDiff, Error> {
         super::check_cancelled(cancelled)?;
-        self.clone().into_completed(cancelled, base_obsolete)
+        let mut blobs = LazyBlobs::new(&self.repo);
+        self.clone()
+            .into_completed(cancelled, base_obsolete, &mut blobs)
     }
 
     /// Seals a draft whose files and units can be taken over by the result.
@@ -256,6 +279,7 @@ impl AnalysisDraft {
         mut self,
         cancelled: &dyn Fn() -> bool,
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
+        blobs: &mut LazyBlobs,
     ) -> Result<CompletedDiff, Error> {
         let stopped = Cell::new(false);
         let cancelled = &|| {
@@ -275,7 +299,7 @@ impl AnalysisDraft {
                 &self.coverage,
                 &mut self.units,
                 &self.regions,
-                &mut LazyBlobs::new(&self.repo),
+                blobs,
                 self.parses.as_ref(),
             )?
         } else {
@@ -321,6 +345,7 @@ impl AnalysisDraft {
 /// # Errors
 ///
 /// Returns an error when git fails or an object is missing.
+#[cfg(test)]
 pub(crate) fn analyze_diff(
     repo: &Repo,
     base: &ObjectId,
@@ -328,12 +353,13 @@ pub(crate) fn analyze_diff(
     alignment: Alignment,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<AnalysisDraft, Error> {
-    let prepared = prepare_analysis(repo, base, head, alignment)?;
-    build_diff(repo, base, head, alignment, prepared, cache)
+    let mut git = GitSession::new(repo);
+    let prepared = prepare_analysis(&mut git, base, head, alignment)?;
+    build_diff(&mut git, base, head, alignment, prepared, cache)
 }
 
 pub(crate) fn build_diff(
-    repo: &Repo,
+    git: &mut GitSession,
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
@@ -352,7 +378,7 @@ pub(crate) fn build_diff(
     let miss_count = keys.len().saturating_sub(hit_count);
 
     let mut builder = Builder {
-        blobs: LazyBlobs::new(repo),
+        blobs: git.blobs(),
         parses: cache.map(|cache| cache.parses.clone()),
         files: Vec::with_capacity(keys.len()),
         coverage: Vec::with_capacity(keys.len()),
@@ -385,7 +411,7 @@ pub(crate) fn build_diff(
         coverage: builder.coverage,
         units: builder.units,
         regions: builder.regions,
-        repo: builder.blobs.repo,
+        repo: builder.blobs.repo().clone(),
         index: cache.map(|cache| cache.base.clone()),
         parses: builder.parses,
         base_tree: None,
@@ -395,12 +421,12 @@ pub(crate) fn build_diff(
 
 /// Runs git's rename-detecting diff and attribute queries to produce ordered per-file cache keys.
 fn file_evidence_keys(
-    repo: &Repo,
+    git: &mut GitSession,
     base: &ObjectId,
     head: &ObjectId,
     alignment: Alignment,
 ) -> Result<Vec<FileEvidenceKey>, Error> {
-    let mut changes = tracing::info_span!("diff_tree").in_scope(|| repo.diff_tree(base, head))?;
+    let mut changes = tracing::info_span!("diff_tree").in_scope(|| git.diff_tree(base, head))?;
     changes.sort_by(|left, right| display_path(left).cmp(display_path(right)));
 
     let generated = tracing::info_span!("attributes").in_scope(|| {
@@ -413,6 +439,7 @@ fn file_evidence_keys(
             .filter(|change| change.new.is_none())
             .filter_map(|change| change.old.as_ref().map(|side| side.path.as_str()))
             .collect();
+        let repo = git.repo();
         let mut generated = repo.generated_attributes(head, &head_paths)?;
         generated.extend(repo.generated_attributes(base, &base_paths)?);
         Ok::<_, Error>(generated)
@@ -559,43 +586,8 @@ fn display_path(change: &RawChange) -> &str {
         .map_or("", |side| side.path.as_str())
 }
 
-/// A lazily spawned [`BlobReader`], avoiding a `git cat-file` process when every file hits the
-/// cache and no move needs blob text.
-pub(super) struct LazyBlobs {
-    repo: Repo,
-    reader: Option<BlobReader>,
-}
-
-impl LazyBlobs {
-    pub(super) fn new(repo: &Repo) -> Self {
-        Self {
-            repo: repo.clone(),
-            reader: None,
-        }
-    }
-
-    pub(super) fn repo(&self) -> &Repo {
-        &self.repo
-    }
-
-    pub(super) fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
-        self.reader()?.read(oid)
-    }
-
-    #[cfg(test)]
-    pub(super) fn reader_started(&self) -> bool {
-        self.reader.is_some()
-    }
-
-    /// The reader, started on first use.
-    pub(super) fn reader(&mut self) -> Result<&mut BlobReader, Error> {
-        let reader = match self.reader.take() {
-            Some(reader) => reader,
-            None => self.repo.blob_reader()?,
-        };
-        Ok(self.reader.insert(reader))
-    }
-}
+/// Lazily started [`crate::git::BlobReader`] used by analysis and base indexing.
+pub(super) type LazyBlobs = LazyBlobReader;
 
 /// The content of one side of an entry, as far as analysis can use it.
 enum SideContent {
@@ -606,8 +598,8 @@ enum SideContent {
     Symlink(String),
 }
 
-struct Builder {
-    blobs: LazyBlobs,
+struct Builder<'a> {
+    blobs: &'a mut LazyBlobs,
     parses: Option<SharedParseCache>,
     files: Vec<FileChange>,
     coverage: Vec<copies::FileCoverage>,
@@ -616,7 +608,7 @@ struct Builder {
     regions: HashMap<UnitIndex, usize>,
 }
 
-impl Builder {
+impl Builder<'_> {
     fn read_side(&mut self, side: &RawSide) -> Result<SideContent, Error> {
         match side.mode.entry_type() {
             EntryType::Submodule => return Ok(SideContent::Submodule),
@@ -999,6 +991,16 @@ pub(crate) struct SharedEvidenceCache {
 }
 
 impl SharedEvidenceCache {
+    /// Returns the shared bounded `snapshot -> tree` map for replay and live completion.
+    pub(crate) fn trees(&self) -> TreeMap {
+        self.base.trees()
+    }
+
+    /// Resolves and memoizes the immutable root tree OID of `snapshot`.
+    pub(crate) fn tree_of(&self, repo: &Repo, snapshot: &ObjectId) -> Result<ObjectId, Error> {
+        self.base.tree_of(repo, snapshot)
+    }
+
     #[cfg(test)]
     fn base_index_bytes(&self) -> Option<usize> {
         self.base.charged_bytes()
@@ -2586,7 +2588,9 @@ mod tests {
         let draft = analyze_diff(&repo, &base, &head, Alignment::Code, None)?;
         let files = draft.files().as_ptr();
         let units = draft.units().as_ptr();
-        let complete = draft.into_completed(&|| false, &|_| false)?.into_analysis();
+        let complete = draft
+            .into_completed(&|| false, &|_| false, &mut LazyBlobs::new(&repo))?
+            .into_analysis();
         assert_eq!(complete.files.as_ptr(), files);
         assert_eq!(complete.units.as_ptr(), units);
         assert_eq!(complete.moves.len(), 1);
@@ -2825,7 +2829,9 @@ mod tests {
             hits_before_draft + 1,
             "chunks must reuse dest.rs's base parse before move detection runs"
         );
-        let exact = draft.into_completed(&|| false, &|_| false)?.into_analysis();
+        let exact = draft
+            .into_completed(&|| false, &|_| false, &mut LazyBlobs::new(&repo))?
+            .into_analysis();
         let cold = analyze_with_cache(&repo, &base, &third, Alignment::Code, None)?;
         assert_equivalent(&exact, &cold);
         assert_eq!(exact.moves.len(), 1);

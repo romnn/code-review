@@ -183,6 +183,13 @@ impl Links {
     }
 }
 
+/// Precomputed predecessors and upcoming snapshot pairs for a batch of appended revisions.
+struct RevisionPlan {
+    predecessors: Vec<Option<usize>>,
+    analysis_pairs: Vec<(ObjectId, ObjectId)>,
+    correspond_pairs: Vec<(ObjectId, ObjectId)>,
+}
+
 /// A revision's predecessor and the correspondence into the revision.
 #[derive(Debug, Clone, PartialEq)]
 struct Predecessor {
@@ -367,6 +374,41 @@ impl History {
     ///
     /// Returns the errors of `input`'s `analysis` and `links`.
     pub(crate) fn extended(&self, input: HistoryInput<'_>) -> Result<Self, Error> {
+        self.extend_events(input, None)
+    }
+
+    /// Extends this history as [`Self::extended`] does, selecting each new revision's predecessor
+    /// once and passing upcoming analysis and correspondence snapshot pairs to `on_plan` only
+    /// when `input.events` adds two or more revisions.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of `input`'s `analysis` and `links`.
+    pub(crate) fn extended_with_plan(
+        &self,
+        input: HistoryInput<'_>,
+        on_plan: impl FnOnce(Vec<(ObjectId, ObjectId)>, Vec<(ObjectId, ObjectId)>),
+    ) -> Result<Self, Error> {
+        let revision_count = input
+            .events
+            .iter()
+            .filter(|event| matches!(event, Event::Revision(_)))
+            .count();
+        let planned_predecessors = if revision_count >= 2 {
+            let plan = self.plan_revisions(&input.events, revision_count);
+            on_plan(plan.analysis_pairs, plan.correspond_pairs);
+            Some(plan.predecessors.into_iter())
+        } else {
+            None
+        };
+        self.extend_events(input, planned_predecessors)
+    }
+
+    fn extend_events(
+        &self,
+        input: HistoryInput<'_>,
+        mut planned_predecessors: Option<std::vec::IntoIter<Option<usize>>>,
+    ) -> Result<Self, Error> {
         let HistoryInput {
             events,
             prefix,
@@ -374,6 +416,7 @@ impl History {
             analysis,
             links,
         } = input;
+
         let mut history = Self {
             prefix,
             provisional,
@@ -384,7 +427,15 @@ impl History {
             let acted_on = match event {
                 Event::Revision(revision) => {
                     let analysis = analysis(&revision)?;
-                    let predecessor = match history.preceding(&revision) {
+                    let older = match &mut planned_predecessors {
+                        Some(predecessors) => predecessors
+                            .next()
+                            .flatten()
+                            .and_then(|index| history.revisions.get(index))
+                            .map(AsRef::as_ref),
+                        None => history.preceding(&revision),
+                    };
+                    let predecessor = match older {
                         Some(older) => Some(Predecessor {
                             number: older.record.number,
                             links: links(&revision, &older.analysis, &analysis)?,
@@ -437,17 +488,75 @@ impl History {
         Ok(history)
     }
 
-    fn preceding(&self, revision: &RevisionEvent) -> Option<&RevisionData> {
-        let same_branch = match (self.order, &revision.branch) {
-            (HistoryOrder::Checkout, Some(branch)) => self
-                .revisions
+    /// Selects each appended revision's predecessor once and collects the upcoming analysis and
+    /// correspondence snapshot pairs.
+    fn plan_revisions(&self, events: &[Event], revision_count: usize) -> RevisionPlan {
+        let base_len = self.revisions.len();
+        let mut new_branches: Vec<Option<&str>> = Vec::with_capacity(revision_count);
+        let mut new_snapshots: Vec<(&ObjectId, &ObjectId)> = Vec::with_capacity(revision_count);
+        let mut predecessors = Vec::with_capacity(revision_count);
+        let mut analysis_pairs = Vec::with_capacity(revision_count);
+        let mut correspond_pairs = Vec::with_capacity(revision_count);
+        for event in events {
+            let Event::Revision(revision) = event else {
+                continue;
+            };
+            let pred = self.preceding_in(&new_branches, revision.branch.as_deref());
+            analysis_pairs.push((revision.base.clone(), revision.head.clone()));
+            if let Some(older_index) = pred {
+                let older = self
+                    .revisions
+                    .get(older_index)
+                    .map(|older| (&older.record.base, &older.record.head))
+                    .or_else(|| {
+                        older_index
+                            .checked_sub(base_len)
+                            .and_then(|offset| new_snapshots.get(offset).copied())
+                    });
+                if let Some((older_base, older_head)) = older {
+                    if older_head != &revision.head {
+                        correspond_pairs.push((older_head.clone(), revision.head.clone()));
+                    }
+                    if older_base != &revision.base {
+                        correspond_pairs.push((older_base.clone(), revision.base.clone()));
+                    }
+                }
+            }
+            predecessors.push(pred);
+            new_branches.push(revision.branch.as_deref());
+            new_snapshots.push((&revision.base, &revision.head));
+        }
+        RevisionPlan {
+            predecessors,
+            analysis_pairs,
+            correspond_pairs,
+        }
+    }
+
+    fn preceding_in(
+        &self,
+        appended_branches: &[Option<&str>],
+        branch: Option<&str>,
+    ) -> Option<usize> {
+        let base_len = self.revisions.len();
+        let same_branch = match (self.order, branch) {
+            (HistoryOrder::Checkout, Some(branch)) => appended_branches
                 .iter()
-                .rfind(|older| older.record.branch.as_ref() == Some(branch)),
+                .rposition(|older| *older == Some(branch))
+                .map(|offset| base_len + offset)
+                .or_else(|| {
+                    self.revisions
+                        .iter()
+                        .rposition(|older| older.record.branch.as_deref() == Some(branch))
+                }),
             _ => None,
         };
-        same_branch
-            .or_else(|| self.revisions.last())
-            .map(AsRef::as_ref)
+        same_branch.or_else(|| (base_len + appended_branches.len()).checked_sub(1))
+    }
+
+    fn preceding(&self, revision: &RevisionEvent) -> Option<&RevisionData> {
+        let index = self.preceding_in(&[], revision.branch.as_deref())?;
+        self.revisions.get(index).map(AsRef::as_ref)
     }
 
     /// Applies a review action recorded in the log to unit `unit` of revision `revision`, once

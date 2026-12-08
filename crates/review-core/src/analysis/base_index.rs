@@ -11,7 +11,7 @@ use super::build::LazyBlobs;
 use super::copies::{BaseLine, LineId, MAX_ANCHOR_OCCURRENCES, OriginFile, lines, text};
 use super::{Checkpoints, check_cancelled};
 use crate::error::Error;
-use crate::git::{Blob, MAX_TEXT_BLOB_BYTES, TreeBlob};
+use crate::git::{Blob, MAX_TEXT_BLOB_BYTES, Repo, TreeBlob, TreeMap};
 use crate::ids::ObjectId;
 use crate::text::anchorable;
 
@@ -25,6 +25,7 @@ const ARC_HEADER_BYTES: usize = 2 * size_of::<usize>();
 #[derive(Debug, Clone)]
 pub(super) struct SharedBaseIndex {
     slot: Arc<Mutex<Slot>>,
+    trees: TreeMap,
     limit: usize,
     #[cfg(test)]
     builds: Arc<AtomicUsize>,
@@ -36,6 +37,7 @@ impl Default for SharedBaseIndex {
     fn default() -> Self {
         Self {
             slot: Arc::default(),
+            trees: TreeMap::default(),
             limit: BASE_INDEX_BYTES,
             #[cfg(test)]
             builds: Arc::default(),
@@ -133,6 +135,16 @@ impl SharedBaseIndex {
         self.slot.try_lock().is_ok()
     }
 
+    /// Returns the shared bounded `snapshot -> tree` map for replay and live completion.
+    pub(super) fn trees(&self) -> TreeMap {
+        self.trees.clone()
+    }
+
+    /// Resolves and memoizes the immutable root tree OID of `snapshot`.
+    pub(super) fn tree_of(&self, repo: &Repo, snapshot: &ObjectId) -> Result<ObjectId, Error> {
+        self.trees.tree_of(repo, snapshot)
+    }
+
     /// Returns the shared index for `base`, or `None` when the base needs an exact scan.
     pub(super) fn get_or_build(
         &self,
@@ -140,7 +152,7 @@ impl SharedBaseIndex {
         blobs: &mut LazyBlobs,
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
     ) -> Result<Option<Arc<BaseIndex>>, Error> {
-        let tree = blobs.repo().tree_of(base)?;
+        let tree = self.tree_of(blobs.repo(), base)?;
         let mut slot = match self.slot.try_lock() {
             Ok(slot) => slot,
             Err(TryLockError::WouldBlock) => {

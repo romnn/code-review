@@ -20,7 +20,7 @@ impl PrivateRepo {
             // `update SP <ref> NUL <new-oid> NUL <old-oid> NUL`, with no old value to verify.
             input.extend_from_slice(format!("update {name}\0{oid}\0\0").as_bytes());
         }
-        self.ref_transaction(input)
+        self.ref_transaction(&input)
     }
 
     /// Deletes every ref of `names` that exists, in one transaction.
@@ -37,11 +37,11 @@ impl PrivateRepo {
             // `delete SP <ref> NUL <old-oid> NUL`, with no old value to verify.
             input.extend_from_slice(format!("delete {name}\0\0").as_bytes());
         }
-        self.ref_transaction(input)
+        self.ref_transaction(&input)
     }
 
     /// Runs `git update-ref --stdin -z` on the NUL-separated commands of `input`.
-    fn ref_transaction(&self, input: Vec<u8>) -> Result<(), Error> {
+    fn ref_transaction(&self, input: &[u8]) -> Result<(), Error> {
         let mut command = self.repo().command();
         super::durable(&mut command);
         Repo::run_command_with_input(

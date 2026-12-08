@@ -41,7 +41,7 @@ use crate::analysis::{
     UnitKind,
 };
 use crate::error::Error;
-use crate::git::{Blob, BlobReader, ChangeStatus, Repo};
+use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::Language;
 use crate::text::{LineMap, split_lines};
@@ -125,29 +125,17 @@ impl PathMap {
     }
 }
 
-/// Reads and caches blob texts by object ID, spawning `git cat-file` only on first read.
-struct Texts<'a> {
-    repo: &'a Repo,
-    reader: Option<BlobReader>,
+/// Caches decoded blob texts by object ID, reading uncached blobs on demand through a shared
+/// [`LazyBlobReader`].
+#[derive(Default)]
+struct Texts {
     cache: HashMap<ObjectId, Option<String>>,
 }
 
-impl<'a> Texts<'a> {
-    fn new(repo: &'a Repo) -> Self {
-        Self {
-            repo,
-            reader: None,
-            cache: HashMap::new(),
-        }
-    }
-
-    fn get(&mut self, oid: &ObjectId) -> Result<Option<&str>, Error> {
+impl Texts {
+    fn get(&mut self, blobs: &mut LazyBlobReader, oid: &ObjectId) -> Result<Option<&str>, Error> {
         if !self.cache.contains_key(oid) {
-            let reader = match &mut self.reader {
-                Some(reader) => reader,
-                None => self.reader.insert(self.repo.blob_reader()?),
-            };
-            let text = match reader.read(oid)? {
+            let text = match blobs.read(oid)? {
                 Blob::Content(bytes) => String::from_utf8(bytes).ok(),
                 Blob::Oversized { .. } => None,
             };
@@ -192,7 +180,22 @@ pub fn correspond(
     older: &Analysis,
     newer: &Analysis,
 ) -> Result<Correspondence, Error> {
-    correspond_with(repo, older, newer, Rules::Current, true)
+    let mut git = GitSession::new(repo);
+    correspond_in(&mut git, older, newer)
+}
+
+/// Computes the links from `older` to `newer` using `git`'s shared lazy blob reader and any
+/// prefetched diff window.
+///
+/// # Errors
+///
+/// Returns the errors of [`correspond`].
+pub(crate) fn correspond_in(
+    git: &mut GitSession,
+    older: &Analysis,
+    newer: &Analysis,
+) -> Result<Correspondence, Error> {
+    correspond_with(git, older, newer, Rules::Current, true)
 }
 
 /// Computes links with the rules the reviewer saw before archives were introduced.
@@ -206,17 +209,18 @@ pub(crate) fn correspond_before_archive(
     newer: &Analysis,
     renames: Renames,
 ) -> Result<Correspondence, Error> {
-    correspond_with(repo, older, newer, Rules::BeforeArchive(renames), true)
+    let mut git = GitSession::new(repo);
+    correspond_with(&mut git, older, newer, Rules::BeforeArchive(renames), true)
 }
 
 fn correspond_with(
-    repo: &Repo,
+    git: &mut GitSession,
     older: &Analysis,
     newer: &Analysis,
     rules: Rules,
     allow_fast_path: bool,
 ) -> Result<Correspondence, Error> {
-    let links = links_with(repo, older.diff(), newer.diff(), rules, allow_fast_path)?;
+    let links = links_with(git, older.diff(), newer.diff(), rules, allow_fast_path)?;
     Ok(Correspondence {
         format: CORRESPONDENCE_FORMAT,
         older: older.digest.clone(),
@@ -226,43 +230,36 @@ fn correspond_with(
 }
 
 pub(crate) fn correspond_diffs(
-    repo: &Repo,
+    git: &mut GitSession,
     older: Diff<'_>,
     newer: Diff<'_>,
 ) -> Result<Vec<Link>, Error> {
-    links_with(repo, older, newer, Rules::Current, true)
+    links_with(git, older, newer, Rules::Current, true)
 }
 
 fn links_with(
-    repo: &Repo,
+    git: &mut GitSession,
     older: Diff<'_>,
     newer: Diff<'_>,
     rules: Rules,
     allow_fast_path: bool,
 ) -> Result<Vec<Link>, Error> {
-    let mut texts = Texts::new(repo);
     let renames = rules.renames();
-    let head_map = path_map(repo, &mut texts, older.head, newer.head, renames)?;
-    let base_map = path_map(repo, &mut texts, older.base, newer.base, renames)?;
+    let mut texts = Texts::default();
+    let head_map = path_map(git, older.head, newer.head, &mut texts, renames)?;
+    let base_map = path_map(git, older.base, newer.base, &mut texts, renames)?;
     let pairs = file_pairs(older, newer, &head_map, &base_map);
 
-    let mut edges = CandidateEdges::default();
+    let mut edges = CandidateEdges::new(allow_fast_path);
     let mut pair_maps = Vec::with_capacity(pairs.len());
     for (pair_index, pair) in pairs.iter().enumerate() {
-        let maps = collect_pair_edges(
-            older,
-            newer,
-            pair,
-            pair_index,
-            &mut texts,
-            &mut edges,
-            allow_fast_path,
-        )?;
+        let maps = edges.collect_pair(older, newer, pair, pair_index, git.blobs(), &mut texts)?;
         pair_maps.push(maps);
     }
     let CandidateEdges {
         mut edges,
         identical,
+        ..
     } = edges;
 
     // A unit paired with its identical counterpart has no other candidate: any other edge
@@ -319,94 +316,110 @@ fn links_with(
 }
 
 /// Candidate edges collected across file pairs before filtering.
-#[derive(Default)]
 struct CandidateEdges {
     /// Candidate edges, each with the index of the file pair whose line maps produced it.
     edges: BTreeMap<Edge, usize>,
     /// Edges between units of files that are the same on both revisions, with equal evidence.
     identical: BTreeSet<Edge>,
-}
-
-/// Collects candidate edges for one paired file, skipping blob reads and line maps when
-/// `allow_fast_path` holds and an unambiguous same-entry file pairs every unit on both sides by
-/// unique evidence.
-fn collect_pair_edges(
-    older: Diff<'_>,
-    newer: Diff<'_>,
-    pair: &FilePair,
-    pair_index: usize,
-    texts: &mut Texts<'_>,
-    out: &mut CandidateEdges,
     allow_fast_path: bool,
-) -> Result<SideMaps, Error> {
-    let (Some(older_file), Some(newer_file)) =
-        (older.files.get(pair.older), newer.files.get(pair.newer))
-    else {
-        return Ok(SideMaps::default());
-    };
-    let same_unambiguous = !pair.ambiguous && same_file(older_file, newer_file);
-    let ident = if same_unambiguous {
-        identical_edges(older, older_file, newer, newer_file)
-    } else {
-        Vec::new()
-    };
-    // When every unit on both sides is covered by unique identical evidence, `edges.retain`
-    // discards any other edge touching those units anyway, so line maps and blob reads for this
-    // file are unneeded.
-    if allow_fast_path
-        && same_unambiguous
-        && ident.len() == older_file.units.len()
-        && ident.len() == newer_file.units.len()
-    {
-        for edge in ident {
-            out.edges.insert(edge, pair_index);
-            out.identical.insert(edge);
-        }
-        return Ok(SideMaps::default());
-    }
-    let maps = SideMaps {
-        head: side_map(
-            texts,
-            pair.head,
-            older_file.new.as_ref(),
-            newer_file.new.as_ref(),
-        )?,
-        base: side_map(
-            texts,
-            pair.base,
-            older_file.old.as_ref(),
-            newer_file.old.as_ref(),
-        )?,
-    };
-    let found = chunk_edges(older, older_file, newer, newer_file, &maps)
-        .into_iter()
-        .chain(file_unit_edges(older, older_file, newer, newer_file));
-    for edge in found {
-        out.edges.insert(edge, pair_index);
-    }
-    for edge in ident {
-        out.edges.insert(edge, pair_index);
-        out.identical.insert(edge);
-    }
-    Ok(maps)
 }
 
-/// Maps the paths of snapshot `from` to snapshot `to` through git's rename detection.
+impl CandidateEdges {
+    fn new(allow_fast_path: bool) -> Self {
+        Self {
+            edges: BTreeMap::new(),
+            identical: BTreeSet::new(),
+            allow_fast_path,
+        }
+    }
+
+    /// Collects candidate edges for one paired file, skipping blob reads and line maps when
+    /// `allow_fast_path` holds and an unambiguous same-entry file pairs every unit on both sides
+    /// by unique evidence.
+    fn collect_pair(
+        &mut self,
+        older: Diff<'_>,
+        newer: Diff<'_>,
+        pair: &FilePair,
+        pair_index: usize,
+        blobs: &mut LazyBlobReader,
+        texts: &mut Texts,
+    ) -> Result<SideMaps, Error> {
+        let (Some(older_file), Some(newer_file)) =
+            (older.files.get(pair.older), newer.files.get(pair.newer))
+        else {
+            return Ok(SideMaps::default());
+        };
+        let same_unambiguous = !pair.ambiguous && same_file(older_file, newer_file);
+        let ident = if same_unambiguous {
+            identical_edges(older, older_file, newer, newer_file)
+        } else {
+            Vec::new()
+        };
+        // When every unit on both sides is covered by unique identical evidence, `edges.retain`
+        // discards any other edge touching those units anyway, so line maps and blob reads for
+        // this file are unneeded.
+        if self.allow_fast_path
+            && same_unambiguous
+            && ident.len() == older_file.units.len()
+            && ident.len() == newer_file.units.len()
+        {
+            for edge in ident {
+                self.edges.insert(edge, pair_index);
+                self.identical.insert(edge);
+            }
+            return Ok(SideMaps::default());
+        }
+        let maps = SideMaps {
+            head: side_map(
+                blobs,
+                texts,
+                pair.head,
+                older_file.new.as_ref(),
+                newer_file.new.as_ref(),
+            )?,
+            base: side_map(
+                blobs,
+                texts,
+                pair.base,
+                older_file.old.as_ref(),
+                newer_file.old.as_ref(),
+            )?,
+        };
+        let found = chunk_edges(older, older_file, newer, newer_file, &maps)
+            .into_iter()
+            .chain(file_unit_edges(older, older_file, newer, newer_file));
+        for edge in found {
+            self.edges.insert(edge, pair_index);
+        }
+        for edge in ident {
+            self.edges.insert(edge, pair_index);
+            self.identical.insert(edge);
+        }
+        Ok(maps)
+    }
+}
+
+/// Maps the paths of one snapshot to the next, releasing the raw cross-revision diff before
+/// returning so head and base diffs are never held simultaneously.
 fn path_map(
-    repo: &Repo,
-    texts: &mut Texts<'_>,
+    git: &mut GitSession,
     from: &ObjectId,
     to: &ObjectId,
+    texts: &mut Texts,
     renames: Renames,
 ) -> Result<PathMap, Error> {
-    let mut map = PathMap::identity();
     if from == to {
-        return Ok(map);
+        return Ok(PathMap::identity());
     }
     let changes = match renames {
-        Renames::Fixed => repo.diff_tree_fixed(from, to)?,
-        Renames::Configured => repo.diff_tree(from, to)?,
+        Renames::Fixed => git.diff_tree_fixed(from, to)?,
+        Renames::Configured => git.diff_tree(from, to)?,
     };
+    let mut map = PathMap::identity();
+    if changes.is_empty() {
+        return Ok(map);
+    }
     let sources: Vec<_> = changes
         .iter()
         .filter(|change| {
@@ -442,7 +455,14 @@ fn path_map(
                             .iter()
                             .any(|other| other.path != new.path && other.oid == new.oid)
                 } else {
-                    inexact_rename_is_ambiguous(texts, old, new, &sources, &destinations)?
+                    inexact_rename_is_ambiguous(
+                        git.blobs(),
+                        texts,
+                        old,
+                        new,
+                        &sources,
+                        &destinations,
+                    )?
                 };
                 if ambiguous {
                     map.ambiguous.insert(old.path.clone());
@@ -459,7 +479,8 @@ fn path_map(
 /// The similarity is a line-multiset estimate rather than git's exact score, so ties and near
 /// ties count as ambiguous, which only ever reopens more code.
 fn inexact_rename_is_ambiguous(
-    texts: &mut Texts<'_>,
+    blobs: &mut LazyBlobReader,
+    texts: &mut Texts,
     old: &crate::git::RawSide,
     new: &crate::git::RawSide,
     sources: &[crate::git::RawSide],
@@ -468,15 +489,15 @@ fn inexact_rename_is_ambiguous(
     if sources.len() + destinations.len() > MAX_RENAME_CANDIDATES {
         return Ok(true);
     }
-    let Some(old_text) = texts.get(&old.oid)?.map(str::to_owned) else {
+    let Some(old_text) = texts.get(blobs, &old.oid)?.map(str::to_owned) else {
         return Ok(true);
     };
-    let Some(new_text) = texts.get(&new.oid)?.map(str::to_owned) else {
+    let Some(new_text) = texts.get(blobs, &new.oid)?.map(str::to_owned) else {
         return Ok(true);
     };
     let chosen = similarity(&old_text, &new_text);
     for other in destinations.iter().filter(|other| other.path != new.path) {
-        let Some(other_text) = texts.get(&other.oid)? else {
+        let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
         if similarity(&old_text, other_text) >= chosen {
@@ -484,7 +505,7 @@ fn inexact_rename_is_ambiguous(
         }
     }
     for other in sources.iter().filter(|other| other.path != old.path) {
-        let Some(other_text) = texts.get(&other.oid)? else {
+        let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
         if similarity(other_text, &new_text) >= chosen {
@@ -587,7 +608,8 @@ struct Edge {
 }
 
 fn side_map(
-    texts: &mut Texts<'_>,
+    blobs: &mut LazyBlobReader,
+    texts: &mut Texts,
     linked: bool,
     older: Option<&crate::analysis::EntrySide>,
     newer: Option<&crate::analysis::EntrySide>,
@@ -595,13 +617,13 @@ fn side_map(
     let (true, Some(older), Some(newer)) = (linked, older, newer) else {
         return Ok(None);
     };
-    let Some(older_text) = texts.get(&older.oid)?.map(str::to_owned) else {
+    let Some(older_text) = texts.get(blobs, &older.oid)?.map(str::to_owned) else {
         return Ok(None);
     };
     if older.oid == newer.oid {
         return Ok(Some(LineMap::identity(split_lines(&older_text).len())));
     }
-    let Some(newer_text) = texts.get(&newer.oid)? else {
+    let Some(newer_text) = texts.get(blobs, &newer.oid)? else {
         return Ok(None);
     };
     Ok(Some(LineMap::new(
@@ -945,7 +967,7 @@ fn classify(
     newer: &mut Side<'_, '_>,
     maps: &SideMaps,
     rules: Rules,
-    texts: &Texts<'_>,
+    texts: &Texts,
 ) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
@@ -1040,7 +1062,7 @@ fn replayed_base(
     older_file: &FileChange,
     newer_file: &FileChange,
     maps: &SideMaps,
-    texts: &Texts<'_>,
+    texts: &Texts,
 ) -> bool {
     let Some(base) = &maps.base else {
         return false;
@@ -1074,7 +1096,7 @@ fn same_json_array(
     older_file: &FileChange,
     newer_file: &FileChange,
     head: &LineMap,
-    texts: &Texts<'_>,
+    texts: &Texts,
 ) -> bool {
     if older_file.language != Some(Language::Json) || newer_file.language != Some(Language::Json) {
         return false;
@@ -1304,27 +1326,27 @@ mod tests {
 
         let repo = Repo::discover(dir.path())?;
         let analysis = analyze(&repo, &base, &head)?;
-        let mut texts = Texts::new(&repo);
+        let mut blobs = LazyBlobReader::new(&repo);
+        let mut texts = Texts::default();
         let pairs = file_pairs(
             analysis.diff(),
             analysis.diff(),
             &PathMap::identity(),
             &PathMap::identity(),
         );
-        let mut edges = CandidateEdges::default();
+        let mut edges = CandidateEdges::new(true);
         for (index, pair) in pairs.iter().enumerate() {
-            collect_pair_edges(
+            edges.collect_pair(
                 analysis.diff(),
                 analysis.diff(),
                 pair,
                 index,
+                &mut blobs,
                 &mut texts,
-                &mut edges,
-                true,
             )?;
         }
         assert!(
-            texts.reader.is_none(),
+            !blobs.reader_started(),
             "same-entry unique-evidence fast path must not spawn git cat-file"
         );
         assert_eq!(edges.identical.len(), analysis.units.len());
@@ -1401,7 +1423,8 @@ mod tests {
         let older = analyze(&repo, &base, &rev1)?;
         let newer = analyze(&repo, &base, &rev2)?;
         let fast = correspond(&repo, &older, &newer)?;
-        let full = correspond_with(&repo, &older, &newer, Rules::Current, false)?;
+        let mut git = GitSession::new(&repo);
+        let full = correspond_with(&mut git, &older, &newer, Rules::Current, false)?;
         assert_eq!(fast, full);
         assert_ne!(fast.links, []);
         Ok(())
