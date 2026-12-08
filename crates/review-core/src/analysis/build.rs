@@ -559,6 +559,11 @@ impl LazyBlobs {
         self.reader()?.read(oid)
     }
 
+    #[cfg(test)]
+    pub(super) fn reader_started(&self) -> bool {
+        self.reader.is_some()
+    }
+
     /// The reader, started on first use.
     pub(super) fn reader(&mut self) -> Result<&mut BlobReader, Error> {
         let reader = match self.reader.take() {
