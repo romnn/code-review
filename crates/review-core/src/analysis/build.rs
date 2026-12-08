@@ -136,6 +136,7 @@ pub struct AnalysisDraft {
     regions: HashMap<UnitIndex, usize>,
     repo: Repo,
     index: Option<SharedBaseIndex>,
+    parses: Option<SharedParseCache>,
     pub(crate) base_tree: Option<ObjectId>,
     key: DiffKey,
 }
@@ -275,6 +276,7 @@ impl AnalysisDraft {
                 &mut self.units,
                 &self.regions,
                 &mut LazyBlobs::new(&self.repo),
+                self.parses.as_ref(),
             )?
         } else {
             Annotations::default()
@@ -351,6 +353,7 @@ pub(crate) fn build_diff(
 
     let mut builder = Builder {
         blobs: LazyBlobs::new(repo),
+        parses: cache.map(|cache| cache.parses.clone()),
         files: Vec::with_capacity(keys.len()),
         coverage: Vec::with_capacity(keys.len()),
         units: Vec::new(),
@@ -384,6 +387,7 @@ pub(crate) fn build_diff(
         regions: builder.regions,
         repo: builder.blobs.repo,
         index: cache.map(|cache| cache.base.clone()),
+        parses: builder.parses,
         base_tree: None,
         key: DiffKey(inputs_digest.into()),
     })
@@ -474,11 +478,13 @@ fn detect_moves(
     units: &mut [Unit],
     regions: &HashMap<UnitIndex, usize>,
     blobs: &mut LazyBlobs,
+    parses: Option<&SharedParseCache>,
 ) -> Result<Annotations, Error> {
     let mut annotations = tracing::info_span!("moves")
         .in_scope(|| moves_and_copies(scope, blobs, files, coverage, units, regions))?;
     let mut proof = MoveProof {
         blobs,
+        parses,
         cancelled: scope.cancelled,
         texts: HashMap::new(),
         budget: MOVE_PROOF_BUDGET,
@@ -492,9 +498,15 @@ fn detect_moves(
         }
     }
     moves::cover(units, &annotations.moves);
-    let MoveProof { blobs, texts, .. } = proof;
+    let MoveProof {
+        blobs,
+        parses,
+        texts,
+        ..
+    } = proof;
     let mut sources = MoveSources {
         blobs,
+        parses,
         cancelled: scope.cancelled,
         texts,
         parsed: HashMap::new(),
@@ -596,6 +608,7 @@ enum SideContent {
 
 struct Builder {
     blobs: LazyBlobs,
+    parses: Option<SharedParseCache>,
     files: Vec<FileChange>,
     coverage: Vec<copies::FileCoverage>,
     units: Vec<Unit>,
@@ -698,8 +711,15 @@ impl Builder {
             let file_chunks = chunks(
                 key.language,
                 key.alignment,
-                file_texts.old.as_deref(),
-                file_texts.new.as_deref(),
+                file_texts.old.as_deref().map(|text| TextSide {
+                    text,
+                    oid: old.as_ref().map(|side| &side.oid),
+                }),
+                file_texts.new.as_deref().map(|text| TextSide {
+                    text,
+                    oid: new.as_ref().map(|side| &side.oid),
+                }),
+                self.parses.as_ref(),
             );
             formatting_only = file_chunks.formatting_only;
             units.reserve(file_chunks.chunks.len());
@@ -948,10 +968,10 @@ struct CachedUnit {
     region: Option<usize>,
 }
 
-/// One entry in [`FileEvidenceCache`], tracked with its byte estimate and LRU tick.
+/// One entry in a [`ByteLru`], tracked with its byte estimate and LRU tick.
 #[derive(Debug)]
-struct CacheEntry {
-    file: Arc<CachedFile>,
+struct LruEntry<V> {
+    value: Arc<V>,
     bytes: usize,
     tick: u64,
 }
@@ -959,13 +979,23 @@ struct CacheEntry {
 /// Maximum bytes of pre-move file-local evidence kept in memory across captures of a review.
 const FILE_EVIDENCE_CACHE_LIMIT: usize = 64 << 20;
 
-/// Bounded file-local and base tree evidence shared across clones and captures of a review.
+/// Charged entry budget for parsed syntax data kept across captures and revisions of a review.
 ///
-/// The file LRU is locked only for lookups and inserts, independently of the base index.
+/// Matches [`FILE_EVIDENCE_CACHE_LIMIT`] so a review retains its active working set of parsed
+/// files within a bounded charged entry budget; hash-table and recency-tree slack are not
+/// included in the estimate.
+const PARSE_CACHE_LIMIT: usize = 64 << 20;
+
+/// Bounded file-local, syntax parse, and base tree evidence shared across clones and captures of
+/// a review.
+///
+/// Each cache takes its own lock only for lookups and inserts, never while parsing or reading Git
+/// blobs.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SharedEvidenceCache {
     inner: Arc<Mutex<FileEvidenceCache>>,
     base: SharedBaseIndex,
+    parses: SharedParseCache,
 }
 
 impl SharedEvidenceCache {
@@ -988,7 +1018,8 @@ impl SharedEvidenceCache {
     }
 
     fn insert(&self, key: FileEvidenceKey, file: Arc<CachedFile>) {
-        self.lock().insert(key, file);
+        let bytes = entry_bytes(&key, &file);
+        self.lock().insert(key, file, bytes);
     }
 
     #[cfg(test)]
@@ -1001,11 +1032,14 @@ impl SharedEvidenceCache {
     }
 }
 
-/// Inner state of [`SharedEvidenceCache`].
+/// Inner state of [`SharedEvidenceCache`]'s file-local LRU.
+type FileEvidenceCache = ByteLru<FileEvidenceKey, CachedFile>;
+
+/// Byte-bounded least-recently-used cache shared behind a mutex.
 #[derive(Debug)]
-struct FileEvidenceCache {
-    entries: HashMap<Arc<FileEvidenceKey>, CacheEntry>,
-    order: BTreeMap<u64, Arc<FileEvidenceKey>>,
+struct ByteLru<K, V> {
+    entries: HashMap<Arc<K>, LruEntry<V>>,
+    order: BTreeMap<u64, Arc<K>>,
     retained_bytes: usize,
     limit: usize,
     clock: u64,
@@ -1019,7 +1053,7 @@ impl Default for FileEvidenceCache {
     }
 }
 
-impl FileEvidenceCache {
+impl<K, V> ByteLru<K, V> {
     fn with_limit(limit: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -1031,12 +1065,14 @@ impl FileEvidenceCache {
             hits: 0,
         }
     }
+}
 
-    fn get(&mut self, key: &FileEvidenceKey) -> Option<Arc<CachedFile>> {
+impl<K: Eq + std::hash::Hash, V> ByteLru<K, V> {
+    fn get(&mut self, key: &K) -> Option<Arc<V>> {
         let (stored_key, entry) = self.entries.get_key_value(key)?;
         let stored_key = Arc::clone(stored_key);
         let old_tick = entry.tick;
-        let file = Arc::clone(&entry.file);
+        let value = Arc::clone(&entry.value);
         self.order.remove(&old_tick);
         self.clock += 1;
         #[cfg(test)]
@@ -1048,11 +1084,10 @@ impl FileEvidenceCache {
             entry.tick = tick;
         }
         self.order.insert(tick, stored_key);
-        Some(file)
+        Some(value)
     }
 
-    fn insert(&mut self, key: FileEvidenceKey, file: Arc<CachedFile>) {
-        let bytes = entry_bytes(&key, &file);
+    fn insert(&mut self, key: K, value: Arc<V>, bytes: usize) {
         if bytes > self.limit {
             return;
         }
@@ -1072,9 +1107,163 @@ impl FileEvidenceCache {
         let tick = self.clock;
         let key = Arc::new(key);
         self.order.insert(tick, Arc::clone(&key));
-        self.entries.insert(key, CacheEntry { file, bytes, tick });
+        self.entries.insert(key, LruEntry { value, bytes, tick });
         self.retained_bytes += bytes;
     }
+}
+
+/// Bounded syntax parse cache shared across clones, captures, and revisions of a review.
+///
+/// Entries are keyed by `(blob OID, language)` and charged an estimate covering the cached
+/// [`syntax::ParsedFile`] capacities (canonical bytes, tokens, and gap ranges) plus its key,
+/// slot, and `Arc` headers.
+/// The lock is held only for lookups and inserts, never while parsing or shrinking buffers.
+#[derive(Clone)]
+struct SharedParseCache {
+    inner: Arc<Mutex<ByteLru<ParsedKey, syntax::ParsedFile>>>,
+    limit: usize,
+}
+
+impl Default for SharedParseCache {
+    fn default() -> Self {
+        Self::with_limit(PARSE_CACHE_LIMIT)
+    }
+}
+
+impl std::fmt::Debug for SharedParseCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedParseCache")
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Canonical bytes of an original file held across move-proof hybrids.
+///
+/// Borrows from a cached parse when shared with the LRU, or owns only the `canonical` buffer
+/// when uniquely owned (uncached or unadmitted) so `tokens` and `gaps` are dropped before parsing
+/// the hybrids.
+enum OriginalCanonical {
+    Cached(Arc<syntax::ParsedFile>),
+    Owned(Vec<u8>),
+}
+
+impl OriginalCanonical {
+    fn from_parse(parsed: Arc<syntax::ParsedFile>) -> Option<Self> {
+        match Arc::try_unwrap(parsed) {
+            Ok(owned) => Some(Self::Owned(owned.canonical?)),
+            Err(shared) => {
+                shared.canonical.as_ref()?;
+                Some(Self::Cached(shared))
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Cached(parsed) => parsed.canonical.as_deref().unwrap_or_default(),
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+impl SharedParseCache {
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(ByteLru::with_limit(limit))),
+            limit,
+        }
+    }
+
+    fn get(&self, oid: &ObjectId, language: Language) -> Option<Arc<syntax::ParsedFile>> {
+        let key = ParsedKey {
+            oid: oid.clone(),
+            language,
+        };
+        self.lock().get(&key)
+    }
+
+    /// Admits `parsed` into the LRU if it fits the charged entry budget; an unadmitted parse is
+    /// returned uniquely owned by the caller.
+    fn insert(
+        &self,
+        oid: &ObjectId,
+        language: Language,
+        mut parsed: syntax::ParsedFile,
+    ) -> Arc<syntax::ParsedFile> {
+        let overhead = parse_entry_overhead(oid);
+        if overhead.saturating_add(parsed.used_bytes()) > self.limit {
+            return Arc::new(parsed);
+        }
+        parsed.shrink_to_fit();
+        let bytes = overhead.saturating_add(parsed.allocated_bytes());
+        let parsed = Arc::new(parsed);
+        let key = ParsedKey {
+            oid: oid.clone(),
+            language,
+        };
+        self.lock().insert(key, Arc::clone(&parsed), bytes);
+        parsed
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ByteLru<ParsedKey, syntax::ParsedFile>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Fixed per-entry overhead in [`SharedParseCache`]: the LRU slot, key, OID bytes, and `Arc`
+/// headers.
+fn parse_entry_overhead(oid: &ObjectId) -> usize {
+    size_of::<LruEntry<syntax::ParsedFile>>()
+        + size_of::<ParsedKey>()
+        + oid.as_str().len()
+        + 4 * size_of::<usize>()
+}
+
+/// Admits a freshly parsed `side` into `cache` when keyed by a blob OID.
+fn store_side(
+    cache: Option<&SharedParseCache>,
+    language: Language,
+    side: TextSide<'_>,
+    parsed: syntax::ParsedFile,
+) -> Arc<syntax::ParsedFile> {
+    match (cache, side.oid) {
+        (Some(cache), Some(oid)) => cache.insert(oid, language, parsed),
+        _ => Arc::new(parsed),
+    }
+}
+
+/// Parses `side` as `language` and admits it into `cache` when keyed by a blob OID.
+fn parse_and_store(
+    cache: Option<&SharedParseCache>,
+    language: Language,
+    side: TextSide<'_>,
+) -> Option<Arc<syntax::ParsedFile>> {
+    let parsed = syntax::parse(language, side.text)?;
+    Some(store_side(cache, language, side, parsed))
+}
+
+/// Reuses `(oid, language)` from `cache`, or parses and admits it on miss.
+fn fetch_blob(
+    cache: Option<&SharedParseCache>,
+    oid: &ObjectId,
+    language: Language,
+    text: &str,
+) -> Option<Arc<syntax::ParsedFile>> {
+    if let Some(cache) = cache
+        && let Some(parsed) = cache.get(oid, language)
+    {
+        return Some(parsed);
+    }
+    parse_and_store(
+        cache,
+        language,
+        TextSide {
+            text,
+            oid: Some(oid),
+        },
+    )
 }
 
 /// Approximate heap footprint of one cached file and its key.
@@ -1103,7 +1292,11 @@ fn entry_bytes(key: &FileEvidenceKey, file: &CachedFile) -> usize {
                 }
         })
         .sum();
-    size_of::<CacheEntry>() + size_of::<CachedFile>() + key_bytes + target_bytes + unit_bytes
+    size_of::<LruEntry<CachedFile>>()
+        + size_of::<CachedFile>()
+        + key_bytes
+        + target_bytes
+        + unit_bytes
 }
 
 #[derive(Clone)]
@@ -1207,26 +1400,36 @@ fn move_is_formatting_only(
     let splice = |text: &str, range: &Range<usize>, with: &str| {
         Some([text.get(..range.start)?, with, text.get(range.end..)?].concat())
     };
-    let canonical = |text: &str| syntax::parse(language, text).and_then(|parsed| parsed.canonical);
     let (Some(forward), Some(backward)) = (
         splice(&new_text, &target, source_text),
         splice(&old_text, &source, target_text),
     ) else {
         return Ok(false);
     };
-    let new_canonical = canonical(&new_text);
-    let old_canonical = canonical(&old_text);
-    Ok(new_canonical.is_some()
-        && old_canonical.is_some()
-        && canonical(&forward) == new_canonical
-        && canonical(&backward) == old_canonical)
+    let Some(new_canonical) = fetch_blob(proof.parses, &new.oid, language, &new_text)
+        .and_then(OriginalCanonical::from_parse)
+    else {
+        return Ok(false);
+    };
+    let Some(old_canonical) = fetch_blob(proof.parses, &old.oid, language, &old_text)
+        .and_then(OriginalCanonical::from_parse)
+    else {
+        return Ok(false);
+    };
+    let canonical = |text: &str| syntax::parse(language, text).and_then(|parsed| parsed.canonical);
+    Ok(
+        canonical(&forward).as_deref() == Some(new_canonical.as_slice())
+            && canonical(&backward).as_deref() == Some(old_canonical.as_slice()),
+    )
 }
 
-/// What the proofs of a revision's moves share: the blob reader, the texts already read, each
-/// read once however many moves it takes part in, and what is left of the parse budget, which
-/// bounds the texts kept too: a move past it ends the proofs and drops them.
+/// What the proofs of a revision's moves share: the blob reader, the shared parse cache, the
+/// texts already read, each read once however many moves it takes part in, and what is left of
+/// the parse budget, which bounds the texts kept too: a move past it ends the proofs and drops
+/// them.
 struct MoveProof<'a> {
     blobs: &'a mut LazyBlobs,
+    parses: Option<&'a SharedParseCache>,
     cancelled: &'a dyn Fn() -> bool,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     budget: usize,
@@ -1259,6 +1462,7 @@ const MOVE_SCRIPT_BUDGET: usize = 64 << 20;
 /// of each chunk side a move's end reads start.
 struct MoveSources<'a> {
     blobs: &'a mut LazyBlobs,
+    parses: Option<&'a SharedParseCache>,
     cancelled: &'a dyn Fn() -> bool,
     texts: HashMap<ObjectId, Option<Rc<str>>>,
     parsed: HashMap<ParsedKey, Option<Rc<ParsedText>>>,
@@ -1268,7 +1472,7 @@ struct MoveSources<'a> {
 }
 
 /// A file parsed in a language.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct ParsedKey {
     oid: ObjectId,
     language: Language,
@@ -1278,7 +1482,7 @@ struct ParsedKey {
 struct ParsedText {
     text: Rc<str>,
     lines: LineStarts,
-    parsed: syntax::ParsedFile,
+    parsed: Arc<syntax::ParsedFile>,
 }
 
 impl MoveSources<'_> {
@@ -1320,7 +1524,7 @@ impl MoveSources<'_> {
                 return None;
             };
             self.budget = left;
-            let parsed = syntax::parse(language, &text)?;
+            let parsed = fetch_blob(self.parses, oid, language, &text)?;
             Some(Rc::new(ParsedText {
                 lines: LineStarts::of(&text),
                 text,
@@ -1622,25 +1826,68 @@ fn parse_workers_for(old: &str, new: &str) -> Option<&'static rayon::ThreadPool>
         .as_ref()
 }
 
+/// One side of a text diff passed to [`chunks`], with its blob OID when the text came from Git.
+#[derive(Clone, Copy)]
+struct TextSide<'a> {
+    text: &'a str,
+    oid: Option<&'a ObjectId>,
+}
+
+#[cfg(test)]
+impl<'a> TextSide<'a> {
+    fn unkeyed(text: &'a str) -> Self {
+        Self { text, oid: None }
+    }
+}
+
+/// Parses both sides of a modified file, reusing cached parses by `(oid, language)` and running
+/// `rayon::join` only when both sides miss and are large enough to benefit.
+///
+/// Parallel misses are admitted to `cache` after the join in old-then-new order so LRU eviction
+/// does not depend on worker completion order.
+fn parse_pair(
+    cache: Option<&SharedParseCache>,
+    language: Language,
+    old: TextSide<'_>,
+    new: TextSide<'_>,
+) -> Option<(Arc<syntax::ParsedFile>, Arc<syntax::ParsedFile>)> {
+    let lookup = |side: TextSide<'_>| cache?.get(side.oid?, language);
+    let (old_hit, new_hit) = (lookup(old), lookup(new));
+    if old_hit.is_none()
+        && new_hit.is_none()
+        && let Some(workers) = parse_workers_for(old.text, new.text)
+    {
+        let (old_parsed, new_parsed) = workers.install(|| {
+            rayon::join(
+                || syntax::parse(language, old.text),
+                || syntax::parse(language, new.text),
+            )
+        });
+        let old_parsed = old_parsed.map(|parsed| store_side(cache, language, old, parsed));
+        let new_parsed = new_parsed.map(|parsed| store_side(cache, language, new, parsed));
+        return old_parsed.zip(new_parsed);
+    }
+    let resolve = |hit: Option<Arc<syntax::ParsedFile>>, side: TextSide<'_>| {
+        hit.or_else(|| parse_and_store(cache, language, side))
+    };
+    Some((resolve(old_hit, old)?, resolve(new_hit, new)?))
+}
+
 fn chunks(
     language: Option<Language>,
     alignment: Alignment,
-    old_text: Option<&str>,
-    new_text: Option<&str>,
+    old_side: Option<TextSide<'_>>,
+    new_side: Option<TextSide<'_>>,
+    cache: Option<&SharedParseCache>,
 ) -> FileChunks {
-    let old = Side::new(old_text.unwrap_or(""));
-    let new = Side::new(new_text.unwrap_or(""));
+    let old = Side::new(old_side.map_or("", |side| side.text));
+    let new = Side::new(new_side.map_or("", |side| side.text));
     let hunks = alignment.hunks(&old.lines, &new.lines);
 
     // The formatting proof needs both whole files; additions and deletions have nothing to prove.
-    let parsed = match (language, old_text, new_text) {
-        (Some(language), Some(old_text), Some(new_text)) if !hunks.is_empty() => {
-            let parse = |text| syntax::parse(language, text);
-            let (old, new) = parse_workers_for(old_text, new_text).map_or_else(
-                || (parse(old_text), parse(new_text)),
-                |workers| workers.install(|| rayon::join(|| parse(old_text), || parse(new_text))),
-            );
-            old.zip(new)
+    let parsed = match (language, old_side, new_side) {
+        (Some(language), Some(old_side), Some(new_side)) if !hunks.is_empty() => {
+            parse_pair(cache, language, old_side, new_side)
         }
         _ => None,
     };
@@ -1653,7 +1900,9 @@ fn chunks(
         formatting_only,
         old: &old,
         new: &new,
-        parsed: parsed.as_ref(),
+        parsed: parsed
+            .as_ref()
+            .map(|(old_parsed, new_parsed)| (old_parsed.as_ref(), new_parsed.as_ref())),
     };
     let mut budget = CHUNK_PROOF_BUDGET;
     let chunks = hunks
@@ -1704,7 +1953,7 @@ struct FileParse<'a> {
     formatting_only: bool,
     old: &'a Side<'a>,
     new: &'a Side<'a>,
-    parsed: Option<&'a (syntax::ParsedFile, syntax::ParsedFile)>,
+    parsed: Option<(&'a syntax::ParsedFile, &'a syntax::ParsedFile)>,
 }
 
 /// The formatting proof and edit script of one chunk.
@@ -1831,7 +2080,7 @@ fn chunk_is_formatting_only(
     language: Option<Language>,
     old: &Side<'_>,
     new: &Side<'_>,
-    parsed: Option<&(syntax::ParsedFile, syntax::ParsedFile)>,
+    parsed: Option<(&syntax::ParsedFile, &syntax::ParsedFile)>,
     hunk: &text::Hunk,
     budget: &mut usize,
 ) -> bool {
@@ -1906,10 +2155,11 @@ mod tests {
 
     use super::{
         Chunk, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof, MoveSources,
-        SharedBaseIndex, SharedEvidenceCache, Side, analyze_diff, analyze_with_cache,
-        chunk_is_formatting_only, chunks, escape_bytes,
+        OriginalCanonical, SharedBaseIndex, SharedEvidenceCache, SharedParseCache, Side, TextSide,
+        analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks, escape_bytes,
+        fetch_blob, move_is_formatting_only,
     };
-    use crate::analysis::{Alignment, Analysis, EditKind, FileUnit, NoiseCategory};
+    use crate::analysis::{Alignment, Analysis, EditKind, FileUnit, MoveKind, NoiseCategory};
     use crate::error::Error;
     use crate::git::Repo;
     use crate::ids::{ObjectId, UnitIndex};
@@ -2278,6 +2528,7 @@ mod tests {
         let mut blobs = LazyBlobs::new(&repo);
         let mut proof = MoveProof {
             blobs: &mut blobs,
+            parses: None,
             cancelled: &|| false,
             texts: HashMap::new(),
             budget: MOVE_PROOF_BUDGET,
@@ -2285,6 +2536,7 @@ mod tests {
         assert!(matches!(proof.text(&absent), Err(Error::MissingObject(_))));
         let mut scripts = MoveSources {
             blobs: &mut blobs,
+            parses: None,
             cancelled: &|| false,
             texts: HashMap::new(),
             parsed: HashMap::new(),
@@ -2542,6 +2794,7 @@ mod tests {
                 {edited_block}"},
         )?;
         let second = commit_all(dir.path(), "move with edit")?;
+        let hits_before_second = cache.parses.lock().hits;
         let with_edit = check_cached(&repo, &base, &second, &cache)?;
         assert_eq!(with_edit.moves.len(), 1);
         assert_eq!(
@@ -2549,8 +2802,14 @@ mod tests {
             crate::analysis::MoveKind::MovedWithEdits
         );
         assert_ne!(with_edit.moves[0].edits, []);
+        assert!(
+            cache.parses.lock().hits > hits_before_second,
+            "move edit script must reuse parses cached from file comparisons"
+        );
 
-        // Third capture makes the move exact; `source.rs` still hits cache and must become moved.
+        // Third capture makes the move exact; `source.rs` still hits file evidence while `dest.rs`
+        // misses it, so building the draft alone must hit `dest.rs`'s cached base parse before
+        // move detection runs.
         std::fs::write(
             dir.path().join("dest.rs"),
             formatdoc! {"
@@ -2559,7 +2818,16 @@ mod tests {
                 {moved_block}"},
         )?;
         let third = commit_all(dir.path(), "exact move")?;
-        let exact = check_cached(&repo, &base, &third, &cache)?;
+        let hits_before_draft = cache.parses.lock().hits;
+        let draft = analyze_diff(&repo, &base, &third, Alignment::Code, Some(&cache))?;
+        assert_eq!(
+            cache.parses.lock().hits,
+            hits_before_draft + 1,
+            "chunks must reuse dest.rs's base parse before move detection runs"
+        );
+        let exact = draft.into_completed(&|| false, &|_| false)?.into_analysis();
+        let cold = analyze_with_cache(&repo, &base, &third, Alignment::Code, None)?;
+        assert_equivalent(&exact, &cold);
         assert_eq!(exact.moves.len(), 1);
         assert_eq!(exact.moves[0].kind, crate::analysis::MoveKind::Moved);
         assert!(exact.units.iter().any(|unit| unit.moved));
@@ -2821,7 +3089,13 @@ mod tests {
                 second changed
                 end
             "};
-            let file = chunks(None, Alignment::Code, Some(&old), Some(&new));
+            let file = chunks(
+                None,
+                Alignment::Code,
+                Some(TextSide::unkeyed(&old)),
+                Some(TextSide::unkeyed(&new)),
+                None,
+            );
             file.chunks
                 .iter()
                 .map(|chunk| chunk.region)
@@ -2839,7 +3113,13 @@ mod tests {
         old: &str,
         new: &str,
     ) -> (Chunk, Vec<(EditKind, String, String)>) {
-        let file = chunks(language, Alignment::Bytes, Some(old), Some(new));
+        let file = chunks(
+            language,
+            Alignment::Bytes,
+            Some(TextSide::unkeyed(old)),
+            Some(TextSide::unkeyed(new)),
+            None,
+        );
         assert_eq!(file.chunks.len(), 1, "one chunk");
         let chunk = file
             .chunks
@@ -2952,7 +3232,13 @@ mod tests {
                 )))
             }
         "};
-        let file = chunks(Some(Language::Rust), Alignment::Code, Some(old), Some(new));
+        let file = chunks(
+            Some(Language::Rust),
+            Alignment::Code,
+            Some(TextSide::unkeyed(old)),
+            Some(TextSide::unkeyed(new)),
+            None,
+        );
         let cut: Vec<(&str, &str, bool)> = file
             .chunks
             .iter()
@@ -3201,18 +3487,30 @@ mod tests {
 
     /// Each chunk's proof, and the whole file's.
     fn proofs(language: Language, old: &str, new: &str) -> (Vec<bool>, bool) {
-        let file = chunks(Some(language), Alignment::Code, Some(old), Some(new));
+        let file = chunks(
+            Some(language),
+            Alignment::Code,
+            Some(TextSide::unkeyed(old)),
+            Some(TextSide::unkeyed(new)),
+            None,
+        );
         let proven = file.chunks.iter().map(|chunk| chunk.proven).collect();
         (proven, file.formatting_only)
     }
 
     /// Each chunk's token hint: whether only whitespace differs, which makes it a candidate.
     fn hints(language: Language, old: &str, new: &str) -> Vec<bool> {
-        chunks(Some(language), Alignment::Code, Some(old), Some(new))
-            .chunks
-            .iter()
-            .map(|file_chunk| file_chunk.chunk.whitespace_only)
-            .collect()
+        chunks(
+            Some(language),
+            Alignment::Code,
+            Some(TextSide::unkeyed(old)),
+            Some(TextSide::unkeyed(new)),
+            None,
+        )
+        .chunks
+        .iter()
+        .map(|file_chunk| file_chunk.chunk.whitespace_only)
+        .collect()
     }
 
     /// A brace reflow is proven on its own, beside a real change elsewhere in the file.
@@ -3330,7 +3628,7 @@ mod tests {
             Some(Language::Rust),
             &old_side,
             &new_side,
-            parsed.as_ref(),
+            parsed.as_ref().map(|(old, new)| (old, new)),
             &hunk,
             &mut budget,
         ));
@@ -3436,7 +3734,7 @@ mod tests {
                 Some(Language::Rust),
                 &old_side,
                 &new_side,
-                parsed.as_ref(),
+                parsed.as_ref().map(|(old, new)| (old, new)),
                 &hunk,
                 budget,
             )
@@ -3563,7 +3861,7 @@ mod tests {
             Some(Language::Rust),
             &old_side,
             &new_side,
-            parsed.as_ref(),
+            parsed.as_ref().map(|(old, new)| (old, new)),
             &hunk,
             &mut budget,
         ));
@@ -3583,6 +3881,7 @@ mod tests {
         let mut blobs = LazyBlobs::new(&repo);
         let mut sources = MoveSources {
             blobs: &mut blobs,
+            parses: None,
             cancelled: &|| false,
             texts: std::collections::HashMap::new(),
             parsed: std::collections::HashMap::new(),
@@ -3592,6 +3891,239 @@ mod tests {
         assert!(sources.parsed(&oid("large.rs")?, Language::Rust)?.is_none());
         assert_eq!(sources.budget, 0);
         assert!(sources.parsed(&oid("small.rs")?, Language::Rust)?.is_none());
+        Ok(())
+    }
+
+    /// The same blob OID parsed under two different languages never collides in the parse cache.
+    #[test]
+    fn parse_cache_keys_language_not_just_blob_oid() -> eyre::Result<()> {
+        let source = indoc! {"
+            // comment forbidden in JSON, valid in JS
+            const x = 1;
+        "};
+        let dir = testing::committed(&[("sample.json", source)])?;
+        let oid = ObjectId::parse(&testing::git(
+            dir.path(),
+            &["rev-parse", "HEAD:sample.json"],
+        )?)?;
+        let cache = SharedParseCache::default();
+
+        let as_json = fetch_blob(Some(&cache), &oid, Language::Json, source).unwrap();
+        let as_js = fetch_blob(Some(&cache), &oid, Language::JavaScript, source).unwrap();
+        assert!(as_json.canonical.is_none());
+        assert!(as_js.canonical.is_some());
+        assert_eq!(cache.lock().entries.len(), 2);
+        assert_eq!(cache.lock().hits, 0);
+
+        assert!(
+            fetch_blob(Some(&cache), &oid, Language::Json, source)
+                .unwrap()
+                .canonical
+                .is_none()
+        );
+        assert!(
+            fetch_blob(Some(&cache), &oid, Language::JavaScript, source)
+                .unwrap()
+                .canonical
+                .is_some()
+        );
+        assert_eq!(cache.lock().hits, 2);
+        Ok(())
+    }
+
+    /// The parse cache charges canonical, token, and gap storage (not just source length), evicts
+    /// the least recently used entry, and skips parses that exceed the budget without evicting.
+    #[test]
+    fn parse_cache_accounts_actual_bytes_evicts_lru_and_skips_oversized() -> eyre::Result<()> {
+        let body = |name: &str| {
+            formatdoc! {"
+                fn {name}(a: u32, b: u32) -> u32 {{
+                    let x = a.wrapping_add(b);
+                    let y = x.wrapping_mul(3);
+                    y ^ 1
+                }}
+            "}
+        };
+        let (src_a, src_b, src_c) = (body("alpha_fn"), body("bravo_fn"), body("charl_fn"));
+        let dir = testing::committed(&[("a.rs", &src_a), ("b.rs", &src_b), ("c.rs", &src_c)])?;
+        let oid = |path: &str| -> eyre::Result<ObjectId> {
+            Ok(ObjectId::parse(&testing::git(
+                dir.path(),
+                &["rev-parse", &format!("HEAD:{path}")],
+            )?)?)
+        };
+        let (oid_a, oid_b, oid_c) = (oid("a.rs")?, oid("b.rs")?, oid("c.rs")?);
+
+        // Verify charged bytes independently of production sizing helpers: canonical + tokens +
+        // one gap range per token must all be included (dropping gaps fails this lower bound).
+        let probe = SharedParseCache::default();
+        let parsed_a = fetch_blob(Some(&probe), &oid_a, Language::Rust, &src_a).unwrap();
+        let one_bytes = probe.lock().retained_bytes;
+        let canonical_bytes = parsed_a.canonical.as_ref().unwrap().len();
+        let token_bytes = parsed_a.tokens.len() * size_of::<Range<usize>>();
+        let gap_bytes = parsed_a.tokens.len() * size_of::<Range<usize>>();
+        let independent_min =
+            size_of::<syntax::ParsedFile>() + canonical_bytes + token_bytes + gap_bytes;
+        assert!(
+            one_bytes >= independent_min,
+            "charged {one_bytes} B must cover canonical ({canonical_bytes}), tokens ({token_bytes}), and gaps ({gap_bytes})"
+        );
+        assert!(one_bytes > src_a.len());
+
+        // Fit two entries, touch A so B is least recently used, then insert C: B is evicted.
+        let two_limit = one_bytes * 2 + 64;
+        let cache = SharedParseCache::with_limit(two_limit);
+        fetch_blob(Some(&cache), &oid_a, Language::Rust, &src_a);
+        fetch_blob(Some(&cache), &oid_b, Language::Rust, &src_b);
+        assert_eq!(cache.lock().entries.len(), 2);
+        assert!(cache.get(&oid_a, Language::Rust).is_some());
+        fetch_blob(Some(&cache), &oid_c, Language::Rust, &src_c);
+        assert!(cache.lock().retained_bytes <= two_limit);
+        assert!(cache.get(&oid_a, Language::Rust).is_some());
+        assert!(cache.get(&oid_c, Language::Rust).is_some());
+        assert!(cache.get(&oid_b, Language::Rust).is_none());
+
+        // An oversized entry is not cached and does not evict existing entries.
+        let huge_src = "fn pad(x: u32) -> u32 { x + 1 }\n".repeat(40);
+        let huge_oid = ObjectId::parse(&"1".repeat(40))?;
+        let retained_before = cache.lock().retained_bytes;
+        assert!(fetch_blob(Some(&cache), &huge_oid, Language::Rust, &huge_src).is_some());
+        assert!(cache.get(&huge_oid, Language::Rust).is_none());
+        assert_eq!(cache.lock().retained_bytes, retained_before);
+        assert!(cache.get(&oid_a, Language::Rust).is_some());
+        assert!(cache.get(&oid_c, Language::Rust).is_some());
+        Ok(())
+    }
+
+    /// Move proofs keep only the `canonical` buffer (dropping `tokens` and `gaps`) when an
+    /// original parse is not admitted to the LRU or no cache is attached, and borrow from the
+    /// cached parse when admitted.
+    #[test]
+    fn unadmitted_move_proof_original_keeps_only_canonical_bytes() -> eyre::Result<()> {
+        let src = "fn sample(a: u32, b: u32) -> u32 { a.wrapping_add(b) }\n";
+        let oid = ObjectId::parse(&"2".repeat(40))?;
+
+        let uncached =
+            fetch_blob(None, &oid, Language::Rust, src).and_then(OriginalCanonical::from_parse);
+        let Some(OriginalCanonical::Owned(expected)) = uncached else {
+            panic!("uncached move proof original must drop tokens and gaps and own only canonical");
+        };
+
+        // A budget smaller than the parse rejects admission and drops tokens and gaps immediately.
+        let tight = SharedParseCache::with_limit(src.len());
+        let rejected = fetch_blob(Some(&tight), &oid, Language::Rust, src)
+            .and_then(OriginalCanonical::from_parse);
+        assert!(
+            matches!(rejected, Some(OriginalCanonical::Owned(ref bytes)) if bytes == &expected)
+        );
+        assert!(tight.lock().entries.is_empty());
+
+        // An admitted parse is borrowed zero-copy from the cache.
+        let roomy = SharedParseCache::default();
+        let admitted = fetch_blob(Some(&roomy), &oid, Language::Rust, src)
+            .and_then(OriginalCanonical::from_parse);
+        assert!(
+            matches!(admitted, Some(OriginalCanonical::Cached(ref parsed)) if parsed.canonical.as_ref() == Some(&expected))
+        );
+        Ok(())
+    }
+
+    /// Warm parse cache hits never bypass per-revision `MOVE_PROOF_BUDGET` or `MOVE_SCRIPT_BUDGET`.
+    #[test]
+    fn parse_cache_preserves_move_proof_and_script_budgets() -> eyre::Result<()> {
+        let source_base = indoc! {"
+            fn keep_source() {}
+
+            fn moved_block(alpha: u32, beta: u32) -> u32 {
+                let sum = alpha.wrapping_add(beta);
+                let prod = sum.wrapping_mul(5);
+                let mixed = prod.wrapping_add(alpha);
+                mixed ^ 7
+            }
+        "};
+        let target_head = indoc! {"
+            fn keep_target() {}
+
+            fn moved_block(alpha: u32, beta: u32) -> u32 {
+                let sum = alpha.wrapping_add(beta);
+                let prod = sum
+                    .wrapping_mul(5);
+                let mixed = prod.wrapping_add(alpha);
+                mixed ^ 7
+            }
+        "};
+        let dir = testing::committed(&[
+            ("source.rs", source_base),
+            ("target.rs", "fn keep_target() {}\n"),
+        ])?;
+        let base = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("source.rs"), "fn keep_source() {}\n")?;
+        std::fs::write(dir.path().join("target.rs"), target_head)?;
+        let head = commit_all(dir.path(), "move with reformat")?;
+        let repo = Repo::discover(dir.path())?;
+
+        // Warm the parse cache with both blobs before testing tight per-revision budgets.
+        let warm = SharedEvidenceCache::default();
+        let analysis = analyze_with_cache(&repo, &base, &head, Alignment::Code, Some(&warm))?;
+        let found = analysis
+            .moves
+            .first()
+            .expect("fixture should detect one move");
+        assert_eq!(found.kind, MoveKind::Moved);
+        let old_oid = &analysis.files[0].old.as_ref().unwrap().oid;
+        let new_oid = &analysis.files[1].new.as_ref().unwrap().oid;
+        assert!(warm.parses.get(old_oid, Language::Rust).is_some());
+        assert!(warm.parses.get(new_oid, Language::Rust).is_some());
+
+        // MoveProof: one byte below exact cost fails and zeroes the budget even on a cache hit;
+        // exact cost succeeds and reuses the cached parses.
+        let exact_proof_cost = 2 * (source_base.len() + target_head.len());
+        let mut blobs = LazyBlobs::new(&repo);
+        let mut tight_proof = MoveProof {
+            blobs: &mut blobs,
+            parses: Some(&warm.parses),
+            cancelled: &|| false,
+            texts: HashMap::new(),
+            budget: exact_proof_cost - 1,
+        };
+        assert!(!move_is_formatting_only(
+            found,
+            &analysis.units,
+            &analysis.files,
+            &mut tight_proof,
+        )?);
+        assert_eq!(tight_proof.budget, 0);
+
+        let hits_before_exact = warm.parses.lock().hits;
+        let mut exact_proof = MoveProof {
+            blobs: &mut blobs,
+            parses: Some(&warm.parses),
+            cancelled: &|| false,
+            texts: HashMap::new(),
+            budget: exact_proof_cost,
+        };
+        assert!(move_is_formatting_only(
+            found,
+            &analysis.units,
+            &analysis.files,
+            &mut exact_proof,
+        )?);
+        assert_eq!(exact_proof.budget, 0);
+        assert_eq!(warm.parses.lock().hits, hits_before_exact + 2);
+
+        // MoveSources: one byte below blob size must fail and zero budget even on cache hit.
+        let mut tight_scripts = MoveSources {
+            blobs: &mut blobs,
+            parses: Some(&warm.parses),
+            cancelled: &|| false,
+            texts: HashMap::new(),
+            parsed: HashMap::new(),
+            chunk_lines: HashMap::new(),
+            budget: source_base.len() - 1,
+        };
+        assert!(tight_scripts.parsed(old_oid, Language::Rust)?.is_none());
+        assert_eq!(tight_scripts.budget, 0);
+        assert!(tight_scripts.parsed(new_oid, Language::Rust)?.is_none());
         Ok(())
     }
 
