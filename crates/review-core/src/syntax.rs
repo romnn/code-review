@@ -459,6 +459,29 @@ impl ParsedFile {
     pub(crate) fn gap_key(&self, token: usize) -> Option<&[u8]> {
         self.canonical.as_ref()?.get(self.gaps.get(token)?.clone())
     }
+
+    /// Shrinks the retained buffers to drop allocation slack before long-lived caching.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        if let Some(canonical) = &mut self.canonical {
+            canonical.shrink_to_fit();
+        }
+        self.tokens.shrink_to_fit();
+        self.gaps.shrink_to_fit();
+    }
+
+    /// Minimum bytes this parsed file needs even after shrinking, counting used buffer lengths.
+    pub(crate) fn used_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.canonical.as_ref().map_or(0, Vec::len)
+            + (self.tokens.len() + self.gaps.len()) * size_of::<Range<usize>>()
+    }
+
+    /// Actual bytes held by this parsed file, counting allocated buffer capacities.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.canonical.as_ref().map_or(0, Vec::capacity)
+            + (self.tokens.capacity() + self.gaps.capacity()) * size_of::<Range<usize>>()
+    }
 }
 
 /// Parses `source` as `language`.
