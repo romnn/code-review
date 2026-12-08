@@ -559,8 +559,8 @@ impl Model {
     }
 
     /// The hunks after the selected one, coming around to it, as their units and the lines
-    /// of their changes, which an approval moves on along: the rows it lays out again may drop
-    /// hunks, as a folder's diff folds a done file to its path.
+    /// of their changes.
+    /// An approval uses these to advance after the rows lay out again.
     fn hunks_after(&self) -> Vec<(UnitId, Option<usize>)> {
         let hunks = &self.rows.hunks;
         let next = (self.hunk + 1).min(hunks.len());
@@ -607,15 +607,14 @@ impl Model {
         }
         // The approved hunk may have folded under the view; it stays in sight.
         self.reveal_hunk();
-        let status = match (self.folded_open_file(), self.next_open_file()) {
-            (Some(path), _) => format!("{path} still needs review; its hunks are folded."),
-            (None, Some(path)) if self.look().cross_files && self.folder.is_none() => {
+        let status = match self.next_open_file() {
+            Some(path) if self.look().cross_files && self.folder.is_none() => {
                 format!("This file is done; ] goes on to {path}.")
             }
-            (None, Some(path)) => {
+            Some(path) => {
                 format!("This {} is done; {path} is next to review.", self.whole())
             }
-            (None, None) => format!("This {} is done, and so is every other file.", self.whole()),
+            None => format!("This {} is done, and so is every other file.", self.whole()),
         };
         self.set_view_status(status);
     }

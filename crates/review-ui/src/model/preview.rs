@@ -211,8 +211,6 @@ impl Model {
         };
         let opening = Opening {
             key: RowKey::of(&self.rows, target),
-            // A row of a change names its unit, which may share a hunk here with others it
-            // does not share in the file's own diff.
             hunk: self.rows.hunks.get(self.hunk).cloned(),
             from: Arc::clone(&self.rows),
             row,

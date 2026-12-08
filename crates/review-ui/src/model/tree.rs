@@ -630,29 +630,6 @@ impl Model {
         }
     }
 
-    /// A file of the folder's diff that still needs the reviewer though no hunk of it is to
-    /// review in its rows, as when the reviewer folded them; `None` outside a folder's diff.
-    /// What is left to review comes from the review state, never from what the rows show.
-    #[must_use]
-    pub fn folded_open_file(&self) -> Option<String> {
-        let folder = self.folder.as_ref()?;
-        let files: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
-        let reviewable: HashSet<&str> = (0..self.rows.hunks.len())
-            .filter(|&hunk| self.hunk_open(hunk))
-            .filter_map(|hunk| {
-                let row = self.rows.row_on_screen(self.hunk_rows.get(hunk)?.start)?;
-                Some(self.rows.files.get(row.file)?.path.as_str())
-            })
-            .collect();
-        self.tree
-            .iter()
-            .filter(|node| node.kind == NodeKind::File && files.contains(node.path.as_str()))
-            .filter(|node| !reviewable.contains(node.path.as_str()))
-            .filter(|node| Progress::of(&node.counts).needs_attention())
-            .find(|node| self.file_has_open_stop(&node.path))
-            .map(|node| node.path.clone())
-    }
-
     /// The next file after the shown one, or after a folder's diff its files, wrapping around,
     /// that still needs the reviewer.
     #[must_use]

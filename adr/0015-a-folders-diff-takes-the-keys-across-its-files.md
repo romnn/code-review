@@ -5,8 +5,7 @@
 ## Context
 
 On a folder, the diff shows every change of the files the tree shows of it, as lazygit shows a
-folder's diff: each file under its path, always in the hunks view, a file whose hunks all fold
-folding to its path. The tree keeps the preview on exactly those files, which a folder's mark
+folder's diff. The tree keeps the preview on exactly those files, which a folder's mark
 relies on: Space on the folder in the tree marks the files its diff shows.
 
 The diff used to take no keys there: Tab, `0` or a click opened the file under the reading line,
@@ -34,9 +33,11 @@ list, so the diff's keys can act on them as they act on one file's.
   review, and both stop at the folder's ends; `[diff] cross_files` does not leave the folder.
   Space, `!` and `u` act on the selected hunk, and an approval moves on to the next hunk that
   needs review in the folder, across files, coming around from its start. The hunk to move on to
-  is found by its unit and line in the rows the approval lays out again, since a file done folds
-  to its path and drops its hunks. What is left to review comes from the review state: a file
-  whose hunks the reviewer folded away still needs review, and the status line says so.
+  is found by its unit and line after the rows lay out again. An unreviewed hunk keeps its
+  stop even when it is folded.
+- **A file has the same diff rows wherever it shows.** The active view, context, folds and
+  density apply to each file. The folder lists those rows under each file's path and spaces
+  the files apart. Approved hunks that fold keep their headers in both scopes.
 - **Every hunk a key acts on is one the diff shows, of a file the tree shows of the folder,**
   checked when a key marks it: the preview stays on exactly those files after every update, a
   filter's hidden files never show, and the selected hunk must be on screen, as in a file's diff

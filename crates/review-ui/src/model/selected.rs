@@ -21,6 +21,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use review_core::analysis::FileChange;
 use review_core::{MarkVerdict, ReviewPolicy, RevisionNumber, UnitId};
 
 use super::data::DataLayoutKey;
@@ -438,7 +439,6 @@ fn same_fold_state(
     pending: &HashMap<UnitId, MarkVerdict>,
 ) -> bool {
     request.gaps == current.gaps
-        && request.files == current.files
         && request.units == current.units
         && request.opened == current.opened
         && request.expanded == current.expanded
@@ -622,7 +622,6 @@ impl Model {
             context: self.folds.context,
             texts: HashMap::new(),
             gaps: self.folds.gaps.clone(),
-            files: self.folds.files.clone(),
             units: self.folds.units.clone(),
             opened: self.folds.opened.clone(),
             approved: self.folds.approved,
@@ -653,6 +652,30 @@ impl Model {
             .sum()
     }
 
+    /// Adds the text and syntax a file's rows use, returning the line count for the whole-file view.
+    fn add_file_inputs(
+        &self,
+        view: &rows::Source<'_>,
+        file: &FileChange,
+        folds: &mut Folds,
+    ) -> usize {
+        let path = file.display_path();
+        let mut lines = 0;
+        if let Some(text) = file
+            .new
+            .as_ref()
+            .and_then(|side| self.blobs.texts.get(&side.oid))
+        {
+            folds.texts.insert(path.to_owned(), Arc::clone(text));
+            if folds.view == DiffView::File {
+                lines = text.lines.len();
+            }
+        }
+        let syntax = self.blobs.file_syntax(view, file);
+        folds.syntax.insert(path.to_owned(), Arc::new(syntax));
+        lines
+    }
+
     /// Builds a single-file [`LayoutRequest`] in one pass, invoking [`Self::data_view`] at most
     /// once.
     fn prepare_file_request(
@@ -665,18 +688,7 @@ impl Model {
         let units = view.units_of_file(&path);
         let mut est_lines = self.estimated_unit_lines(view, &units);
         if let Some(file) = units.first().and_then(|&unit| view.file(unit).ok()) {
-            if let Some(text) = file
-                .new
-                .as_ref()
-                .and_then(|side| self.blobs.texts.get(&side.oid))
-            {
-                if self.presented.view == DiffView::File {
-                    est_lines = est_lines.max(text.lines.len());
-                }
-                folds.texts.insert(path.clone(), Arc::clone(text));
-            }
-            let syntax = self.blobs.file_syntax(view, file);
-            folds.syntax.insert(path.clone(), Arc::new(syntax));
+            est_lines = est_lines.max(self.add_file_inputs(view, file, &mut folds));
         }
         folds.pdf = self.pdf_rows(&path);
         let data = self.data_view(view, &path);
@@ -708,7 +720,6 @@ impl Model {
         folder: FolderPreview,
         mut folds: Folds,
     ) -> LayoutRequest {
-        folds.view = DiffView::Hunks;
         let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
         let mut by_file: HashMap<&str, Vec<UnitId>> = HashMap::new();
         let mut est_lines = 0usize;
@@ -718,19 +729,11 @@ impl Model {
                 continue;
             };
             let file_units: Vec<UnitId> = file.units.iter().map(|&index| view.id(index)).collect();
+            let full_lines = self.add_file_inputs(view, file, &mut folds);
             if est_lines < ASYNC_LAYOUT_LINES {
-                est_lines += self.estimated_unit_lines(view, &file_units);
+                est_lines += self.estimated_unit_lines(view, &file_units).max(full_lines);
             }
             by_file.entry(shown).or_default().extend(file_units);
-            if let Some(text) = file
-                .new
-                .as_ref()
-                .and_then(|side| self.blobs.texts.get(&side.oid))
-            {
-                folds.texts.insert(shown.to_owned(), Arc::clone(text));
-            }
-            let syntax = self.blobs.file_syntax(view, file);
-            folds.syntax.insert(shown.to_owned(), Arc::new(syntax));
         }
         folds.single_file = by_file.len() == 1;
         let offload = folder.files.len() >= ASYNC_LAYOUT_FILES || est_lines >= ASYNC_LAYOUT_LINES;
@@ -746,10 +749,7 @@ impl Model {
             laid,
             units,
             folds: Arc::new(folds),
-            presentation: Presentation {
-                view: DiffView::Hunks,
-                ..self.presented
-            },
+            presentation: self.presented,
             wrap_room: self.wrap_room_for(false),
             offload,
         }
@@ -848,6 +848,7 @@ impl Model {
                     .map(review_core::analysis::CompletedDiff::key)
             || stamp.revision != self.snapshot.as_ref().map(|snapshot| snapshot.revision)
             || stamp.policy != self.policy()
+            || stamp.presentation != self.presented
             || stamp.context != self.folds.context
             || stamp.approved != self.folds.approved
         {
@@ -855,14 +856,7 @@ impl Model {
         }
         match (target, &self.folder, &self.selected) {
             (InstalledTarget::Folder(expected), Some(current), _) => {
-                if expected != current
-                    || stamp.presentation
-                        != (Presentation {
-                            view: DiffView::Hunks,
-                            ..self.presented
-                        })
-                    || stamp.wrap_room != self.wrap_room_for(false)
-                {
+                if expected != current || stamp.wrap_room != self.wrap_room_for(false) {
                     return false;
                 }
             }
@@ -871,7 +865,6 @@ impl Model {
                 let wrap_room =
                     self.wrap_room_for(data_key.as_ref().is_some_and(DataLayoutKey::is_entries));
                 if expected != current
-                    || stamp.presentation != self.presented
                     || stamp.wrap_room != wrap_room
                     || stamp.pdf != self.pdf_rows(expected)
                     || stamp.data != data_key

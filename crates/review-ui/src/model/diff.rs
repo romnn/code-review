@@ -289,15 +289,7 @@ impl Model {
                 (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
             let whole = self.whole();
             let next = self.next_open_file();
-            let folded = if others {
-                None
-            } else {
-                self.folded_open_file()
-            };
             let status = match (others, self.hunk_open(self.hunk), next) {
-                _ if let Some(path) = folded => {
-                    format!("{path} still needs review; its hunks are folded.")
-                }
                 (true, _, _) if forward => {
                     "No hunk further down needs review; some further up still do.".to_owned()
                 }
