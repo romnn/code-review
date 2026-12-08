@@ -123,8 +123,9 @@ state.
   the renders in view, so no pair renders again only to be refused. review-gui draws a page at its render's own size, never a grown copy. A job whose key no longer shows, as once the
   reviewer moved on while it waited for a worker or scrolled it out of the viewer, stops at its
   next boundary. The same cancellation handle interrupts running pdfium calls at Wasmtime's
-  epoch checks. Cancelled work and superseded successes are discarded. Reported PDF failures
-  survive navigation and are kept while the blob pair remains in the review data.
+  epoch checks. Cancelled work and superseded successes are discarded.
+  The most recent 64 terminal PDF failures, including reports from superseded jobs, are kept
+  by blob pair. A file read error shows during the current visit, and revisiting retries it.
   The first PDF job compiles pdfium-wasm's module once per process, with the disk cache disabled.
   Each document opens in its own instance, with 256 MiB of linear memory and ten seconds to
   finish. The blob size is checked before reading it and the page count before extraction.

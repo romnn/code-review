@@ -48,13 +48,6 @@ pub struct Pair {
     pub page: Option<Page>,
 }
 
-impl Pair {
-    /// The file's blob IDs, without the render's page indices.
-    pub(super) fn blobs(&self) -> (Option<&ObjectId>, Option<&ObjectId>) {
-        (self.base.as_ref(), self.head.as_ref())
-    }
-}
-
 /// The page of each version of a PDF that its comparison renders, zero-based; either is
 /// absent for a page only one version has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

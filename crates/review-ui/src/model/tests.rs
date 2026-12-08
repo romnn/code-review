@@ -14953,7 +14953,7 @@ fn a_late_render_failure_starts_the_viewers_waiting_render() {
     };
     **render = CompareResult::Failed {
         pair: pair.clone(),
-        failure: Failure::Binary("head exceeded the PDF time limit".to_owned()),
+        failure: Failure::Terminal("head exceeded the PDF time limit".to_owned()),
     };
 
     view(&mut host, "b.pdf");
@@ -15915,29 +15915,26 @@ fn a_superseded_preview_reads_nothing_and_lands_nothing() {
 }
 
 /// A page-count failure delivered after navigation still belongs to the failing pair.
-/// Once a new capture replaces that provisional pair, the failure leaves the review data.
 #[cfg(feature = "pdf")]
 #[test]
-fn a_late_pdf_failure_stays_until_its_capture_is_replaced() {
+fn a_late_pdf_failure_stays_on_revisit() {
     use crate::pdf::testing::pdf;
 
     let dir = tempfile::tempdir().unwrap();
-    let small = String::from_utf8(pdf(&["Readable"])).unwrap();
     let many = pdf(&vec![
         "";
         usize::try_from(crate::pdf::MAX_PAGES).unwrap() + 1
     ]);
-    let (review, repo) = worktree_review_of(
+    let review = review_of(
         dir.path(),
-        &[("a.rs", "fn a() {}")],
-        &[("a.rs", "fn a() { a(); }"), ("good.pdf", &small)],
+        &[("a.rs", b"fn a() {}".to_vec())],
+        &[
+            ("a.rs", b"fn a() { a(); }".to_vec()),
+            ("good.pdf", pdf(&["Readable"])),
+            ("large.pdf", many),
+        ],
     );
     let mut host = Host::open(review);
-    let path = repo.join("large.pdf");
-    std::fs::write(&path, many).unwrap();
-    host.update(|model| model.capture(false));
-    host.settle();
-
     host.update(|model| model.show_file("large.pdf"));
     let pair = host.model().pdfs.wanted.clone().unwrap();
     let late = run_until(
@@ -15961,11 +15958,45 @@ fn a_late_pdf_failure_stays_until_its_capture_is_replaced() {
             .iter()
             .any(|(_, kind)| kind.starts_with("pdf"))
     );
+}
 
-    std::fs::write(&path, small).unwrap();
-    host.update(|model| model.capture(false));
+/// A temporarily unavailable object store produces an error on the PDF row.
+/// A revisit after the store comes back reads the same pair again.
+#[cfg(feature = "pdf")]
+#[test]
+fn a_pdf_git_read_error_is_retried_on_revisit() {
+    use crate::pdf::testing::pdf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("a.rs", b"fn a() {}".to_vec()), ("doc.pdf", pdf(&["Base"]))],
+        &[
+            ("a.rs", b"fn a() { a(); }".to_vec()),
+            ("doc.pdf", pdf(&["Head"])),
+        ],
+    );
+    let objects = review.snapshots().git_dir().join("objects");
+    let parked = dir.path().join("parked-objects");
+    let mut host = Host::open(review);
+    std::fs::rename(&objects, &parked).unwrap();
+    host.update(|model| model.show_file("doc.pdf"));
     host.settle();
-    assert!(host.model().read_pdf(&pair).is_none());
+    std::fs::rename(&parked, &objects).unwrap();
+    assert!(
+        row_texts(&host)
+            .iter()
+            .any(|text| text.contains("could not be read as a PDF"))
+    );
+
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.update(|model| model.show_file("doc.pdf"));
+    assert!(
+        settle_lanes(&mut host)
+            .iter()
+            .any(|&(_, kind)| kind == "pdf")
+    );
     assert!(host.model().shows_pdf());
 }
 

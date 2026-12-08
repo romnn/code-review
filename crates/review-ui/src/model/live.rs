@@ -1210,7 +1210,6 @@ impl Model {
                 if let Some(snapshot) = &mut self.snapshot {
                     snapshot.history = history;
                 }
-                self.prune_pdf_failures();
                 self.refresh_tree();
                 self.rebuild();
             }
@@ -1236,7 +1235,6 @@ impl Model {
             revision: tip,
             policy: old.policy,
         });
-        self.prune_pdf_failures();
         self.shown += 1;
         self.version = self.version.max(history.version());
         self.blobs.texts.extend(texts);

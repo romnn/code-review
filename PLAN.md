@@ -1641,9 +1641,9 @@ it, muted, so it never reads as code.
   pages, such as scanned ones, and duplicated pages never anchor, and every page stays
   reachable. The first changed pair shows first. Each document gets a sandbox instance with
   256 MiB of linear memory and a ten-second deadline. Moving past a file or page cancels its
-  running sandbox calls and discards superseded successes. PDF failures stay attached to their
-  blob pair while the pair remains in the review data. Where the front end shows images, the
-  selected pair renders into the image
+  running sandbox calls and discards superseded successes. The 64 most recent terminal PDF
+  failures stay attached to their blob pairs. File read errors are retried on revisit.
+  Where the front end shows images, the selected pair renders into the image
   comparison above its text, and `P` hides or shows it again for the rest of the session;
   nothing renders while it is hidden. A job renders it, keyed by both page
   indices next to both blobs, labeled with each page's size in points, with "none: the page is
