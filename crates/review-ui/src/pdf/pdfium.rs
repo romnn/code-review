@@ -29,7 +29,6 @@ fn sandbox() -> Result<&'static Sandbox, Fallback> {
         .get_or_init(|| {
             catch_unwind(|| {
                 Sandbox::builder()
-                    .cache(None)
                     .fallback_font(include_bytes!("../../fonts/DroidSansFallbackFull.ttf").to_vec())
                     .build()
             })

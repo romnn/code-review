@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PDF previews extract text and render pages faster, and the `cr` binary is smaller.
+
 - Search in a folder diff keeps review actions on the matched file through layout changes and
   captures. An off-screen hunk must appear in a frame before a review key can mark it.
 

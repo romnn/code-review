@@ -32,7 +32,16 @@
 //!
 //! The crate is GPL-3.0-or-later, like the apps it is the model of.
 
-mod cancel;
+cfg_select! {
+    feature = "pdf" => {
+        mod cancel;
+    }
+    _ => {
+        mod cancel_without_pdf;
+        use cancel_without_pdf as cancel;
+    }
+}
+
 pub mod color;
 pub mod config;
 pub mod find;
