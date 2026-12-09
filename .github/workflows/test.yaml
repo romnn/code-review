@@ -24,20 +24,9 @@ jobs:
                 os: [ubuntu-24.04, macos-latest, windows-latest]
         steps:
             - uses: actions/checkout@v7
-            # Windows tests spend most of their time starting git and writing small files in
-            # temporary repositories. Defender scans every program start and file write, Git for
-            # Windows' file-system cache is off by default, and C:'s user temp directory is slow.
-            - name: Stop Defender scanning the build and tests
-              if: runner.os == 'Windows'
-              shell: pwsh
-              run: |
-                  Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, `
-                      "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", `
-                      "$env:ProgramFiles\Git"
-                  Set-MpPreference -DisableRealtimeMonitoring $true
-            - name: Cache file-system lookups in git
-              if: runner.os == 'Windows'
-              run: git config --global core.fscache true
+            # The tests' temporary git repositories go on D:, the runner's work disk, instead of
+            # C:'s user temp directory: this cut the Windows test run by about a quarter on the same
+            # runner image. Turning off Defender and enabling git's fscache on top made it slower.
             - name: Put temporary files on the D drive
               if: runner.os == 'Windows'
               shell: pwsh
