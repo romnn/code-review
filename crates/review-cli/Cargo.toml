@@ -36,5 +36,7 @@ pdf = ["review-tui/pdf"]
 workspace = true
 
 [package.metadata.cargo-fc]
-# `default` enables exactly `pdf`, so the `default` row already covers it.
+# Forwards `pdf` to review-ui without code of its own behind it, so only the shipped `default`
+# build is linted; review-ui lints the build without PDF support.
 exclude_features = ["pdf"]
+maximal_features = true

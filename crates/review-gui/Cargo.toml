@@ -44,5 +44,7 @@ workspace = true
 # Windows test jobs still build and test it natively.
 # Every other crate, review-ui and review-tui included, has no gpui and keeps all three targets.
 targets = ["x86_64-unknown-linux-gnu"]
-# `default` enables exactly `pdf`, so the `default` row already covers it.
+# Forwards `pdf` to review-ui without code of its own behind it, so only the shipped `default`
+# build is linted; review-ui lints the build without PDF support.
 exclude_features = ["pdf"]
+maximal_features = true

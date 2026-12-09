@@ -46,5 +46,8 @@ trace = ["dep:tracing-perfetto", "dep:tracing-subscriber"]
 workspace = true
 
 [package.metadata.cargo-fc]
-# `default` enables exactly `pdf`, so the `default` row already covers it.
-exclude_features = ["pdf"]
+# Forwards `pdf` to review-ui without code of its own behind it, so only the shipped `default`
+# build is linted; review-ui lints the build without PDF support. `trace` is for profiling
+# builds only.
+exclude_features = ["pdf", "trace"]
+maximal_features = true
