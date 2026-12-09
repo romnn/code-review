@@ -19448,30 +19448,66 @@ fn enter_expands_and_folds_a_summary_of_moves() {
 fn expanding_data_moves_keeps_a_match_in_its_entry() {
     let dir = tempfile::tempdir().unwrap();
     let path = "changelog.json";
-    let after = MOVES_NEW.replace(r#""footer": "new""#, r#""footer": "footer_marker""#);
-    let review = review_of(dir.path(), &[(path, MOVES_OLD)], &[(path, &after)]);
-    let mut host = data_shown(review, path);
+    let moved_value = r#"{"title": "second footer_marker"}"#;
+    let base = MOVES_OLD.replace(r#"{"title": "second"}"#, moved_value);
+    let head = MOVES_NEW
+        .replace(r#"{"title": "second"}"#, moved_value)
+        .replace(r#""footer": "new""#, r#""footer": "footer_marker""#);
+    let review = review_of(dir.path(), &[(path, &base)], &[(path, &head)]);
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+
+    // Moves normally show only their paths, which the search skips.
+    // Give this move a value row so expansion inserts a match before the footer.
+    let mut completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::DataRead(_)));
+    let Outcome::DataRead(Some(read)) = completion.outcome.as_mut() else {
+        panic!("the data read must succeed");
+    };
+    let entries = read.entries_mut();
+    let moved = entries
+        .iter()
+        .position(|entry| entry.from.as_deref() == Some("/unreleased/1"))
+        .unwrap();
+    let summary = entries[moved].within.unwrap();
+    entries[moved].shows = rows::EntryShows::Value {
+        text: moved_value.to_owned(),
+        chunks: Vec::new(),
+    };
+    host.complete(completion);
+    host.settle();
+    lay_out(&mut host);
+
     folder_search(&mut host, "footer_marker");
+    let find = host.model().search_of(Mode::Diff).unwrap();
+    assert_eq!(find.matches.len(), 1);
+    let old_ordinal = find.current.unwrap();
     let found = host.model().current_match().expect("the changed footer");
     let before = found.row;
-    let entry = host.model().rows.entry_at(before).unwrap();
-    let summary = host
-        .model()
-        .data_entries()
-        .unwrap()
-        .iter()
-        .position(rows::DataEntry::summarizes)
-        .unwrap();
+    let footer = host.model().rows.entry_at(before).unwrap();
+    assert_eq!(
+        host.model().data_entries().unwrap()[footer].pointer,
+        "/footer"
+    );
+
     host.update(|model| model.select_entry_at(summary));
     host.dispatch(Action::Activate);
-    let current = host.model().current_match().unwrap();
+    let model = host.model();
+    let find = model.search_of(Mode::Diff).unwrap();
+    assert_eq!(find.matches.len(), 2);
+    assert_eq!(
+        model.rows.entry_at(find.matches[old_ordinal].row),
+        Some(moved)
+    );
+    let current = model.current_match().unwrap();
+    assert_eq!(model.rows.entry_at(current.row), Some(footer));
     assert!(current.row > before);
-    assert_eq!(host.model().rows.entry_at(current.row), Some(entry));
 
     host.dispatch(Action::Activate);
     let current = host.model().current_match().unwrap();
     assert_eq!(current.row, before);
-    assert_eq!(host.model().rows.entry_at(current.row), Some(entry));
+    assert_eq!(host.model().rows.entry_at(current.row), Some(footer));
 }
 
 /// Space in a data view whose moves fold under a summary marks nothing, since the summary
