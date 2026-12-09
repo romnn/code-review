@@ -35,7 +35,7 @@ impl KeyInput {
 pub(super) struct Press {
     action: Action,
     /// What the press began on; `None` once it revealed something, which no repeat acts on.
-    pub(super) target: Option<Aim>,
+    pub(super) target: Option<(u64, Aim)>,
 }
 
 /// What a review key acts on, told apart exactly: one change since review as the engine made
@@ -76,7 +76,7 @@ impl Model {
 
     /// Decides whether the review key in hand acts: a press does, and so does a repeat on what
     /// its press began on; says why it does not otherwise. Every review key passes here first.
-    pub(super) fn held_refusal(&mut self, target: Option<Aim>) -> Option<String> {
+    pub(super) fn held_refusal(&mut self, target: Option<(u64, Aim)>) -> Option<String> {
         let KeyInput { action, held } = self.input?;
         let refusal = || {
             Some(
@@ -120,11 +120,7 @@ impl Model {
     pub(super) fn hold(&mut self) {
         self.press = Some(Press {
             action: Action::ToggleApprove,
-            target: self
-                .presented_frame
-                .as_ref()
-                .and_then(|frame| frame.review.as_ref().ok())
-                .and_then(super::presented::ReviewTarget::aim),
+            target: self.presented_frame.as_ref().and_then(|frame| frame.aim()),
         });
     }
 }

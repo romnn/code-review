@@ -161,7 +161,7 @@ pub struct Picker {
     /// never applied to a newer one; also its query field's identity.
     pub(super) id: u64,
     /// The search in flight, numbered from the same window-wide count as `id`.
-    generation: u64,
+    pub(super) generation: u64,
     cancel: Arc<AtomicBool>,
     changed: Arc<Vec<Candidate>>,
     listing: Option<Arc<Listing>>,
@@ -390,10 +390,8 @@ impl Model {
         );
     }
 
-    /// Shows what the open picker's newest search found in place of the last result, with the
-    /// first entry selected; Enter pressed while it ran opens that entry.
+    /// Installs the result of the newest search, with its first entry selected.
     pub(super) fn picker_found(&mut self, found: Found) {
-        let mut open = false;
         if let Some(picker) = &mut self.picker {
             if found.listing.is_some() {
                 picker.listing = found.listing;
@@ -402,13 +400,30 @@ impl Model {
             picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
-            open = std::mem::take(&mut picker.open_when_found);
         }
-        if open {
-            self.open_picker_entry();
-        } else {
-            self.read_preview();
+        self.read_preview();
+    }
+
+    pub(super) fn picker_presented(&mut self, shown: &super::presented::PickerTarget) -> bool {
+        let Some(picker) = self
+            .picker
+            .as_mut()
+            .filter(|picker| picker.id == shown.id && picker.generation == shown.generation)
+        else {
+            return false;
+        };
+        if !shown.searching
+            && std::mem::take(&mut picker.open_when_found)
+            && let Some(entry) = shown
+                .results
+                .as_ref()
+                .and_then(|results| results.entries.first())
+                .cloned()
+        {
+            self.open_entry(entry);
+            return true;
         }
+        false
     }
 
     /// Reads, in the background, the text of the selected entry's file when the preview needs
@@ -485,9 +500,9 @@ impl Model {
             return;
         }
         picker.selected = if forward {
-            (shown.selected + 1) % count
+            (picker.selected + 1) % count
         } else {
-            (shown.selected + count - 1) % count
+            (picker.selected + count - 1) % count
         };
         picker.scroll.request(Request::Nearest(picker.selected));
         self.read_preview();
@@ -520,43 +535,32 @@ impl Model {
         self.set_overlay(None);
     }
 
-    /// Enter: opens the selected entry, or while a search runs, the first entry of its result
-    /// once it lands, since the entries that show belong to the query before.
+    /// Opens the presented entry, or queues an open for the query whose results are unseen.
     pub(super) fn picker_open(&mut self) {
-        if let Some(picker) = &mut self.picker
-            && picker.searching
-        {
-            picker.open_when_found = true;
-            return;
-        }
-        let entry = self
+        let Some(shown) = self
             .presented_frame
             .as_ref()
             .and_then(|frame| frame.picker.as_ref())
-            .filter(|shown| {
-                self.picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.id == shown.id)
-            })
-            .and_then(|shown| shown.entry.clone());
+        else {
+            return;
+        };
+        let Some(picker) = self.picker.as_mut().filter(|picker| picker.id == shown.id) else {
+            return;
+        };
+        if shown.searching || picker.generation != shown.generation {
+            picker.open_when_found = true;
+            return;
+        }
+        let entry = shown
+            .results
+            .as_ref()
+            .and_then(|results| results.entries.get(shown.selected))
+            .cloned();
         if let Some(entry) = entry {
             self.open_entry(entry);
         }
     }
 
-    /// Opens the selected entry. A changed file opens in the diff, at the hunk that holds a
-    /// content hit, or in the buffer at the hit's line when no hunk shows it; a file outside the
-    /// review opens read-only in the buffer.
-    fn open_picker_entry(&mut self) {
-        let Some(picker) = &self.picker else {
-            return;
-        };
-        if let Some(entry) = picker.entry().cloned() {
-            self.open_entry(entry);
-        }
-    }
-
-    /// Opens `entry` of the picker's results, as [`Self::open_picker_entry`] says.
     pub(super) fn open_entry(&mut self, entry: Entry) {
         let Some(picker) = &self.picker else {
             return;

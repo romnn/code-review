@@ -22,7 +22,6 @@ use gpui_component::input::Input;
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex, window_border};
 use review_ui::frame::List;
-use review_ui::keymap::Area;
 use review_ui::model::buffer::Marker;
 use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
@@ -1257,7 +1256,6 @@ impl ReviewApp {
         let input = self.input(bar.field)?.clone();
         Some({
             h_flex()
-                .key_context(Area::Find.context())
                 .h(px(self.sizes().bar()))
                 .flex_none()
                 .px(px(GRID * 3.0))
@@ -1713,7 +1711,9 @@ impl ReviewApp {
         let running = running.unwrap_or(false);
         self.run(effects, window, cx);
         // Layout can end what held a capture back, such as a selection a resize cancelled.
-        self.publish_with_next_frame(window, cx);
+        if self.publishes() {
+            self.schedule_frame(window, cx, true);
+        }
         self.lists_code_size = self.code_size;
         self.laid_out = Some(LaidOut::of(self.grid(), &geometry, pages));
         let model = self.driver.model();
@@ -1745,43 +1745,42 @@ impl ReviewApp {
         let before = widest.get();
         canvas(
             move |_, window, cx| {
-                let stale = this
-                    .update(cx, |this, _| {
-                        let geometry = measure::measure(
-                            &this.lists.handles,
-                            this.lists_code_size,
-                            this.diff_width,
-                        );
-                        let laid_out =
-                            LaidOut::of(this.grid_in(&geometry), &geometry, this.pages_viewport());
-                        this.relayout = this.laid_out != Some(laid_out);
-                        this.relayout
-                    })
-                    .unwrap_or(false);
-                if stale {
-                    window.request_animation_frame();
-                }
+                this.update(cx, |this, cx| {
+                    let geometry = measure::measure(
+                        &this.lists.handles,
+                        this.lists_code_size,
+                        this.diff_width,
+                    );
+                    let laid_out =
+                        LaidOut::of(this.grid_in(&geometry), &geometry, this.pages_viewport());
+                    this.relayout = this.laid_out != Some(laid_out);
+                    if this.relayout {
+                        this.schedule_frame(window, cx, true);
+                    }
+                })
+                .ok();
             },
             move |_, (), window, cx| {
                 let changed = widest.get() != before;
                 after_paint
                     .update(cx, |this, cx| {
                         if platform_draw {
-                            let diff = diff.take();
-                            let buffer = buffer.take();
-                            this.awaiting_frame =
-                                Some(this.frame_targets(&review_ui::model::FrameCoverage {
-                                    diff,
-                                    buffer,
-                                }));
+                            let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
+                                diff: diff.take(),
+                                buffer: buffer.take(),
+                            });
+                            if let Some((field, id, text)) = this.field_selection(cx) {
+                                frame.field_selection(field, id, text);
+                            }
+                            this.awaiting_frame = Some(frame);
+                            this.schedule_frame(window, cx, false);
                         }
-                        this.schedule_frame(window, cx, !platform_draw);
                         this.relayout |= changed;
+                        if changed {
+                            this.schedule_frame(window, cx, true);
+                        }
                     })
                     .ok();
-                if changed {
-                    window.request_animation_frame();
-                }
             },
         )
         .absolute()
@@ -1802,9 +1801,9 @@ impl Render for ReviewApp {
         self.around.borrow_mut().clear();
         self.selected_regions.borrow_mut().clear();
         self.regions.begin_frame();
-        let running = self.lay_out_frame(window, cx);
+        let running = platform_draw && self.lay_out_frame(window, cx);
         if running || matches!(self.phase, Phase::Loading) || bars::flashing(self, Instant::now()) {
-            window.request_animation_frame();
+            self.schedule_frame(window, cx, true);
         }
         self.note_frame(window, cx);
         let colors = self.palette();
@@ -1858,19 +1857,12 @@ impl Render for ReviewApp {
             // The picker and the settings list draw apart, in their own key contexts.
             Some(Overlay::Picker | Overlay::Settings) | None => None,
         };
-        let mode_context = match self.mode {
-            Mode::Diff if self.viewing_pages() => Area::Pages,
-            Mode::Tree => Area::Tree,
-            Mode::Diff => Area::Diff,
-            Mode::Buffer => Area::Buffer,
-        };
         let mode_focus = match self.mode {
             Mode::Tree => self.tree_focus.clone(),
             Mode::Diff => self.diff_focus.clone(),
             Mode::Buffer => self.buffer_focus.clone(),
         };
         let content = v_flex()
-            .key_context(Area::Window.context())
             .font(self.fonts.code.clone())
             // Keys reach the key matcher here, after gpui ran the focused text field's own
             // bindings, if any.
@@ -1899,7 +1891,6 @@ impl Render for ReviewApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .key_context(mode_context.context())
                     .track_focus(&mode_focus)
                     .children(sidebar.map(|(sidebar, divider)| {
                         h_flex().h_full().flex_none().child(sidebar).child(divider)
@@ -1915,7 +1906,6 @@ impl Render for ReviewApp {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .key_context(Area::Overlay.context())
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
@@ -1924,12 +1914,10 @@ impl Render for ReviewApp {
             .children(self.render_picker(cx).map(|picker| {
                 // The picker owns the pointer and the keyboard too; its query or its list
                 // takes the keys, each in its own context.
-                let area = self.area();
                 let owner = div()
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .key_context(area.context())
                     .track_focus(&self.overlay_focus);
                 Self::follows_drags(owner, cx)
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))

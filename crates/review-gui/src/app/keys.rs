@@ -33,15 +33,12 @@
 
 use std::time::Instant;
 
-use gpui::{
-    Context, Focusable as _, InputPreference, KeyDownEvent, KeystrokeEvent, Subscription, Task,
-    Window,
-};
+use gpui::{Context, InputPreference, KeyDownEvent, KeystrokeEvent, Subscription, Task, Window};
 use review_ui::keymap::Binding;
 use review_ui::keys::{
     KeyDown, Keystroke, Matcher, Modifiers, Outcome, Replay, Resolution, Target,
 };
-use review_ui::model::{Action, KeyFocus};
+use review_ui::model::{Action, Field, KeyFocus};
 
 use super::ReviewApp;
 
@@ -164,10 +161,10 @@ impl ReviewApp {
             };
             return self.resolve_key(&key, None, window, cx);
         }
-        if !self.text_focused(window, cx) {
+        let focus = self.presented_focus();
+        if focus.field().is_none() {
             return false;
         }
-        let focus = self.presented_focus();
         let contexts = focus.contexts();
         let target = Target {
             contexts: &contexts,
@@ -178,7 +175,13 @@ impl ReviewApp {
             keystroke: keystroke(pressed),
             prefer_character_input: event.input_preference == InputPreference::CharacterInput,
         };
-        if self.keys.matcher.continues(&key, &target) {
+        let bindings = self
+            .keys
+            .matcher
+            .bindings_for_input(std::slice::from_ref(&key.keystroke), &contexts);
+        if self.keys.matcher.continues(&key, &target)
+            || bindings.actions.first() == Some(&Action::Copy)
+        {
             self.keys.intercepted = true;
             return self.resolve_key(&key, Some(pressed), window, cx);
         }
@@ -206,7 +209,7 @@ impl ReviewApp {
     ) -> bool {
         let focus = self.presented_focus();
         let contexts = focus.contexts();
-        let takes_text = focus.field().is_some() || self.text_focused(window, cx);
+        let takes_text = focus.field().is_some();
         let target = Target {
             contexts: &contexts,
             focus,
@@ -242,7 +245,7 @@ impl ReviewApp {
     fn key_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.presented_focus();
         let contexts = focus.contexts();
-        let takes_text = focus.field().is_some() || self.text_focused(window, cx);
+        let takes_text = focus.field().is_some();
         let target = Target {
             contexts: &contexts,
             focus,
@@ -308,7 +311,7 @@ impl ReviewApp {
 
     /// Hands the focused text field's text to the model, as its input reports an edit.
     fn take_input_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = self.typing_field() else {
+        let Some(field) = self.presented_field() else {
             return;
         };
         let Some(text) = self
@@ -320,26 +323,16 @@ impl ReviewApp {
         self.update_model(window, cx, |model| model.edit_field(field, &text));
     }
 
-    /// Whether a text field's input has the focus, taking typed text as gpui's input handler
-    /// does.
-    fn text_focused(&self, window: &Window, cx: &Context<Self>) -> bool {
-        self.inputs
-            .iter()
-            .any(|input| input.state.focus_handle(cx).is_focused(window))
-    }
-
-    /// The text selected in the text field that has the keyboard, if any is.
-    pub(super) fn field_selection(&self, window: &Window, cx: &Context<Self>) -> Option<String> {
-        let input = self
-            .inputs
-            .iter()
-            .find(|input| input.state.focus_handle(cx).is_focused(window))?
-            .state
-            .read(cx);
-        let range = input.selected_range();
-        (!range.is_empty())
-            .then(|| input.value().get(range.start..range.end).map(str::to_owned))
-            .flatten()
+    pub(super) fn field_selection(&self, cx: &Context<Self>) -> Option<(Field, u64, String)> {
+        let field = self.typing_field()?;
+        let input = self.inputs.iter().find(|input| input.field == field)?;
+        let state = input.state.read(cx);
+        let range = state.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        let text = state.value().get(range.start..range.end)?.to_owned();
+        Some((field, input.id, text))
     }
 }
 

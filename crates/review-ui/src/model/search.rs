@@ -28,11 +28,18 @@ fn cell_matches(row: usize, column: Column, cell: &Cell, query: &str) -> Vec<Mat
 }
 
 impl Model {
-    /// `/`: filters the tree, or finds in the diff or the buffer, by the mode.
-    pub(super) fn open_find(&mut self) {
-        match self.mode {
-            Mode::Tree => self.open_filter(),
-            mode => self.open_search(mode),
+    pub(super) fn open_find(&mut self, frame: &super::PresentedFrame) {
+        match frame.mode {
+            Mode::Tree if self.mode == Mode::Tree => self.open_filter(),
+            Mode::Diff if self.mode == Mode::Diff && frame.accepts_diff(self) => {
+                self.open_search(Mode::Diff, frame.diff_origin);
+            }
+            Mode::Buffer if frame.accepts_buffer(self) => {
+                if let Some((_, cursor)) = frame.buffer {
+                    self.open_search(Mode::Buffer, Spot::whole(cursor.row, cursor.col));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -69,13 +76,7 @@ impl Model {
     }
 
     /// Opens the find bar over the diff or the buffer, for typing.
-    fn open_search(&mut self, target: Mode) {
-        let origin = match target {
-            Mode::Buffer => self.buffer.as_ref().map_or(Spot::whole(0, 0), |buffer| {
-                Spot::whole(buffer.cursor.row, buffer.cursor.col)
-            }),
-            _ => self.search_spot(),
-        };
+    fn open_search(&mut self, target: Mode, origin: Spot) {
         self.find = Some(Find {
             target,
             id: self.next_field_id(),
@@ -196,6 +197,16 @@ impl Model {
     pub fn diff_search_active(&self) -> bool {
         self.search_of(Mode::Diff)
             .is_some_and(|find| !find.query.is_empty())
+    }
+
+    pub(super) fn step_presented_find(&mut self, frame: &super::PresentedFrame, forward: bool) {
+        if let Some(shown) = &frame.find
+            && self.find.as_ref().is_some_and(|find| {
+                find.id == shown.id && Arc::ptr_eq(&find.matches, &shown.matches)
+            })
+        {
+            self.find_step(forward, false);
+        }
     }
 
     /// Moves to the next (or previous) match; `here` lets a match at the current place count,
@@ -319,12 +330,15 @@ impl Model {
         }
     }
 
-    /// Esc in a `/` bar: cancels the search, or the tree's filter.
-    pub(super) fn close_find(&mut self) {
-        if self.mode == Mode::Tree {
-            self.reproject(|model| model.filter = None);
-            self.reveal_tree_cursor();
-        } else {
+    /// Esc in a `/` bar cancels the presented search or filter.
+    pub(super) fn close_find(&mut self, frame: &super::PresentedFrame) {
+        if frame.mode == Mode::Tree {
+            if frame.filter == self.field_id(super::Field::Filter) {
+                self.clear_filter();
+            }
+        } else if let Some(shown) = &frame.find
+            && self.find.as_ref().is_some_and(|find| find.id == shown.id)
+        {
             self.find = None;
         }
     }

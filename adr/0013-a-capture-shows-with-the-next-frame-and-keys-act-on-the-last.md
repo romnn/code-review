@@ -103,32 +103,34 @@ read no unit may show as reviewed.
   outstanding and `Comparing checkout…` while the capture runs, each within the room kept for
   the count. It shows with the frames drawn anyway and with a tick four times a second while
   the replay runs, never a frame per revision.
-- **A key takes its target from the last presented frame.** The model makes one record from
-  that frame's keyboard context, snapshot, selection and painted rows. Marks name the units or
-  change since review of that snapshot. Scroll, navigation, mode switches, and new revisions
-  prepare the next frame and leave the presented record alone. An off-screen diff hunk can be
-  revealed by Space and marked once its selection and a row show together
-  ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)). A save in flight does not
-  prevent marking a newly presented hunk. Enter in a picker while the query is still running
-  is the one queued navigation intent. It opens the first result once it shows.
+- **A key resolves against the last presented frame.** One record holds the keyboard context,
+  field identities, capture, and the subjects and operands the frame showed. A key that opens,
+  folds, copies, searches, or marks uses those operands. Applying it checks that its destination
+  still applies. Relative movement uses the presented navigator and advances its pending
+  position for every press. Enter after movement in the same batch still opens the hunk or file
+  the frame showed. An off-screen diff hunk can be revealed by Space and marked once its
+  selection and a row show together ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)).
+  A held review key carries the capture identity as well as its subject.
+- **Picker Enter is the one queued navigation intent.** Ctrl+G opens the content picker, and
+  Enter before the results for the current query are presented queues an open for its first
+  match. The intent runs when that query's result is presented, including when its search job
+  finished before Enter arrived. It changes navigation only.
 - **The front end publishes the record at its presentation boundary.** The terminal publishes
-  after flushing its output and ending the synchronized update. The desktop publishes the
-  previous platform draw at the next GPUI frame callback. A draw triggered by key dispatch
-  cannot replace that record. On a fullscreen transition where the compositor changes buffer
-  format, GPUI can drop a frame without submitting it, and that frame's targets count as shown
-  until the next frame replaces it.
-- **The opened review and each capture prepare their view in the turn that draws the next
-  frame.** The opened review, verification, pending analysis, and captures wait for that turn,
-  keeping the selected file. Input between preparing and presenting the frame still sees the
-  prior record. A key on empty panes or on the pending view has no mark target and is never
-  replayed on the verified review. Outcomes of the reviewer's own actions, such as a completed
-  save, update the view as soon as they land.
-- **The opened review shows whatever the reviewer is in the middle of,** since before it no
-  rows showed that it could pull from under them; what the pending view waits for, and a
-  capture, waits while marks are saved or an overlay, a picker, a drag or a search being typed
-  is under way. A review that opens after the
-  app closed never shows, and its engine stops on a thread of its own as it is dropped
-  ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
+  after flushing its output and ending the synchronized update. The desktop schedules a platform
+  draw before GPUI can present changed targets. The callback forces that draw, and the following
+  callback confirms its record. Draws inside input dispatch cannot confirm a record or advance
+  layout. On a fullscreen transition where the compositor changes buffer format, GPUI can drop
+  a frame without submitting it, and that frame's targets count as shown until the next frame
+  replaces it.
+- **The opened review and each capture prepare their view for the next platform draw.** The
+  opened review, verification, pending analysis, and captures wait for that turn, keeping the
+  selected file. Input between preparing and presenting the frame still sees the prior record.
+  A key on empty panes or on the pending view has no mark target and is never replayed on the
+  verified review. A completed save updates the model when it lands.
+- **The opened review shows whatever the reviewer is in the middle of.** The pending view and
+  a capture wait while marks are saved or an overlay, picker, drag, or search being typed is
+  under way. A review that opens after the app closed never shows, and its engine stops on a
+  thread of its own as it is dropped ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
 - **The panes are there from the first frame, and fill as the review lands.** The first frame
   lays out the files pane and the diff pane with their headers, empty, where the review will
   show: the files pane's progress lines only their labels, the file header without a file.
@@ -186,8 +188,9 @@ read no unit may show as reviewed.
 - The panes keep their places from the first frame on, a width set by the reviewer included;
   a files pane fitted to its tree, the default, widens once when the tree lands if its names
   need more than the narrowest fit.
-- Marks on a capture another one replaced are still refused by the engine, which records marks
-  only on the current revision; that changes separately.
+- A mark may queue while another mark is saving. Distinct provisional captures can share the
+  next revision number. If an earlier mark records one of those captures first, the engine can
+  refuse a mark on the other capture because the recorded tip advanced.
 
 ## Rejected alternatives
 
@@ -227,4 +230,4 @@ read no unit may show as reviewed.
 - `crates/review-ui/src/paint/bars.rs` (`bar_hints`, `checking_label`),
   `crates/review-ui/src/paint/header.rs` (`no_file`)
 - `crates/review-tui/src/app.rs` (`App::render`), `crates/review-tui/tests/terminal.rs`
-- `crates/review-gui/src/app/mod.rs` (`publish_with_next_frame`)
+- `crates/review-gui/src/app/mod.rs` (`schedule_frame`)

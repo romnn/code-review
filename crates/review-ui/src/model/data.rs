@@ -549,12 +549,6 @@ impl Model {
         Ok(path.to_owned())
     }
 
-    /// Whether the diff's keys step through a data view's entries: it shows, and scroll mode
-    /// does not have the keys.
-    pub(super) fn entry_keys(&self) -> bool {
-        self.mode == Mode::Diff && self.shows_data() && !self.scroll_mode
-    }
-
     /// `j` and `k` in a data view: the next or previous entry that shows, a folded summary of
     /// moves standing for its moves.
     pub(super) fn step_entry(&mut self, forward: bool) {
@@ -651,13 +645,6 @@ impl Model {
         }
     }
 
-    /// `z z` in a data view: the selected entry in the middle of the diff once.
-    pub(super) fn center_entry(&mut self) {
-        if let Some(rows) = self.entry_screen_rows() {
-            self.center_rows(&rows);
-        }
-    }
-
     /// The data view's entries, while they show.
     pub(super) fn data_entries(&self) -> Option<&[DataEntry]> {
         self.rows.data.as_ref()?;
@@ -669,20 +656,20 @@ impl Model {
 
     /// Enter in a data view: shows or folds the moves of the selected summary, or else the
     /// text of the selected entry.
-    pub(super) fn activate_entry(&mut self) {
+    pub(super) fn activate_entry(&mut self, selected: usize) {
         if self
             .data_entries()
-            .and_then(|entries| entries.get(self.data.entry))
+            .and_then(|entries| entries.get(selected))
             .is_some_and(DataEntry::summarizes)
         {
-            self.toggle_moves();
+            self.toggle_moves(selected);
         } else {
-            self.jump_to_text();
+            self.jump_to_text(selected);
         }
     }
 
     /// Shows the moves of the selected summary, or folds them, in place.
-    fn toggle_moves(&mut self) {
+    fn toggle_moves(&mut self, selected: usize) {
         let (Some(path), Some(pair)) = (
             self.diff_file().map(str::to_owned),
             self.data.wanted.clone(),
@@ -699,8 +686,8 @@ impl Model {
                 summaries: HashSet::new(),
             };
         }
-        if !expanded.summaries.remove(&self.data.entry) {
-            expanded.summaries.insert(self.data.entry);
+        if !expanded.summaries.remove(&selected) {
+            expanded.summaries.insert(selected);
         }
         self.rebuild_in_place();
     }
@@ -717,7 +704,7 @@ impl Model {
     /// keeps the value's lines, and last one that deletes or inserts that container's key, as
     /// when two arrays only swapped names.
     /// A unit listed as having a change only the text shows is its own hunk.
-    fn jump_to_text(&mut self) {
+    fn jump_to_text(&mut self, selected: usize) {
         let Some(path) = self.diff_file().map(str::to_owned) else {
             return;
         };
@@ -725,17 +712,13 @@ impl Model {
             return;
         };
         let entries = &compared.entries;
-        let Some(entry) = entries.get(self.data.entry) else {
-            let text_only = self
-                .data
-                .entry
-                .checked_sub(entries.len())
-                .and_then(|index| {
-                    self.rows
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.text_only.get(index).copied())
-                });
+        let Some(entry) = entries.get(selected) else {
+            let text_only = selected.checked_sub(entries.len()).and_then(|index| {
+                self.rows
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.text_only.get(index).copied())
+            });
             if let Some(unit) = text_only {
                 self.show_text_at(&path, unit, None, "this hunk");
             }

@@ -48,14 +48,13 @@ key q
 state
 expect "overlay":null
 
-# Input racing background work: approve, then leave for other files before the mark is saved.
-# The mark lands on exactly the hunk approved, and the view follows the latest selection.
+# Keep the save blocked while leaving for the files and advancing twice in one input batch.
+hold-demo-save
 rapid key space
 rapid key escape
 frame
-rapid key j
-frame
-rapid key j
+rapid key j j
+release-demo-save
 state
 expect "mode":"Tree"
 expect "selected":"src/hash.rs"
@@ -285,8 +284,7 @@ expect "previewing":true
 expect "row_height":30.0
 expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":178.0\}
 shot 09b-density-preview
-key k
-key k
+key k k
 state
 expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
 key escape
@@ -963,8 +961,7 @@ wheel 21 900 500 lines
 state
 expect "viewer":\{"header":"page pairs 2–3 of 7 · fit width"
 key - -
-key }
-key }
+key } }
 state
 expect "viewer":\{"header":"page pairs 4–5 of 7 · 50%"
 expect \{"pair":3,"base":\{"label":"","rendered":false,"note":"No paired page"\},"head":\{"label":"Head 4/7 · added page","rendered":true

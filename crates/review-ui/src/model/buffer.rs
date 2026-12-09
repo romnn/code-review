@@ -349,22 +349,21 @@ impl Model {
         }
     }
 
-    /// Esc in the buffer: closes the find results, then returns from a definition, then goes
-    /// back to the diff.
-    /// Dispatch drops a selection between the find results and the rest.
-    pub(super) fn buffer_dismiss(&mut self) {
-        if self.find.take().is_some() {
-            return;
-        }
-        if self
-            .buffer
-            .as_ref()
-            .is_some_and(|buffer| buffer.previous.is_some())
-        {
+    /// Esc closes the presented find results, returns from a definition, or goes back to the diff.
+    pub(super) fn dismiss_buffer_at(&mut self, frame: &super::PresentedFrame) {
+        if let Some(find) = &frame.find {
+            if self
+                .find
+                .as_ref()
+                .is_some_and(|current| current.id == find.id)
+            {
+                self.find = None;
+            }
+        } else if frame.buffer_has_previous {
             self.jump_back();
-            return;
+        } else {
+            self.leave_buffer_at(frame.buffer_return());
         }
-        self.leave_buffer();
     }
 
     /// Moves the cursor to `row`, keeping the column within the line, and scrolls to it.
@@ -497,7 +496,7 @@ impl Model {
     /// revision, is refused, and on an untrusted checkout the trust question comes only once the
     /// disk is found to hold what shows; the lookup refuses what shows once the disk has moved
     /// past it.
-    pub(super) fn go_to_definition(&mut self) {
+    pub(super) fn definition_at(&mut self, cursor: TextPos) {
         if !self.settings.language_servers {
             self.set_status(
                 "Go to definition is off: language servers never start while [lsp] enabled = \
@@ -527,7 +526,7 @@ impl Model {
         let path = match &buffer.origin {
             Origin::Review(path) | Origin::Definition(path) | Origin::Head(path) => path.clone(),
         };
-        let TextPos { row, col } = buffer.cursor;
+        let TextPos { row, col } = cursor;
         if text::identifiers(buffer.line(row))
             .iter()
             .all(|word| !(word.start <= col && col < word.end))
@@ -545,6 +544,7 @@ impl Model {
         // The answer lands only in the buffer, snapshot and trust generation it was asked in.
         let epoch = self.epoch();
         let lookup = Lookup {
+            cursor,
             buffer: buffer.id,
             shown: self.shown,
             epoch,
@@ -553,7 +553,7 @@ impl Model {
             head,
             path,
             lines: Arc::clone(&buffer.lines),
-            cursor: buffer.cursor,
+            cursor,
             epoch,
         };
         if self.trust == Trust::Denied {
@@ -586,7 +586,11 @@ impl Model {
                 self.set_status("");
                 self.set_overlay(Some(super::Overlay::Trust));
             }
-            Ok(()) => self.go_to_definition(),
+            Ok(()) => {
+                if let Some(resume) = self.trust_resumes {
+                    self.definition_at(resume.cursor);
+                }
+            }
             Err(why) => self.definition_found(Err(why)),
         }
     }
@@ -691,6 +695,7 @@ pub(crate) enum Looking {
 /// What a definition lookup was asked for, so its answer lands only there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Lookup {
+    pub(super) cursor: TextPos,
     /// The buffer the cursor was in.
     pub(super) buffer: u64,
     /// The generation of the snapshot shown; see [`Model::shown`].

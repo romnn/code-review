@@ -258,54 +258,6 @@ impl Action {
     }
 }
 
-impl Action {
-    /// These actions use the installed view for navigation. The presented place must still
-    /// exist in that view before they can use it.
-    fn needs_shown_place(self) -> bool {
-        matches!(
-            self,
-            Self::Activate
-                | Self::TreeDown
-                | Self::TreeUp
-                | Self::TreeCollapse
-                | Self::TreeExpand
-                | Self::FocusDiff
-                | Self::SwitchPane
-                | Self::CenterHunk
-                | Self::NextHunk
-                | Self::PreviousHunk
-                | Self::NextOpenHunk
-                | Self::PreviousOpenHunk
-                | Self::FirstHunk
-                | Self::LastHunk
-                | Self::ToggleFold
-                | Self::NextFile
-                | Self::PreviousFile
-                | Self::YankUnitId
-                | Self::CursorDown
-                | Self::CursorUp
-                | Self::NextWord
-                | Self::PreviousWord
-                | Self::BufferTop
-                | Self::BufferBottom
-                | Self::GoToDefinition
-                | Self::JumpBack
-                | Self::FindNext
-                | Self::FindPrevious
-                | Self::Dismiss
-                | Self::ToggleData
-                | Self::ToggleKeyOrder
-                | Self::ToggleChangedPixels
-                | Self::TogglePages
-                | Self::NextPage
-                | Self::PreviousPage
-                | Self::ViewPages
-                | Self::SettingsApply
-                | Self::TrustCheckout
-        )
-    }
-}
-
 impl Model {
     /// Does what `action` does where the keyboard is now, as a press of a key bound to it; an
     /// action the front end cannot honor (see [`crate::front_end::Capabilities::allows`]) does
@@ -325,14 +277,26 @@ impl Model {
         if !self.settings.front_end.capabilities().allows(action) {
             return;
         }
-        if action.needs_shown_place()
-            && !self
-                .presented_frame
-                .as_ref()
-                .is_some_and(|frame| frame.same_place(self))
-        {
-            return;
-        }
+        let presented = self.presented_frame.clone();
+        let frame = presented.as_deref();
+        let capture = frame.filter(|frame| frame.shown == self.shown);
+        let diff = capture.filter(|frame| frame.accepts_diff(self));
+        let buffer = capture.filter(|frame| frame.accepts_buffer(self));
+        let tree = capture.filter(|frame| frame.mode == Mode::Tree && self.mode == Mode::Tree);
+        let picker = frame
+            .and_then(|frame| frame.picker.as_ref())
+            .is_some_and(|shown| {
+                self.picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.id == shown.id)
+            });
+        let setting = frame
+            .and_then(|frame| frame.setting.as_ref())
+            .filter(|(id, _)| {
+                self.settings_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.id == *id)
+            });
         self.end_pages_glide();
         // Esc in the files, the diff or the buffer drops a selection before it steps back, the
         // buffer's only once its find results are closed.
@@ -340,95 +304,199 @@ impl Model {
         // button's, keep their own Esc.
         let drops_selection_first = match action {
             Action::ClearFilter | Action::FocusTree => true,
-            Action::Dismiss => self.find.is_none(),
+            Action::Dismiss => frame.is_some_and(|frame| frame.find.is_none()),
             _ => false,
         };
-        if drops_selection_first && self.dismiss_selection() {
+        if drops_selection_first
+            && frame.is_some_and(|frame| {
+                frame.selection.is_some() && frame.selection == self.selection()
+            })
+            && self.dismiss_selection()
+        {
             return;
         }
         match action {
-            Action::TreeDown => self.tree_move(1),
-            Action::TreeUp => self.tree_move(-1),
-            Action::TreeCollapse => self.tree_collapse(),
-            Action::TreeExpand => self.tree_expand(),
-            Action::Activate => match self.mode {
-                Mode::Tree => self.tree_activate(),
-                Mode::Diff => self.diff_activate(),
-                Mode::Buffer => {}
-            },
-            Action::FocusDiff => self.open_diff(),
-            Action::SwitchPane => match self.mode {
-                Mode::Tree => self.open_diff(),
-                Mode::Diff | Mode::Buffer => self.focus_tree(),
-            },
+            Action::TreeDown if tree.is_some() => self.tree_move(1),
+            Action::TreeUp if tree.is_some() => self.tree_move(-1),
+            Action::TreeCollapse if tree.is_some() => self.tree_left(),
+            Action::TreeExpand | Action::Activate
+                if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Tree)
+                    && let Some(path) = frame.node.as_deref() =>
+            {
+                self.tree_open(path, action == Action::Activate && frame.tree_folder_open);
+            }
+            Action::Activate
+                if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Diff) =>
+            {
+                self.diff_activate(frame);
+            }
+            Action::FocusDiff | Action::SwitchPane
+                if let Some(path) = capture
+                    .filter(|frame| frame.mode == Mode::Tree)
+                    .and_then(|frame| frame.node.as_deref()) =>
+            {
+                self.open_diff_at(path);
+            }
+            Action::SwitchPane | Action::FocusTree if let Some(frame) = frame => {
+                if frame.mode == Mode::Diff && frame.scroll_mode && diff.is_some() {
+                    self.leave_scroll_mode(frame.scroll_origin.as_ref());
+                } else {
+                    self.focus_tree();
+                }
+            }
             Action::CloseAllFolds => self.tree_fold_all(true),
             Action::OpenAllFolds => self.tree_fold_all(false),
             Action::ToggleNeedsReview => self.toggle_needs_review(),
-            Action::LineDown => self.scroll_diff_lines(1.0),
-            Action::LineUp => self.scroll_diff_lines(-1.0),
-            Action::CenterHunk => self.center_hunk(),
-            Action::NextHunk => self.step_hunk(true),
-            Action::PreviousHunk => self.step_hunk(false),
-            Action::NextOpenHunk => self.step_open_hunk(true),
-            Action::PreviousOpenHunk => self.step_open_hunk(false),
-            Action::FirstHunk if self.entry_keys() => self.select_entry(0),
-            Action::LastHunk if self.entry_keys() => self.select_entry(usize::MAX),
-            Action::FirstHunk => self.select_hunk(0),
-            Action::LastHunk => self.select_hunk(usize::MAX),
-            Action::HalfPageDown if self.viewing_pages() => self.scroll_viewer_half(true),
-            Action::HalfPageUp if self.viewing_pages() => self.scroll_viewer_half(false),
-            Action::HalfPageDown => self.half_page(true),
-            Action::HalfPageUp => self.half_page(false),
-            Action::PanRight => self.pan(true),
-            Action::PanLeft => self.pan(false),
-            Action::ToggleFold => self.toggle_fold(),
-            Action::NextFile => self.step_file(true),
-            Action::PreviousFile => self.step_file(false),
-            Action::FocusTree => self.focus_tree(),
+            Action::LineDown if diff.is_some() => self.scroll_diff_lines(1.0),
+            Action::LineUp if diff.is_some() => self.scroll_diff_lines(-1.0),
+            Action::CenterHunk if let Some(frame) = diff => self.center_presented_hunk(frame),
+            Action::NextHunk | Action::PreviousHunk
+                if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Diff) =>
+            {
+                let forward = action == Action::NextHunk;
+                if frame.scroll_mode {
+                    if diff.is_some() {
+                        self.scroll_diff_lines(if forward { 1.0 } else { -1.0 });
+                    }
+                } else if frame.data_entry.is_some() {
+                    if diff.is_some() && self.shows_data() {
+                        self.step_entry(forward);
+                    }
+                } else if self.mode == Mode::Diff && !self.shows_data() {
+                    self.step_hunk(forward);
+                }
+            }
+            Action::NextOpenHunk | Action::PreviousOpenHunk if let Some(frame) = diff => {
+                if frame.data_entry.is_some() {
+                    self.set_status("The data view has no hunks to step through: Space approves what it shows whole, and Enter shows an entry's hunk in the text.");
+                } else if !self.shows_data() {
+                    self.step_open_hunk(action == Action::NextOpenHunk);
+                }
+            }
+            Action::FirstHunk | Action::LastHunk if let Some(frame) = diff => {
+                let index = if action == Action::FirstHunk {
+                    0
+                } else {
+                    usize::MAX
+                };
+                if frame.data_entry.is_some() && self.shows_data() {
+                    self.select_entry(index);
+                } else if frame.data_entry.is_none() && !self.shows_data() {
+                    self.select_hunk(index);
+                }
+            }
+            Action::HalfPageDown | Action::HalfPageUp if let Some(frame) = capture => {
+                let forward = action == Action::HalfPageDown;
+                if frame.pages {
+                    if self.viewing_pages() && diff.is_some() {
+                        self.scroll_viewer_half(forward);
+                    }
+                } else if frame.mode == Mode::Buffer {
+                    if buffer.is_some() {
+                        self.half_page_buffer(forward);
+                    }
+                } else if diff.is_some() {
+                    self.half_page(forward);
+                }
+            }
+            Action::PanRight if diff.is_some() => self.pan(true),
+            Action::PanLeft if diff.is_some() => self.pan(false),
+            Action::ToggleFold if let Some(frame) = capture => {
+                if let Some(hunk) = frame.hunk() {
+                    self.toggle_fold(hunk);
+                } else if diff.is_some() {
+                    self.say_no_hunk();
+                }
+            }
+            Action::NextFile | Action::PreviousFile if let Some(frame) = capture => {
+                let forward = action == Action::NextFile;
+                if frame.mode == Mode::Diff && frame.diff_search {
+                    self.step_presented_find(frame, forward);
+                } else if frame.mode == self.mode {
+                    self.step_file(forward);
+                }
+            }
             Action::ToggleBuffer => self.toggle_buffer(),
             Action::ToggleApprove => self.review(MarkVerdict::Accepted),
             Action::ToggleFlag => self.review(MarkVerdict::Flagged),
             Action::ResetReview => self.review(MarkVerdict::Unseen),
             Action::ApproveCommitted => self.approve_committed(),
-            Action::Refresh => self.refresh(),
-            Action::ToggleTrust => self.toggle_trust(),
-            Action::TrustCheckout => self.grant_trust(),
-            Action::YankUnitId => self.yank_unit_id(),
-            Action::CursorDown => self.move_buffer_cursor_by(1),
-            Action::CursorUp => self.move_buffer_cursor_by(-1),
-            Action::NextWord => self.move_word(true),
-            Action::PreviousWord => self.move_word(false),
-            Action::BufferTop => self.set_buffer_cursor(0, 0),
-            Action::BufferBottom => self.set_buffer_cursor(usize::MAX, 0),
-            Action::OpenFind => self.open_find(),
-            Action::FindNext => self.find_step(true, false),
-            Action::FindPrevious => self.find_step(false, false),
-            Action::GoToDefinition => self.go_to_definition(),
-            Action::JumpBack => self.jump_back(),
-            Action::Dismiss => self.buffer_dismiss(),
-            Action::CloseFind => self.close_find(),
+            Action::Refresh if let Some(frame) = frame => self.refresh(frame),
+            Action::ToggleTrust if capture.is_some() => self.toggle_trust(),
+            Action::TrustCheckout
+                if capture.is_some_and(|frame| frame.focus.overlay == Some(Overlay::Trust)) =>
+            {
+                self.grant_trust();
+            }
+            Action::YankUnitId if let Some(frame) = frame => self.yank_unit_id(frame.unit),
+            Action::CursorDown if buffer.is_some() => self.move_buffer_cursor_by(1),
+            Action::CursorUp if buffer.is_some() => self.move_buffer_cursor_by(-1),
+            Action::NextWord if buffer.is_some() => self.move_word(true),
+            Action::PreviousWord if buffer.is_some() => self.move_word(false),
+            Action::BufferTop if buffer.is_some() => self.set_buffer_cursor(0, 0),
+            Action::BufferBottom if buffer.is_some() => self.set_buffer_cursor(usize::MAX, 0),
+            Action::OpenFind if let Some(frame) = capture => self.open_find(frame),
+            Action::FindNext | Action::FindPrevious if let Some(frame) = capture => {
+                self.step_presented_find(frame, action == Action::FindNext);
+            }
+            Action::GoToDefinition
+                if let Some((_, cursor)) = buffer.and_then(|frame| frame.buffer) =>
+            {
+                self.definition_at(cursor);
+            }
+            Action::JumpBack if buffer.is_some() => self.jump_back(),
+            Action::Dismiss
+                if let Some(frame) = capture.filter(|frame| {
+                    frame.accepts_buffer(self)
+                        || (frame.mode == Mode::Buffer
+                            && frame.buffer.is_none()
+                            && self.mode == Mode::Buffer
+                            && self.buffer.is_none())
+                }) =>
+            {
+                self.dismiss_buffer_at(frame);
+            }
+            Action::CloseFind if let Some(frame) = frame => self.close_find(frame),
             Action::ToggleOverview => self.open_overview(),
             Action::ToggleDiffStyle => self.next_diff_style(),
             Action::ScreenNext => self.screen = Screen::Full,
             Action::ScreenPrevious => self.screen_previous(),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::ToggleHelp => self.open_overlay(Overlay::Help),
-            Action::CloseOverlay => self.close_overlay(),
-            Action::SheetDown => self.effect(Effect::ScrollSheet(SheetStep::Lines(1))),
-            Action::SheetUp => self.effect(Effect::ScrollSheet(SheetStep::Lines(-1))),
-            Action::SheetPageDown => self.effect(Effect::ScrollSheet(SheetStep::HalfPages(1))),
-            Action::SheetPageUp => self.effect(Effect::ScrollSheet(SheetStep::HalfPages(-1))),
+            Action::CloseOverlay
+                if frame.is_some_and(|frame| frame.focus.overlay == self.overlay) =>
+            {
+                self.close_overlay();
+            }
+            Action::SheetDown | Action::SheetUp | Action::SheetPageDown | Action::SheetPageUp
+                if frame.is_some_and(|frame| {
+                    frame.focus.overlay.is_some() && frame.focus.overlay == self.overlay
+                }) =>
+            {
+                let step = match action {
+                    Action::SheetDown => SheetStep::Lines(1),
+                    Action::SheetUp => SheetStep::Lines(-1),
+                    Action::SheetPageDown => SheetStep::HalfPages(1),
+                    _ => SheetStep::HalfPages(-1),
+                };
+                self.effect(Effect::ScrollSheet(step));
+            }
             Action::Copy => self.copy_presented(),
-            Action::ClearFilter => self.clear_filter(),
-            Action::FindFiles => self.open_picker(Kind::Files),
-            Action::SearchContent => self.open_picker(Kind::Content),
+            Action::ClearFilter
+                if let Some(frame) = frame
+                    && frame.filter == self.field_id(super::Field::Filter) =>
+            {
+                self.clear_filter();
+            }
+            Action::FindFiles if capture.is_some() => self.open_picker(Kind::Files),
+            Action::SearchContent if capture.is_some() => self.open_picker(Kind::Content),
             Action::PickerNext => self.picker_step(true),
             Action::PickerPrevious => self.picker_step(false),
             Action::PickerOpen => self.picker_open(),
-            Action::PickerScope => self.picker_scope(),
-            Action::PickerBrowse => self.picker_typing(false),
-            Action::PickerEdit => self.picker_typing(true),
-            Action::PickerClose => self.close_picker(),
+            Action::PickerScope if picker => self.picker_scope(),
+            Action::PickerBrowse if picker => self.picker_typing(false),
+            Action::PickerEdit if picker => self.picker_typing(true),
+            Action::PickerClose if picker => self.close_picker(),
             Action::ZoomIn => self.set_code_size(self.code_size + 1.0),
             Action::ZoomOut => self.set_code_size(self.code_size - 1.0),
             Action::ZoomReset => self.set_code_size(self.default_code_size),
@@ -438,22 +506,35 @@ impl Model {
             Action::ToggleLayout => self.toggle_layout(),
             Action::ToggleApproved => self.apply_approved(self.folds.approved.toggled()),
             Action::ToggleView => self.toggle_view(),
-            Action::ToggleData => self.toggle_data(),
-            Action::ToggleKeyOrder => self.toggle_key_order(),
+            Action::ToggleData if diff.is_some() => self.toggle_data(),
+            Action::ToggleKeyOrder if diff.is_some() => self.toggle_key_order(),
             Action::ToggleWrap => self.apply_wrap(!self.settings.appearance.applied.wrap),
-            Action::ToggleChangedPixels => self.toggle_changed_pixels(),
-            Action::TogglePages | Action::NextPage | Action::PreviousPage => self.page_key(action),
-            Action::ViewPages => self.view_pages(),
-            Action::ZoomPagesIn => self.step_zoom(true),
-            Action::ZoomPagesOut => self.step_zoom(false),
-            Action::FitPages => self.fit_pages(),
-            Action::ToggleScrollMode => self.toggle_scroll_mode(),
-            Action::SettingsNext => self.settings_step(true),
-            Action::SettingsPrevious => self.settings_step(false),
-            Action::SettingsApply => self.apply_cursor(),
-            Action::SettingsSearch => self.settings_typing(true),
-            Action::SettingsBrowse => self.settings_typing(false),
-            Action::SettingsClose => self.close_settings(),
+            Action::ToggleChangedPixels if diff.is_some() => self.toggle_changed_pixels(),
+            Action::TogglePages | Action::NextPage | Action::PreviousPage
+                if let Some(frame) = diff =>
+            {
+                self.page_key(action, frame.pages);
+            }
+            Action::ViewPages if let Some(frame) = diff => {
+                if frame.pages {
+                    self.close_viewer();
+                } else if !self.viewing_pages() {
+                    self.open_pages(frame.pdf_page);
+                }
+            }
+            Action::ZoomPagesIn if diff.is_some_and(|frame| frame.pages) => self.step_zoom(true),
+            Action::ZoomPagesOut if diff.is_some_and(|frame| frame.pages) => self.step_zoom(false),
+            Action::FitPages if diff.is_some_and(|frame| frame.pages) => self.fit_pages(),
+            Action::ToggleScrollMode if diff.is_some() => self.toggle_scroll_mode(),
+            Action::SettingsNext if setting.is_some() => self.settings_step(true),
+            Action::SettingsPrevious if setting.is_some() => self.settings_step(false),
+            Action::SettingsApply if let Some((_, choice)) = setting => {
+                self.apply_shown_choice(choice);
+            }
+            Action::SettingsSearch if setting.is_some() => self.settings_typing(true),
+            Action::SettingsBrowse if setting.is_some() => self.settings_typing(false),
+            Action::SettingsClose if setting.is_some() => self.close_settings(),
+            _ => {}
         }
     }
 }

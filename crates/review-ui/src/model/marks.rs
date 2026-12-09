@@ -235,8 +235,8 @@ impl Model {
             return;
         }
         let frame = self.presented_frame.clone();
-        let target = frame.as_ref().and_then(|frame| frame.review.as_ref().ok());
-        if let Some(why) = self.held_refusal(target.and_then(super::presented::ReviewTarget::aim)) {
+        let aim = frame.as_ref().and_then(|frame| frame.aim());
+        if let Some(why) = self.held_refusal(aim) {
             self.set_status(why);
             return;
         }
@@ -268,7 +268,9 @@ impl Model {
         let Some(snapshot) = frame.snapshot.clone() else {
             return;
         };
-        let still_selected = frame.same_place(self);
+        let still_selected = frame.mode == self.mode
+            && frame.accepts_diff(self)
+            && frame.hunk() == self.frame_hunk();
         if toward == MarkVerdict::Accepted {
             match &target.accept {
                 super::presented::Accept::Run(change) => {
@@ -282,7 +284,7 @@ impl Model {
                     return;
                 }
                 super::presented::Accept::Unfold(unit) => {
-                    if still_selected {
+                    if frame.shown == self.shown {
                         self.unfold_changes(*unit);
                     }
                     return;
@@ -500,7 +502,7 @@ impl Model {
         };
         Ok(Mark::Committed {
             subject: Box::new(subject.clone()),
-            filtered: live.filtered().to_vec(),
+            filtered: Arc::clone(&live.filtered),
         })
     }
 
@@ -855,7 +857,10 @@ impl Model {
     /// `R`: switches to a newer revision when there is one, otherwise fetches and records the
     /// target's latest state in the background; nothing before the review is verified, since
     /// a review of the checkout records its capture only once it follows the working tree.
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self, frame: &super::PresentedFrame) {
+        if frame.shown != self.shown {
+            return;
+        }
         let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
             if !retrying {
@@ -865,14 +870,26 @@ impl Model {
         }
         // A live review shows the newest snapshot as it captures it, keeping the place, and
         // records nothing until something is marked.
-        if self.following() {
+        if frame.following {
             self.recapture();
             return;
         }
-        if let Some(newer) = self.snapshot.as_ref().and_then(state::Snapshot::newer) {
-            self.switch_revision(newer);
+        if let Some(shown) = &frame.snapshot
+            && let Some(newer) = shown.newer()
+        {
+            if self
+                .snapshot
+                .as_ref()
+                .is_some_and(|current| current.history.same_revision(&shown.history, newer))
+            {
+                self.switch_revision(newer);
+            }
             return;
         }
+        self.fetch_review();
+    }
+
+    pub(super) fn fetch_review(&mut self) {
         if self.sync.step().is_some() || self.engine.is_none() {
             return;
         }

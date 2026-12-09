@@ -6,11 +6,11 @@ use std::sync::Arc;
 use review_core::{MarkVerdict, ShownRun, UnitId};
 
 use super::guard::Aim;
-use super::picker::{Entry, Results};
+use super::picker::Results;
 use super::preview::Opening;
 use super::{Field, Mode, Model, Overlay};
 use crate::keymap::Area;
-use crate::rows::Hunk;
+use crate::rows::{Fold, Hunk, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
@@ -28,7 +28,7 @@ pub struct FrameCoverage {
 pub struct KeyFocus {
     area: Area,
     field: Option<(Field, u64)>,
-    overlay: Option<Overlay>,
+    pub(super) overlay: Option<Overlay>,
 }
 
 impl KeyFocus {
@@ -36,6 +36,12 @@ impl KeyFocus {
     #[must_use]
     pub const fn contexts(self) -> [Area; 2] {
         [Area::Window, self.area]
+    }
+
+    /// The kind and identity of the field taking typed keys in the frame.
+    #[must_use]
+    pub const fn field_identity(self) -> Option<(Field, u64)> {
+        self.field
     }
 
     /// The field taking typed keys in the frame.
@@ -52,32 +58,55 @@ pub struct PresentedFrame {
     pub(super) snapshot: Option<Snapshot>,
     pub(super) review: Result<ReviewTarget, Refusal>,
     pub(super) committed: Result<Mark, String>,
-    focus: KeyFocus,
-    layout_generation: u64,
-    data_entry: Option<usize>,
-    setting: Option<super::settings::Choice>,
-    node: Option<String>,
-    hunk: Option<usize>,
-    buffer: Option<(u64, TextPos)>,
-    selection: Option<Selection>,
-    find: Option<ShownFind>,
+    pub(super) focus: KeyFocus,
+    pub(super) folder: Option<String>,
+    pub(super) file: Option<String>,
+    pub(super) scroll_mode: bool,
+    pub(super) scroll_origin: Option<super::cursor::On>,
+    pub(super) pages: bool,
+    pub(super) pdf_page: Option<usize>,
+    pub(super) following: bool,
+    pub(super) layout_pending: bool,
+    pub(super) diff_origin: crate::find::Spot,
+    pub(super) activate_diff: DiffActivation,
+    pub(super) unit: Option<UnitId>,
+    pub(super) layout_generation: u64,
+    pub(super) data_entry: Option<usize>,
+    pub(super) setting: Option<(u64, super::settings::Choice)>,
+    pub(super) node: Option<String>,
+    pub(super) tree_folder_open: bool,
+    pub(super) hunk: Option<Hunk>,
+    pub(super) diff_search: bool,
+    pub(super) buffer: Option<(u64, TextPos)>,
+    pub(super) buffer_has_previous: bool,
+    pub(super) selection: Option<Selection>,
+    pub(super) copy: Option<String>,
+    pub(super) find: Option<ShownFind>,
+    pub(super) filter: Option<u64>,
     open_buffer: Result<BufferAction, String>,
     pub(super) picker: Option<PickerTarget>,
     #[cfg(test)]
     pub(super) coverage: Range<usize>,
 }
 
+pub(super) enum DiffActivation {
+    Hunk,
+    Follow(Vec<Link>),
+    Expand(UnitId),
+    Open(Opening),
+}
+
 pub(super) struct PickerTarget {
     pub(super) id: u64,
-    pub(super) entry: Option<Entry>,
+    pub(super) generation: u64,
+    pub(super) searching: bool,
     pub(super) results: Option<Arc<Results>>,
     pub(super) selected: usize,
 }
 
-struct ShownFind {
-    id: u64,
-    current: Option<usize>,
-    matches: Arc<Vec<crate::find::Match>>,
+pub(super) struct ShownFind {
+    pub(super) id: u64,
+    pub(super) matches: Arc<Vec<crate::find::Match>>,
 }
 
 #[derive(Clone)]
@@ -137,47 +166,50 @@ impl From<String> for Refusal {
 }
 
 impl PresentedFrame {
-    pub(super) fn same_selection(&self, model: &Model) -> bool {
-        self.shown == model.shown
-            && self.focus.overlay == model.overlay
-            && self.layout_generation == model.layout_generation
-            && self.selection == model.selection()
+    /// Includes the text selected in the front end's native field, if it belongs to this frame.
+    pub fn field_selection(&mut self, field: Field, id: u64, text: String) {
+        if self.focus.field_identity() == Some((field, id)) {
+            self.copy = Some(text);
+        }
     }
 
-    /// Whether an operation on the presented place can also update navigation in the next frame.
-    pub(super) fn same_place(&self, model: &Model) -> bool {
+    pub(super) fn aim(&self) -> Option<(u64, Aim)> {
+        Some((self.shown, self.review.as_ref().ok()?.aim()?))
+    }
+
+    pub(super) fn buffer_return(&self) -> Option<&Hunk> {
+        match &self.open_buffer {
+            Ok(BufferAction::Close { hunk, .. }) => hunk.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn hunk(&self) -> Option<&Hunk> {
+        self.hunk.as_ref()
+    }
+
+    pub(super) fn accepts_buffer(&self, model: &Model) -> bool {
         self.shown == model.shown
-            && self.focus == model.frame_focus()
-            && self.node.as_deref() == model.tree_node().map(|node| node.path.as_str())
-            && self.buffer
-                == model
-                    .buffer
-                    .as_ref()
-                    .map(|buffer| (buffer.id, buffer.cursor))
-            && match (&self.find, &model.find) {
-                (Some(shown), Some(find)) => {
-                    shown.id == find.id
-                        && shown.current == find.current
-                        && Arc::ptr_eq(&shown.matches, &find.matches)
-                }
-                (None, None) => true,
-                _ => false,
-            }
-            && self.layout_generation == model.layout_generation
-            && self.data_entry == model.shows_data().then_some(model.data.entry)
-            && self.setting.as_ref() == model.settings_panel.as_ref().map(|panel| &panel.cursor)
-            && self.hunk == model.hunk()
+            && self.mode == Mode::Buffer
+            && model.mode == Mode::Buffer
+            && self
+                .buffer
+                .zip(model.buffer.as_ref())
+                .is_some_and(|((id, _), buffer)| id == buffer.id)
+    }
+
+    pub(super) fn accepts_diff(&self, model: &Model) -> bool {
+        self.shown == model.shown
+            && self.file.as_deref() == model.diff_file()
+            && self.folder.as_deref() == model.folder()
     }
 }
 
 impl Model {
     fn frame_focus(&self) -> KeyFocus {
-        let field = self.typing_field().and_then(|typing| {
-            self.fields()
-                .into_iter()
-                .find(|state| state.field == typing)
-                .map(|state| (typing, state.id))
-        });
+        let field = self
+            .typing_field()
+            .and_then(|field| Some((field, self.field_id(field)?)));
         KeyFocus {
             area: self.area(),
             field,
@@ -190,7 +222,7 @@ impl Model {
     pub fn presented_focus(&self) -> KeyFocus {
         self.presented_frame.as_ref().map_or(
             KeyFocus {
-                area: Area::Window,
+                area: Area::Tree,
                 field: None,
                 overlay: None,
             },
@@ -208,28 +240,57 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
+            folder: self.folder().map(str::to_owned),
+            file: self.diff_file().map(str::to_owned),
+            scroll_mode: self.scroll_mode,
+            scroll_origin: self.scrolled_from.clone(),
+            pages: self.viewing_pages(),
+            pdf_page: self.shows_pdf().then_some(self.pdfs.page),
+            following: self.following(),
+            layout_pending: self.layout_pending_initial(),
+            diff_origin: self.search_spot(),
+            activate_diff: self.frame_diff_activation(),
+            unit: self.frame_hunk().map(|hunk| hunk.unit),
             layout_generation: self.layout_generation,
             data_entry: self.shows_data().then_some(self.data.entry),
             setting: self
                 .settings_panel
                 .as_ref()
-                .map(|panel| panel.cursor.clone()),
+                .map(|panel| (panel.id, panel.cursor.clone())),
             node: self.tree_node().map(|node| node.path.clone()),
-            hunk: self.hunk(),
+            tree_folder_open: self.tree_node().is_some_and(|node| {
+                node.kind == review_core::tree::NodeKind::Directory && !self.folded(node)
+            }),
+            hunk: self
+                .hunk()
+                .and_then(|index| self.rows.hunks.get(index))
+                .cloned(),
+            diff_search: self.diff_search_active(),
             buffer: self
                 .buffer
                 .as_ref()
                 .map(|buffer| (buffer.id, buffer.cursor)),
+            buffer_has_previous: self
+                .buffer
+                .as_ref()
+                .is_some_and(|buffer| buffer.previous.is_some()),
             selection: self.selection(),
+            copy: self
+                .selection()
+                .filter(|selection| {
+                    (selection.pane == crate::text::Pane::Overlay) == self.overlay.is_some()
+                })
+                .and_then(|_| self.selected_text()),
+            filter: self.field_id(Field::Filter),
             find: self.find.as_ref().map(|find| ShownFind {
                 id: find.id,
-                current: find.current,
                 matches: Arc::clone(&find.matches),
             }),
             open_buffer: self.frame_open_buffer(),
             picker: self.picker.as_ref().map(|picker| PickerTarget {
                 id: picker.id,
-                entry: picker.entry().cloned(),
+                generation: picker.generation,
+                searching: picker.searching,
                 results: picker.results.clone(),
                 selected: picker.selected,
             }),
@@ -238,8 +299,53 @@ impl Model {
         }
     }
 
-    pub(super) fn present(&mut self, frame: PresentedFrame) {
-        self.presented_frame = Some(Arc::new(frame));
+    pub(super) fn present(&mut self, frame: PresentedFrame) -> bool {
+        let frame = Arc::new(frame);
+        self.presented_frame = Some(Arc::clone(&frame));
+        frame
+            .picker
+            .as_ref()
+            .is_some_and(|picker| self.picker_presented(picker))
+    }
+
+    fn frame_diff_activation(&self) -> DiffActivation {
+        if self.mode != Mode::Diff || self.shows_data() {
+            return DiffActivation::Hunk;
+        }
+        let Some(rows) = self.hunk().and_then(|hunk| self.hunk_rows.get(hunk)) else {
+            return DiffActivation::Hunk;
+        };
+        let mut links: Vec<Link> = Vec::new();
+        let mut expand = None;
+        for row in self
+            .rows
+            .rows
+            .get(self.rows.rows_on_screen(rows.clone()))
+            .unwrap_or_default()
+        {
+            if let Some(note) = row.note() {
+                if let Some(link) = &note.link
+                    && !links.iter().any(|known| known.id == link.id)
+                {
+                    links.push(link.clone());
+                }
+                if let Some(Fold::Expand(unit)) = note.fold {
+                    expand.get_or_insert(unit);
+                }
+            }
+        }
+        if !links.is_empty() {
+            DiffActivation::Follow(links)
+        } else if let Some(unit) = expand {
+            DiffActivation::Expand(unit)
+        } else if self.diff_file().is_none()
+            && self.folder.is_some()
+            && let Some(opening) = self.folder_opening(false)
+        {
+            DiffActivation::Open(opening)
+        } else {
+            DiffActivation::Hunk
+        }
     }
 
     fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, Refusal> {

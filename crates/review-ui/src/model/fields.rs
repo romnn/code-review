@@ -110,6 +110,22 @@ impl Model {
         }
     }
 
+    pub(super) fn field_id(&self, field: Field) -> Option<u64> {
+        match field {
+            Field::Filter => self.filter.as_ref().map(|filter| filter.id),
+            Field::Find => self.find.as_ref().map(|find| find.id),
+            Field::PickerQuery => self.picker.as_ref().map(|picker| picker.id),
+            Field::SettingsSearch => self.settings_panel.as_ref().map(|panel| panel.id),
+        }
+    }
+
+    /// The presented field, if that same field is still open for editing.
+    #[must_use]
+    pub fn presented_field(&self) -> Option<Field> {
+        let (field, id) = self.presented_focus().field_identity()?;
+        (self.field_id(field) == Some(id)).then_some(field)
+    }
+
     /// The text of `field` changed to `text`, as the reviewer typed it.
     ///
     /// Nothing happens when the text is what the field holds already, so a front end that

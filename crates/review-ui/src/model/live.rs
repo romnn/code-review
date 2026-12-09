@@ -340,7 +340,7 @@ pub(crate) struct Live {
     /// What the capture on screen was of.
     subject: Option<review_core::Subject>,
     /// The paths the capture on screen kept at their staged version, under a filter driver.
-    filtered: Vec<String>,
+    pub(super) filtered: Arc<[String]>,
     /// The tree of the capture on screen, which tells a capture of the same code.
     tree: Option<ObjectId>,
     /// The base and head the review's commits were last listed between.
@@ -671,7 +671,7 @@ impl Model {
             // checkout is: the lookups go on as they were.
             association = subject.is_some().then_some(found);
             live.subject = subject;
-            live.filtered = filtered;
+            live.filtered = filtered.into();
             live.busy = busy;
             live.tree = tree;
             live.unknown = unknown;
@@ -1341,7 +1341,7 @@ impl Model {
             .then(|| review_core::filtered_note(filtered.len()))
             .flatten()
             .map(|note| format!("{note}."));
-        live.filtered = filtered;
+        live.filtered = filtered.into();
         let subject = subject?;
         live.listed = Some((subject.base.commit().cloned(), subject.head.clone()));
         let news = live
@@ -1461,10 +1461,13 @@ impl Model {
         });
         // A review key held on the old snapshot goes on acting on what it began on, there too.
         if let Some(press) = &mut self.press {
-            press.target = press
-                .target
-                .take()
-                .and_then(|aim| carried_aim(aim, old, view, moved));
+            press.target = press.target.take().and_then(|(shown, aim)| {
+                if shown + 1 == self.shown {
+                    carried_aim(aim, old, view, moved).map(|aim| (self.shown, aim))
+                } else {
+                    Some((shown, aim))
+                }
+            });
         }
         // Outside the tree, its cursor stays on the file that shows, or on the folder whose
         // diff shows.

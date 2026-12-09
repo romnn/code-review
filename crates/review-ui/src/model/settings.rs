@@ -651,6 +651,11 @@ impl Model {
         }
     }
 
+    pub(super) fn apply_shown_choice(&mut self, choice: &Choice) {
+        self.apply_choice(choice);
+        self.settings_cursor_moved();
+    }
+
     /// Applies `choice` and remembers it.
     fn apply_choice(&mut self, choice: &Choice) {
         let applied = self.settings.appearance.applied.clone();

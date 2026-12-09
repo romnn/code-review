@@ -420,10 +420,11 @@ impl Model {
 
     /// Folds the folder under the tree cursor (`Some(true)`), unfolds it (`Some(false)`) or
     /// toggles it; returns whether the node was a folder. The cursor stays on the folder.
-    pub(super) fn tree_fold(&mut self, close: Option<bool>) -> bool {
+    pub(super) fn tree_fold(&mut self, path: &str, close: Option<bool>) -> bool {
         let Some(node) = self
-            .tree_node()
-            .filter(|node| node.kind == NodeKind::Directory)
+            .tree
+            .iter()
+            .find(|node| node.path == path && node.kind == NodeKind::Directory)
         else {
             return false;
         };
@@ -458,47 +459,48 @@ impl Model {
                 .any(|folder| self.tree_collapsed.contains(folder))
     }
 
-    /// `h`: folds an open folder, or moves to the parent folder.
-    pub(super) fn tree_collapse(&mut self) {
+    /// Moves left in the files navigator, folding an open folder or stepping to the parent.
+    pub(super) fn tree_left(&mut self) {
         let Some(node) = self.tree_node() else {
             return;
         };
-        let open_folder = node.kind == NodeKind::Directory && !self.folded(node);
-        if open_folder {
-            self.tree_fold(Some(true));
+        if node.kind == NodeKind::Directory && !self.folded(node) {
+            let path = node.path.clone();
+            self.tree_fold(&path, Some(true));
             return;
         }
         let depth = node.depth;
-        let visible = self.visible_tree();
-        let parent = visible.iter().take(self.tree_cursor).rposition(|&index| {
-            self.tree
-                .get(index)
-                .is_some_and(|node| node.depth + 1 == depth)
-        });
-        if let Some(parent) = parent {
+        if let Some(parent) =
+            self.visible_tree()
+                .iter()
+                .take(self.tree_cursor)
+                .rposition(|&index| {
+                    self.tree
+                        .get(index)
+                        .is_some_and(|node| node.depth + 1 == depth)
+                })
+        {
             self.put_cursor(parent);
             self.reveal_tree_cursor();
         }
     }
 
-    /// `l`: unfolds a folder, or focuses a file's diff.
-    pub(super) fn tree_expand(&mut self) {
-        if !self.tree_fold(Some(false)) {
-            self.open_diff();
+    pub(super) fn tree_open(&mut self, path: &str, close: bool) {
+        if !self.tree_fold(path, Some(close)) {
+            self.open_diff_at(path);
         }
     }
 
-    /// Enter in the tree: toggles a folder, or focuses a file's diff.
-    pub(super) fn tree_activate(&mut self) {
-        if !self.tree_fold(None) {
-            self.open_diff();
-        }
-    }
-
-    /// `0`, and opening a file from the tree: focuses the diff of the file under the tree
-    /// cursor, or of the selected file; on a folder, the folder's diff, the tree cursor
-    /// staying on the folder.
-    pub(super) fn open_diff(&mut self) {
+    /// Focuses the diff of the presented node.
+    pub(super) fn open_diff_at(&mut self, path: &str) {
+        let Some(position) = self
+            .visible_tree()
+            .iter()
+            .position(|&index| self.tree.get(index).is_some_and(|node| node.path == path))
+        else {
+            return;
+        };
+        self.tree_move_to(position);
         // The selected hunk stays where it shows, or the one nearest the reading line takes
         // its place.
         if self.folder.is_some() {
@@ -536,10 +538,6 @@ impl Model {
     /// Esc or `h` in the diff: back to the files, with the shown file under the cursor; in
     /// scroll mode, first returns to the place where scrolling began.
     pub(super) fn focus_tree(&mut self) {
-        if self.mode == Mode::Diff && self.scroll_mode {
-            self.leave_scroll_mode();
-            return;
-        }
         // By the layout, which the files follow once the review shows.
         if self.screen != super::Screen::Split || !self.layout.sidebar_visible {
             self.screen = super::Screen::Split;
@@ -561,8 +559,10 @@ impl Model {
             .get(index)
             .is_some_and(|node| node.kind == NodeKind::Directory);
         if directory {
-            if clicks == 2 {
-                self.tree_fold(None);
+            if clicks == 2
+                && let Some(path) = self.tree.get(index).map(|node| node.path.clone())
+            {
+                self.tree_fold(&path, None);
             }
         } else if let Some(path) = self.tree.get(index).map(|node| node.path.clone()) {
             self.show_file(&path);

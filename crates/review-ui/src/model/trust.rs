@@ -277,9 +277,10 @@ impl Model {
         let resume = self.trust_resumes.take().filter(|_| decision.trusted);
         let here = self.buffer.as_ref().map(|buffer| (buffer.id, self.shown));
         if self.trust.granted()
-            && resume.is_some_and(|resume| Some((resume.buffer, resume.shown)) == here)
+            && let Some(resume) = resume
+            && Some((resume.buffer, resume.shown)) == here
         {
-            self.go_to_definition();
+            self.definition_at(resume.cursor);
         }
         self.next_save();
     }

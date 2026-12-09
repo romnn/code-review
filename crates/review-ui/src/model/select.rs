@@ -488,12 +488,27 @@ impl Model {
     }
 
     pub(super) fn copy_presented(&mut self) {
-        if self
+        let text = self
             .presented_frame
             .as_ref()
-            .is_some_and(|frame| frame.same_selection(self))
-        {
-            self.copy();
+            .and_then(|frame| frame.copy.clone());
+        match text {
+            Some(text) if text.is_empty() => {
+                self.set_status("Nothing to copy: deleted text is never copied.");
+            }
+            Some(text) => {
+                self.copy_text(text);
+                if self.presented_frame.as_ref().is_some_and(|frame| {
+                    frame.layout_generation == self.layout_generation
+                        && frame.selection == self.selection()
+                }) {
+                    self.selecting.copied = self.selecting.selection.map(|selection| Copied {
+                        selection,
+                        at: Instant::now(),
+                    });
+                }
+            }
+            None => self.set_status("Nothing is selected; drag over text to select it."),
         }
     }
 

@@ -54,7 +54,7 @@
 
 use std::cell::Cell;
 use std::io::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AsyncWindowContext, Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -755,14 +755,21 @@ async fn draw_frame(
     this: &WeakEntity<ReviewApp>,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
-    this.update_in(cx, |this, window, cx| {
-        this.schedule_frame(window, cx, true);
-    })
-    .map_err(|err| err.to_string())?;
+    let requested = this
+        .update_in(cx, |this, window, cx| {
+            let requested = this.confirmed_frames + 1 + u64::from(this.awaiting_frame.is_some());
+            this.schedule_frame(window, cx, true);
+            requested
+        })
+        .map_err(|err| err.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
     while this
-        .update(cx, |this, _| this.next_frame.is_some())
+        .update(cx, |this, _| this.confirmed_frames < requested)
         .map_err(|err| err.to_string())?
     {
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for the requested frame confirmation.".to_owned());
+        }
         cx.background_executor().timer(POLL).await;
     }
     Ok(())

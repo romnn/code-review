@@ -868,7 +868,7 @@ impl Model {
             }
             pending::Shows::SavedPullRequest(verified) => {
                 self.show_verified(*verified, Some(view_state), found);
-                self.refresh();
+                self.fetch_review();
             }
             pending::Shows::Pending(first) => {
                 self.show_pending(*first, view_state, found.as_deref());

@@ -12,6 +12,11 @@
 - Review shortcuts use the selection and view from the last presented frame, including when
   scroll, resize, or a switch to the file buffer or data view arrives in the same input batch.
 
+- Review shortcuts use the targets from the last presented frame. Repeated navigation keys
+  in one batch all move, and Enter still opens the displayed hunk or file. Picker Enter can
+  wait for the first result to show. The engine can refuse a queued mark if another
+  provisional capture takes its revision number first.
+
 - PDF previews extract text and render pages faster, and the `cr` binary is smaller.
 
 - Search in a folder diff keeps review actions on the matched file through layout changes and

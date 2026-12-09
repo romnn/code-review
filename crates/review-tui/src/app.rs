@@ -443,12 +443,12 @@ impl App {
     fn key_down(&mut self, key: &KeyDown) {
         let now = Instant::now();
         let focus = self.model().presented_focus();
-        let typing = self.model().typing_field();
+        let typing = self.model().presented_field();
         let contexts = focus.contexts();
         let target = Target {
             contexts: &contexts,
             focus,
-            takes_text: typing.is_some() || focus.field().is_some(),
+            takes_text: focus.field().is_some(),
         };
         // The field's editing keys come first, as a text input's own bindings do, after the
         // keys waiting for a sequence they do not go on with.
@@ -457,7 +457,10 @@ impl App {
         {
             let replays = self.matcher.flush(&target);
             self.replay(replays);
-            self.follow_field();
+            if self.model().presented_field() != Some(field) {
+                return;
+            }
+            self.follow_field(field);
             if let Some(edited) = self.editor.key(&key.keystroke) {
                 if edited == Edited::Text {
                     self.edit_field(field);
@@ -479,7 +482,11 @@ impl App {
         if let Some(field) = typing
             && is_plain(&key.keystroke, "enter")
         {
-            self.update(|model| model.submit_field(field));
+            self.update(|model| {
+                if model.presented_field() == Some(field) {
+                    model.submit_field(field);
+                }
+            });
         }
     }
 
@@ -496,10 +503,10 @@ impl App {
     /// A keystroke no binding claims: a field taking typing edits or types it; elsewhere
     /// nothing takes it.
     fn type_key(&mut self, keystroke: &Keystroke) {
-        let Some(field) = self.model().typing_field() else {
+        let Some(field) = self.model().presented_field() else {
             return;
         };
-        self.follow_field();
+        self.follow_field(field);
         if let Some(edited) = self.editor.key(keystroke) {
             if edited == Edited::Text {
                 self.edit_field(field);
@@ -515,9 +522,9 @@ impl App {
     /// A bracketed paste: text for the field taking typing; anywhere else it is dropped with a
     /// note, never typed as keys, so a pasted space never approves anything.
     pub fn paste(&mut self, text: &str) {
-        match self.model().typing_field() {
+        match self.model().presented_field() {
             Some(field) => {
-                self.follow_field();
+                self.follow_field(field);
                 self.editor.insert(text);
                 self.edit_field(field);
             }
@@ -533,14 +540,11 @@ impl App {
     fn edit_field(&mut self, field: Field) {
         let text = self.editor.text().to_owned();
         self.update(|model| model.edit_field(field, &text));
-        self.follow_field();
+        self.follow_field(field);
     }
 
     /// Keeps the editor on the field taking typing.
-    fn follow_field(&mut self) {
-        let Some(field) = self.model().typing_field() else {
-            return;
-        };
+    fn follow_field(&mut self, field: Field) {
         if let Some(state) = self
             .model()
             .fields()
@@ -1191,14 +1195,15 @@ impl App {
     ///
     /// Returns the terminal's error when it cannot be measured or drawn to.
     #[tracing::instrument(skip_all)]
-    pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+    pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<bool, B::Error> {
         let frame = self.render_frame(terminal)?;
-        self.present(frame);
-        Ok(())
+        Ok(self.present(frame))
     }
 
-    pub(crate) fn present(&mut self, frame: review_ui::model::PresentedFrame) {
-        self.driver.present(frame);
+    pub(crate) fn present(&mut self, frame: review_ui::model::PresentedFrame) -> bool {
+        let Updated { value, effects } = self.driver.present(frame);
+        self.run(effects);
+        value == Some(true)
     }
 
     pub(crate) fn render_frame<B: Backend>(
@@ -1208,7 +1213,9 @@ impl App {
         self.publish();
         terminal.autoresize()?;
         let area = terminal.get_frame().area();
-        self.follow_field();
+        if let Some(field) = self.model().typing_field() {
+            self.follow_field(field);
+        }
         // The model reads and decodes images only while the terminal shows them.
         let shows = self.images.cell().is_some();
         if self.model().shows_images() != shows {
@@ -1621,19 +1628,34 @@ mod tests {
         use std::io::{self, Write};
         use std::rc::Rc;
 
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Failure {
+            None,
+            Flush,
+            End,
+        }
+
         struct Output {
-            fail_end: Rc<Cell<bool>>,
+            failure: Rc<Cell<Failure>>,
+            updates: usize,
         }
 
         impl Write for Output {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                if self.fail_end.get() && bytes == b"\x1b[?2026l" {
+                if bytes == b"\x1b[?2026h" {
+                    self.updates = 0;
+                }
+                if self.failure.get() == Failure::End && bytes == b"\x1b[?2026l" {
                     return Err(io::Error::other("end of synchronized update failed"));
                 }
                 Ok(bytes.len())
             }
 
             fn flush(&mut self) -> io::Result<()> {
+                self.updates += 1;
+                if self.failure.get() == Failure::Flush && self.updates == 2 {
+                    return Err(io::Error::other("frame flush failed"));
+                }
                 Ok(())
             }
         }
@@ -1656,9 +1678,10 @@ mod tests {
         app.render(&mut screen).unwrap();
         let hunk = app.model().hunk().unwrap();
         assert!(app.model().hunk_rows[hunk].start >= usize::from(app.panes.unwrap().list.height));
-        let fail_end = Rc::new(Cell::new(true));
+        let failure = Rc::new(Cell::new(Failure::None));
         let backend = CrosstermBackend::new(Output {
-            fail_end: Rc::clone(&fail_end),
+            failure: Rc::clone(&failure),
+            updates: 0,
         });
         let mut terminal = Terminal::with_options(
             backend,
@@ -1669,11 +1692,14 @@ mod tests {
         .unwrap();
         app.update(|model| model.key(Action::ToggleBuffer, false));
         assert_eq!(app.model().mode, Mode::Buffer);
-        assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
-        app.update(|model| model.key(Action::ToggleApprove, false));
-        assert!(app.model().pending.is_empty());
+        for failed in [Failure::Flush, Failure::End] {
+            failure.set(failed);
+            assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
+            app.update(|model| model.key(Action::ToggleApprove, false));
+            assert!(app.model().pending.is_empty());
+        }
 
-        fail_end.set(false);
+        failure.set(Failure::None);
         crate::terminal::draw(&mut terminal, &mut app).unwrap();
         app.update(|model| model.key(Action::ToggleApprove, false));
         assert_eq!(app.model().pending.len(), 1);
@@ -1789,6 +1815,7 @@ mod tests {
                     model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
                     model.show_file("src/engine.rs");
                 });
+                app.render(&mut terminal).unwrap();
                 app.dispatch(Action::FocusDiff);
                 settle(&mut app, &receiver, &mut terminal);
                 let floor = text_floor(&theme, colors);
@@ -1872,6 +1899,7 @@ mod tests {
                 model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
                 model.show_file("src/format.rs");
             });
+            app.render(&mut terminal).unwrap();
             app.dispatch(Action::FocusDiff);
             settle(&mut app, &receiver, &mut terminal);
             let moved = find_cell(&terminal, 0, "pub fn render_table(");
@@ -1961,6 +1989,7 @@ mod tests {
         let cursor = indexed_background(terminal, tree);
         let pane = indexed_background(terminal, (0, tree_y + 1));
 
+        app.render(terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(app, receiver, terminal);
         let current = indexed_background(terminal, tree);
@@ -2180,6 +2209,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("docs/current"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let row = screen(&terminal)
@@ -2225,6 +2255,7 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
 
         press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
         for character in "en q".chars() {
             press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
         }
@@ -2321,6 +2352,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::PanRight);
@@ -2507,6 +2539,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
@@ -2603,6 +2636,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         app.dispatch(Action::ToggleLayout);
         settle(&mut app, &receiver, &mut terminal);
@@ -2641,6 +2675,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("wide.txt"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         app.dispatch(Action::ToggleWrap);
         settle(&mut app, &receiver, &mut terminal);
@@ -2689,6 +2724,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
@@ -3142,6 +3178,7 @@ mod tests {
         app.dispatch(Action::ToggleSidebar);
         app.update(|model| model.show_file("src/edge.rs"));
         settle(&mut app, &receiver, &mut terminal);
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::ToggleFold);
@@ -3366,6 +3403,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let text = "self.balances.iter()";
@@ -3630,6 +3668,40 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("src"));
         assert_eq!(app.model().picker.as_ref().unwrap().query, "");
+    }
+
+    #[test]
+    fn review_1_key_and_enter_wait_for_the_field_to_be_presented() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(app.model().typing_field().is_some());
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert!(
+            app.model()
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.query.is_empty())
+        );
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            app.model()
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.editing)
+        );
+
+        app.update(|model| model.mode = Mode::Tree);
+
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().filter_query(), Some("x"));
+        assert!(app.model().typing_field().is_none());
     }
 
     /// First paint, input and actionable publications draw at once; a burst of background-only

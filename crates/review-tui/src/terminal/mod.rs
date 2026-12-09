@@ -492,14 +492,18 @@ fn show(
             queue_copies(&outgoing, copier);
             let reached =
                 send(terminal.backend_mut(), outgoing).and_then(|()| draw(&mut terminal, &mut app));
-            if let Err(err) = reached {
-                // The marks are saved before the session ends, which nobody sees any more.
-                log.write(&format!("the terminal cannot be drawn to: {err}"));
-                lost = true;
-                app.update(|model| model.quit(QuitKind::Unattended));
-            } else {
-                drew_first = !cadence.drawn();
-                cadence.did_draw();
+            match reached {
+                Ok(again) => {
+                    drew_first = !cadence.drawn();
+                    cadence.did_draw();
+                    cadence.record(now, again, false);
+                }
+                Err(err) => {
+                    // The marks are saved before the session ends, which nobody sees any more.
+                    log.write(&format!("the terminal cannot be drawn to: {err}"));
+                    lost = true;
+                    app.update(|model| model.quit(QuitKind::Unattended));
+                }
             }
         }
         if app.quitting() {
@@ -616,13 +620,12 @@ fn handle_terminal_batch(
 pub(crate) fn draw<W: Write>(
     terminal: &mut Terminal<CrosstermBackend<W>>,
     app: &mut App,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     app.set_cell(cell_size());
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
     let frame = app.render_frame(terminal);
     execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-    app.present(frame?);
-    Ok(())
+    Ok(app.present(frame?))
 }
 
 /// The size of the terminal's cells in pixels, as the system reports the window's size, which
