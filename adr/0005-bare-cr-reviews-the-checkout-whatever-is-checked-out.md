@@ -16,28 +16,35 @@ the work has landed.
 
 - **Bare `cr` opens the checkout review, and nothing else.**
   There is one per working tree, keyed by its path and a clone id: a random id that cr keeps in
-  its data directory, bound to the clone's common git directory by its resolved path and what
-  the filesystem tells the directory apart by (device, inode and creation time; on Windows the
-  volume and file index).
-  Linked worktrees share their clone's id, and another clone has another.
-  A clone made anew at the same path is another directory to the filesystem, so it gets a new
-  id, and so a new review, which leaves the old one stored under its key; a running window
-  that sees its clone replaced stops and says so.
+  its data directory, bound to the resolved path of the clone's common git directory for good.
+  Linked worktrees share their clone's id, and a clone at another path has another.
+  **Nothing but an explicit drop makes a checkout's review unreachable:** the id of a path is
+  never replaced, whatever the directory there looks like now, so a reboot or remount that
+  renumbers the device, a build of cr that reads the creation time otherwise, and a clone made
+  anew or restored at the path all continue the review, whose marks carry only along
+  correspondences.
+  Trust stays with the directory instead: a grant records the inode and creation time (on
+  Windows the file index) of the common git directory the review was opened on, read with
+  `statx` on Linux in every build, and holds only while that directory is there, so a clone
+  made anew at the path waits for a grant of its own.
+  Earlier versions kept the device, inode and creation time in the binding and bound a new id
+  when they changed; a binding this version writes leaves them out, so an earlier version fails
+  to read it and refuses the checkout, rather than opening another review of it or trusting a
+  grant made for another directory.
   The clone is checked before every capture, save and use of trust, finding the checkout's
-  common git directory anew each time, so a worktree path that another clone's worktree took
-  is another clone even while the first clone is still there.
+  common git directory anew each time: when a worktree path is another clone's worktree now,
+  even while the first clone is still there, or a clone made anew took the place of the one
+  the window opened on, the window stops its language servers and the review and says so;
+  opened again, a clone made anew continues the review.
   Bindings are made one at a time, so of two first opens at once, the second takes the first's
   id.
-  A path has one binding: another directory at a bound path gets a new id, which replaces the
-  binding.
   An earlier version kept the id as a ref in the clone. Only the first binding of a path, one
   that was never bound, keeps that id, and only when a review of a checkout with it is stored,
   that review's checkout is still a worktree of this very clone, resolved read-only, and no
   binding holds the id yet.
   So a copy of the clone, which carries the ref too, gets an id of its own: at another path
   whichever is opened first, and with a worktree at the review's own path once the clone was
-  bound; a clone restored at a path bound since never takes the old review back either. The
-  ref itself is only read.
+  bound. The ref itself is only read.
   Opening that review by its key binds the clone as opening the checkout does.
   Its history holds only captures of the disk, recorded when something is marked
   ([ADR 4](0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)) or when
@@ -145,16 +152,26 @@ the work has landed.
 - A collision-proof key format would make `KeyConflict` impossible by construction, but needs a
   migration of stored keys; the runtime check is enough for a branch literally named `WORKTREE`.
 - A clone moved to another path, or copied, is another clone.
-  A filesystem that keeps no creation time may give a clone made anew the inode of the one it
-  replaced, and FAT may give it the directory entry of the one it replaced; then the review,
-  and the trust it holds, continue on it.
-  Its snapshots are in the archive, and marks carry only along correspondences.
-  A mount that changes the device number makes the same clone another, and so a new review,
-  once the earlier version's ref is gone.
+  A clone made anew at the same path continues the review: its snapshots are in the archive,
+  and marks carry only along correspondences.
+  A filesystem that keeps no creation time may give it the inode of the one it replaced, and
+  FAT the directory entry; then the trust continues on it too.
+- Grants made before grants recorded their directory hold nowhere, so each checkout asks for
+  trust once after upgrading.
+- An earlier version of cr refuses a checkout once this version has opened it.
+- Reviews earlier versions stranded under ids they bound before stay stored under their keys;
+  nothing attaches them to their checkout again.
 - The `refs/code-review/clone-id` an earlier version wrote stays in the clone until the
   reviewer removes it.
 
 ## Rejected alternatives
+
+- **A clone made anew at the same path gets a new id, and so a new review.** It kept a new
+  clone from continuing the old one's review, but the filesystem's account of a directory
+  changes while the directory stays: device numbers are not stable across boots, and std reads
+  the creation time only on glibc, so a reboot or a switch between builds stranded every
+  checkout's review (#221). Marks carry only along correspondences, so continuing the review is
+  safe; only trust needs the directory, and failing it asks for a grant again.
 
 - **The open pull request's base branch always wins.** It matches what GitHub shows, but a
   branch rebased onto the default branch while its pull request still targeted its old,

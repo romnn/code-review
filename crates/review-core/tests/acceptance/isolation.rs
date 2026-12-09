@@ -143,7 +143,8 @@ fn a_clone_is_known_by_its_common_git_directory() -> eyre::Result<()> {
     test.git(&["clone", "--quiet", ".", &copy.display().to_string()])?;
     expect_that!(clone_of(&open(&copy)?)?, not(eq(&clone_of(&main)?)));
 
-    // A clone made anew at the same path is another review; the old one stays by its key.
+    // A clone made anew at the same path stops the review open on the old one, and opened
+    // again continues it, with everything it recorded.
     main.refresh()?;
     let recorded = main.history()?;
     std::fs::remove_dir_all(test.path().join(".git"))?;
@@ -156,11 +157,8 @@ fn a_clone_is_known_by_its_common_git_directory() -> eyre::Result<()> {
         err(matches_pattern!(Error::CloneReplaced))
     );
     let anew = open(test.path())?;
-    expect_that!(anew.key(), not(eq(main.key())));
-    expect_that!(
-        Review::load(test.data_dir(), main.key())?.history()?,
-        eq(&recorded)
-    );
+    expect_that!(anew.key(), eq(main.key()));
+    expect_that!(anew.history()?, eq(&recorded));
     Ok(())
 }
 

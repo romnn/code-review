@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Breaking:** a reboot or remount that renumbers the disk, or switching between the musl and
+  glibc builds of `cr`, no longer opens every checkout's review empty. A checkout keeps its review
+  for good, and a clone made anew at the same path continues it. `cr` asks for trust in each
+  checkout once more after upgrading, and again whenever the clone there is made anew. An
+  earlier version of `cr` refuses a checkout once this version has opened it, instead of opening
+  an empty review: quit every running `cr` before upgrading, and upgrade every `cr` you run.
+
 - PDF previews extract text and render pages faster, and the `cr` binary is smaller.
 
 - Search in a folder diff keeps review actions on the matched file through layout changes and

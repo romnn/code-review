@@ -855,16 +855,22 @@ Per review, under `$XDG_DATA_HOME/code-review/reviews/<review-key>/`:
 
 The review of a checkout is keyed by its working tree and its clone,
 `<working tree>:WORKTREE@<clone>`. The clone's identity is a random id that
-`clones/<digest>.json` in the data directory binds to the clone's common git directory, by its
-resolved path and what the filesystem tells the directory apart by: its device, inode and
-creation time, or on Windows its volume and file index. Every worktree of a clone shares it, and
-a new clone made at the same path, another directory to the filesystem, gets another, which
-replaces the path's binding; bindings are made one at a time, so of two first opens the second
-adopts the first's. The review
-stores the whole identity as its target, and a running app checks it on every capture, save and
-use of trust, finding the checkout's common git directory anew each time, so a review never
-captures a clone its history is not in, even once its worktree path belongs to another clone's
-worktree.
+`clones/<digest>.json` in the data directory binds to the resolved path of the clone's common git
+directory for good: every worktree of a clone shares it, and nothing replaces it, not a reboot or
+remount that renumbers the device, not a build of cr that reads the directory's creation time
+otherwise, and not a clone made anew or restored at the path, which continues the review and
+carries marks only along correspondences. Bindings are made one at a time, so of two first opens
+the second adopts the first's. Earlier versions also kept the directory's device, inode and
+creation time in the binding and bound a new id when they changed; this version leaves them
+out, so an earlier one fails to read the binding and refuses the checkout. The
+review stores the identity as its target, and a running app checks it on every capture, save and
+use of trust, finding the checkout's common git directory anew each time, so a running app
+stops, and its language servers with it, once the worktree path belongs to another clone's
+worktree or a clone made anew took the place of the one it opened on; opened again, a clone
+made anew continues the review.
+Trust stays with the directory: a grant records the inode and creation time of the common git
+directory the review was opened on, read with `statx` on Linux in every build, and holds only
+while that directory is there, so a clone made anew at the path waits for a grant of its own.
 
 Every base and head the log records is in the archive, which every open checks under
 `review.lock` by asking the archive for each one's commit (`git cat-file --batch-check`),

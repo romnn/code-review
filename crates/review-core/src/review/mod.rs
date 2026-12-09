@@ -46,7 +46,8 @@ use crate::history::{
 };
 use crate::ids::{MoveId, ObjectId, ReviewKey, RevisionNumber, UnitId};
 use crate::store::events::{
-    AlignedEvent, Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent, RevisionEvent,
+    AlignedEvent, CloneDirectory, Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent,
+    RevisionEvent,
 };
 use crate::store::log::{LockGuard, LogTail, LogWriter, Prefix};
 use crate::store::{self, ReviewDir};
@@ -85,9 +86,9 @@ pub enum ReviewTarget {
     /// The checkout: whatever its working tree holds, on whatever branch, against the base its
     /// subject resolves to on every capture (see [`Subject`]).
     Checkout {
-        /// The clone's identity, which cr keeps in its data directory (see
-        /// [`Review::open_checkout`]), so that another clone at the same path never reads this
-        /// one's history.
+        /// The clone's identity, which cr keeps in its data directory for the path of its
+        /// common git directory (see [`Review::open_checkout`]), so that a clone at another
+        /// path never reads this one's history.
         clone: ObjectId,
     },
 }
@@ -359,6 +360,9 @@ pub struct Review {
     /// How many bytes the data directory may retain before additions are refused; see
     /// [`Self::admit`].
     limit: u64,
+    /// For the review of a checkout, the clone's common git directory it was opened on, so it
+    /// stops when a clone made anew takes its place (see [`Self::verify_clone`]).
+    directory: Option<CloneDirectory>,
 }
 
 impl Review {
@@ -410,12 +414,7 @@ impl Review {
             }
             let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self::opened(
-                dir.clone(),
-                repo.clone(),
-                meta.clone(),
-                opened,
-            ))
+            Self::opened(dir.clone(), repo.clone(), meta.clone(), opened)
         };
         // A review a drop takes meanwhile is made anew.
         loop {
@@ -428,7 +427,16 @@ impl Review {
 
     /// The review in `dir` of `repo`, described by `meta`, whose archive and log are `opened`:
     /// its first history goes on from the log it read.
-    fn opened(dir: ReviewDir, repo: Repo, meta: ReviewMeta, opened: OpenedArchive) -> Self {
+    fn opened(
+        dir: ReviewDir,
+        repo: Repo,
+        meta: ReviewMeta,
+        opened: OpenedArchive,
+    ) -> Result<Self, Error> {
+        let directory = match meta.target {
+            ReviewTarget::Checkout { .. } => Some(clone::directory(&repo)?),
+            _ => None,
+        };
         let review = Self {
             dir,
             repo,
@@ -437,9 +445,10 @@ impl Review {
             alignment: opened.alignment,
             memo: memo::Memo::default(),
             limit: retention::RETAINED_LIMIT,
+            directory,
         };
         review.memo.keep_read(Arc::new(opened.read));
-        review
+        Ok(review)
     }
 
     /// Loads the stored review `key`.
@@ -476,7 +485,7 @@ impl Review {
             let lock = LockGuard::acquire(&dir.lock())?;
             let opened = Self::open_archive(&dir, &repo, &lock)?;
             drop(lock);
-            Ok(Self::opened(dir, repo, meta, opened))
+            Self::opened(dir, repo, meta, opened)
         };
         if !stored.meta().exists() {
             return Err(unknown());

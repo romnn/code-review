@@ -20,10 +20,13 @@ use crate::store::log::LogTail;
 
 impl Review {
     /// Returns whether tools may run in the checkout: the reviewer's latest decision on it,
-    /// while it is the same clone (see [`Self::verify_clone`]).
+    /// while it is the same clone (see [`Self::verify_clone`]) and the grant was made for the
+    /// directory the clone's git directory is now, so a clone made anew at its path, which
+    /// continues the review, waits for a grant of its own.
     ///
     /// Only the review of a checkout is ever trusted.
-    /// Decisions of other scopes, read from older logs, grant nothing.
+    /// Decisions of other scopes, and grants that name no directory, read from older logs,
+    /// grant nothing.
     ///
     /// # Errors
     ///
@@ -32,22 +35,26 @@ impl Review {
         if !matches!(self.meta.target, ReviewTarget::Checkout { .. }) {
             return Ok(false);
         }
-        let mut trusted = false;
+        let mut granted = None;
         for event in LogTail::new(&self.dir).poll()? {
             if let Event::Trust(TrustEvent {
-                trusted: decided,
+                trusted,
                 scope: Some(TrustScope::InCheckout),
+                directory,
                 ..
             }) = event
             {
-                trusted = decided;
+                granted = trusted.then_some(directory).flatten();
             }
         }
-        Ok(trusted && self.verify_clone()?)
+        let Some(granted) = granted else {
+            return Ok(false);
+        };
+        Ok(self.verify_clone()? && self.directory.as_ref() == Some(&granted))
     }
 
-    /// Records the reviewer's decision whether tools may run in the checkout: a grant, or its
-    /// revocation.
+    /// Records the reviewer's decision whether tools may run in the checkout: a grant, for the
+    /// clone's common git directory the review was opened on, or its revocation.
     ///
     /// # Errors
     ///
@@ -63,6 +70,7 @@ impl Review {
             trusted,
             at: store::now_seconds(),
             scope: Some(TrustScope::InCheckout),
+            directory: if trusted { self.directory.clone() } else { None },
         })])
     }
 

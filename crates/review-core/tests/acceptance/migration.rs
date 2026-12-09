@@ -609,10 +609,10 @@ fn a_copy_with_a_worktree_at_the_reviews_path_takes_nothing() -> eyre::Result<()
 }
 
 /// A clone made anew at the path of one that was opened, and then the old clone restored
-/// there, ref and all, each get a review of their own: once a path is bound, the ref never
-/// counts there again.
+/// there, ref and all, each continue the path's review: once a path is bound, it keeps its
+/// identity, and the ref never counts there again.
 #[gtest]
-fn a_clone_restored_at_a_bound_path_starts_afresh() -> eyre::Result<()> {
+fn a_clone_made_anew_or_restored_at_a_bound_path_keeps_its_review() -> eyre::Result<()> {
     let test = TestRepo::new()?;
     let (key, _) = legacy_checkout(&test)?;
     let saved = tempfile::tempdir()?;
@@ -622,14 +622,11 @@ fn a_clone_restored_at_a_bound_path_starts_afresh() -> eyre::Result<()> {
     remove_dir(&test.path().join(".git"))?;
     test.git(&["init", "--quiet", "--initial-branch=main"])?;
     test.commit("anew")?;
-    let anew = open_checkout(&test, test.path())?.key().clone();
-    expect_that!(anew, not(eq(&key)));
+    expect_that!(open_checkout(&test, test.path())?.key().clone(), eq(&key));
 
     remove_dir(&test.path().join(".git"))?;
     copy_dir(&saved.path().join(".git"), &test.path().join(".git"))?;
-    let restored = open_checkout(&test, test.path())?.key().clone();
-    expect_that!(restored, not(eq(&key)));
-    expect_that!(restored, not(eq(&anew)));
+    expect_that!(open_checkout(&test, test.path())?.key().clone(), eq(&key));
     Ok(())
 }
 
