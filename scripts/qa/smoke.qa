@@ -7,6 +7,7 @@ launch --demo
 expect "revision":"1"
 expect "mode":"Tree"
 expect "client_decorated":true
+expect "font":\{"family":"DejaVu Sans Mono"
 expect "theme":"carbonfox"
 expect "token_emphasis":true,"diff_style":"bold"
 expect "progress":\{"files":\[6,59\],"hunks":\[20,302\],"auto_approved":10\}
@@ -95,7 +96,7 @@ expect "row_count":29,"rows":\[\{"row":0,"source":0,"kind":"Spacer","hunk":null,
 # Quiet and changed code markers are already painted in the first narrower frame.
 resize 2300x1000
 state
-expect "first_right_clips":\{"width":1998\.0,"quiet":0,"marked":0\}
+expect "first_right_clips":\{"width":2005\.0,"quiet":0,"marked":0\}
 resize 800x1000
 shot 06-narrow-unified
 state
@@ -114,9 +115,9 @@ resize 1550x1000
 shot 11-narrow-side-by-side
 state
 expect "effective_layout":"side-by-side"
-expect "first_right_clips":\{"width":1248\.0,"quiet":[0-9]+,"marked":[1-9][0-9]*\}
+expect "first_right_clips":\{"width":1255\.0,"quiet":[0-9]+,"marked":[1-9][0-9]*\}
 resize 1600x1000
-drag 1110 280 1300 390
+drag 1110 280 1281 390
 state
 expect "column":"Right"
 key y
@@ -268,23 +269,23 @@ state
 expect "cursor":"Density: compact"
 expect "density":"compact","effective_density":"compact"
 expect "row_height":26.0
-expect "geometry":\{"width":281.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
+expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
 key escape
 key j
 state
 expect "density":"normal"
 expect "row_height":28.0
-expect "geometry":\{"width":281.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":152.0\}
+expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":152.0\}
 key j
 state
 expect "density":"comfortable","effective_density":"comfortable"
 expect "previewing":true
 expect "row_height":30.0
-expect "geometry":\{"width":281.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":178.0\}
+expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":178.0\}
 shot 09b-density-preview
 key k k
 state
-expect "geometry":\{"width":281.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
+expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
 key escape
 state
 expect "overlay":null
@@ -297,7 +298,7 @@ key f o n t space 2 0
 state
 expect "cursor":"Font size: 20 pt"
 expect "font":\{"family":"[^"]+","size":26.66
-expect "geometry":\{"width":281.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
+expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
 key escape
 key escape
 state
@@ -436,11 +437,11 @@ expect "selection":null
 # a miss says nothing. The title's double click above copied "ledger".
 scroll -5000
 scroll 1110
-drag 517 143 599 143
+drag 507 143 589 143
 state
 expect "selected_text":"balances"
 expect "scroll_offset":1110\.0
-click 604 143 right
+click 594 143 right
 click 550 233 right
 hit 1593 143
 expect "region":"diff-scrollbar"
@@ -454,23 +455,23 @@ expect ^"ledger"$
 state
 expect "status":"Copied 1 line\."
 expect "window_events":\{"menu":1,"move":1,"zoom":1\}
-click 521 143 right
+click 511 143 right
 clipboard
 expect ^"balances"$
 state
 expect "selected_text":"balances"
-drag 517 143 720 143
+drag 507 143 720 143
 state
 expect "selected_text":"balances\.iter\(\)"
 click 800 143 right
 clipboard
 expect ^"balances"$
-click 667 143 right
+click 647 143 right
 clipboard
 expect ^"balances\.iter\(\)"$
 key /
 key l e d
-drag 464 143 505 143
+drag 454 203 495 203
 state
 expect "selected_text":"self"
 expect "find":\{"target":"Diff","query":"led"
@@ -481,23 +482,23 @@ state
 expect "selected_text":"self"
 key escape
 key escape
-click 485 143 right
+click 475 203 right
 clipboard
 expect ^"balances\.iter\(\)"$
 state
 expect "selection":null
-expect "status":"Match 1 of 1"
+expect "find":null
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.
-hit 282 500
+hit 275 500
 expect "region":"sidebar-divider"
-drag 282 500 400 500
+drag 275 500 400 500
 state
 expect "layout":\{"sidebar":400.0,"fit":false\}
 click 402 500 2
 state
-expect "layout":\{"sidebar":281.0,"fit":true\}
+expect "layout":\{"sidebar":274.0,"fit":true\}
 
 # `/` in the tree filters it as lazygit does: typing narrows it, Enter keeps the filter and
 # returns to the list, Esc clears it.
@@ -531,6 +532,7 @@ key b a l a n c e
 key enter
 key n
 key n
+key n
 state
 expect "mode":"Diff"
 expect "target":"Diff","query":"balance","matches":11,"current":10
@@ -559,14 +561,15 @@ key |
 file src/engine.rs
 
 # Side by side, `/` finds each half's code apart, the base's half first in each row, and
-# highlights a match only in its own half: from the selected hunk, whose first match is in its
-# head half, N steps back to a row of unchanged code that matches in both halves, head then
-# base, and n forward again.
+# highlights a match only in its own half.
+# Step back to the first match in the hunk's head half, then to unchanged code that matches in
+# both halves, head then base, and forward again.
 key 0
 key |
 key /
 key b a l a n c e
 key enter
+key shift-n
 state
 expect "effective_layout":"side-by-side"
 expect "target":"Diff","query":"balance","matches":[0-9]+,"current":[0-9]+,"current_column":"Right"
@@ -794,7 +797,7 @@ expect ^"native/bridge\.cpp"$
 state
 expect "status":"Copied 1 line\."
 shot 19-folder-path-copied
-drag 364 81 490 81
+drag 355 81 490 81
 key ctrl-c
 clipboard
 expect ^"bridge\.cpp"$
@@ -850,7 +853,7 @@ shot 20-narrow-path
 click 250 50 2
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
-drag 240 50 444 50
+drag 247 50 444 50
 key ctrl-c
 clipboard
 expect ^"lates/deployment\.yaml"$

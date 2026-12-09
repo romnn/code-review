@@ -60,9 +60,6 @@ stop() {
             kill "$(cat "$dir/$name.pid")" 2>/dev/null || true
         fi
     done
-    if [[ -f $dir/runtime ]]; then
-        rm -rf "$(cat "$dir/runtime")"
-    fi
     rm -rf "$dir"
 }
 
@@ -75,27 +72,15 @@ start() {
         binary="$root/target/debug/review-gui"
     fi
 
+    source "$root/scripts/qa/sway.sh"
     # Client-side decorations, as on GNOME, so screenshots show the app's own title bar.
-    printf 'output HEADLESS-1 resolution %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
+    printf 'output HEADLESS-1 resolution %s\nxwayland disable\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "${QA_SIZE:-1600x1000}" >"$dir/sway.conf"
-    local runtime path
-    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
-    echo "$runtime" >"$dir/runtime"
-    XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-        setsid timeout "$ttl" sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
-    echo $! >"$dir/sway.pid"
-    local socket=""
-    for _ in $(seq 100); do
-        for path in "$runtime"/wayland-*; do
-            if [[ $path != *.lock && -S $path ]]; then
-                socket=$path
-                break 2
-            fi
-        done
-        alive sway || break
-        sleep 0.1
-    done
-    if [[ -z $socket ]]; then
+    mkdir -m 700 "$dir/runtime"
+    start_qa_sway "$dir/runtime" "$ttl" "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
+    local sway_pid=$! socket
+    echo "$sway_pid" >"$dir/sway.pid"
+    if ! socket=$(qa_wayland_socket "$dir/runtime" "$sway_pid"); then
         echo "qa: sway did not start; see $dir/sway.log" >&2
         stop
         exit 1
@@ -110,6 +95,7 @@ start() {
     # The session's own configuration file outlives restarts, so remembered pane widths and
     # diff styles can be checked across launches; delete it for the defaults.
     local -a env=(-u DISPLAY WAYLAND_DISPLAY="$socket" CODE_REVIEW_QA_SWAY=1
+        FONTCONFIG_FILE="$root/scripts/qa/fonts.conf" XDG_CACHE_HOME="$dir/runtime"
         CODE_REVIEW_CONFIG="$out/${QA_SESSION:-session}-config.toml"
         CODE_REVIEW_DEMO_DIR="$out/${QA_SESSION:-session}-demo")
     if [[ ${QA_VULKAN:-} == lavapipe ]]; then
