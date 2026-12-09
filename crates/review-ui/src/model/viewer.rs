@@ -442,20 +442,14 @@ impl Model {
         self.pdfs.kept.rasters()
     }
 
-    /// `P` in the files or the diff: opens the viewer over the selected PDF's diff, which takes
-    /// the keys, at the page pair the text diff shows; `P` or Esc in the viewer: closes it,
-    /// back to the text where it was.
-    pub(super) fn view_pages(&mut self) {
-        if self.viewing_pages() {
-            self.close_viewer();
-            return;
-        }
+    /// Opens the PDF viewer at the page pair the frame showed.
+    pub(super) fn open_pages(&mut self, page: Option<usize>) {
         let shown = self
             .pdfs
             .wanted
             .clone()
             .zip(self.diff_file().map(str::to_owned));
-        let Some((pair, path)) = shown.filter(|_| self.shows_pdf()) else {
+        let Some(((pair, path), page)) = shown.zip(page) else {
             self.set_status("Only a changed PDF has pages to show.");
             return;
         };
@@ -464,7 +458,7 @@ impl Model {
             pair,
             path,
             top: Anchor {
-                pair: self.pdfs.page,
+                pair: page,
                 within: 0.0,
             },
             zoom: 1.0,

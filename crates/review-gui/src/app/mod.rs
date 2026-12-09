@@ -155,12 +155,13 @@ struct Input {
     field: Field,
     id: u64,
     state: Entity<InputState>,
-    /// Reports the input's edits and Enter to the model while the input lives.
-    #[expect(
-        dead_code,
-        reason = "held for its drop, which ends the reports when the field closes"
-    )]
-    subscription: Subscription,
+    _subscriptions: [Subscription; 2],
+}
+
+#[derive(Clone, Copy)]
+enum NextFrame {
+    Confirm,
+    Redraw,
 }
 
 /// The review window.
@@ -221,8 +222,13 @@ pub struct ReviewApp {
     first_hunk: Option<Duration>,
     /// Whether QA mode is answering a command, so the app quits only once it has answered.
     answering: bool,
-    /// Whether the next frame shows the opened review or the capture waiting for it.
-    publishing: bool,
+    /// The callback that switches the frame's input targets and starts the next draw.
+    next_frame: Option<NextFrame>,
+    /// Set only by a platform frame callback that requests a redraw.
+    platform_draw: bool,
+    /// The record painted during the preceding platform frame.
+    awaiting_frame: Option<review_ui::model::PresentedFrame>,
+    confirmed_frames: u64,
 }
 
 /// The view reads the model as its own state; it changes it only through
@@ -288,7 +294,10 @@ impl ReviewApp {
             starting: true,
             first_hunk: None,
             answering: false,
-            publishing: false,
+            next_frame: None,
+            platform_draw: false,
+            awaiting_frame: None,
+            confirmed_frames: 0,
         };
         // The compositor's close button closes as Ctrl+W does, once everything is saved.
         let view = cx.entity().downgrade();
@@ -302,6 +311,18 @@ impl ReviewApp {
         let Updated { effects, .. } = app.driver.update(|model| model.open(opener));
         app.run(effects, window, cx);
         app.sync_focus(window, cx);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.schedule_frame(window, cx, true);
+        })
+        .detach();
+        // The scrollbar widget notifies its view after writing a thumb or track request.
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+            if this.lists.scrollbar_requested() {
+                this.schedule_frame(window, cx, true);
+            }
+        })
+        .detach();
+        app.schedule_frame(window, cx, true);
         if startup.qa {
             qa::start(window, cx);
         }
@@ -336,23 +357,44 @@ impl ReviewApp {
     fn changed(&mut self, effects: Vec<Effect>, window: &mut Window, cx: &mut Context<Self>) {
         self.run(effects, window, cx);
         self.sync(window, cx);
-        self.publish_with_next_frame(window, cx);
-        cx.notify();
+        self.schedule_frame(window, cx, true);
     }
 
-    /// Shows the opened review or the capture that waits in the turn of the next frame, before
-    /// gpui draws it, so a key always acts on what the last frame showed: a key can make gpui
-    /// render to dispatch it without presenting that render, so neither shows from `render`.
-    fn publish_with_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publishing || !self.publishes() {
+    /// Schedules the platform draw before any pending scene can be submitted by GPUI.
+    ///
+    /// GPUI runs this callback before it decides whether to redraw or submit a scene already
+    /// built during input dispatch. Refreshing here replaces that scene on the same tick.
+    fn schedule_frame(&mut self, window: &mut Window, cx: &mut Context<Self>, redraw: bool) {
+        let scheduled = self.next_frame.is_some();
+        if redraw || !scheduled {
+            self.next_frame = Some(if redraw {
+                NextFrame::Redraw
+            } else {
+                NextFrame::Confirm
+            });
+        }
+        if scheduled {
             return;
         }
-        self.publishing = true;
         let this = cx.entity();
         window.on_next_frame(move |window, cx| {
             this.update(cx, |this, cx| {
-                this.publishing = false;
-                this.update_model(window, cx, Model::publish);
+                let next = this.next_frame.take();
+                let previous_focus = this.presented_focus();
+                if let Some(frame) = this.awaiting_frame.take() {
+                    this.confirmed_frames += 1;
+                    this.driver.present(frame);
+                }
+                if matches!(next, Some(NextFrame::Redraw)) || this.publishes() {
+                    let Updated { effects, .. } = this.driver.update(Model::publish);
+                    this.run(effects, window, cx);
+                    this.sync(window, cx);
+                    // The armed draw must happen on this platform tick.
+                    this.platform_draw = true;
+                    window.refresh();
+                } else if this.presented_focus() != previous_focus {
+                    this.sync_focus(window, cx);
+                }
             });
         });
     }
@@ -365,13 +407,6 @@ impl ReviewApp {
     /// Runs `action` on the model as a key press resolved to it, `held` saying whether the key
     /// repeats one held down.
     fn key(&mut self, action: Action, held: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // A copy takes what is selected in the text field that has the keyboard first.
-        if action == Action::Copy
-            && let Some(text) = self.field_selection(window, cx)
-        {
-            self.update_model(window, cx, |model| model.copy_text(text));
-            return;
-        }
         self.update_model(window, cx, |model| model.key(action, held));
     }
 
@@ -480,14 +515,17 @@ impl ReviewApp {
                 &state,
                 window,
                 move |this, state: &Entity<InputState>, event: &InputEvent, window, cx| {
-                    this.input_event(kind, state, event, window, cx);
+                    this.input_event((kind, id), state, event, window, cx);
                 },
             );
+            let observe = cx.observe_in(&state, window, |this, _, window, cx| {
+                this.schedule_frame(window, cx, true);
+            });
             self.inputs.push(Input {
                 field: kind,
                 id,
                 state,
-                subscription,
+                _subscriptions: [subscription, observe],
             });
         }
     }
@@ -495,12 +533,18 @@ impl ReviewApp {
     /// Hands an input's edit or Enter to the model's field `field`.
     fn input_event(
         &mut self,
-        field: Field,
+        identity: (Field, u64),
         state: &Entity<InputState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.presented_focus().field_identity() != Some(identity)
+            || self.presented_field() != Some(identity.0)
+        {
+            return;
+        }
+        let (field, _) = identity;
         match event {
             InputEvent::Change => {
                 let text = state.read(cx).value().to_string();
@@ -526,7 +570,7 @@ impl ReviewApp {
     /// The model alone says what has the keys, so this checks the window's focus itself:
     /// gpui moves the focus too, on a mouse press, which [`Self::focus_follower`] undoes.
     fn sync_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.typing_field() {
+        if let Some(field) = self.presented_field() {
             if let Some(input) = self.input(field)
                 && !input.focus_handle(cx).is_focused(window)
             {
@@ -581,9 +625,7 @@ impl ReviewApp {
     /// The review opened, or failed to: notes that its first hunk shows, and starts the scroll
     /// benchmark or quits when asked to.
     ///
-    /// The review shows in the next-frame callback that publishes it
-    /// ([`Self::publish_with_next_frame`]), which runs right before gpui draws the frame that
-    /// shows its rows, so that frame is the one measured.
+    /// The review opens in the callback that schedules the platform draw of its rows.
     fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let process_started = self.startup.process_started;
         self.first_hunk = Some(process_started.elapsed());
@@ -805,4 +847,367 @@ fn distribution(mut values: Vec<Duration>) -> String {
         over(Duration::from_micros(8_300)),
         over(Duration::from_micros(16_700)),
     )
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::{AnyWindowHandle, Keystroke, TestAppContext, px, size};
+    use review_ui::config::Config;
+    use review_ui::front_end::FrontEnd;
+    use review_ui::launch::{self, Configured, Options};
+    use review_ui::model::{Action, Mode, Phase};
+
+    use super::{ReviewApp, Startup};
+
+    fn demo_window(
+        cx: &mut TestAppContext,
+        log: review_ui::worker::Sender<String>,
+    ) -> gpui::WindowHandle<ReviewApp> {
+        let config = Config::default();
+        cx.update(gpui_component::init);
+        let fonts = cx.read(|cx| crate::code_font(&config.font, cx));
+        let settings = launch::settings(
+            Configured {
+                config,
+                path: None,
+                problems: Vec::new(),
+            },
+            FrontEnd::Window,
+        )
+        .unwrap();
+        let demo_dir =
+            std::env::temp_dir().join(format!("review-gui-frame-{}", std::process::id()));
+        let options = Options {
+            target: None,
+            worktree: None,
+            repo: demo_dir.clone(),
+            data_dir: None,
+            demo: true,
+            demo_dir: Some(demo_dir),
+            demo_revision: None,
+            xdg_data_home: None,
+            config: None,
+            xdg_config_home: None,
+            home: None,
+        };
+        let startup = Startup {
+            process_started: Instant::now(),
+            bench_scroll: None,
+            exit_after_first_frame: false,
+            qa: false,
+        };
+
+        cx.open_window(size(px(1000.), px(140.)), |window, cx| {
+            ReviewApp::new(
+                Box::new(move || launch::open(&options, &|_| {}, FrontEnd::Window)),
+                fonts,
+                settings,
+                startup,
+                log,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn begin_frame(cx: &TestAppContext, handle: AnyWindowHandle) {
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                })
+                .unwrap();
+        });
+    }
+
+    fn frame(cx: &TestAppContext, handle: AnyWindowHandle) {
+        begin_frame(cx, handle);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        });
+    }
+
+    fn ready(cx: &TestAppContext, window: gpui::WindowHandle<ReviewApp>, file: Option<&str>) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            cx.run_until_parked();
+            frame(cx, window.into());
+            if cx.read(|cx| {
+                window.read(cx).is_ok_and(|app| {
+                    matches!(app.phase, Phase::Ready)
+                        && !app.rows.hunks.is_empty()
+                        && file.is_none_or(|file| app.shown_file() == Some(file))
+                })
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the demo opens");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn review_1_ordinary_draw_confirms_on_the_following_callback(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        cx.simulate_window_resize(handle, size(px(1000.), px(10_000.)));
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file("src/engine.rs");
+                        model.mode = Mode::Diff;
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("src/engine.rs"));
+        for _ in 0..4 {
+            frame(cx, handle);
+        }
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.dispatch(Action::FirstHunk);
+                        model.diff_scroll.stop();
+                    });
+                })
+                .unwrap();
+        });
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| app.schedule_frame(window, cx, true))
+                .unwrap();
+        });
+        frame(cx, handle);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                })
+                .unwrap();
+        });
+        let second = cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    assert_eq!(app.hunk(), Some(0));
+                    assert!(app.next_frame.is_none());
+                    assert!(!app.publishes());
+                    app.key(Action::ToggleScrollMode, false, window, cx);
+                    assert!(
+                        app.next_frame.is_some(),
+                        "a target change schedules the platform draw"
+                    );
+                    app.key(Action::ToggleScrollMode, false, window, cx);
+                    app.key(Action::NextHunk, false, window, cx);
+                    assert_eq!(app.hunk(), Some(1));
+                    app.rows.hunks[1].unit
+                })
+                .unwrap()
+        });
+        frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert!(
+                        app.awaiting_frame.is_some(),
+                        "the submitted draw recorded its targets"
+                    );
+                })
+                .unwrap();
+            handle
+                .update(cx, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                })
+                .unwrap();
+        });
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.key(Action::ToggleApprove, false, window, cx);
+                    assert!(app.pending.contains_key(&second));
+                })
+                .unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn frame_confirmation_focuses_the_settings_search_field(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        use review_ui::model::Field;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        ready(cx, window, None);
+        cx.dispatch_keystroke(handle, Keystroke::parse("shift-t").unwrap());
+        for _ in 0..4 {
+            frame(cx, handle);
+        }
+        begin_frame(cx, handle);
+
+        cx.dispatch_keystroke(handle, Keystroke::parse("tab").unwrap());
+        frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, _| {
+                    assert!(matches!(app.next_frame, Some(super::NextFrame::Confirm)));
+                    assert!(!app.publishes());
+                    assert!(app.overlay_focus.is_focused(window));
+                })
+                .unwrap();
+        });
+        begin_frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    assert_eq!(app.presented_field(), Some(Field::SettingsSearch));
+                    let input = app.input(Field::SettingsSearch).unwrap();
+                    assert!(input.focus_handle(cx).is_focused(window));
+                })
+                .unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn review_1_copy_reads_the_presented_field_selection(cx: &mut TestAppContext) {
+        use review_ui::model::Field;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        ready(cx, window, None);
+        frame(cx, handle);
+        let input = cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.key(Action::OpenFind, false, window, cx);
+                    app.update_model(window, cx, |model| {
+                        model.edit_field(Field::Filter, "apple pear");
+                    });
+                    app.input(Field::Filter).unwrap().clone()
+                })
+                .unwrap()
+        });
+        cx.update(|cx| input.update(cx, |input, cx| input.set_selected_range(0..5, cx)));
+        frame(cx, handle);
+        begin_frame(cx, handle);
+
+        cx.update(|cx| input.update(cx, |input, cx| input.set_selected_range(6..10, cx)));
+        cx.dispatch_keystroke(handle, Keystroke::parse("ctrl-c").unwrap());
+
+        let copied = cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("apple"));
+    }
+
+    #[gpui::test]
+    fn review_2_scrollbar_drag_wakes_a_platform_draw(cx: &mut TestAppContext) {
+        use gpui::point;
+        use gpui_component::scroll::ScrollbarHandle as _;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle = window.into();
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file("src/engine.rs");
+                        model.mode = Mode::Diff;
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("src/engine.rs"));
+        for _ in 0..6 {
+            frame(cx, handle);
+        }
+        begin_frame(cx, handle);
+
+        let before = cx.update(|cx| {
+            window
+                .update(cx, |app, _, cx| {
+                    assert!(app.next_frame.is_none(), "the window is settled");
+                    let bar = &app.lists.diff_bar;
+                    let before = app.diff_scroll.offset();
+                    bar.start_drag();
+                    bar.set_offset(point(px(0.), px(0.)));
+                    bar.end_drag();
+                    cx.notify();
+                    before
+                })
+                .unwrap()
+        });
+        assert!(before > 0.0, "the preview has scrolled");
+        frame(cx, handle);
+        assert!(cx.read(|cx| window.read(cx).unwrap().diff_scroll.offset()) < before);
+    }
+
+    #[gpui::test]
+    fn frame_boundary_resize_then_space_before_the_platform_frame(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| model.show_file("src/engine.rs"));
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("src/engine.rs"));
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| model.mode = Mode::Diff);
+                })
+                .unwrap();
+        });
+        frame(cx, handle);
+        frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.dispatch(Action::LastHunk);
+                        model.diff_scroll.stop();
+                        model.diff_scroll.jump(0.);
+                    });
+                })
+                .unwrap();
+        });
+        frame(cx, handle);
+        frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert_eq!(app.mode, Mode::Diff);
+                    assert!(app.hunk().is_some());
+                })
+                .unwrap();
+        });
+        cx.simulate_window_resize(handle, size(px(1000.), px(10_000.)));
+        cx.dispatch_keystroke(handle, Keystroke::parse("space").unwrap());
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert!(app.pending.is_empty(), "the enlarged view did not present");
+                })
+                .unwrap();
+        });
+    }
 }

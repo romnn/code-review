@@ -103,25 +103,32 @@ read no unit may show as reviewed.
   outstanding and `Comparing checkout…` while the capture runs, each within the room kept for
   the count. It shows with the frames drawn anyway and with a tick four times a second while
   the replay runs, never a frame per revision.
-- **The opened review and each capture show only in the turn that draws the next frame,** and so
-  do the pending view's analysis and the verified review, each keeping the selected file. The
-  opened review, or why it could not be opened, waits in the model, what a job brought for the
-  pending view in it, and a capture in the live view's one waiting slot, until then: review-tui
-  shows them as it lays out a frame, after handling the input that came since the last one, and
-  review-gui in gpui's next-frame callback, which runs right before gpui draws. So no key acts on
-  a review, its verification or a capture before a frame showed it: one handled before the
-  review's first frame acts on the empty panes, where nothing is to review, and one before the
-  verified review's on the pending view, where nothing is to mark. A key's own effects, such as
-  Space moving on to the next change, apply at once. The diff can take another mark once a frame
-  paints the selected hunk in the installed rows, even while the earlier save is still pending
-  ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)). The outcomes of the reviewer's
-  own actions, such as a completed save, also apply at once.
-- **The opened review shows whatever the reviewer is in the middle of,** since before it no
-  rows showed that it could pull from under them; what the pending view waits for, and a
-  capture, waits while marks are saved or an overlay, a picker, a drag or a search being typed
-  is under way. A review that opens after the
-  app closed never shows, and its engine stops on a thread of its own as it is dropped
-  ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
+- **A key resolves against the last presented frame.** One record holds the keyboard context,
+  field identities, capture, and the subjects and operands the frame showed. A key that opens,
+  folds, copies, searches, or marks uses those operands. Applying it checks that its destination
+  still applies. Relative movement uses the presented navigator and advances its pending
+  position for every press. Enter after movement in the same batch still opens the hunk or file
+  the frame showed. An off-screen diff hunk can be revealed by Space and marked once its
+  selection and a row show together ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)).
+  A held review key carries the capture identity as well as its subject. Enter in either
+  picker follows the same rule and does nothing until the selected result for the current
+  query appears in a presented frame. Opening another overlay closes the picker.
+- **The front end publishes the record at its presentation boundary.** The terminal publishes
+  after flushing its output and ending the synchronized update. The desktop schedules a platform
+  draw before GPUI can present changed targets. The callback forces that draw, and the following
+  callback confirms its record. Draws inside input dispatch cannot confirm a record or advance
+  layout. On a fullscreen transition where the compositor changes buffer format, GPUI can drop
+  a frame without submitting it, and that frame's targets count as shown until the next frame
+  replaces it.
+- **The opened review and each capture prepare their view for the next platform draw.** The
+  opened review, verification, pending analysis, and captures wait for that turn, keeping the
+  selected file. Input between preparing and presenting the frame still sees the prior record.
+  A key on empty panes or on the pending view has no mark target and is never replayed on the
+  verified review. A completed save updates the model when it lands.
+- **The opened review shows whatever the reviewer is in the middle of.** The pending view and
+  a capture wait while marks are saved or an overlay, drag, or search being typed is
+  under way. A review that opens after the app closed never shows, and its engine stops on a
+  thread of its own as it is dropped ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
 - **The panes are there from the first frame, and fill as the review lands.** The first frame
   lays out the files pane and the diff pane with their headers, empty, where the review will
   show: the files pane's progress lines only their labels, the file header without a file.
@@ -179,8 +186,9 @@ read no unit may show as reviewed.
 - The panes keep their places from the first frame on, a width set by the reviewer included;
   a files pane fitted to its tree, the default, widens once when the tree lands if its names
   need more than the narrowest fit.
-- Marks on a capture another one replaced are still refused by the engine, which records marks
-  only on the current revision; that changes separately.
+- A mark may queue while another mark is saving. Distinct provisional captures can share the
+  next revision number. If an earlier mark records one of those captures first, the engine can
+  refuse a mark on the other capture because the recorded tip advanced.
 
 ## Rejected alternatives
 
@@ -220,4 +228,4 @@ read no unit may show as reviewed.
 - `crates/review-ui/src/paint/bars.rs` (`bar_hints`, `checking_label`),
   `crates/review-ui/src/paint/header.rs` (`no_file`)
 - `crates/review-tui/src/app.rs` (`App::render`), `crates/review-tui/tests/terminal.rs`
-- `crates/review-gui/src/app/mod.rs` (`publish_with_next_frame`)
+- `crates/review-gui/src/app/mod.rs` (`schedule_frame`)

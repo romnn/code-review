@@ -48,12 +48,13 @@ key q
 state
 expect "overlay":null
 
-# Input racing background work: approve, then leave for other files before the mark is saved.
-# The mark lands on exactly the hunk approved, and the view follows the latest selection.
+# Keep the save blocked while leaving for the files and advancing twice in one input batch.
+hold-demo-save
 rapid key space
 rapid key escape
-rapid key j
-rapid key j
+frame
+rapid key j j
+release-demo-save
 state
 expect "mode":"Tree"
 expect "selected":"src/hash.rs"
@@ -658,16 +659,21 @@ expect "title":"README.md"
 expect "row":2,"col":2
 key escape
 
-# Enter typed before the search answers opens the newest query's first hit, not an older one.
+# Early Enter leaves the picker open. Enter after the result shows opens it.
 key ctrl-g
 key f n space r e c o n c i l e enter
+state
+expect "overlay":"Picker"
+expect "path":"src/engine.rs","line":43
+key enter
 state
 expect "overlay":null
 expect "status":"src/engine.rs:44"
 
 # A hit on an indented line outside every hunk opens the buffer at the match itself.
 key ctrl-g
-key s e l f . a p p l i e d enter
+key s e l f . a p p l i e d
+key enter
 state
 expect "mode":"Buffer"
 expect "row":20,"col":8
@@ -678,8 +684,8 @@ key space
 state
 expect "path":"src/engine.rs","kind":"File","change":"M","progress":"Done"
 
-# Holding j in the tree shows each file's diff at once; a space right after the burst approves
-# exactly the file whose diff shows.
+# Holding j in the tree shows each file's diff at once; a space once that diff is on screen
+# approves exactly the file whose diff shows.
 file src/generated/schema.rs
 rapid key j
 rapid key j
@@ -687,6 +693,7 @@ rapid key j
 rapid state
 expect "selected":"src/format.rs","shown":"src/format.rs"
 expect "row_count":[1-9]
+frame
 rapid key space
 state
 expect "selected":"src/format.rs"

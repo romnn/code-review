@@ -132,7 +132,6 @@ impl ReviewApp {
             .absolute()
             .inset_0()
             .occlude()
-            .key_context(self.area().context())
             .track_focus(&self.overlay_focus);
         Some(
             Self::follows_drags(owner, cx)

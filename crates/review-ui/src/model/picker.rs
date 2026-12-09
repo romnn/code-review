@@ -161,7 +161,7 @@ pub struct Picker {
     /// never applied to a newer one; also its query field's identity.
     pub(super) id: u64,
     /// The search in flight, numbered from the same window-wide count as `id`.
-    generation: u64,
+    pub(super) generation: u64,
     cancel: Arc<AtomicBool>,
     changed: Arc<Vec<Candidate>>,
     listing: Option<Arc<Listing>>,
@@ -170,8 +170,6 @@ pub struct Picker {
     /// Files whose text could not be read (binary or failing), so they are not read again.
     pub unreadable: HashSet<String>,
     reading: Option<String>,
-    /// Enter came while a search ran: the entry opens once the newest result lands.
-    open_when_found: bool,
 }
 
 /// What one search needs, moved to the background.
@@ -264,6 +262,7 @@ impl Model {
         if self.settings_panel.is_some() {
             self.close_settings();
         }
+        self.discard_picker();
         let changed = Arc::new(self.candidates());
         self.picker_runs += 1;
         self.picker = Some(Picker {
@@ -287,11 +286,10 @@ impl Model {
             texts: HashMap::new(),
             unreadable: HashSet::new(),
             reading: None,
-            open_when_found: false,
         });
         self.set_overlay(Some(Overlay::Picker));
         self.drop_list_selection();
-        self.run_picker(Duration::ZERO);
+        self.start_picker_search(Duration::ZERO);
     }
 
     /// The shown revision's record.
@@ -356,6 +354,13 @@ impl Model {
         picker.cancel.store(true, Ordering::Relaxed);
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation = self.picker_runs;
+        self.start_picker_search(delay);
+    }
+
+    fn start_picker_search(&mut self, delay: Duration) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
         picker.searching = true;
         let generation = picker.generation;
         let query = Query {
@@ -390,10 +395,8 @@ impl Model {
         );
     }
 
-    /// Shows what the open picker's newest search found in place of the last result, with the
-    /// first entry selected; Enter pressed while it ran opens that entry.
+    /// Installs the result of the newest search, with its first entry selected.
     pub(super) fn picker_found(&mut self, found: Found) {
-        let mut open = false;
         if let Some(picker) = &mut self.picker {
             if found.listing.is_some() {
                 picker.listing = found.listing;
@@ -402,13 +405,8 @@ impl Model {
             picker.searching = false;
             picker.selected = 0;
             picker.scroll.request(Request::Top(0));
-            open = std::mem::take(&mut picker.open_when_found);
         }
-        if open {
-            self.picker_open();
-        } else {
-            self.read_preview();
-        }
+        self.read_preview();
     }
 
     /// Reads, in the background, the text of the selected entry's file when the preview needs
@@ -464,9 +462,22 @@ impl Model {
     }
 
     pub(super) fn picker_step(&mut self, forward: bool) {
-        let Some(picker) = &mut self.picker else {
+        let Some(shown) = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.picker.as_ref())
+        else {
             return;
         };
+        let Some(picker) = self.picker.as_mut().filter(|picker| picker.id == shown.id) else {
+            return;
+        };
+        let Some((presented, current)) = shown.results.as_ref().zip(picker.results.as_ref()) else {
+            return;
+        };
+        if !Arc::ptr_eq(presented, current) {
+            return;
+        }
         let count = picker.entries().len();
         if count == 0 {
             return;
@@ -500,38 +511,41 @@ impl Model {
         }
     }
 
-    pub(super) fn close_picker(&mut self) {
+    pub(super) fn discard_picker(&mut self) {
         if let Some(picker) = self.picker.take() {
             picker.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub(super) fn close_picker(&mut self) {
         self.set_overlay(None);
     }
 
-    /// Enter: opens the selected entry, or while a search runs, the first entry of its result
-    /// once it lands, since the entries that show belong to the query before.
+    /// Opens the presented entry of the current query.
     pub(super) fn picker_open(&mut self) {
-        if let Some(picker) = &mut self.picker
-            && picker.searching
-        {
-            picker.open_when_found = true;
-            return;
-        }
-        self.open_picker_entry();
-    }
-
-    /// Opens the selected entry. A changed file opens in the diff, at the hunk that holds a
-    /// content hit, or in the buffer at the hit's line when no hunk shows it; a file outside the
-    /// review opens read-only in the buffer.
-    fn open_picker_entry(&mut self) {
-        let Some(picker) = &self.picker else {
+        let Some(shown) = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.picker.as_ref())
+        else {
             return;
         };
-        if let Some(entry) = picker.entry().cloned() {
+        if !self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.id == shown.id && picker.generation == shown.generation)
+        {
+            return;
+        }
+        let entry = shown
+            .selected
+            .and_then(|selected| shown.results.as_ref()?.entries.get(selected))
+            .cloned();
+        if let Some(entry) = entry {
             self.open_entry(entry);
         }
     }
 
-    /// Opens `entry` of the picker's results, as [`Self::open_picker_entry`] says.
     pub(super) fn open_entry(&mut self, entry: Entry) {
         let Some(picker) = &self.picker else {
             return;

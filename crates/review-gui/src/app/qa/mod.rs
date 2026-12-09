@@ -54,8 +54,7 @@
 
 use std::cell::Cell;
 use std::io::Write as _;
-use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AsyncWindowContext, Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -83,6 +82,7 @@ cfg_select! {
 }
 
 /// How often QA mode checks whether background work or the next frame is done.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(4);
 
 /// How long `hover` waits, a little longer than gpui's tooltip delay.
@@ -738,6 +738,7 @@ fn percentiles(samples: &[Duration]) -> Value {
 /// Waits until no background work or animation is pending and a frame has been rendered after
 /// it.
 async fn settle(this: &WeakEntity<ReviewApp>, cx: &mut AsyncWindowContext) -> Result<(), String> {
+    let deadline = Instant::now() + FRAME_TIMEOUT;
     loop {
         let busy = this
             .update(cx, |this, _| {
@@ -747,23 +748,40 @@ async fn settle(this: &WeakEntity<ReviewApp>, cx: &mut AsyncWindowContext) -> Re
         if !busy {
             break;
         }
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for the view to settle.".to_owned());
+        }
         cx.background_executor().timer(POLL).await;
     }
-    draw_frame(this, cx).await
+    draw_frame_until(this, cx, deadline).await
 }
 
 async fn draw_frame(
     this: &WeakEntity<ReviewApp>,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
-    let rendered = Rc::new(Cell::new(false));
-    let flag = Rc::clone(&rendered);
-    this.update_in(cx, |_, window, cx| {
-        cx.notify();
-        window.on_next_frame(move |_, _| flag.set(true));
-    })
-    .map_err(|err| err.to_string())?;
-    while !rendered.get() {
+    draw_frame_until(this, cx, Instant::now() + FRAME_TIMEOUT).await
+}
+
+async fn draw_frame_until(
+    this: &WeakEntity<ReviewApp>,
+    cx: &mut AsyncWindowContext,
+    deadline: Instant,
+) -> Result<(), String> {
+    let requested = this
+        .update_in(cx, |this, window, cx| {
+            let requested = this.confirmed_frames + 1 + u64::from(this.awaiting_frame.is_some());
+            this.schedule_frame(window, cx, true);
+            requested
+        })
+        .map_err(|err| err.to_string())?;
+    while this
+        .update(cx, |this, _| this.confirmed_frames < requested)
+        .map_err(|err| err.to_string())?
+    {
+        if Instant::now() >= deadline {
+            return Err("Timed out waiting for the requested frame confirmation.".to_owned());
+        }
         cx.background_executor().timer(POLL).await;
     }
     Ok(())

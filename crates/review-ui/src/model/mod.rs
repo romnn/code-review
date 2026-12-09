@@ -65,6 +65,7 @@ mod pending;
 pub mod picker;
 mod pool;
 pub mod present;
+mod presented;
 mod preview;
 mod pulls;
 mod quit;
@@ -88,6 +89,7 @@ pub use fields::{Field, FieldState};
 pub use live::{Replaced, abbreviated, base_note, branch_and_base};
 pub use pending::{Checking, Step};
 use pool::Lane;
+pub use presented::{FrameCoverage, KeyFocus, PresentedFrame};
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
 pub use select::{Clickable, DrawnRow, DrawnText, Hit, Pointer, Reach, TextPress, list_of};
@@ -269,6 +271,8 @@ pub struct Find {
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,
+    /// The diff projection or buffer identity that gives the origin its coordinates.
+    origin_projection: u64,
     /// Whether the bar takes typing; after Enter, the matches stay for `n` and `N`.
     pub editing: bool,
 }
@@ -558,8 +562,8 @@ pub struct Model {
     /// Model-owned navigation intent applied once the next requested layout installs.
     pending_nav: selected::PendingNav,
     cursor: cursor::DiffCursor,
-    /// The screen rows the front end painted in the last frame of this diff.
-    drawn_diff: Range<usize>,
+    presented_frame: Option<Arc<PresentedFrame>>,
+    layout_generation: u64,
     /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
     /// Enter there again follows the next.
     followed: Option<(review_core::UnitId, usize)>,
@@ -733,7 +737,8 @@ impl Model {
             selected_layout: selected::SelectedLayout::default(),
             pending_nav: selected::PendingNav::default(),
             cursor: cursor::DiffCursor::default(),
-            drawn_diff: 0..0,
+            presented_frame: None,
+            layout_generation: 0,
             followed: None,
             folds: initial_folds(&settings),
             places: HashMap::new(),
@@ -865,7 +870,7 @@ impl Model {
             }
             pending::Shows::SavedPullRequest(verified) => {
                 self.show_verified(*verified, Some(view_state), found);
-                self.refresh();
+                self.fetch_review();
             }
             pending::Shows::Pending(first) => {
                 self.show_pending(*first, view_state, found.as_deref());

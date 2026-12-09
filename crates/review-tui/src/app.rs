@@ -43,7 +43,7 @@ use crate::color::Colors;
 use crate::draw::{self, Painted, Scene, SheetScroll, first_row};
 use crate::graphics::{Graphics, Uploads};
 use crate::images::{self, CellSize, Images, Prepared};
-use crate::keys::{self, Focus};
+use crate::keys;
 use crate::log::Log;
 use crate::measure::{self, FRAME, GUTTER, MARKER, Panes, SIGN, buffer_numbers, halves};
 
@@ -232,7 +232,7 @@ struct Press {
 /// The model as the terminal holds it.
 pub struct App {
     driver: Driver,
-    matcher: Matcher<Focus>,
+    matcher: Matcher<review_ui::model::KeyFocus>,
     editor: LineEdit,
     sender: Sender<Message>,
     timers: Vec<Timer>,
@@ -442,12 +442,13 @@ impl App {
     /// A key press, normalized.
     fn key_down(&mut self, key: &KeyDown) {
         let now = Instant::now();
-        let typing = self.model().typing_field();
-        let contexts = keys::contexts(self.model());
+        let focus = self.model().presented_focus();
+        let typing = self.model().presented_field();
+        let contexts = focus.contexts();
         let target = Target {
             contexts: &contexts,
-            focus: Focus::of(self.model()),
-            takes_text: typing.is_some(),
+            focus,
+            takes_text: focus.field().is_some(),
         };
         // The field's editing keys come first, as a text input's own bindings do, after the
         // keys waiting for a sequence they do not go on with.
@@ -456,7 +457,10 @@ impl App {
         {
             let replays = self.matcher.flush(&target);
             self.replay(replays);
-            self.follow_field();
+            if self.model().presented_field() != Some(field) {
+                return;
+            }
+            self.follow_field(field);
             if let Some(edited) = self.editor.key(&key.keystroke) {
                 if edited == Edited::Text {
                     self.edit_field(field);
@@ -478,7 +482,11 @@ impl App {
         if let Some(field) = typing
             && is_plain(&key.keystroke, "enter")
         {
-            self.update(|model| model.submit_field(field));
+            self.update(|model| {
+                if model.presented_field() == Some(field) {
+                    model.submit_field(field);
+                }
+            });
         }
     }
 
@@ -495,10 +503,10 @@ impl App {
     /// A keystroke no binding claims: a field taking typing edits or types it; elsewhere
     /// nothing takes it.
     fn type_key(&mut self, keystroke: &Keystroke) {
-        let Some(field) = self.model().typing_field() else {
+        let Some(field) = self.model().presented_field() else {
             return;
         };
-        self.follow_field();
+        self.follow_field(field);
         if let Some(edited) = self.editor.key(keystroke) {
             if edited == Edited::Text {
                 self.edit_field(field);
@@ -514,9 +522,9 @@ impl App {
     /// A bracketed paste: text for the field taking typing; anywhere else it is dropped with a
     /// note, never typed as keys, so a pasted space never approves anything.
     pub fn paste(&mut self, text: &str) {
-        match self.model().typing_field() {
+        match self.model().presented_field() {
             Some(field) => {
-                self.follow_field();
+                self.follow_field(field);
                 self.editor.insert(text);
                 self.edit_field(field);
             }
@@ -532,14 +540,11 @@ impl App {
     fn edit_field(&mut self, field: Field) {
         let text = self.editor.text().to_owned();
         self.update(|model| model.edit_field(field, &text));
-        self.follow_field();
+        self.follow_field(field);
     }
 
     /// Keeps the editor on the field taking typing.
-    fn follow_field(&mut self) {
-        let Some(field) = self.model().typing_field() else {
-            return;
-        };
+    fn follow_field(&mut self, field: Field) {
         if let Some(state) = self
             .model()
             .fields()
@@ -1134,11 +1139,12 @@ impl App {
             .deadline()
             .is_some_and(|deadline| deadline <= now)
         {
-            let contexts = keys::contexts(self.model());
+            let focus = self.model().presented_focus();
+            let contexts = focus.contexts();
             let target = Target {
                 contexts: &contexts,
-                focus: Focus::of(self.model()),
-                takes_text: self.model().typing_field().is_some(),
+                focus,
+                takes_text: focus.field().is_some(),
             };
             let replays = self.matcher.timeout(&target, now);
             self.replay(replays);
@@ -1190,10 +1196,25 @@ impl App {
     /// Returns the terminal's error when it cannot be measured or drawn to.
     #[tracing::instrument(skip_all)]
     pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+        let frame = self.render_frame(terminal)?;
+        self.present(frame);
+        Ok(())
+    }
+
+    pub(crate) fn present(&mut self, frame: review_ui::model::PresentedFrame) {
+        self.driver.present(frame);
+    }
+
+    pub(crate) fn render_frame<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+    ) -> Result<review_ui::model::PresentedFrame, B::Error> {
         self.publish();
         terminal.autoresize()?;
         let area = terminal.get_frame().area();
-        self.follow_field();
+        if let Some(field) = self.model().typing_field() {
+            self.follow_field(field);
+        }
         // The model reads and decodes images only while the terminal shows them.
         let shows = self.images.cell().is_some();
         if self.model().shows_images() != shows {
@@ -1253,7 +1274,6 @@ impl App {
         terminal.swap_buffers();
         terminal.backend_mut().flush()?;
         drop(drawing);
-        self.panes = Some(panes);
         let list = if self.buffer_shown() {
             List::Buffer
         } else {
@@ -1263,7 +1283,27 @@ impl App {
             list,
             first: first_row(self.model(), list),
         });
-        self.driver.did_draw_diff(drawn.diff);
+        let buffer = if self.buffer_shown() && panes.list.width > 0 {
+            let first = first_row(self.model(), List::Buffer);
+            first..first + usize::from(panes.list.height)
+        } else {
+            0..0
+        };
+        let picker = panes
+            .picker
+            .filter(|at| at.list.width > 0)
+            .map_or(0..0, |at| {
+                let first = first_row(self.model(), List::Picker);
+                first..first + usize::from(at.list.height)
+            });
+        let frame = self
+            .model()
+            .frame_targets(&review_ui::model::FrameCoverage {
+                diff: drawn.diff,
+                buffer,
+                picker,
+            });
+        self.panes = Some(panes);
         let dropped = self.update(|model| {
             drawn.text.into_iter().fold(false, |dropped, (pane, rows)| {
                 model.show_text(pane, rows) || dropped
@@ -1272,9 +1312,9 @@ impl App {
         // The frame showed a selection whose text has changed since; the next one shows it
         // gone.
         if dropped == Some(true) {
-            return self.render(terminal);
+            return self.render_frame(terminal);
         }
-        Ok(())
+        Ok(frame)
     }
 
     /// The comparison the diff pane shows, while the terminal shows images, as the model knows,
@@ -1587,6 +1627,91 @@ mod tests {
         app.input(Event::Key(KeyEvent::new(code, modifiers)));
     }
 
+    #[test]
+    fn frame_boundary_failed_synchronized_update_leaves_the_previous_view() {
+        use ratatui::backend::CrosstermBackend;
+        use ratatui::{TerminalOptions, Viewport};
+        use std::cell::Cell;
+        use std::io::{self, Write};
+        use std::rc::Rc;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Failure {
+            None,
+            Flush,
+            End,
+        }
+
+        struct Output {
+            failure: Rc<Cell<Failure>>,
+            updates: usize,
+        }
+
+        impl Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes == b"\x1b[?2026h" {
+                    self.updates = 0;
+                }
+                if self.failure.get() == Failure::End && bytes == b"\x1b[?2026l" {
+                    return Err(io::Error::other("end of synchronized update failed"));
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.updates += 1;
+                if self.failure.get() == Failure::Flush && self.updates == 2 {
+                    return Err(io::Error::other("frame flush failed"));
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut screen = Terminal::new(TestBackend::new(160, 9)).unwrap();
+        settle(&mut app, &receiver, &mut screen);
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut screen);
+        app.update(|model| model.dispatch(Action::FocusDiff));
+        settle(&mut app, &receiver, &mut screen);
+
+        app.update(|model| {
+            model.dispatch(Action::LastHunk);
+            model.diff_scroll.stop();
+            model.diff_scroll.jump(0.);
+        });
+        app.render(&mut screen).unwrap();
+        let hunk = app.model().hunk().unwrap();
+        assert!(app.model().hunk_rows[hunk].start >= usize::from(app.panes.unwrap().list.height));
+        let failure = Rc::new(Cell::new(Failure::None));
+        let backend = CrosstermBackend::new(Output {
+            failure: Rc::clone(&failure),
+            updates: 0,
+        });
+        let mut terminal = Terminal::with_options(
+            backend,
+            TerminalOptions {
+                viewport: Viewport::Fixed(Rect::new(0, 0, 160, 50)),
+            },
+        )
+        .unwrap();
+        app.update(|model| model.key(Action::ToggleBuffer, false));
+        assert_eq!(app.model().mode, Mode::Buffer);
+        for failed in [Failure::Flush, Failure::End] {
+            failure.set(failed);
+            assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
+            app.update(|model| model.key(Action::ToggleApprove, false));
+            assert!(app.model().pending.is_empty());
+        }
+
+        failure.set(Failure::None);
+        crate::terminal::draw(&mut terminal, &mut app).unwrap();
+        app.update(|model| model.key(Action::ToggleApprove, false));
+        assert_eq!(app.model().pending.len(), 1);
+    }
+
     /// A paste in the files is never typed as keys: a pasted space approves nothing and the
     /// status line says the paste was dropped, while a typed space approves.
     #[test]
@@ -1697,6 +1822,7 @@ mod tests {
                     model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
                     model.show_file("src/engine.rs");
                 });
+                app.render(&mut terminal).unwrap();
                 app.dispatch(Action::FocusDiff);
                 settle(&mut app, &receiver, &mut terminal);
                 let floor = text_floor(&theme, colors);
@@ -1780,6 +1906,7 @@ mod tests {
                 model.settings.appearance.applied.theme = std::sync::Arc::new(theme.clone());
                 model.show_file("src/format.rs");
             });
+            app.render(&mut terminal).unwrap();
             app.dispatch(Action::FocusDiff);
             settle(&mut app, &receiver, &mut terminal);
             let moved = find_cell(&terminal, 0, "pub fn render_table(");
@@ -1869,6 +1996,7 @@ mod tests {
         let cursor = indexed_background(terminal, tree);
         let pane = indexed_background(terminal, (0, tree_y + 1));
 
+        app.render(terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(app, receiver, terminal);
         let current = indexed_background(terminal, tree);
@@ -2088,6 +2216,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("docs/current"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let row = screen(&terminal)
@@ -2133,6 +2262,7 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
 
         press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
         for character in "en q".chars() {
             press(&mut app, KeyCode::Char(character), KeyModifiers::NONE);
         }
@@ -2229,6 +2359,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::PanRight);
@@ -2315,11 +2446,17 @@ mod tests {
 
     /// Drags `from` → `to` on one screen row `y` with the left button, then copies with `y`,
     /// and returns what was copied.
-    fn drag_and_copy(app: &mut App, from: (u16, u16), to: (u16, u16)) -> Option<String> {
+    fn drag_and_copy(
+        app: &mut App,
+        terminal: &mut Terminal<TestBackend>,
+        from: (u16, u16),
+        to: (u16, u16),
+    ) -> Option<String> {
         let _ = app.take_outgoing();
         mouse_at(app, MouseEventKind::Down(MouseButton::Left), from.0, from.1);
         mouse_at(app, MouseEventKind::Drag(MouseButton::Left), to.0, to.1);
         mouse_at(app, MouseEventKind::Up(MouseButton::Left), to.0, to.1);
+        app.render(terminal).unwrap();
         app.dispatch(Action::Copy);
         app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
@@ -2409,6 +2546,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
@@ -2505,6 +2643,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         app.dispatch(Action::ToggleLayout);
         settle(&mut app, &receiver, &mut terminal);
@@ -2543,6 +2682,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("wide.txt"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         app.dispatch(Action::ToggleWrap);
         settle(&mut app, &receiver, &mut terminal);
@@ -2591,6 +2731,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
@@ -2652,7 +2793,7 @@ mod tests {
 
         let y = panes.status.y + 1;
         let x = cell_of(&terminal, y, "rev 1");
-        let copied = drag_and_copy(&mut app, (x, y), (x + 4, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 4, y));
         assert_eq!(copied.as_deref(), Some("rev 1"));
 
         let tree = panes.sidebar.unwrap().tree;
@@ -2660,13 +2801,13 @@ mod tests {
             .find(|&y| screen(&terminal)[usize::from(y)].contains(" engine.rs "))
             .unwrap();
         let x = cell_of(&terminal, y, "engine.rs");
-        let copied = drag_and_copy(&mut app, (x, y), (x + 8, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 8, y));
         assert_eq!(copied.as_deref(), Some("engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         // The bar at the shown file's row is a mark, not text: a drag across it copies the row
         // without it, and a drag that starts on another file, which moves the bar there, still
         // copies just what it covers.
-        let copied = drag_and_copy(&mut app, (tree.x, y), (x + 8, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (tree.x, y), (x + 8, y));
         assert!(
             copied
                 .as_deref()
@@ -2678,14 +2819,14 @@ mod tests {
             .find(|&y| screen(&terminal)[usize::from(y)].contains(" format.rs "))
             .unwrap();
         let x = cell_of(&terminal, below, "format.rs");
-        let copied = drag_and_copy(&mut app, (x, below), (x + 8, below));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, below), (x + 8, below));
         assert_eq!(copied.as_deref(), Some("format.rs"));
         app.update(|model| model.show_file("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
 
         let y = panes.header.y;
         let x = cell_of(&terminal, y, "src/engine.rs");
-        let copied = drag_and_copy(&mut app, (x, y), (x + 12, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 12, y));
         assert_eq!(copied.as_deref(), Some("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(
@@ -2712,7 +2853,12 @@ mod tests {
             last + 2 < tree.bottom(),
             "the folded tree leaves blank rows"
         );
-        let copied = drag_and_copy(&mut app, (tree.x, last), (tree.x + 4, tree.bottom() - 1));
+        let copied = drag_and_copy(
+            &mut app,
+            &mut terminal,
+            (tree.x, last),
+            (tree.x + 4, tree.bottom() - 1),
+        );
         assert!(copied.is_some_and(|text| !text.contains('\n')));
     }
 
@@ -2803,6 +2949,7 @@ mod tests {
 
         // A path in a folder's diff
         app.update(|model| model.show_file(notes));
+        settle(&mut app, &receiver, &mut terminal);
         press(&mut app, KeyCode::Char('h'), KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().folder(), Some("docs"));
@@ -2810,11 +2957,11 @@ mod tests {
         assert_eq!(double_click(&mut app, x + 15, y).as_deref(), Some(notes));
         let end = x + u16::try_from(notes.len()).unwrap() - 1;
         assert_eq!(
-            drag_and_copy(&mut app, (x + 5, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x + 5, y), (end, y)).as_deref(),
             Some("release notes.md")
         );
         assert_eq!(
-            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x, y), (end, y)).as_deref(),
             Some(notes)
         );
 
@@ -2842,11 +2989,11 @@ mod tests {
         assert_eq!(double_click(&mut app, x + 9, y).as_deref(), Some(path));
         let end = x + u16::try_from(shown.len()).unwrap() - 1;
         assert_eq!(
-            drag_and_copy(&mut app, (x + 11, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x + 11, y), (end, y)).as_deref(),
             Some("model/select.rs")
         );
         assert_eq!(
-            drag_and_copy(&mut app, (x, y), (end, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x, y), (end, y)).as_deref(),
             Some(path)
         );
     }
@@ -2871,7 +3018,7 @@ mod tests {
 
         app.update(|model| model.scroll_list_by(List::Tree, 3.0));
         assert_eq!(first_row(app.model(), List::Tree), 3, "the tree scrolled");
-        let copied = drag_and_copy(&mut app, (x, y), (x + 20, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 20, y));
         assert_eq!(copied, Some(name));
     }
 
@@ -2923,7 +3070,7 @@ mod tests {
             (marker, code_at),
         ] {
             assert_eq!(
-                drag_and_copy(&mut app, (from, ascii), (to, ascii)).as_deref(),
+                drag_and_copy(&mut app, &mut terminal, (from, ascii), (to, ascii)).as_deref(),
                 Some("abcA"),
                 "{from} → {to}"
             );
@@ -2937,7 +3084,7 @@ mod tests {
             (marker, code_at, "ab漢"),
         ] {
             assert_eq!(
-                drag_and_copy(&mut app, (from, wide), (to, wide)).as_deref(),
+                drag_and_copy(&mut app, &mut terminal, (from, wide), (to, wide)).as_deref(),
                 Some(copies),
                 "{from} → {to}"
             );
@@ -2948,7 +3095,7 @@ mod tests {
             ((code_at, wide), (marker, ascii)),
         ] {
             assert_eq!(
-                drag_and_copy(&mut app, from, to).as_deref(),
+                drag_and_copy(&mut app, &mut terminal, from, to).as_deref(),
                 Some("\na"),
                 "{from:?} → {to:?}"
             );
@@ -3004,7 +3151,7 @@ mod tests {
                 assert_eq!(cell_at(&terminal, x + 1, y), " ", "a space after it");
                 for (from, to) in [(x, x + 5), (x + 5, x)] {
                     assert_eq!(
-                        drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                        drag_and_copy(&mut app, &mut terminal, (from, y), (to, y)).as_deref(),
                         Some(" tail"),
                         "{from} → {to}"
                     );
@@ -3037,7 +3184,10 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::ToggleSidebar);
         app.update(|model| model.show_file("src/edge.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
+        settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::ToggleFold);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "▸");
@@ -3052,7 +3202,7 @@ mod tests {
         assert!(shown.starts_with("fn a_function"), "{shown:?}");
         for (from, to) in [(start, marker - 1), (marker - 1, start)] {
             assert_eq!(
-                drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                drag_and_copy(&mut app, &mut terminal, (from, y), (to, y)).as_deref(),
                 Some(shown.as_str()),
                 "{from} → {to}"
             );
@@ -3119,7 +3269,7 @@ mod tests {
             for to in [code_at + 3, marker] {
                 for (from, to) in [(code_at, to), (to, code_at)] {
                     assert_eq!(
-                        drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                        drag_and_copy(&mut app, &mut terminal, (from, y), (to, y)).as_deref(),
                         Some("abc"),
                         "row {y}: {from} → {to}"
                     );
@@ -3239,13 +3389,13 @@ mod tests {
         let part = shown.get(5..).unwrap();
         for (from, to) in [(x + 5, last), (last, x + 5)] {
             assert_eq!(
-                drag_and_copy(&mut app, (from, y), (to, y)).as_deref(),
+                drag_and_copy(&mut app, &mut terminal, (from, y), (to, y)).as_deref(),
                 Some(part),
                 "{from} → {to}"
             );
         }
         assert_eq!(
-            drag_and_copy(&mut app, (x, y), (last, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x, y), (last, y)).as_deref(),
             Some(format!("{folder}/a.md").as_str())
         );
     }
@@ -3260,6 +3410,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.update(|model| model.show_file("src/engine.rs"));
+        app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
         settle(&mut app, &receiver, &mut terminal);
         let text = "self.balances.iter()";
@@ -3273,7 +3424,7 @@ mod tests {
         );
         let last = x + u16::try_from(text.len()).unwrap() - 1;
         assert_eq!(
-            drag_and_copy(&mut app, (x, y), (last, y)).as_deref(),
+            drag_and_copy(&mut app, &mut terminal, (x, y), (last, y)).as_deref(),
             Some(text)
         );
     }
@@ -3386,7 +3537,7 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let tree = app.panes.unwrap().sidebar.unwrap().tree;
         let (x, y) = find_cell(&terminal, tree.y, "ci.yaml");
-        let copied = drag_and_copy(&mut app, (x, y), (x + 1, y));
+        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 1, y));
         assert_eq!(copied.as_deref(), Some("ci"));
 
         app.dispatch(Action::ToggleHelp);
@@ -3407,6 +3558,7 @@ mod tests {
 
         // The list takes the keys, so `y` copies rather than types.
         app.dispatch(Action::FindFiles);
+        settle(&mut app, &receiver, &mut terminal);
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
         let list = app.panes.unwrap().picker.unwrap().list;
@@ -3415,6 +3567,7 @@ mod tests {
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse_at(&mut app, MouseEventKind::Drag(MouseButton::Left), x + 12, y);
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 12, y);
+        app.render(&mut terminal).unwrap();
         press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
         let copied = app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
@@ -3514,6 +3667,7 @@ mod tests {
             "the query takes the keys"
         );
 
+        app.render(&mut terminal).unwrap();
         press(&mut app, KeyCode::Char('y'), KeyModifiers::ALT);
         let copied = app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
@@ -3521,6 +3675,104 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("src"));
         assert_eq!(app.model().picker.as_ref().unwrap().query, "");
+    }
+
+    #[test]
+    fn enter_opens_the_picker_result_only_after_it_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().mode, Mode::Tree);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+        let shown = app
+            .model()
+            .picker
+            .as_ref()
+            .unwrap()
+            .entry()
+            .unwrap()
+            .path
+            .clone();
+
+        app.update(|model| model.scroll_list_by(List::Picker, 3.0));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+
+        app.update(|model| model.scroll_list_by(List::Picker, -3.0));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().picker.is_none());
+        assert_eq!(app.model().mode, Mode::Diff);
+        assert_eq!(app.model().selected.as_deref(), Some(shown.as_str()));
+    }
+
+    #[test]
+    fn dismissing_help_after_opening_a_picker_returns_enter_to_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+        assert_eq!(app.model().overlay, Some(Overlay::Help));
+
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().overlay, Some(Overlay::Help));
+        assert_eq!(app.model().mode, Mode::Tree);
+        assert!(app.model().picker.is_none());
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
+        assert_eq!(app.model().overlay, None);
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().mode, Mode::Diff);
+    }
+
+    #[test]
+    fn review_1_key_and_enter_wait_for_the_field_to_be_presented() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(app.model().typing_field().is_some());
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert!(
+            app.model()
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.query.is_empty())
+        );
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            app.model()
+                .filter
+                .as_ref()
+                .is_some_and(|filter| filter.editing)
+        );
+
+        app.update(|model| model.mode = Mode::Tree);
+
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().filter_query(), Some("x"));
+        assert!(app.model().typing_field().is_none());
     }
 
     /// First paint, input and actionable publications draw at once; a burst of background-only

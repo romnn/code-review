@@ -413,10 +413,10 @@ impl Model {
 
     /// `P`, `}` or `{`: what `action`, one of them, does to a changed PDF's pages, or, in the
     /// viewer, `}` or `{` to its page pairs.
-    pub(super) fn page_key(&mut self, action: super::Action) {
+    pub(super) fn page_key(&mut self, action: super::Action, viewer: bool) {
         match action {
-            super::Action::NextPage if self.viewing_pages() => self.step_viewer(true),
-            super::Action::PreviousPage if self.viewing_pages() => self.step_viewer(false),
+            super::Action::NextPage if viewer => self.step_viewer(true),
+            super::Action::PreviousPage if viewer => self.step_viewer(false),
             super::Action::NextPage => self.step_page(true),
             super::Action::PreviousPage => self.step_page(false),
             _ => self.toggle_pages(),

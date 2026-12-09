@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::picker::{Picker, Results};
 use super::settings::Choice;
-use super::{Action, Effect, Mode, Model, Overlay, plural};
+use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
 use crate::rows::{Body, Cell, Row};
 use crate::text::{self, Column, Line, Pane, SelectedText, Selection, TextPos, Value};
@@ -287,7 +287,11 @@ impl Model {
 
     /// Opens `overlay` over the panes, or closes the open one with `None`. The overlay it
     /// replaces takes its text along: its selection, the press on it and what it showed.
+    /// Replacing the picker also closes it and cancels its search.
     pub(super) fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        if overlay != Some(Overlay::Picker) {
+            self.discard_picker();
+        }
         if self.overlay != overlay {
             self.selecting.drawn.remove(&Pane::Overlay);
             self.drop_selection(|selection| selection.pane == Pane::Overlay);
@@ -487,6 +491,32 @@ impl Model {
         }))
     }
 
+    pub(super) fn copy_presented(&mut self) {
+        let text = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.copy.clone());
+        match text {
+            Some(text) if text.is_empty() => {
+                self.set_status("Nothing to copy: deleted text is never copied.");
+            }
+            Some(text) => {
+                self.copy_text(text);
+                if self
+                    .presented_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.same_selection(self))
+                {
+                    self.selecting.copied = self.selecting.selection.map(|selection| Copied {
+                        selection,
+                        at: Instant::now(),
+                    });
+                }
+            }
+            None => self.set_status("Nothing is selected; drag over text to select it."),
+        }
+    }
+
     /// Copies the selected text to the clipboard and the primary selection, while it shows:
     /// while an overlay is open, only a selection in it, and otherwise only one in the panes.
     pub(super) fn copy(&mut self) {
@@ -522,7 +552,7 @@ impl Model {
             && selection.covers(column)
             && (selection.pane == Pane::Overlay) == self.overlay.is_some();
         if self.settings.mouse.select && current {
-            self.dispatch(Action::Copy);
+            self.copy();
         }
     }
 

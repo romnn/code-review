@@ -35,7 +35,7 @@ impl KeyInput {
 pub(super) struct Press {
     action: Action,
     /// What the press began on; `None` once it revealed something, which no repeat acts on.
-    pub(super) target: Option<Aim>,
+    pub(super) target: Option<(u64, Aim)>,
 }
 
 /// What a review key acts on, told apart exactly: one change since review as the engine made
@@ -76,9 +76,8 @@ impl Model {
 
     /// Decides whether the review key in hand acts: a press does, and so does a repeat on what
     /// its press began on; says why it does not otherwise. Every review key passes here first.
-    pub(super) fn held_refusal(&mut self) -> Option<String> {
+    pub(super) fn held_refusal(&mut self, target: Option<(u64, Aim)>) -> Option<String> {
         let KeyInput { action, held } = self.input?;
-        let target = self.aim();
         let refusal = || {
             Some(
                 "Not marked: the key is held down from before this showed; press it again."
@@ -113,27 +112,6 @@ impl Model {
             press.target = None;
         }
     }
-
-    /// What the review keys act on now: nothing before the review is verified, so no repeat of
-    /// a key pressed on the pending view acts once the verified review shows.
-    fn aim(&self) -> Option<Aim> {
-        self.snapshot.as_ref()?;
-        // A data view's keys act on every unit it shows whole at once, so a press there aims
-        // at nothing a repeat could act on, and a repeat of a press on the text acts on nothing
-        // there, though it would resolve to the same units.
-        if self.shows_data() && self.mode != super::Mode::Buffer {
-            return None;
-        }
-        if let Some(hunk) = self.target_hunk() {
-            return Some(match &hunk.change {
-                Some(change) => Aim::Change(change.clone()),
-                None => Aim::Units(vec![hunk.unit]),
-            });
-        }
-        self.review_target()
-            .ok()
-            .map(|(units, _)| Aim::Units(units))
-    }
 }
 
 #[cfg(test)]
@@ -142,7 +120,7 @@ impl Model {
     pub(super) fn hold(&mut self) {
         self.press = Some(Press {
             action: Action::ToggleApprove,
-            target: self.aim(),
+            target: self.presented_frame.as_ref().and_then(|frame| frame.aim()),
         });
     }
 }

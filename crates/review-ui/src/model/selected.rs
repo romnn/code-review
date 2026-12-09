@@ -104,6 +104,8 @@ pub(super) struct InstalledView {
     pub(super) shown: u64,
     /// The units belonging to the installed file or folder, in tree/file order.
     pub(super) units: Vec<UnitId>,
+    /// Enter's move links or expansion for each hunk in the installed rows.
+    pub(super) activation: Arc<[super::presented::DiffActivation]>,
 }
 
 /// Extra follow-up action run once a newly selected file's rows install.
@@ -506,6 +508,7 @@ fn compute_layout(request: LayoutRequest, cancelled: &impl Fn() -> bool) -> Opti
             target: request.target,
             shown: request.shown,
             units: request.units,
+            activation: super::presented::DiffActivation::for_hunks(&layout, &ranges),
         },
         layout: Arc::new(layout),
         hunk_rows: ranges,
@@ -929,9 +932,9 @@ impl Model {
 
     /// Clears the installed rows and hunk ranges without resetting active async layout tracking.
     fn clear_installed_rows(&mut self) {
+        self.layout_generation += 1;
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
-        self.drawn_diff = 0..0;
         self.cursor.clear_target();
         self.refresh_find(Mode::Diff);
         self.selected_layout.installed = None;
@@ -971,6 +974,7 @@ impl Model {
             .as_ref()
             .filter(|old| old.shown == built.view.shown && old.target == built.view.target)
             .and_then(|_| self.project_data_match(&built.layout));
+        self.layout_generation += 1;
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
         let folds = Arc::unwrap_or_clone(built.folds);
@@ -1018,7 +1022,6 @@ impl Model {
 
     /// Re-resolves the cursor on new screen rows. A rewrap alone leaves pending landings alone.
     pub(super) fn reproject_diff_cursor(&mut self) {
-        self.drawn_diff = 0..0;
         self.cursor
             .resolve(&self.rows, &self.hunk_rows, self.find.as_mut());
     }

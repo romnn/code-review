@@ -30,7 +30,8 @@ key j
 state
 expect "hunk":1,"hunks"
 expect "hunk_badges":\["Auto"\]
-key k k
+key k
+key k
 state
 expect "selected":"src/engine.rs"
 expect "hunk":0,"hunks"
@@ -41,7 +42,8 @@ key ,
 key tab
 key g o space o n
 key enter
-key escape escape
+key escape
+key escape
 state
 expect "overlay":null
 expect "cross_files":true

@@ -13,10 +13,9 @@ use std::sync::Arc;
 
 use review_core::tree::NodeKind;
 
-use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
+use super::present::{Anchor, DiffAnchor, RowKey, diff_offset};
 use super::selected::{Destination, ViewLanding};
 use super::{Mode, Model};
-use crate::rows::Layout;
 use crate::scroll;
 
 /// A folder whose diff shows in place of a file's.
@@ -43,10 +42,6 @@ impl FolderPreview {
 pub(super) struct Opening {
     /// The file.
     path: String,
-    /// The folder's rows it opened from.
-    from: Arc<Layout>,
-    /// The screen row of those rows it opened at, the first of the selected hunk.
-    row: usize,
     /// What that row showed, to find it in the file's rows.
     key: RowKey,
     /// How far down the diff that row was.
@@ -214,33 +209,28 @@ impl Model {
             self.set_status("The folder's diff is still loading.");
             return;
         }
-        let Some(hunk) = self.hunk() else {
+        let Some(opening) = self.folder_opening(buffer) else {
             self.say_no_hunk();
             return;
         };
-        let Some(row) = self.hunk_rows.get(hunk).map(|rows| rows.start) else {
-            return;
-        };
-        let Some(target) = self.rows.row_on_screen(row) else {
-            return;
-        };
-        let Some(path) = self
-            .rows
-            .files
-            .get(target.file)
-            .map(|section| section.path.clone())
-        else {
-            return;
-        };
-        let opening = Opening {
+        self.open_file_from_preview(opening);
+    }
+
+    pub(super) fn folder_opening(&self, buffer: bool) -> Option<Opening> {
+        let hunk = self.hunk()?;
+        let row = self.hunk_rows.get(hunk)?.start;
+        let target = self.rows.row_on_screen(row)?;
+        let path = self.rows.files.get(target.file)?.path.clone();
+        Some(Opening {
             key: RowKey::of(&self.rows, target),
             hunk: self.rows.hunks.get(hunk).cloned(),
-            from: Arc::clone(&self.rows),
-            row,
             on_screen: scroll::rows(row) - self.diff_scroll.offset(),
             path,
             buffer,
-        };
+        })
+    }
+
+    pub(super) fn open_file_from_preview(&mut self, opening: Opening) {
         // The preview ends here, so the file's own rows replace it.
         self.show_file(&opening.path);
         if self.rows.rows.is_empty() {
@@ -260,13 +250,10 @@ impl Model {
         let landed = opening.key.find(&self.rows).map(|source| {
             diff_offset(
                 &self.rows,
-                DiffAnchor {
-                    top: Anchor {
-                        row: source,
-                        fraction: 0.0,
-                    },
-                    start: same_start(&opening.from, opening.row, &self.rows, source),
-                },
+                DiffAnchor::line(Anchor {
+                    row: source,
+                    fraction: 0.0,
+                }),
             )
         });
         if let Some(landed) = landed {

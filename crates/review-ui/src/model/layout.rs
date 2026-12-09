@@ -146,14 +146,6 @@ impl Model {
         running
     }
 
-    /// Records the diff screen rows painted in the frame that just finished.
-    ///
-    /// The front end reports its own row coverage after painting, using the same installed
-    /// rows as the layout phase of that frame.
-    pub(super) fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
-        self.drawn_diff = rows;
-    }
-
     /// The rows `list` has now.
     #[must_use]
     pub fn list_rows(&self, list: List) -> usize {
@@ -393,6 +385,7 @@ impl Model {
             self.request_layout();
             return;
         }
+        self.layout_generation += 1;
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
         self.land_wrap(place);
@@ -414,17 +407,6 @@ impl Model {
             return;
         }
         self.diff_text_mut().pan(delta);
-    }
-
-    /// Moves the code of the diff or, in the buffer, the buffer's code sideways by `delta`
-    /// cells, as the pan keys do, whatever the mouse may do.
-    fn pan_by(&mut self, delta: f64) {
-        if self.mode == Mode::Buffer {
-            self.measure_buffer_text();
-            self.buffer_text.pan(delta);
-        } else {
-            self.diff_text_mut().pan(delta);
-        }
     }
 
     /// The diff's horizontal scrollbar dragged: its code `offset` cells left.
@@ -456,8 +438,8 @@ impl Model {
 
     /// The pan keys: the code of the diff or the buffer half its room further right
     /// (`forward`) or left, as vim's `zL` and `zH` move half a screen.
-    pub(super) fn pan(&mut self, forward: bool) {
-        let room = match self.mode {
+    pub(super) fn pan(&mut self, mode: Mode, forward: bool) {
+        let room = match mode {
             Mode::Buffer if self.buffer.is_some() => self.buffer_room(),
             Mode::Buffer => return,
             _ if self.side_by_side() => f64::from(self.grid().half_cells),
@@ -465,7 +447,12 @@ impl Model {
         };
         let step = (room / 2.0).floor().max(1.0);
         let delta = if forward { step } else { -step };
-        self.pan_by(delta);
+        if mode == Mode::Buffer {
+            self.measure_buffer_text();
+            self.buffer_text.pan(delta);
+        } else {
+            self.diff_text_mut().pan(delta);
+        }
     }
 
     /// The code cells a line across the diff's width has room for.

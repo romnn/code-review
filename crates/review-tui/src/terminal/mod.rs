@@ -492,14 +492,17 @@ fn show(
             queue_copies(&outgoing, copier);
             let reached =
                 send(terminal.backend_mut(), outgoing).and_then(|()| draw(&mut terminal, &mut app));
-            if let Err(err) = reached {
-                // The marks are saved before the session ends, which nobody sees any more.
-                log.write(&format!("the terminal cannot be drawn to: {err}"));
-                lost = true;
-                app.update(|model| model.quit(QuitKind::Unattended));
-            } else {
-                drew_first = !cadence.drawn();
-                cadence.did_draw();
+            match reached {
+                Ok(()) => {
+                    drew_first = !cadence.drawn();
+                    cadence.did_draw();
+                }
+                Err(err) => {
+                    // The marks are saved before the session ends, which nobody sees any more.
+                    log.write(&format!("the terminal cannot be drawn to: {err}"));
+                    lost = true;
+                    app.update(|model| model.quit(QuitKind::Unattended));
+                }
             }
         }
         if app.quitting() {
@@ -613,12 +616,16 @@ fn handle_terminal_batch(
 /// Draws one frame inside synchronized output; the trace tells the frames that show the review
 /// from those drawn while it opens.
 #[tracing::instrument(skip_all, fields(opening = matches!(app.model().phase, Phase::Loading)))]
-fn draw(terminal: &mut Terminal<CrosstermBackend<Output>>, app: &mut App) -> io::Result<()> {
+pub(crate) fn draw<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    app: &mut App,
+) -> io::Result<()> {
     app.set_cell(cell_size());
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    let rendered = app.render(terminal);
+    let frame = app.render_frame(terminal);
     execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-    rendered
+    app.present(frame?);
+    Ok(())
 }
 
 /// The size of the terminal's cells in pixels, as the system reports the window's size, which

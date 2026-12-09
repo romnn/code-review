@@ -18,13 +18,17 @@ use review_ui::model::{Action, Clickable, Field};
 use review_ui::paint::picker::{self, Content, Preview};
 use review_ui::text::Pane;
 
-use super::render::GRID;
+use super::render::{GRID, RowCoverage};
 use super::{ReviewApp, ink};
 use crate::color::to_gpui;
 
 impl ReviewApp {
     /// The picker overlay: the query, the entries and, for the content search, a preview.
-    pub(super) fn render_picker(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn render_picker(
+        &self,
+        coverage: RowCoverage,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let picker = self.picker.as_ref()?;
         let colors = self.palette();
         let sizes = self.sizes();
@@ -40,6 +44,7 @@ impl ReviewApp {
             }),
         )
         .track_scroll(&self.lists.handles.picker)
+        .with_decoration(coverage)
         .size_full();
         // The overlay's rows in reading order: the query, the entries, the preview, the footer.
         let next = Cell::new(1 + count);

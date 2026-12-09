@@ -79,7 +79,7 @@ pub enum Mark {
         /// What the capture was taken of.
         subject: Box<Subject>,
         /// The paths the capture kept at their staged version.
-        filtered: Vec<String>,
+        filtered: Arc<[String]>,
     },
 }
 

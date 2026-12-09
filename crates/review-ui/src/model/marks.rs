@@ -226,17 +226,7 @@ impl Model {
         Ok((data.whole.clone(), "what the data view shows".to_owned()))
     }
 
-    /// Why no mark is taken now, whatever it would act on; every mark asks here first.
-    fn mark_refusal(&self) -> Option<String> {
-        self.refusal()
-            .map(str::to_owned)
-            .or_else(|| self.data_refusal())
-    }
-
-    /// Toggles the current target toward `toward`: everything at `toward` goes back to
-    /// unreviewed, anything else takes `toward`.
     pub(super) fn review(&mut self, toward: MarkVerdict) {
-        // A mark made while the app waits to quit would be one more to wait for.
         if self.quitting.waits() {
             self.set_status(format!(
                 "Not marked while quitting. {}",
@@ -244,66 +234,79 @@ impl Model {
             ));
             return;
         }
-        if let Some(why) = self.held_refusal() {
+        let frame = self.presented_frame.clone();
+        let aim = frame.as_ref().and_then(|frame| frame.aim());
+        if let Some(why) = self.held_refusal(aim) {
             self.set_status(why);
             return;
         }
-        if let Some(why) = self.mark_refusal() {
-            // A refused press acts on nothing, so no repeat acts on what shows next, though it
-            // resolves to the same units, as a folder of the one file a data view shows does.
+        if let Some(why) = self.refusal() {
             self.revealed();
             self.set_status(why);
             return;
         }
-        if !self.diff_mark_ready() {
+        let Some(frame) = frame else {
+            self.set_status("Nothing here to review.");
             return;
-        }
-        let (units, what) = match self.review_target() {
+        };
+        let target = match &frame.review {
             Ok(target) => target,
-            Err(why) => {
-                self.set_status(why);
+            Err(refusal) => {
+                self.revealed();
+                if let Some(hunk) = &refusal.reveal
+                    && self.shown == frame.shown
+                    && self.mode == Mode::Diff
+                    && self.rows.hunk_like(hunk).is_some()
+                {
+                    self.go_to(super::cursor::On::Hunk(hunk.clone()));
+                    self.reveal_hunk();
+                }
+                self.set_status(&refusal.message);
                 return;
             }
         };
-        // One change of a unit that shows what changed since it was reviewed is approved on
-        // its own, and Space never approves such a unit whole; flags and resets act on the
-        // whole unit.
-        if toward == MarkVerdict::Accepted
-            && let Some(hunk) = self.target_hunk().cloned()
-        {
-            match hunk.change {
-                Some(change) => {
-                    self.approve_change(change, &what);
-                    return;
-                }
-                None if self
-                    .view()
-                    .is_some_and(|view| rows::shows_changes_apart(&view, hunk.unit)) =>
-                {
-                    self.unfold_changes(hunk.unit);
-                    return;
-                }
-                None => {}
-            }
-        }
-        let Some(view) = self.view() else {
+        let Some(snapshot) = frame.snapshot.clone() else {
             return;
         };
-        let badges = state::badges(&view, &units, &self.pending);
-        let verdict = if toward == MarkVerdict::Unseen {
-            MarkVerdict::Unseen
-        } else {
-            state::toggled(&badges, toward)
-        };
-        let data = self.shows_data();
-        let advance =
-            (self.mode == Mode::Diff && verdict == MarkVerdict::Accepted && !data).then(|| {
-                ApprovalAdvance {
-                    approved: units.clone(),
-                    after: self.hunks_after(),
+        let still_selected = frame.mode == self.mode
+            && frame.accepts_diff(self)
+            && frame.hunk() == self.frame_hunk();
+        if toward == MarkVerdict::Accepted {
+            match &target.accept {
+                super::presented::Accept::Run(change) => {
+                    self.approve_change(
+                        snapshot,
+                        change.clone(),
+                        &target.what,
+                        frame.mode,
+                        still_selected,
+                    );
+                    return;
                 }
+                super::presented::Accept::Unfold(unit) => {
+                    if frame.shown == self.shown {
+                        self.unfold_changes(*unit);
+                    }
+                    return;
+                }
+                super::presented::Accept::Units => {}
+            }
+        }
+        let units = target.units.clone();
+        let verdict = match toward {
+            MarkVerdict::Accepted => target.approve,
+            MarkVerdict::Flagged => target.flag,
+            _ => toward,
+        };
+        let advance = (still_selected
+            && frame.mode == Mode::Diff
+            && verdict == MarkVerdict::Accepted
+            && !target.data)
+            .then(|| ApprovalAdvance {
+                approved: units.clone(),
+                after: self.hunks_after(),
             });
-        if !self.queue_mark(units, verdict, &what) {
+        if !self.queue_mark(snapshot, units, verdict, &target.what) {
             return;
         }
         if let Some(advance) = advance {
@@ -314,52 +317,17 @@ impl Model {
                 self.after_approval(&advance.after);
             }
         }
-        // What the data view leaves to the text is said too, so the file is not taken for done.
-        let text_only = self
-            .rows
-            .data
-            .as_ref()
-            .map_or(0, |rows| rows.text_only.len());
-        if data && text_only > 0 {
-            let status = format!(
+        if target.text_only > 0 {
+            self.set_status(format!(
                 "{}; {} only in the text view.",
                 self.status.trim_end_matches('.'),
-                shows(text_only)
-            );
-            self.set_status(status);
+                shows(target.text_only)
+            ));
         }
     }
 
-    /// Text hunks can be marked once their rows have been drawn.
-    fn diff_mark_ready(&mut self) -> bool {
-        if self.snapshot.is_none()
-            || self.mode != Mode::Diff
-            || self.shows_data()
-            || self.installed_view().is_none()
-        {
-            return true;
-        }
-        let Some(hunk) = self.hunk() else {
-            self.say_no_hunk();
-            self.revealed();
-            return false;
-        };
-        if self.hunk_was_drawn(hunk) {
-            return true;
-        }
-        self.reveal_hunk();
-        self.revealed();
-        self.set_status(format!(
-            "Hunk {} of {} was off screen; press again once it shows.",
-            hunk + 1,
-            self.rows.hunks.len()
-        ));
-        false
-    }
-
-    /// The display hunk the review keys act on: the selected hunk in the diff, the one under the
-    /// cursor in a review buffer, and none in the tree, whose keys act on files and folders.
-    pub(super) fn target_hunk(&self) -> Option<&rows::Hunk> {
+    /// The hunk selected in the view being drawn.
+    pub(super) fn frame_hunk(&self) -> Option<&rows::Hunk> {
         let hunk = match self.mode {
             Mode::Diff => self.hunk(),
             Mode::Buffer => self.buffer_hunk(),
@@ -390,19 +358,25 @@ impl Model {
     /// the reviewer, as after approving a hunk; the unit's other changes stay open, so it
     /// never looks approved as a whole. Once saved, the rows show what is left. A press on a
     /// change already on its way waits for it rather than asking again.
-    fn approve_change(&mut self, change: ShownRun, what: &str) {
-        if self.mode == Mode::Buffer && change.new.range().is_empty() {
+    fn approve_change(
+        &mut self,
+        snapshot: state::Snapshot,
+        change: ShownRun,
+        what: &str,
+        mode: Mode,
+        still_selected: bool,
+    ) {
+        if mode == Mode::Buffer && change.new.range().is_empty() {
             self.revealed();
-            self.leave_buffer();
+            if still_selected {
+                self.leave_buffer();
+            }
             self.set_status(
                 "This change only removes lines, which only the diff shows; press Space to \
                  approve it.",
             );
             return;
         }
-        let Some(snapshot) = self.snapshot.clone() else {
-            return;
-        };
         if let Some(newer) = snapshot.newer() {
             self.fail(format!(
                 "Revision {newer} is available; press R to switch to it before reviewing."
@@ -438,7 +412,7 @@ impl Model {
             ),
         });
         self.next_save();
-        if self.mode == Mode::Diff {
+        if mode == Mode::Diff && still_selected {
             let after = self.hunks_after();
             self.after_approval(&after);
         }
@@ -465,40 +439,22 @@ impl Model {
             self.set_status("Not marked: the key is held down; press it again.");
             return;
         }
-        if let Some(why) = self.mark_refusal().or_else(|| self.committed_refusal()) {
+        if let Some(why) = self.refusal() {
             self.set_status(why);
             return;
         }
-        let Some(snapshot) = self.snapshot.clone() else {
-            let why = self.checking.as_ref().map_or_else(
-                || "Nothing here to review.".to_owned(),
-                super::pending::Pending::refusal,
-            );
-            self.set_status(why);
+        let Some(frame) = self.presented_frame.clone() else {
+            self.set_status("Nothing here to review.");
             return;
         };
-        let checkout = self
-            .meta
-            .as_ref()
-            .is_some_and(|meta| matches!(meta.target, ReviewTarget::Checkout { .. }));
-        if !checkout {
-            self.set_status(
-                "Nothing approved: only the review of the checkout, which cr opens without a \
-                 target, knows what is committed.",
-            );
-            return;
-        }
-        // Only a capture tells what its `HEAD` was; the last recorded revision shows without
-        // one while git is busy or cr's data is full.
-        let Some((subject, filtered)) = self
-            .live
-            .as_ref()
-            .and_then(|live| Some((Box::new(live.subject()?.clone()), live.filtered().to_vec())))
-        else {
-            self.set_status(
-                "Nothing approved: the last recorded revision shows until the checkout is \
-                 captured; press gA again once it is.",
-            );
+        let mark = match &frame.committed {
+            Ok(mark) => mark.clone(),
+            Err(why) => {
+                self.set_status(why);
+                return;
+            }
+        };
+        let Some(snapshot) = frame.snapshot.clone() else {
             return;
         };
         if let Some(newer) = snapshot.newer() {
@@ -511,11 +467,43 @@ impl Model {
             self.quitting = Quitting::No;
         }
         self.saves.push_back(Save::Mark(MarkJob {
-            mark: Mark::Committed { subject, filtered },
+            mark,
             revision: snapshot.revision,
             history: snapshot.history,
         }));
         self.next_save();
+    }
+
+    pub(super) fn frame_committed(&self) -> Result<Mark, String> {
+        if self.overlay.is_some() {
+            return Err("Nothing here to review.".to_owned());
+        }
+        if let Some(why) = self.data_refusal().or_else(|| self.committed_refusal()) {
+            return Err(why);
+        }
+        if self.snapshot.is_none() {
+            return Err(self.checking.as_ref().map_or_else(
+                || "Nothing here to review.".to_owned(),
+                super::pending::Pending::refusal,
+            ));
+        }
+        if !self
+            .meta
+            .as_ref()
+            .is_some_and(|meta| matches!(meta.target, ReviewTarget::Checkout { .. }))
+        {
+            return Err("Nothing approved: only the review of the checkout, which cr opens without a                 target, knows what is committed.".to_owned());
+        }
+        let Some(live) = &self.live else {
+            return Err("Nothing here to review.".to_owned());
+        };
+        let Some(subject) = live.subject() else {
+            return Err("Nothing approved: the last recorded revision shows until the checkout is                 captured; press gA again once it is.".to_owned());
+        };
+        Ok(Mark::Committed {
+            subject: Box::new(subject.clone()),
+            filtered: Arc::clone(&live.filtered),
+        })
     }
 
     /// Whether the approval of `change` is saving or waiting to.
@@ -529,12 +517,14 @@ impl Model {
             Some(Marking::Run(run)) => Some(run),
             Some(Marking::Committed) | None => None,
         };
-        saving
-            .into_iter()
-            .chain(self.queued_marks().filter_map(|job| match &job.mark {
-                Mark::Run(run) => Some(run),
-                Mark::Units { .. } | Mark::Committed { .. } => None,
-            }))
+        saving.into_iter().chain(
+            self.queued_marks()
+                .filter(|job| self.shows_mark_snapshot(job))
+                .filter_map(|job| match &job.mark {
+                    Mark::Run(run) => Some(run),
+                    Mark::Units { .. } | Mark::Committed { .. } => None,
+                }),
+        )
     }
 
     /// Whether the approval of what the commits hold is saving or waiting to.
@@ -625,15 +615,13 @@ impl Model {
     /// Queues `verdict` for exactly `units` of the shown revision and shows it at once; returns
     /// whether it was queued. Marking waits while a newer revision is available, because the
     /// engine records marks only against the current one.
-    pub(super) fn queue_mark(
+    fn queue_mark(
         &mut self,
+        snapshot: state::Snapshot,
         units: Vec<UnitId>,
         verdict: MarkVerdict,
         what: &str,
     ) -> bool {
-        let Some(snapshot) = self.snapshot.clone() else {
-            return false;
-        };
         if units.is_empty() {
             self.set_status(format!("{what} has nothing to review."));
             return false;
@@ -644,26 +632,38 @@ impl Model {
             ));
             return false;
         }
-        if verdict != MarkVerdict::Accepted {
-            self.pending_nav.supersede_approval(&units);
-        }
-        for &unit in &units {
-            self.pending.insert(unit, verdict);
-        }
-        // A new mark is the reviewer reviewing again, so the next quit is an ordinary one,
-        // which a failure stops.
-        if self.quitting == Quitting::Stopped {
-            self.quitting = Quitting::No;
-        }
         let count = units.len();
-        self.saves.push_back(Save::Mark(MarkJob {
+        let job = MarkJob {
             mark: Mark::Units { units, verdict },
             revision: snapshot.revision,
             history: snapshot.history,
-        }));
+        };
+        let shows = self.shows_mark_snapshot(&job);
+        if shows && let Mark::Units { units, .. } = &job.mark {
+            if units
+                .iter()
+                .all(|unit| self.pending.get(unit) == Some(&verdict))
+            {
+                return false;
+            }
+            if verdict != MarkVerdict::Accepted {
+                self.pending_nav.supersede_approval(units);
+            }
+            for &unit in units {
+                self.pending.insert(unit, verdict);
+            }
+        }
+        // A new mark is the reviewer reviewing again, so the next quit is an ordinary one.
+        if self.quitting == Quitting::Stopped {
+            self.quitting = Quitting::No;
+        }
+        self.saves.push_back(Save::Mark(job));
+        if !shows {
+            self.set_status(format!("Saving {what} on the revision that showed."));
+            self.next_save();
+            return true;
+        }
         self.refresh_tree();
-        // The mark shows at once: in the hunks view an approved hunk folds now, while the
-        // reviewer acts, so the save landing later moves no row.
         self.rebuild();
         let done = match verdict {
             MarkVerdict::Accepted | MarkVerdict::Seen => "Approved",
@@ -673,6 +673,13 @@ impl Model {
         self.set_status(format!("{done} {what} ({}).", plural(count, "unit")));
         self.next_save();
         true
+    }
+
+    fn shows_mark_snapshot(&self, job: &MarkJob) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.revision == job.revision
+                && snapshot.history.same_revision(&job.history, job.revision)
+        })
     }
 
     /// Saves the next queued mark or decision on trust in the background, unless one is being
@@ -688,8 +695,10 @@ impl Model {
         match save {
             Save::Mark(job) => {
                 self.marking = match &job.mark {
-                    Mark::Units { .. } => None,
-                    Mark::Run(run) => Some(Marking::Run(run.clone())),
+                    Mark::Run(run) if self.shows_mark_snapshot(&job) => {
+                        Some(Marking::Run(run.clone()))
+                    }
+                    Mark::Units { .. } | Mark::Run(_) => None,
                     Mark::Committed { .. } => Some(Marking::Committed),
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
@@ -732,10 +741,9 @@ impl Model {
         // Pending verdicts are exactly those of the marks still queued.
         self.pending.clear();
         for save in &self.saves {
-            if let Save::Mark(MarkJob {
-                mark: Mark::Units { units, verdict },
-                ..
-            }) = save
+            if let Save::Mark(job) = save
+                && self.shows_mark_snapshot(job)
+                && let Mark::Units { units, verdict } = &job.mark
             {
                 for &unit in units {
                     self.pending.insert(unit, *verdict);
@@ -849,7 +857,10 @@ impl Model {
     /// `R`: switches to a newer revision when there is one, otherwise fetches and records the
     /// target's latest state in the background; nothing before the review is verified, since
     /// a review of the checkout records its capture only once it follows the working tree.
-    pub(super) fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self, frame: &super::PresentedFrame) {
+        if frame.shown != self.shown {
+            return;
+        }
         let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
             if !retrying {
@@ -859,14 +870,26 @@ impl Model {
         }
         // A live review shows the newest snapshot as it captures it, keeping the place, and
         // records nothing until something is marked.
-        if self.following() {
+        if frame.following {
             self.recapture();
             return;
         }
-        if let Some(newer) = self.snapshot.as_ref().and_then(state::Snapshot::newer) {
-            self.switch_revision(newer);
+        if let Some(shown) = &frame.snapshot
+            && let Some(newer) = shown.newer()
+        {
+            if self
+                .snapshot
+                .as_ref()
+                .is_some_and(|current| current.history.same_revision(&shown.history, newer))
+            {
+                self.switch_revision(newer);
+            }
             return;
         }
+        self.fetch_review();
+    }
+
+    pub(super) fn fetch_review(&mut self) {
         if self.sync.step().is_some() || self.engine.is_none() {
             return;
         }
