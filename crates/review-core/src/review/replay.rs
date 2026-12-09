@@ -1139,13 +1139,18 @@ mod tests {
                     .arg("unpack-objects")
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()?;
                 if let Some(mut stdin) = child.stdin.take() {
                     use std::io::Write as _;
                     stdin.write_all(&pack_bytes)?;
                 }
-                assert!(child.wait()?.success());
+                let output = child.wait_with_output()?;
+                assert!(
+                    output.status.success(),
+                    "git unpack-objects failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
         }
         let loose = archive_git.join("objects").join(&oid[..2]).join(&oid[2..]);
@@ -1281,10 +1286,12 @@ mod tests {
                 merge_bases: Vec::new(),
             })?;
         }
+        // Remove the blob while no review has the archive open: Windows cannot delete a mapped pack.
+        let archive = review.dir.archive();
         drop(review);
+        delete_archive_blob(&archive, &missing_oid)?;
 
         let review = Review::open(data.path(), repo, target)?;
-        delete_archive_blob(&review.dir.archive(), &missing_oid)?;
 
         let mut tail = LogTail::new(&review.dir);
         let events = tail.poll()?;
