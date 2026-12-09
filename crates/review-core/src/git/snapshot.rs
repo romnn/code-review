@@ -114,7 +114,7 @@ impl PrivateRepo {
         let tree = Repo::run_command_with_input(
             hash_object,
             &["hash-object", "-w", "-t", "tree", "--stdin"],
-            Vec::new(),
+            &[],
             &[0],
         )?;
         let tree = ObjectId::parse(String::from_utf8_lossy(&tree.stdout).trim())?;

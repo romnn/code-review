@@ -87,7 +87,7 @@ impl PrivateRepo {
             let listed = Repo::run_command_with_input(
                 self.repo().command(),
                 &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
-                object_lines(roots).into_bytes(),
+                object_lines(roots).as_bytes(),
                 &[0],
             )?;
             let staged = self.scratch().join(crate::random::hex(12));
@@ -107,7 +107,7 @@ impl PrivateRepo {
                     "--delta-base-offset",
                     &staged_packs.join("pack").to_string_lossy(),
                 ],
-                listed.stdout,
+                &listed.stdout,
                 &[0],
             )?;
             let name = written_pack(&written.stdout, &staged_packs)?;
@@ -120,7 +120,7 @@ impl PrivateRepo {
             Repo::run_command_with_input(
                 alone,
                 &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
-                object_lines(roots).into_bytes(),
+                object_lines(roots).as_bytes(),
                 &[0],
             )?;
             // What was checked replaces whatever has its name, the index last, since git takes

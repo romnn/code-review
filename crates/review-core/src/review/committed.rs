@@ -134,7 +134,9 @@ impl Review {
                     "the revision shown is not a capture of the checkout's HEAD",
                 ));
             }
+            let mut git = self.git_session();
             let committed = self.revision_analysis(
+                &mut git,
                 &record.base,
                 head,
                 Publish::Recorded,

@@ -33,14 +33,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
-use crate::analysis::build::{analyze_prepared, analyze_with_cache, build_diff, prepare_analysis};
+use crate::analysis::build::{analyze_in, analyze_prepared, build_diff, prepare_analysis};
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, AnalysisDraft, CompletedDiff};
 use crate::correspond::{
-    CORRESPONDENCE_FORMAT, Correspondence, Link, correspond, correspond_diffs,
+    CORRESPONDENCE_FORMAT, Correspondence, Link, correspond_diffs, correspond_in,
 };
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
-use crate::git::{IgnoreRules, PrivateRepo, Repo};
+use crate::git::{GitSession, IgnoreRules, PrivateRepo, Repo};
 use crate::history::{
     History, HistoryInput, HistoryOrder, Links, RevisionAnalysis, RevisionRecord,
 };
@@ -1006,7 +1006,14 @@ impl Review {
     /// Returns an error when the analysis cannot be computed.
     #[tracing::instrument(skip_all)]
     pub fn analyze_recorded(&self, record: &RevisionRecord) -> Result<Arc<Analysis>, Error> {
-        let analysis = self.analysis(&record.base, &record.head, Publish::Now, &mut |_| {})?;
+        let mut git = self.git_session();
+        let analysis = self.analysis(
+            &mut git,
+            &record.base,
+            &record.head,
+            Publish::Now,
+            &mut |_| {},
+        )?;
         self.memo.keep_analysis(Arc::clone(&analysis));
         Ok(analysis)
     }
@@ -1117,7 +1124,9 @@ impl Review {
         // the caller has them in the reviewed repository.
         self.archive
             .import(&self.repo, &[input.base.clone(), input.head.clone()])?;
+        let mut git = self.git_session();
         let analysis = self.revision_analysis(
+            &mut git,
             &input.base,
             &input.head,
             Publish::Recorded,
@@ -1243,7 +1252,9 @@ impl Review {
     ///
     /// Returns an error when the ordered diff cannot be built.
     pub fn recorded_diff(&self, record: &RevisionRecord) -> Result<RevisionAnalysis, Error> {
+        let mut git = self.git_session();
         self.revision_analysis(
+            &mut git,
             &record.base,
             &record.head,
             Publish::Now,
@@ -1317,8 +1328,14 @@ impl Review {
         );
     }
 
+    /// Creates a [`GitSession`] bound to this review's archive and memoized root-tree map.
+    fn git_session(&self) -> GitSession {
+        GitSession::with_trees(self.archive.repo(), self.memo.evidence_cache().trees())
+    }
+
     fn revision_analysis(
         &self,
+        git: &mut GitSession,
         base: &ObjectId,
         head: &ObjectId,
         publish: Publish,
@@ -1327,7 +1344,7 @@ impl Review {
     ) -> Result<RevisionAnalysis, Error> {
         if preparation == Preparation::Synchronous {
             return self
-                .analysis(base, head, publish, progress)
+                .analysis(git, base, head, publish, progress)
                 .map(RevisionAnalysis::Complete);
         }
         if let Some(analysis) = self
@@ -1340,8 +1357,7 @@ impl Review {
         if let Some(draft) = self.memo.prepared(base, head) {
             return Ok(RevisionAnalysis::Draft(draft));
         }
-        let repo = self.archive.repo();
-        let prepared = prepare_analysis(repo, base, head, self.alignment)?;
+        let prepared = prepare_analysis(git, base, head, self.alignment)?;
         if publish == Publish::Provisional
             && let Some(analysis) = cached_provisional_analysis(
                 &self.dir,
@@ -1355,7 +1371,7 @@ impl Review {
         }
         progress(RefreshStep::Analyzing);
         let mut draft = build_diff(
-            repo,
+            git,
             base,
             head,
             self.alignment,
@@ -1363,7 +1379,7 @@ impl Review {
             Some(self.memo.evidence_cache()),
         )?;
         if !draft.needs_detection() {
-            let completed = draft.into_completed(&|| false, &|_| false)?;
+            let completed = draft.into_completed(&|| false, &|_| false, git.blobs())?;
             match publish {
                 Publish::Now => self.publish(&completed.analysis),
                 Publish::Provisional => {
@@ -1375,7 +1391,7 @@ impl Review {
             }
             return Ok(RevisionAnalysis::Complete(completed.analysis));
         }
-        draft.base_tree = repo.tree_of(base).ok();
+        draft.base_tree = self.memo.evidence_cache().tree_of(git.repo(), base).ok();
         let draft = Arc::new(draft);
         self.memo.keep_prepared(Arc::clone(&draft));
         Ok(RevisionAnalysis::Draft(draft))
@@ -1386,6 +1402,7 @@ impl Review {
     /// caller publishes it itself.
     fn analysis(
         &self,
+        git: &mut GitSession,
         base: &ObjectId,
         head: &ObjectId,
         publish: Publish,
@@ -1398,7 +1415,7 @@ impl Review {
             return Ok(Arc::new(cached));
         }
         if publish == Publish::Provisional {
-            let prepared = prepare_analysis(self.archive.repo(), base, head, self.alignment)?;
+            let prepared = prepare_analysis(git, base, head, self.alignment)?;
             let inputs_digest = prepared.inputs_digest().to_owned();
             if let Some(cached) =
                 cached_provisional_analysis(&self.dir, base, head, self.alignment, &inputs_digest)
@@ -1407,7 +1424,7 @@ impl Review {
             }
             progress(RefreshStep::Analyzing);
             let analysis = analyze_prepared(
-                self.archive.repo(),
+                git,
                 base,
                 head,
                 self.alignment,
@@ -1418,8 +1435,8 @@ impl Review {
             return Ok(Arc::new(analysis));
         }
         progress(RefreshStep::Analyzing);
-        let analysis = analyze_with_cache(
-            self.archive.repo(),
+        let analysis = analyze_in(
+            git,
             base,
             head,
             self.alignment,
@@ -1444,7 +1461,8 @@ impl Review {
         older: &Analysis,
         newer: &Analysis,
     ) -> Result<Arc<Correspondence>, Error> {
-        self.correspondence(older, newer, Publish::Recorded)
+        let mut git = self.git_session();
+        self.correspondence(&mut git, older, newer, Publish::Recorded)
     }
 
     /// Computes the links between two views, including views whose move analysis is pending.
@@ -1457,9 +1475,11 @@ impl Review {
         older: crate::Changes<'_>,
         newer: crate::Changes<'_>,
     ) -> Result<Vec<Link>, Error> {
-        match (older.analysis(), newer.analysis()) {
-            (Some(older), Some(newer)) => Ok(self.correspond_analyses(older, newer)?.links.clone()),
-            _ => correspond_diffs(self.archive.repo(), older.diff(), newer.diff()),
+        if let (Some(older), Some(newer)) = (older.analysis(), newer.analysis()) {
+            Ok(self.correspond_analyses(older, newer)?.links.clone())
+        } else {
+            let mut git = self.git_session();
+            correspond_diffs(&mut git, older.diff(), newer.diff())
         }
     }
 
@@ -1468,6 +1488,7 @@ impl Review {
     /// itself.
     fn correspondence(
         &self,
+        git: &mut GitSession,
         older: &Analysis,
         newer: &Analysis,
         publish: Publish,
@@ -1480,7 +1501,7 @@ impl Review {
             self.memo.keep_correspondence(Arc::clone(&cached));
             return Ok(cached);
         }
-        let computed = Arc::new(correspond(self.archive.repo(), older, newer)?);
+        let computed = Arc::new(correspond_in(git, older, newer)?);
         self.memo.keep_correspondence(Arc::clone(&computed));
         if publish == Publish::Now {
             let path = self
@@ -1650,31 +1671,40 @@ impl Review {
                 Publish::Now
             }
         };
+        let git = std::cell::RefCell::new(self.git_session());
         // A revision's analysis is asked for once the revision before it is linked, so each
         // ask counts every revision before it as replayed.
         let mut replayed = 0;
-        let extended = history.extended(HistoryInput {
-            events,
-            prefix,
-            provisional: provisional.is_some(),
-            analysis: &mut |revision| {
-                progress(Replay { replayed, total });
-                replayed += 1;
-                tracing::info_span!("analysis").in_scope(|| {
-                    self.revision_analysis(
-                        &revision.base,
-                        &revision.head,
-                        analysis_publish(revision),
-                        &mut |_| {},
-                        preparation,
-                    )
-                })
+        let extended = history.extended_with_plan(
+            HistoryInput {
+                events,
+                prefix,
+                provisional: provisional.is_some(),
+                analysis: &mut |revision| {
+                    progress(Replay { replayed, total });
+                    replayed += 1;
+                    tracing::info_span!("analysis").in_scope(|| {
+                        self.revision_analysis(
+                            &mut git.borrow_mut(),
+                            &revision.base,
+                            &revision.head,
+                            analysis_publish(revision),
+                            &mut |_| {},
+                            preparation,
+                        )
+                    })
+                },
+                links: &|revision, older, newer| {
+                    tracing::info_span!("links").in_scope(|| {
+                        self.links(&mut git.borrow_mut(), older, newer, links_publish(revision))
+                    })
+                },
             },
-            links: &|revision, older, newer| {
-                tracing::info_span!("links")
-                    .in_scope(|| self.links(older, newer, links_publish(revision)))
+            |analysis_pairs, correspond_pairs| {
+                git.borrow_mut()
+                    .plan_diffs(analysis_pairs, correspond_pairs);
             },
-        })?;
+        )?;
         progress(Replay {
             replayed: total,
             total,
@@ -1685,6 +1715,7 @@ impl Review {
     /// Returns the links between the analyses, from the memo or their correspondence.
     fn links(
         &self,
+        git: &mut GitSession,
         older: &RevisionAnalysis,
         newer: &RevisionAnalysis,
         publish: Publish,
@@ -1695,8 +1726,11 @@ impl Review {
         let older_diff = older.diff();
         let newer_diff = newer.diff();
         let links = match (older.sealed(), newer.sealed()) {
-            (Some(older), Some(newer)) => self.correspondence(older, newer, publish)?.links.clone(),
-            _ => correspond_diffs(self.archive.repo(), older_diff, newer_diff)?,
+            (Some(older), Some(newer)) => self
+                .correspondence(git, older, newer, publish)?
+                .links
+                .clone(),
+            _ => correspond_diffs(git, older_diff, newer_diff)?,
         };
         Ok(Arc::new(Links::new(
             &links,
@@ -2121,4 +2155,84 @@ fn with_causes(err: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use color_eyre::eyre;
+
+    use crate::analysis::analyze;
+    use crate::git::Repo;
+    use crate::ids::ObjectId;
+    use crate::review::{Review, ReviewTarget, RevisionInput};
+    use crate::testing;
+
+    /// Cold replay with a bare tree snapshot following commit pairs (`HEAD~2..HEAD~1`,
+    /// `HEAD~1..HEAD`, then `HEAD~2^{tree}..HEAD`) matches standalone `analyze` through the
+    /// tree-pair batch path.
+    #[test]
+    fn cold_replay_preserves_bare_tree_revision_after_commit_pairs() -> eyre::Result<()> {
+        let dir = testing::committed(&[("a.rs", "fn a() { 1 }\n")])?;
+        let c1 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() { 2 }\n")?;
+        std::fs::write(dir.path().join("b.rs"), "fn b() {}\n")?;
+        testing::git(dir.path(), &["add", "."])?;
+        testing::git(dir.path(), &["commit", "-m", "second"])?;
+        let c2 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::write(dir.path().join("a.rs"), "fn a() { 3 }\n")?;
+        std::fs::write(dir.path().join("c.rs"), "fn c() {}\n")?;
+        testing::git(dir.path(), &["add", "."])?;
+        testing::git(dir.path(), &["commit", "-m", "third"])?;
+        let c3 = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        let repo = Repo::discover(dir.path())?;
+        let c1_tree = repo.tree_of(&c1)?;
+        let data_temp = tempfile::tempdir()?;
+        let target = ReviewTarget::Range {
+            base: c1.as_str().to_owned(),
+            head: c3.as_str().to_owned(),
+        };
+        let snapshot = |base: &ObjectId, head: &ObjectId| RevisionInput {
+            base: base.clone(),
+            head: head.clone(),
+            target: None,
+            merge_bases: Vec::new(),
+        };
+        let review = Review::open(data_temp.path(), repo.clone(), target.clone())?;
+        review.record_revision(snapshot(&c1, &c2))?;
+        review.record_revision(snapshot(&c2, &c3))?;
+        review.record_revision(snapshot(&c1_tree, &c3))?;
+
+        let analysis_dir = review.dir.root().join("analysis");
+        if analysis_dir.exists() {
+            std::fs::remove_dir_all(&analysis_dir)?;
+        }
+        drop(review);
+
+        let cold_review = Review::open(data_temp.path(), repo.clone(), target)?;
+        let history = cold_review.history()?;
+        let revisions = history.revisions();
+        assert_eq!(revisions.len(), 3);
+
+        let expected = [
+            analyze(&repo, &c1, &c2)?,
+            analyze(&repo, &c2, &c3)?,
+            analyze(&repo, &c1_tree, &c3)?,
+        ];
+        assert_ne!(
+            expected[2].files.len(),
+            0,
+            "bare tree diff must be non-empty"
+        );
+        for (record, direct) in revisions.iter().zip(&expected) {
+            let view = history
+                .revision(record.number)
+                .ok_or_else(|| eyre::eyre!("missing revision {}", record.number))?;
+            assert_eq!(
+                view.analysis.sealed().map(std::sync::Arc::as_ref),
+                Some(direct)
+            );
+        }
+        Ok(())
+    }
 }
