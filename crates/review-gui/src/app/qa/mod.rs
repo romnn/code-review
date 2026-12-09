@@ -43,6 +43,7 @@
 //! - `state` prints the observable UI state as one line of JSON.
 //! - `quit` quits as `q` does: once the marks and folded folders still being saved are saved,
 //!   answering first.
+//! - `frame` waits for a redraw even with background work pending.
 //! - `rapid <command>` runs a command without waiting for the work it starts, to interleave
 //!   input with background work as fast typing does; `rapid state` prints the state at once.
 //!
@@ -412,6 +413,11 @@ async fn run(
     this: &WeakEntity<ReviewApp>,
     cx: &mut AsyncWindowContext,
 ) -> String {
+    if line == "frame" {
+        return draw_frame(this, cx)
+            .await
+            .map_or_else(|err| format!("error: {err}"), |()| "ok".to_owned());
+    }
     let command = match Command::parse(line) {
         Ok(command) => command,
         Err(err) => return format!("error: {err}"),
@@ -743,6 +749,13 @@ async fn settle(this: &WeakEntity<ReviewApp>, cx: &mut AsyncWindowContext) -> Re
         }
         cx.background_executor().timer(POLL).await;
     }
+    draw_frame(this, cx).await
+}
+
+async fn draw_frame(
+    this: &WeakEntity<ReviewApp>,
+    cx: &mut AsyncWindowContext,
+) -> Result<(), String> {
     let rendered = Rc::new(Cell::new(false));
     let flag = Rc::clone(&rendered);
     this.update_in(cx, |_, window, cx| {

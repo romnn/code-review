@@ -131,6 +131,11 @@ pub struct Scene<'a> {
     pub images: Option<Drawn<'a>>,
 }
 
+pub struct DrawnFrame {
+    pub text: Vec<(Pane, DrawnText)>,
+    pub diff: Range<usize>,
+}
+
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
 /// text drawn in each pane around the lists, row by row, and on the diff's own rows, for the
 /// model's selection.
@@ -141,7 +146,7 @@ pub fn frame(
     model: &Model,
     scene: Scene<'_>,
     now: Instant,
-) -> Vec<(Pane, DrawnText)> {
+) -> DrawnFrame {
     let Scene {
         palette,
         panes,
@@ -168,17 +173,17 @@ pub fn frame(
         divider_line(&mut painter, &palette, divider);
     }
     let compared = comparison.zip(panes.comparison);
-    let (header, notes) = if model.mode == Mode::Buffer && model.buffer.is_some() {
+    let (header, notes, diff) = if model.mode == Mode::Buffer && model.buffer.is_some() {
         let header = buffer::header_row(&mut painter, model, &palette, panes.header);
         buffer::draw(&mut painter, model, &palette, panes);
-        (header, DrawnText::default())
+        (header, DrawnText::default(), 0..0)
     } else {
         let header = diff::file_header(&mut painter, model, &palette, panes.header);
-        let notes = diff::draw(&mut painter, model, &palette, panes);
+        let (notes, diff) = diff::draw(&mut painter, model, &palette, panes);
         if let Some((shown, placed)) = compared {
             compare::draw(&mut painter, &palette, shown, &placed);
         }
-        (header, notes)
+        (header, notes, diff)
     };
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
@@ -235,7 +240,7 @@ pub fn frame(
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &images);
     }
-    shown
+    DrawnFrame { text: shown, diff }
 }
 
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row

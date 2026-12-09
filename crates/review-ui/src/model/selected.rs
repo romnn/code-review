@@ -129,7 +129,7 @@ pub(super) enum Destination {
     /// `picker::open_changed`: jump to the hunk or buffer line matching the search hit.
     OpenChanged {
         path: String,
-        line: Option<usize>,
+        line: usize,
         column: usize,
     },
 }
@@ -251,11 +251,19 @@ impl PendingNav {
     }
 
     pub(super) fn leave_diff(&mut self) {
-        if matches!(
-            self.destination,
-            Some(Destination::Advance(_) | Destination::OpenFromFolder(_))
-        ) {
-            self.destination = None;
+        match self.destination {
+            Some(Destination::OpenChanged { .. }) => {
+                self.destination = match &self.landing {
+                    Some(ViewLanding::ShowFile { place }) => Some(Destination::OpenFile(
+                        place.as_ref().map(|place| place.on.clone()),
+                    )),
+                    _ => None,
+                };
+            }
+            Some(Destination::Advance(_) | Destination::OpenFromFolder(_)) => {
+                self.destination = None;
+            }
+            _ => {}
         }
     }
 
@@ -923,7 +931,7 @@ impl Model {
     fn clear_installed_rows(&mut self) {
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
-        self.drawn_diff = None;
+        self.drawn_diff = 0..0;
         self.cursor.clear_target();
         self.refresh_find(Mode::Diff);
         self.selected_layout.installed = None;
@@ -957,6 +965,12 @@ impl Model {
     /// Installs `built`'s rows, review targets and fold caches atomically, then applies any
     /// pending model-owned navigation intent.
     fn install_built_layout(&mut self, built: BuiltLayout) {
+        let data_match = self
+            .selected_layout
+            .installed
+            .as_ref()
+            .filter(|old| old.shown == built.view.shown && old.target == built.view.target)
+            .and_then(|_| self.project_data_match(&built.layout));
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
         let folds = Arc::unwrap_or_clone(built.folds);
@@ -968,22 +982,20 @@ impl Model {
         self.folds.pending = folds.pending;
         self.selected_layout.installed = Some(built.view);
 
-        self.install_selected_layout();
+        self.install_selected_layout(data_match.as_ref());
     }
 
-    /// Finishes publishing a new projection, including an in-place rewrap.
-    pub(super) fn install_selected_layout(&mut self) {
-        self.drawn_diff = None;
+    /// Publishes an installed view and delivers the navigation waiting for it.
+    fn install_selected_layout(&mut self, data_match: Option<&crate::find::Match>) {
         self.remark_buffer();
-        self.refresh_find(Mode::Diff);
+        self.refresh_find_at(Mode::Diff, data_match);
         let PendingNav {
             landing,
             destination,
             buffer_restore,
         } = self.pending_nav.take_all();
         let capture_without_anchor = landing.is_some_and(|landing| self.apply_landing(landing));
-        self.cursor
-            .resolve(&self.rows, &self.hunk_rows, self.find.as_mut());
+        self.reproject_diff_cursor();
         if capture_without_anchor
             && let Some(rows) = self.target().rows()
             && let Some(offset) = self.stop_target(rows, self.diff_scroll.offset())
@@ -1002,6 +1014,23 @@ impl Model {
         {
             self.apply_buffer_restore(restore);
         }
+    }
+
+    /// Re-resolves the cursor on new screen rows. A rewrap alone leaves pending landings alone.
+    pub(super) fn reproject_diff_cursor(&mut self) {
+        self.drawn_diff = 0..0;
+        self.cursor
+            .resolve(&self.rows, &self.hunk_rows, self.find.as_mut());
+    }
+
+    pub(super) fn land_wrap(&mut self, place: DiffAnchor) {
+        self.diff_scroll.stop();
+        let viewport = self.grid().viewports.diff;
+        self.diff_scroll.jump(frame::clamp(
+            diff_offset(&self.rows, place),
+            self.scroll_rows(List::Diff),
+            viewport,
+        ));
     }
 
     /// Positions the viewport and reports when a capture lost its top row.
@@ -1030,15 +1059,7 @@ impl Model {
                 diff,
                 remapped,
             } => self.apply_transition_landing(&before, diff, remapped),
-            ViewLanding::FollowWrap { place } => {
-                self.diff_scroll.stop();
-                let viewport = self.grid().viewports.diff;
-                self.diff_scroll.jump(frame::clamp(
-                    diff_offset(&self.rows, place),
-                    self.scroll_rows(List::Diff),
-                    viewport,
-                ));
-            }
+            ViewLanding::FollowWrap { place } => self.land_wrap(place),
             ViewLanding::DataTop { reveal } => {
                 if self.shows_data() {
                     self.diff_scroll.stop();
@@ -1194,9 +1215,8 @@ impl Model {
                     self.go_to(on);
                 } else {
                     if let Some(hunk) = self
-                        .open_hunk_after(None)
+                        .first_review_hunk()
                         .and_then(|hunk| self.rows.hunks.get(hunk))
-                        .or_else(|| self.rows.hunks.first())
                         .cloned()
                     {
                         self.go_to(On::Hunk(hunk));

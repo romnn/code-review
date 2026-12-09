@@ -98,17 +98,17 @@ pub fn next_from(found: &[Match], from: Spot, forward: bool) -> Option<usize> {
     if found.is_empty() {
         return None;
     }
+    let at = found.partition_point(|candidate| candidate.start() < from);
     if forward {
-        found
-            .iter()
-            .position(|candidate| candidate.start() >= from)
-            .or(Some(0))
+        Some(if at < found.len() { at } else { 0 })
     } else {
-        found
-            .iter()
-            .rposition(|candidate| candidate.start() < from)
-            .or(Some(found.len() - 1))
+        Some(at.checked_sub(1).unwrap_or(found.len() - 1))
     }
+}
+
+/// The first match at or after a displayed cell, in reading order.
+pub(crate) fn first_in_cell(found: &[Match], row: usize, column: Column) -> usize {
+    found.partition_point(|candidate| (candidate.row, candidate.column) < (row, column))
 }
 
 #[cfg(test)]

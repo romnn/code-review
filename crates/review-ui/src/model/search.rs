@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::cursor::{COLUMNS, On, cell_in};
 use super::{Filter, Find, Mode, Model};
 use crate::find::{self, Match, Spot};
-use crate::rows::Cell;
+use crate::rows::{Cell, Layout};
 use crate::scroll;
 use crate::text::Column;
 
@@ -89,6 +89,11 @@ impl Model {
 
     /// Finds the search's matches again in `target`'s current text, when the search is there.
     pub(super) fn refresh_find(&mut self, target: Mode) {
+        self.refresh_find_at(target, None);
+    }
+
+    /// Finds matches again, with an optional match already mapped onto the new rows.
+    pub(super) fn refresh_find_at(&mut self, target: Mode, current: Option<&Match>) {
         let Some(query) = self
             .find
             .as_ref()
@@ -126,13 +131,58 @@ impl Model {
                 .collect(),
             Mode::Tree => Vec::new(),
         };
-        let data = self.shows_data();
         if let Some(find) = &mut self.find {
-            find.current = find
-                .current
-                .filter(|&index| target == Mode::Diff && data && index < matches.len());
+            find.current = current.and_then(|found| {
+                let index = matches.partition_point(|other| other.start() < found.start());
+                (matches.get(index) == Some(found)).then_some(index)
+            });
             find.matches = Arc::new(matches);
         }
+    }
+
+    /// Projects a data match within the same entry of the same installed snapshot.
+    pub(super) fn project_data_match(&self, next: &Layout) -> Option<Match> {
+        let find = self.search_of(Mode::Diff)?;
+        let found = find.matches.get(find.current?)?;
+        let entry = self.rows.entry_at(found.row)?;
+        let before = self.rows.entry_rows(entry)?;
+        let after = next.entry_rows(entry)?;
+        let same_rows = before.len() == after.len()
+            && before.clone().zip(after.clone()).all(|(old, new)| {
+                self.rows.rows.get(old).map(|row| &row.body)
+                    == next.rows.get(new).map(|row| &row.body)
+            });
+        if same_rows {
+            return Some(Match {
+                row: after.start + (found.row - before.start),
+                ..found.clone()
+            });
+        }
+
+        let cell = cell_in(self.rows.rows.get(found.row)?, found.column)?;
+        let code = cell.own_code();
+        let occurrence = cell_matches(found.row, found.column, cell, &find.query)
+            .iter()
+            .position(|matched| matched == found)?;
+        let unique_cell = |layout: &Layout, rows: std::ops::Range<usize>| {
+            let mut matching = rows
+                .flat_map(|row| COLUMNS.into_iter().map(move |col| (row, col)))
+                .filter(|&(row, column)| {
+                    layout
+                        .rows
+                        .get(row)
+                        .and_then(|row| cell_in(row, column))
+                        .is_some_and(|cell| cell.own_code() == code)
+                });
+            let one = matching.next()?;
+            matching.next().is_none().then_some(one)
+        };
+        unique_cell(&self.rows, before)?;
+        let (row, column) = unique_cell(next, after)?;
+        let cell = cell_in(next.rows.get(row)?, column)?;
+        cell_matches(row, column, cell, &find.query)
+            .into_iter()
+            .nth(occurrence)
     }
 
     /// The search of `mode`, when it has one.
@@ -192,12 +242,7 @@ impl Model {
         let total = find.matches.len();
         match target {
             Mode::Diff if !self.shows_data() => {
-                let nth = find
-                    .matches
-                    .iter()
-                    .take(index)
-                    .filter(|other| other.row == found.row && other.column == found.column)
-                    .count();
+                let nth = index - find::first_in_cell(&find.matches, found.row, found.column);
                 let on = self.place_of(found.row, found.column, Some(nth));
                 let unnumbered = matches!(on, On::Hunk(_));
                 self.go_to(on);

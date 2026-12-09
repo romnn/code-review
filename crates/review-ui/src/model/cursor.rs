@@ -7,7 +7,7 @@ use review_core::Side;
 use super::selected::Destination;
 use super::{Find, Mode, Model};
 use crate::find::{Match, Spot};
-use crate::rows::{Cell, Hunk, Layout, RowKind};
+use crate::rows::{Cell, Hunk, Layout, Row, RowKind};
 use crate::text::Column;
 
 #[derive(Debug, Clone, Default)]
@@ -32,11 +32,11 @@ pub(super) struct CodeLine {
 
 /// The diff cursor projected into the currently installed layout.
 #[derive(Debug, Default)]
-pub struct Target {
+pub(super) struct Target {
     /// The file section the cursor is in.
-    pub file: Option<usize>,
+    pub(super) file: Option<usize>,
     /// The hunk review keys act on.
-    pub hunk: Option<usize>,
+    hunk: Option<usize>,
     rows: Option<Range<usize>>,
 }
 
@@ -106,17 +106,76 @@ pub(super) fn cell_in(row: &crate::rows::Row, column: Column) -> Option<&Cell> {
     }
 }
 
+/// The displayed rows of the file, using the headers that delimit its section.
+fn file_rows(layout: &Layout, file: usize) -> Option<Range<usize>> {
+    let start = layout.files.get(file)?.header_row;
+    let end = layout
+        .files
+        .get(file + 1)
+        .map_or(layout.rows.len(), |next| next.header_row);
+    Some(start..end)
+}
+
+fn file_hunks(layout: &Layout, hunks: &[Range<usize>], file: usize) -> Option<Range<usize>> {
+    let rows = file_rows(layout, file)?;
+    let start = layout.first_on_screen(rows.start);
+    let end = layout.first_on_screen(rows.end);
+    Some(
+        hunks.partition_point(|rows| rows.start < start)
+            ..hunks.partition_point(|rows| rows.start < end),
+    )
+}
+
+fn nearest_hunk(hunks: &[Range<usize>], candidates: Range<usize>, row: usize) -> Option<usize> {
+    let start = candidates.start;
+    let rows = hunks.get(candidates)?;
+    let at = rows.partition_point(|rows| rows.start <= row);
+    [at.checked_sub(1), Some(at)]
+        .into_iter()
+        .flatten()
+        .filter_map(|index| {
+            let span = rows.get(index).filter(|span| !span.is_empty())?;
+            let distance = if row < span.start {
+                span.start - row
+            } else {
+                row.saturating_sub(span.end - 1)
+            };
+            Some((distance, span.start > row, start + index))
+        })
+        .min()
+        .map(|(_, _, index)| index)
+}
+
+fn exact_hunk(hunk: &Hunk, layout: &Layout, hunks: &[Range<usize>], row: &Row) -> Option<usize> {
+    if let Some(first) = row.hunk.filter(|&index| {
+        layout
+            .hunks
+            .get(index)
+            .is_some_and(|own| own.unit == hunk.unit)
+    }) {
+        if layout.hunks.get(first) == Some(hunk) {
+            return Some(first);
+        }
+        if let Some(line) = hunk.at() {
+            let from = layout.hunks.get(first..)?;
+            let runs = from.get(..from.partition_point(|own| own.unit == hunk.unit))?;
+            let position = runs.partition_point(|own| own.at().is_none_or(|at| at < line));
+            if runs.get(position) == Some(hunk) {
+                return Some(first + position);
+            }
+        }
+    }
+
+    let file = file_hunks(layout, hunks, row.file)?;
+    Some(file.start + layout.hunks.get(file)?.iter().position(|own| own == hunk)?)
+}
+
 fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut Find>) -> Target {
     let mut find = find.filter(|find| find.target == Mode::Diff && layout.data.is_none());
     if let Some(find) = &mut find {
         find.current = None;
     }
     let file_at = |path| layout.files.iter().position(|file| file.path == path);
-    let file_of = |rows: &Range<usize>| {
-        (!rows.is_empty())
-            .then(|| layout.row_on_screen(rows.start).map(|row| row.file))
-            .flatten()
-    };
     match on {
         On::Nothing => Target::default(),
         On::File(path) => Target {
@@ -124,13 +183,25 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
             ..Target::default()
         },
         On::Hunk(hunk) => {
-            let hunk = layout.hunks.iter().position(|own| own == hunk);
-            let rows = hunk.and_then(|hunk| hunks.get(hunk));
-            let file = rows.and_then(file_of);
+            let Some(row) = layout
+                .unit_rows
+                .get(&hunk.unit)
+                .and_then(|&row| layout.rows.get(row))
+            else {
+                return Target::default();
+            };
+            let file = row.file;
+            let index = exact_hunk(hunk, layout, hunks, row);
+            let Some((hunk, rows)) = index
+                .and_then(|index| Some((index, hunks.get(index)?)))
+                .filter(|(_, rows)| !rows.is_empty())
+            else {
+                return Target::default();
+            };
             Target {
-                file,
-                hunk: hunk.filter(|_| file.is_some()),
-                rows: rows.filter(|_| file.is_some()).cloned(),
+                file: Some(file),
+                hunk: Some(hunk),
+                rows: Some(rows.clone()),
             }
         }
         On::Line { line, text, nth } => {
@@ -139,47 +210,38 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
                 file,
                 ..Target::default()
             };
-            let Some((index, row, column)) =
-                layout.rows.iter().enumerate().find_map(|(index, row)| {
-                    if Some(row.file) != file {
-                        return None;
-                    }
-                    let column = COLUMNS.into_iter().find(|&column| {
-                        cell_in(row, column).is_some_and(|cell| {
-                            CodeLine::number(cell, line.side) == Some(line.line)
-                                && cell.own_code() == *text
-                        })
-                    })?;
-                    Some((index, row, column))
-                })
+            let Some((file, mut section)) =
+                file.and_then(|file| Some((file, file_rows(layout, file)?)))
             else {
                 return target;
             };
-            let screen = layout.screen_rows(index);
-            target.hunk = row.hunk.or_else(|| {
-                hunks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, rows)| file_of(rows) == file)
-                    .min_by_key(|(_, rows)| {
-                        let distance = if rows.start > screen.start {
-                            rows.start - screen.start
-                        } else {
-                            screen.start.saturating_sub(rows.end.saturating_sub(1))
-                        };
-                        (distance, rows.start > screen.start)
+            let Some((index, row, column)) = section.find_map(|index| {
+                let row = layout.rows.get(index)?;
+                let column = COLUMNS.into_iter().find(|&column| {
+                    cell_in(row, column).is_some_and(|cell| {
+                        CodeLine::number(cell, line.side) == Some(line.line)
+                            && cell.own_code() == *text
                     })
-                    .map(|(index, _)| index)
-            });
+                })?;
+                Some((index, row, column))
+            }) else {
+                return target;
+            };
+            let screen = layout.screen_rows(index);
+            target.hunk = row
+                .hunk
+                .or_else(|| nearest_hunk(hunks, file_hunks(layout, hunks, file)?, screen.start));
             target.rows = Some(screen);
-            if let Some((find, nth)) = find.zip(*nth)
-                && let Some((current, found)) = find
+            if let Some((find, nth)) = find.zip(*nth) {
+                let first = crate::find::first_in_cell(&find.matches, index, column);
+                let current = first.saturating_add(nth);
+                let Some(found) = find
                     .matches
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, found)| found.row == index && found.column == column)
-                    .nth(nth)
-            {
+                    .get(current)
+                    .filter(|found| found.row == index && found.column == column)
+                else {
+                    return target;
+                };
                 find.current = Some(current);
                 let row = layout.screen_row_of(
                     index,
@@ -196,7 +258,7 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
 impl Model {
     /// What the diff cursor resolves to in the installed rows.
     #[must_use]
-    pub fn target(&self) -> &Target {
+    pub(super) fn target(&self) -> &Target {
         &self.cursor.target
     }
 
@@ -311,25 +373,18 @@ impl Model {
         if self.target().file == Some(file) && self.target().rows().is_some_and(shows) {
             return;
         }
-        let hunk = self
-            .hunk_rows
-            .iter()
-            .enumerate()
-            .filter(|(_, rows)| {
-                shows(rows)
-                    && self
-                        .rows
-                        .row_on_screen(rows.start)
-                        .is_some_and(|row| row.file == file)
-            })
-            .min_by_key(|(_, rows)| {
-                if reading < rows.start {
-                    rows.start - reading
-                } else {
-                    reading.saturating_sub(rows.end)
-                }
-            })
-            .and_then(|(hunk, _)| self.rows.hunks.get(hunk));
+        let top = self.diff_scroll.offset();
+        let bottom = top + height;
+        let hunk = file_hunks(&self.rows, &self.hunk_rows, file).and_then(|file| {
+            let ranges = self.hunk_rows.get(file.clone())?;
+            let start =
+                file.start + ranges.partition_point(|rows| crate::scroll::rows(rows.end) <= top);
+            let end = file.start
+                + ranges.partition_point(|rows| crate::scroll::rows(rows.start) < bottom);
+            self.rows
+                .hunks
+                .get(nearest_hunk(&self.hunk_rows, start..end, reading)?)
+        });
         let on = hunk
             .cloned()
             .map(On::Hunk)

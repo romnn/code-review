@@ -975,6 +975,7 @@ impl Model {
         self.set_buffer(None);
         self.clear_selected_rows();
         self.cursor.on = super::cursor::On::Nothing;
+        self.scrolled_from = None;
         self.selected = None;
         self.folder = None;
         self.refresh_tree();

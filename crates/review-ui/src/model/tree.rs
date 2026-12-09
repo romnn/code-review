@@ -524,10 +524,8 @@ impl Model {
     }
 
     fn focus_file_diff(&mut self) {
-        if matches!(self.cursor.on, super::cursor::On::Nothing)
-            && let Some(hunk) = self
-                .open_hunk_after(None)
-                .or_else(|| (!self.rows.hunks.is_empty()).then_some(0))
+        if self.target().rows().is_none()
+            && let Some(hunk) = self.first_review_hunk()
         {
             self.select_hunk(hunk);
         } else {

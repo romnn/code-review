@@ -45,8 +45,9 @@ list, so the diff's keys can act on them as they act on one file's.
   file, or the file itself. A line in unchanged code resolves to the nearest hunk of that file,
   if one exists. The header names the cursor's file and shows its selected hunk's scope when
   there is one. The folder and its meter show while the tree has the keys.
-- **A mark requires a hunk in the last drawn viewport of the installed rows.** Pressing a mark
-  key on an off-screen hunk reveals it. Another press can mark it once a frame shows it
+- **A diff mark requires the front end to have painted at least one row of the selected hunk.**
+  Installing or reprojecting rows clears that coverage. A mark key without coverage reveals the
+  hunk. Another press can mark it once a frame paints it, even if an earlier mark is still saving
   ([ADR 13](0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
 - **In a multi-file diff, `=` and Enter open the selected hunk's file.** The whole file opens
   at the hunk with `=`, or its own diff opens with Enter. With no hunk selected the keys say

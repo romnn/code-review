@@ -6,6 +6,7 @@
 //! a stable line-number gutter; everything the tool adds (hunk headers, gaps, notes, moves) sits
 //! on a distinct band in muted colors, without a gutter.
 
+use std::cell::Cell as FrameCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,8 +14,9 @@ use std::time::{Instant, SystemTime};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior, MouseButton,
-    Stateful, Window, canvas, div, px, relative, uniform_list,
+    AnyElement, App, Bounds, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior,
+    MouseButton, Pixels, Point, Stateful, UniformListDecoration, Window, canvas, div, px, relative,
+    uniform_list,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
@@ -193,6 +195,33 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
 /// The group a files tree's row is, so the inks in it change with the fill a pointer over it
 /// shows.
 const TREE_ROW: &str = "tree-row";
+
+/// Receives the visible range from the same list that paints the diff's rows.
+struct DiffCoverage(Rc<FrameCell<Range<usize>>>);
+
+impl UniformListDecoration for DiffCoverage {
+    fn compute(
+        &self,
+        visible: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        _: &mut Window,
+        _: &mut App,
+    ) -> AnyElement {
+        let painted = Rc::clone(&self.0);
+        canvas(
+            |_, _, _| {},
+            move |_, (), _, _| {
+                if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+                    painted.set(visible);
+                }
+            },
+        )
+        .into_any_element()
+    }
+}
 
 impl ReviewApp {
     /// The palette of the look on screen, resolved again only when the look changes.
@@ -925,7 +954,11 @@ impl ReviewApp {
     }
 
     /// The diff list of the selected file, with its scrollbars, or a loading or empty state.
-    fn render_diff(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_diff(
+        &self,
+        coverage: DiffCoverage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.palette();
         let row_height = self.sizes().row_height();
         // The list never scrolls sideways: rows move their code by the diff's text offset
@@ -937,6 +970,7 @@ impl ReviewApp {
             cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
         )
         .track_scroll(&self.lists.handles.diff)
+        .with_decoration(coverage)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full();
         let empty = header::diff_state(self, &colors).map(|card| state_card(card, &colors));
@@ -1692,7 +1726,11 @@ impl ReviewApp {
     /// gpui lays the lists out only after the frame is built, so the layout phase can only
     /// run in the geometry of the frame before; this is the second pass for when that changed
     /// or painting revealed a wider line of code.
-    fn relayout_check(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn relayout_check(
+        &self,
+        painted: Rc<FrameCell<Range<usize>>>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
         let after_paint = this.clone();
         let widest = Rc::clone(&self.code_widths.widest);
@@ -1717,8 +1755,17 @@ impl ReviewApp {
                 }
             },
             move |_, (), window, cx| {
-                if widest.get() != before {
-                    after_paint.update(cx, |this, _| this.relayout = true).ok();
+                let changed = widest.get() != before;
+                after_paint
+                    .update(cx, |this, _| {
+                        let rows = painted.take();
+                        let count = this.rows.screen.len();
+                        this.driver
+                            .did_draw_diff(rows.start.min(count)..rows.end.min(count));
+                        this.relayout |= changed;
+                    })
+                    .ok();
+                if changed {
                     window.request_animation_frame();
                 }
             },
@@ -1757,6 +1804,7 @@ impl Render for ReviewApp {
             )
         });
         self.images.retain(self.driver.model(), window);
+        let painted = Rc::new(FrameCell::default());
         let right = if self.mode == Mode::Buffer && self.buffer.is_some() {
             self.render_buffer(cx).into_any_element()
         } else if self.viewing_pages() {
@@ -1774,7 +1822,7 @@ impl Render for ReviewApp {
                 .h_full()
                 .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
-                .child(self.render_diff(cx))
+                .child(self.render_diff(DiffCoverage(Rc::clone(&painted)), cx))
                 .into_any_element()
         };
         let bars = self.render_bars(window, cx);
@@ -1871,7 +1919,7 @@ impl Render for ReviewApp {
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(cx))
+            .child(self.relayout_check(painted, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

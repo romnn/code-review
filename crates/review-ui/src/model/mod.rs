@@ -81,7 +81,6 @@ mod trust;
 pub(crate) mod viewer;
 
 pub use actions::Action;
-pub use cursor::Target;
 pub use data::{DataRead, DataState};
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
 pub use effects::{Completion, Driver, Effect, Job, SheetStep, Updated};
@@ -559,8 +558,8 @@ pub struct Model {
     /// Model-owned navigation intent applied once the next requested layout installs.
     pending_nav: selected::PendingNav,
     cursor: cursor::DiffCursor,
-    /// The viewport of the last laid-out frame of these diff rows.
-    drawn_diff: Option<(f64, f64)>,
+    /// The screen rows the front end painted in the last frame of this diff.
+    drawn_diff: Range<usize>,
     /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
     /// Enter there again follows the next.
     followed: Option<(review_core::UnitId, usize)>,
@@ -734,7 +733,7 @@ impl Model {
             selected_layout: selected::SelectedLayout::default(),
             pending_nav: selected::PendingNav::default(),
             cursor: cursor::DiffCursor::default(),
-            drawn_diff: None,
+            drawn_diff: 0..0,
             followed: None,
             folds: initial_folds(&settings),
             places: HashMap::new(),
@@ -1955,6 +1954,14 @@ fn hunk_rows(layout: &Layout) -> Vec<Range<usize>> {
                 range.end = index + 1;
             }
         }
+    }
+    // A hunk without any painted rows still has its index. Place its empty range in order.
+    let mut end = 0;
+    for range in &mut ranges {
+        if range.start == range.end {
+            *range = end..end;
+        }
+        end = range.end;
     }
     ranges
 }

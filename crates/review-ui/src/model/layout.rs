@@ -141,14 +141,17 @@ impl Model {
                 self.follow_view();
             }
         }
-        self.drawn_diff = grid
-            .viewports
-            .diff
-            .filter(|&height| height > 0.0 && self.list_shown(List::Diff))
-            .map(|height| (self.diff_scroll.offset(), height));
         running |= self.step_pages_glide(now);
         running |= self.step_flash(now);
         running
+    }
+
+    /// Records the diff screen rows painted in the frame that just finished.
+    ///
+    /// The front end reports its own row coverage after painting, using the same installed
+    /// rows as the layout phase of that frame.
+    pub(super) fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
+        self.drawn_diff = rows;
     }
 
     /// The rows `list` has now.
@@ -374,6 +377,9 @@ impl Model {
             }
             super::selected::ActiveWrap::Idle => {}
         }
+        if self.installed_view().is_none() {
+            return;
+        }
         let room = self.wrap_room_for(requested_data || self.shows_data());
         if room == self.rows.wrapped {
             return;
@@ -389,9 +395,8 @@ impl Model {
         }
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
-        self.pending_nav
-            .set_landing(super::selected::ViewLanding::FollowWrap { place });
-        self.install_selected_layout();
+        self.land_wrap(place);
+        self.reproject_diff_cursor();
     }
 
     fn diff_text_mut(&mut self) -> &mut TextPan {

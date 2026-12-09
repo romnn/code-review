@@ -27,6 +27,7 @@
 //! - `state` prints the observable state as one line of JSON, as review-gui's does, with the
 //!   geometry in cells.
 //! - `quit` quits as `q` does: once the marks and folded folders still being saved are saved.
+//! - `frame` redraws even with background work pending.
 //! - `rapid <command>` answers without waiting for the work the command starts;
 //!   `rapid state` prints the state at once.
 //!
@@ -250,27 +251,7 @@ pub fn run(settings: Settings, opener: Opener) -> color_eyre::eyre::Result<()> {
         while waiting.is_none()
             && let Some(line) = queue.pop_front()
         {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let (rapid, line) = match line.strip_prefix("rapid ") {
-                Some(rest) => (true, rest),
-                None => (false, line),
-            };
-            match Command::parse(line).and_then(|command| session.start(&command).map(|()| command))
-            {
-                Err(err) => answer(&format!("error: {err}")),
-                Ok(Command::State) if rapid => answer(&session.state().to_string()),
-                Ok(_) if rapid => {
-                    cadence.record(Instant::now(), true, false);
-                    answer("ok");
-                }
-                Ok(command) => {
-                    cadence.record(Instant::now(), true, false);
-                    waiting = Some(command);
-                }
-            }
+            waiting = session.command_line(line.trim(), &mut cadence);
         }
         // The model quits once what the reviewer did is saved; a command still waiting quit it.
         if session.app.quitting() {
@@ -373,6 +354,35 @@ impl Session {
                 Outgoing::Title(_) | Outgoing::Escape(_) => {}
             }
         }
+    }
+
+    /// Starts a command and returns it when its answer waits for the app to settle.
+    fn command_line(&mut self, line: &str, cadence: &mut FrameCadence) -> Option<Command> {
+        if line.is_empty() {
+            return None;
+        }
+        if line == "frame" {
+            self.render();
+            cadence.did_draw();
+            answer("ok");
+            return None;
+        }
+        let (rapid, line) = line
+            .strip_prefix("rapid ")
+            .map_or((false, line), |rest| (true, rest));
+        match Command::parse(line).and_then(|command| self.start(&command).map(|()| command)) {
+            Err(err) => answer(&format!("error: {err}")),
+            Ok(Command::State) if rapid => answer(&self.state().to_string()),
+            Ok(_) if rapid => {
+                cadence.record(Instant::now(), true, false);
+                answer("ok");
+            }
+            Ok(command) => {
+                cadence.record(Instant::now(), true, false);
+                return Some(command);
+            }
+        }
+        None
     }
 
     /// Starts `command`.

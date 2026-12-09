@@ -56,11 +56,14 @@ impl Model {
         }
     }
 
-    /// Whether the hunk showed in the last laid-out frame of these rows.
+    /// Whether the front end painted a row of this hunk in the last frame.
     pub(super) fn hunk_was_drawn(&self, hunk: usize) -> bool {
-        self.drawn_diff
-            .zip(self.hunk_rows.get(hunk))
-            .is_some_and(|((offset, height), rows)| scroll::shows(rows, offset, Some(height)))
+        self.hunk_rows.get(hunk).is_some_and(|rows| {
+            !rows.is_empty()
+                && !self.drawn_diff.is_empty()
+                && rows.start < self.drawn_diff.end
+                && rows.end > self.drawn_diff.start
+        })
     }
 
     /// Scrolls the selected hunk into view where `[diff] hunk_position` puts it: its start a
@@ -533,6 +536,7 @@ impl Model {
         let Some(path) = self.rows.files.get(file).map(|file| file.path.clone()) else {
             return;
         };
+        self.go_to(On::File(path.clone()));
         *self.folds.gaps.entry((path, at)).or_default() += GAP_STEP;
         self.rebuild();
     }
@@ -578,24 +582,41 @@ impl Model {
     }
 
     /// The hunks strictly beyond the cursor's place, in the direction of travel.
-    fn hunks_toward(&self, forward: bool) -> impl Iterator<Item = usize> + '_ {
-        let start = self.cursor_start();
-        let end = self.target().rows().map_or(start, |rows| rows.end);
-        let mut hunks = self.hunk_rows.iter().enumerate().filter(move |(_, rows)| {
-            if forward {
-                rows.start >= end
-            } else {
-                rows.end <= start
-            }
-        });
+    fn hunks_toward(&self, forward: bool) -> impl Iterator<Item = usize> {
+        let count = self.hunk_rows.len();
+        let boundary = if matches!(self.cursor.on, On::Hunk(_))
+            && let Some(hunk) = self.hunk()
+        {
+            if forward { hunk + 1 } else { hunk }
+        } else {
+            let start = self.cursor_start();
+            let end = self.target().rows().map_or(start, |rows| rows.end);
+            self.hunk_rows.partition_point(|rows| {
+                if forward {
+                    rows.start < end
+                } else {
+                    rows.end <= start
+                }
+            })
+        };
+        let mut hunks = if forward {
+            boundary..count
+        } else {
+            0..boundary
+        };
         std::iter::from_fn(move || {
-            (if forward {
+            if forward {
                 hunks.next()
             } else {
                 hunks.next_back()
-            })
-            .map(|(index, _)| index)
+            }
         })
+    }
+
+    /// The first open hunk, or the first hunk when every hunk has a verdict.
+    pub(super) fn first_review_hunk(&self) -> Option<usize> {
+        self.open_hunk_after(None)
+            .or_else(|| (!self.rows.hunks.is_empty()).then_some(0))
     }
 
     /// The first hunk after `after` (or from the start) that is not approved.

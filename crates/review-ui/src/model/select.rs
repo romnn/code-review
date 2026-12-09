@@ -716,12 +716,12 @@ impl Model {
                 if self.mode != Mode::Diff {
                     self.enter_mode(Mode::Diff);
                 }
-                if !self.shows_data() {
-                    self.go_to(self.place_of(pos.row, column, None));
-                }
                 if self.is_gap(pos.row) {
                     self.expand_gap(pos.row);
                     return true;
+                }
+                if !self.shows_data() {
+                    self.go_to(self.place_of(pos.row, column, None));
                 }
                 if let Some(entry) = self.rows.entry_at(pos.row) {
                     self.select_entry_at(entry);
