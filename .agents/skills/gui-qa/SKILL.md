@@ -81,6 +81,8 @@ because the window fills the output.
 
 `task qa -- scripts/qa/smoke.qa`, which runs `scripts/qa/run.sh`, plays a checked-in script with
 `launch`, `shot` and `expect <regex>` lines and fails on the first mismatch.
+`task qa` pins the bundled DejaVu fonts that `smoke.qa`'s geometry was measured with; running
+`scripts/qa/run.sh` directly uses the machine's fonts, as screenshots do.
 `task qa:tui -- scripts/qa/smoke-tui.qa` plays review-tui's script the same way.
 Both include `scripts/qa/smoke-common.qa`, the checks that read the same in either front end
 because they do not depend on geometry.

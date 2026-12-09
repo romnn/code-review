@@ -67,7 +67,9 @@ tasks:
     qa:
         desc: "drive review-gui in headless sway with a QA script, e.g. task qa -- scripts/qa/smoke.qa"
         cmds:
-            - scripts/qa/run.sh {{.CLI_ARGS}}
+            - >-
+                FONTCONFIG_FILE="{{.ROOT_DIR}}/scripts/qa/fonts.conf"
+                scripts/qa/run.sh {{.CLI_ARGS}}
 
     qa:tui:
         desc: "drive review-tui off screen with a QA script, e.g. task qa:tui -- scripts/qa/smoke-tui.qa"
@@ -82,6 +84,7 @@ tasks:
         sources: &screenshot-sources
             - scripts/screenshots/*
             - scripts/qa/run.sh
+            - scripts/qa/sway.sh
             - crates/*/src/**/*.rs
             - crates/*/Cargo.toml
             - crates/review-ui/themes/*.toml

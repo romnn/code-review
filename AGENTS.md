@@ -107,8 +107,11 @@ widening a related one.
   rebuilds it under `target/demo/` and opens revision 1, and `--demo-revision N` advances it to
   revision N, keeping marks.
 - QA harness: `task qa -- scripts/qa/smoke.qa` runs review-gui with `--qa` in a headless sway
-  (needs `sway`, `grim` and wl-clipboard's `wl-paste`), drives it with the script's commands
-  and saves screenshots to `target/qa/`. `task qa:tui -- scripts/qa/smoke-tui.qa` runs
+  and saves screenshots to `target/qa/`. It needs `sway`, `grim`, `bc`, `wl-paste` from wl-clipboard,
+  and `flock` and `setsid` from util-linux. GUI smoke tests and interactive GUI QA pin the bundled
+  [DejaVu 2.37 fonts](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37)
+  for repeatable geometry. `task screenshots` and `task screenshots:gallery` use the system's
+  fonts for GUI images. `task qa:tui -- scripts/qa/smoke-tui.qa` runs
   review-tui with `--qa`, drawing off screen, and saves each screen as `.txt` and `.ansi` under
   `target/qa/tui/`. Both scripts include
   `scripts/qa/smoke-common.qa`, the checks both front ends answer alike. Read the screenshots to

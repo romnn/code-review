@@ -57,6 +57,7 @@ case $front_end in
         ;;
 esac
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 log="$out/app.log"
 answers="$out/answers.log"
 : >"$log"
@@ -98,31 +99,20 @@ trap cleanup EXIT
 
 # Starts headless sway in a runtime directory of its own and finds the socket it creates there.
 start_sway() {
+    source "$root/scripts/qa/sway.sh"
     local config="$out/sway.conf"
     local size=${QA_SIZE:-1600x1000} scale=${QA_SCALE:-1}
     # Client-side decorations, as on GNOME, so screenshots show the app's own title bar.
     # The resolution is in physical pixels.
-    printf 'output HEADLESS-1 resolution %.0fx%.0f scale %s\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
+    printf 'output HEADLESS-1 resolution %.0fx%.0f scale %s\nxwayland disable\ndefault_border none\nfor_window [app_id="code-review"] border csd\n' \
         "$(bc <<<"${size%x*} * $scale")" "$(bc <<<"${size#*x} * $scale")" "$scale" >"$config"
-    runtime=$(realpath "$(mktemp -d -t code-review-qa.XXXXXX)")
-    XDG_RUNTIME_DIR=$runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-        timeout 900 sway -c "$config" >"$out/sway.log" 2>&1 &
+    runtime=$(mktemp -d "$out/runtime.XXXXXX")
+    start_qa_sway "$runtime" 900 "$config" >"$out/sway.log" 2>&1 &
     sway_pid=$!
-    local attempt path
-    for attempt in $(seq 100); do
-        for path in "$runtime"/wayland-*; do
-            if [[ $path != *.lock && -S $path ]]; then
-                socket=$path
-                return
-            fi
-        done
-        if ! kill -0 "$sway_pid" 2>/dev/null; then
-            break
-        fi
-        sleep 0.1
-    done
-    echo "qa: sway did not create a socket after $attempt tries; see $out/sway.log" >&2
-    exit 1
+    if ! socket=$(qa_wayland_socket "$runtime" "$sway_pid"); then
+        echo "qa: sway did not create a socket; see $out/sway.log" >&2
+        exit 1
+    fi
 }
 
 hold_demo_save() {
