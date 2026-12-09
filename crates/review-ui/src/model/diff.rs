@@ -3,6 +3,8 @@
 
 use std::time::Instant;
 
+use super::cursor::{COLUMNS, On, cell_in};
+use super::selected::Destination;
 use super::{Effect, GAP_STEP, Mode, Model};
 use crate::config::{DiffLayout, HunkPosition};
 use crate::frame::List;
@@ -13,11 +15,16 @@ use crate::state::{self, Progress};
 impl Model {
     /// Selects hunk `hunk` of the shown file and scrolls it into view.
     pub(super) fn select_hunk(&mut self, hunk: usize) {
-        self.pending_nav.cancel_diff_navigation();
-        let Some(last) = self.hunk_rows.len().checked_sub(1) else {
+        let Some(hunk) = self
+            .rows
+            .hunks
+            .get(hunk)
+            .or_else(|| self.rows.hunks.last())
+            .cloned()
+        else {
             return;
         };
-        self.hunk = hunk.min(last);
+        self.go_to(On::Hunk(hunk));
         self.drop_list_selection();
         self.reveal_hunk();
     }
@@ -27,11 +34,16 @@ impl Model {
     /// this one, so a glide from the file's remembered place to the hunk would only read as a
     /// second jump.
     pub(super) fn select_hunk_at_once(&mut self, hunk: usize) {
-        self.pending_nav.cancel_diff_navigation();
-        let Some(last) = self.hunk_rows.len().checked_sub(1) else {
+        let Some(hunk) = self
+            .rows
+            .hunks
+            .get(hunk)
+            .or_else(|| self.rows.hunks.last())
+            .cloned()
+        else {
             return;
         };
-        self.hunk = hunk.min(last);
+        self.go_to(On::Hunk(hunk));
         self.drop_list_selection();
         if let Some(target) = self.hunk_target(self.diff_scroll.offset()) {
             let viewport = self.grid().viewports.diff;
@@ -44,14 +56,14 @@ impl Model {
         }
     }
 
-    /// Whether any row of the selected hunk is in the diff's viewport, where it is or is
-    /// heading; before the list is laid out, it counts as shown.
-    pub(super) fn hunk_in_view(&self) -> bool {
-        let Some(rows) = self.hunk_rows.get(self.hunk) else {
-            return false;
-        };
-        let viewport = self.grid().viewports.diff;
-        scroll::shows(rows, self.diff_scroll.target(), viewport)
+    /// Whether the front end painted a row of this hunk in the last frame.
+    pub(super) fn hunk_was_drawn(&self, hunk: usize) -> bool {
+        self.hunk_rows.get(hunk).is_some_and(|rows| {
+            !rows.is_empty()
+                && !self.drawn_diff.is_empty()
+                && rows.start < self.drawn_diff.end
+                && rows.end > self.drawn_diff.start
+        })
     }
 
     /// Scrolls the selected hunk into view where `[diff] hunk_position` puts it: its start a
@@ -67,7 +79,7 @@ impl Model {
     /// Where the diff first shows a file: its selected hunk at the reading line, or in the
     /// middle, wherever it starts; `None` before the diff is laid out.
     pub(super) fn hunk_landing(&self) -> Option<f64> {
-        let rows = self.hunk_rows.get(self.hunk)?;
+        let rows = self.hunk_rows.get(self.hunk()?)?;
         let viewport = self.grid().viewports.diff.filter(|&rows| rows > 0.0)?;
         let (top, bottom) = (scroll::rows(rows.start), scroll::rows(rows.end));
         let target = match self.look().hunk_position {
@@ -83,7 +95,7 @@ impl Model {
 
     /// Where the diff goes to show the selected hunk from `offset`, or `None` where it stays.
     pub(super) fn hunk_target(&self, offset: f64) -> Option<f64> {
-        self.stop_target(self.hunk_rows.get(self.hunk)?, offset)
+        self.stop_target(self.hunk_rows.get(self.hunk()?)?, offset)
     }
 
     /// Where the diff goes to show the stop on screen rows `rows`, a hunk or a data view's
@@ -107,12 +119,11 @@ impl Model {
 
     /// `z z`: the selected hunk in the middle of the diff once, as vim's `zz` centers a line.
     pub(super) fn center_hunk(&mut self) {
-        self.pending_nav.cancel_diff_navigation();
         if self.entry_keys() {
             self.center_entry();
             return;
         }
-        if let Some(rows) = self.hunk_rows.get(self.hunk).cloned() {
+        if let Some(rows) = self.target().rows().cloned() {
             self.center_rows(&rows);
         }
     }
@@ -132,33 +143,7 @@ impl Model {
     /// `j` and `k` in the diff: scrolls `lines` rows, down when positive, and the selected hunk
     /// follows the view.
     pub(super) fn scroll_diff_lines(&mut self, lines: f64) {
-        self.pending_nav.cancel_diff_navigation();
-        let target = self.diff_scroll.target() + lines;
-        self.ease_diff_to(target);
-        self.follow_view();
-    }
-
-    /// Selects the hunk on screen nearest the reading line a fifth down when the selected one
-    /// is neither on screen nor where an eased scroll is taking the diff, so the review keys
-    /// act on what shows. It looks only at what is on screen now, never where a scroll is
-    /// heading, so no key can act on a hunk before it shows. With no hunk on screen, the
-    /// selection stays, and a mark shows it first.
-    ///
-    /// Each frame's layout runs it, so every way the diff scrolls is covered: keys, the wheel,
-    /// the scrollbar's thumb and track, and eased scrolls as they move. Only while the diff has
-    /// the keys: a diff previewed from the tree keeps the hunk it opens at, which opening it
-    /// reveals.
-    pub(super) fn follow_view(&mut self) {
-        if self.mode != Mode::Diff {
-            return;
-        }
-        if self.shows_data() {
-            self.follow_entries();
-            return;
-        }
-        if let Some(hunk) = self.nearest_stop(&self.hunk_rows, self.hunk) {
-            self.hunk = hunk;
-        }
+        self.manual_diff_to(self.diff_scroll.target() + lines);
     }
 
     /// Among `stops`, the screen rows of each hunk or entry, the one on screen nearest the
@@ -216,14 +201,9 @@ impl Model {
             self.step_entry(forward);
             return;
         }
-        self.pending_nav.cancel_diff_navigation();
-        let count = self.hunk_rows.len();
-        if forward && self.hunk + 1 < count {
-            self.select_hunk(self.hunk + 1);
-            return;
-        }
-        if !forward && self.hunk > 0 && count > 0 {
-            self.select_hunk(self.hunk - 1);
+        let next = self.hunks_toward(forward).next();
+        if let Some(hunk) = next {
+            self.select_hunk(hunk);
             return;
         }
         // A folder's diff keeps to the folder, which the tree cursor stays on.
@@ -249,9 +229,7 @@ impl Model {
         let target_hunk = if forward { 0 } else { usize::MAX };
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::SelectHunkAtOnce(
-                    target_hunk,
-                ));
+                .set_destination(Some(Destination::SelectHunkAtOnce(target_hunk)));
         } else {
             self.select_hunk_at_once(target_hunk);
         }
@@ -274,23 +252,24 @@ impl Model {
             );
             return;
         }
-        self.pending_nav.cancel_diff_navigation();
-        let here = if forward {
-            self.open_hunk_after(Some(self.hunk))
-        } else {
-            self.open_hunk_before(self.hunk)
-        };
+        let here = self
+            .hunks_toward(forward)
+            .find(|&hunk| self.hunk_open(hunk));
         if let Some(hunk) = here {
             self.select_hunk(hunk);
             return;
         }
         if !self.look().cross_files || self.diff_file().is_none() {
-            let others =
-                (0..self.rows.hunks.len()).any(|hunk| hunk != self.hunk && self.hunk_open(hunk));
+            let others = (0..self.rows.hunks.len())
+                .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
             let whole = self.whole();
             let next = self.next_open_file();
             let folded = (!others).then(|| self.folded_open_file()).flatten();
-            let status = match (others, self.hunk_open(self.hunk), next) {
+            let status = match (
+                others,
+                self.hunk().is_some_and(|hunk| self.hunk_open(hunk)),
+                next,
+            ) {
                 _ if let Some(path) = folded => {
                     format!("{path} still needs review; its hunks are folded.")
                 }
@@ -327,7 +306,7 @@ impl Model {
         self.show_file(&path);
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::SelectOpenHunk { forward });
+                .set_destination(Some(Destination::SelectOpenHunk { forward }));
         } else {
             let hunk = if forward {
                 self.open_hunk_after(None)
@@ -352,27 +331,22 @@ impl Model {
     /// and `k` scroll the diff a line instead of moving between hunks.
     pub(super) fn toggle_scroll_mode(&mut self) {
         self.scroll_mode = !self.scroll_mode;
-        self.scrolled_from = self
-            .scroll_mode
-            .then(|| self.rows.hunks.get(self.hunk).cloned())
-            .flatten();
+        self.scrolled_from = self.scroll_mode.then(|| self.cursor.on.clone());
         self.set_status(if self.scroll_mode {
-            "Scroll mode: j and k scroll a line; s stays here, Esc goes back to the hunk."
+            "Scroll mode: j and k scroll a line; s stays here, Esc goes back to where you started."
         } else {
             "j and k move between hunks again."
         });
     }
 
-    /// Esc in scroll mode: leaves it and goes back to the hunk selected when it began, or the
-    /// selected one when that hunk is gone; the next Esc goes to the files.
+    /// Esc in scroll mode: returns to the place where scrolling began.
     pub(super) fn leave_scroll_mode(&mut self) {
         self.scroll_mode = false;
-        let from = self
-            .scrolled_from
-            .take()
-            .and_then(|hunk| self.rows.hunk_like(&hunk));
-        self.select_hunk(from.unwrap_or(self.hunk));
-        self.set_status("Back at the hunk; j and k move between hunks again.");
+        if let Some(from) = self.scrolled_from.take() {
+            self.go_to(from);
+        }
+        self.reveal_cursor();
+        self.set_status("Back where scrolling began; j and k move between hunks again.");
     }
 
     /// Ctrl+D and Ctrl+U: scroll half a page in the diff or the buffer.
@@ -387,11 +361,8 @@ impl Model {
             });
             return;
         }
-        self.pending_nav.cancel_diff_navigation();
         let half = viewports.diff.unwrap_or(0.0) / 2.0;
-        let target = self.diff_scroll.target() + if forward { half } else { -half };
-        self.ease_diff_to(target);
-        self.follow_view();
+        self.manual_diff_to(self.diff_scroll.target() + if forward { half } else { -half });
     }
 
     /// `za`: folds or unfolds the selected hunk. An approved hunk is folded by default, so
@@ -400,6 +371,14 @@ impl Model {
         if self.installed_view().is_none() {
             return;
         }
+        let Some(hunk) = self.hunk().and_then(|hunk| self.rows.hunks.get(hunk)) else {
+            self.say_no_hunk();
+            return;
+        };
+        let destination = Destination::Unit {
+            unit: hunk.unit,
+            line: hunk.at(),
+        };
         let units = self.hunk_units();
         let Some(laid) = self.laid_out() else {
             return;
@@ -417,8 +396,7 @@ impl Model {
                 self.folds.units.insert(unit);
             }
         }
-        self.pending_nav
-            .set_landing(super::selected::ViewLanding::RevealHunk);
+        self.pending_nav.set_destination(Some(destination));
         self.request_layout();
     }
 
@@ -438,14 +416,11 @@ impl Model {
             return;
         }
         let Some(rows) = self
-            .hunk_rows
-            .get(self.hunk)
+            .hunk()
+            .and_then(|hunk| self.hunk_rows.get(hunk))
             .map(|screen| self.rows.rows_on_screen(screen.clone()))
         else {
-            // A folder's diff says that no hunk is selected.
-            if self.diff_file().is_none() && self.folder.is_some() {
-                self.open_from_folder(false);
-            }
+            self.say_no_hunk();
             return;
         };
         let mut links: Vec<crate::rows::Link> = Vec::new();
@@ -457,7 +432,10 @@ impl Model {
             }
         }
         if !links.is_empty() {
-            let hunk = self.rows.hunks.get(self.hunk).map(|hunk| hunk.unit);
+            let hunk = self
+                .hunk()
+                .and_then(|hunk| self.rows.hunks.get(hunk))
+                .map(|hunk| hunk.unit);
             let next = match self.followed {
                 Some((followed, at)) if Some(followed) == hunk => (at + 1) % links.len(),
                 _ => 0,
@@ -514,7 +492,7 @@ impl Model {
         }
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::Follow(link.clone()));
+                .set_destination(Some(Destination::Follow(link.clone())));
         } else {
             self.land_on_link(link);
         }
@@ -558,6 +536,7 @@ impl Model {
         let Some(path) = self.rows.files.get(file).map(|file| file.path.clone()) else {
             return;
         };
+        self.go_to(On::File(path.clone()));
         *self.folds.gaps.entry((path, at)).or_default() += GAP_STEP;
         self.rebuild();
     }
@@ -596,20 +575,48 @@ impl Model {
         self.show_file(&path);
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::SelectOpenHunk {
-                    forward: true,
-                });
-        } else {
-            let hunk = self.open_hunk_after(None).unwrap_or(self.hunk);
+                .set_destination(Some(Destination::SelectOpenHunk { forward: true }));
+        } else if let Some(hunk) = self.open_hunk_after(None).or(self.hunk()) {
             self.select_hunk_at_once(hunk);
         }
     }
 
-    /// Selects the first hunk that still needs the reviewer, or keeps the selection.
-    pub(super) fn select_first_open_hunk(&mut self) {
-        if let Some(hunk) = self.open_hunk_after(None) {
-            self.hunk = hunk;
-        }
+    /// The hunks strictly beyond the cursor's place, in the direction of travel.
+    fn hunks_toward(&self, forward: bool) -> impl Iterator<Item = usize> {
+        let count = self.hunk_rows.len();
+        let boundary = if matches!(self.cursor.on, On::Hunk(_))
+            && let Some(hunk) = self.hunk()
+        {
+            if forward { hunk + 1 } else { hunk }
+        } else {
+            let start = self.cursor_start();
+            let end = self.target().rows().map_or(start, |rows| rows.end);
+            self.hunk_rows.partition_point(|rows| {
+                if forward {
+                    rows.start < end
+                } else {
+                    rows.end <= start
+                }
+            })
+        };
+        let mut hunks = if forward {
+            boundary..count
+        } else {
+            0..boundary
+        };
+        std::iter::from_fn(move || {
+            if forward {
+                hunks.next()
+            } else {
+                hunks.next_back()
+            }
+        })
+    }
+
+    /// The first open hunk, or the first hunk when every hunk has a verdict.
+    pub(super) fn first_review_hunk(&self) -> Option<usize> {
+        self.open_hunk_after(None)
+            .or_else(|| (!self.rows.hunks.is_empty()).then_some(0))
     }
 
     /// The first hunk after `after` (or from the start) that is not approved.
@@ -660,12 +667,13 @@ impl Model {
         if self.installed_view().is_some() {
             let target = self.diff_scroll.target();
             let viewport = self.grid().viewports.diff;
-            let selected = self
-                .hunk_rows
-                .get(self.hunk)
-                .filter(|rows| scroll::shows(rows, target, viewport))
-                .zip(self.rows.hunks.get(self.hunk))
-                .map(|(rows, hunk)| (rows.start, hunk.clone()));
+            let selected = self.hunk().and_then(|hunk| {
+                let rows = self
+                    .hunk_rows
+                    .get(hunk)
+                    .filter(|rows| scroll::shows(rows, target, viewport))?;
+                Some((rows.start, self.rows.hunks.get(hunk)?.clone()))
+            });
             let top = super::present::diff_anchor(&self.rows, target).top;
             let top_at =
                 super::present::diff_offset(&self.rows, super::present::DiffAnchor::line(top));
@@ -704,6 +712,25 @@ impl Model {
         if let Some(unit) = self.hunk_units().first().copied() {
             self.effect(Effect::Copy(unit.to_string()));
             self.set_status(format!("Copied {unit}."));
+        } else {
+            self.say_no_hunk();
+        }
+    }
+
+    fn manual_diff_to(&mut self, target: f64) {
+        self.pending_nav.manual_scroll();
+        let count = self.scroll_rows(List::Diff);
+        let viewport = self.grid().viewports.diff;
+        if self.settings.front_end.capabilities().smooth_scroll {
+            self.diff_scroll
+                .ease_manual(target, count, viewport, Instant::now());
+        } else {
+            let before = self.diff_scroll.offset();
+            self.diff_scroll.stop();
+            self.diff_scroll.scroll_to(target, count, viewport);
+            if (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
+                self.follow_view();
+            }
         }
     }
 
@@ -742,37 +769,40 @@ impl Model {
             .is_some_and(|row| row.kind() == RowKind::Gap)
     }
 
-    /// Selects the hunk at or before the next row of the diff that contains `text`, wrapping
-    /// around, as QA mode's `find` does; the row of a gap or note picks the hunk before it.
+    /// Goes to the next row containing `text`, wrapping around, for QA mode's `find`.
     ///
     /// # Errors
     ///
     /// Says so when no row contains `text`.
     pub fn select_hunk_containing(&mut self, text: &str) -> Result<(), String> {
         let count = self.rows.rows.len();
-        let from = self.hunk_start().unwrap_or(0);
-        let found = (1..=count)
+        let from = self
+            .rows
+            .screen
+            .get(self.cursor_start())
+            .map_or(0, |row| row.row);
+        let (row, column) = (1..=count)
             .map(|step| (from + step) % count.max(1))
-            .find(|&index| {
-                self.rows.rows.get(index).is_some_and(|row| {
-                    row.cells().any(|cell| cell.text.contains(text))
-                        || row.note().is_some_and(|note| {
-                            note.text.contains(text)
-                                || note.tag.as_deref().is_some_and(|tag| tag.contains(text))
-                        })
-                })
+            .find_map(|index| {
+                let row = self.rows.rows.get(index)?;
+                let column = COLUMNS
+                    .into_iter()
+                    .find(|&column| {
+                        cell_in(row, column).is_some_and(|cell| cell.text.contains(text))
+                    })
+                    .or_else(|| {
+                        row.note()
+                            .filter(|note| {
+                                note.text.contains(text)
+                                    || note.tag.as_deref().is_some_and(|tag| tag.contains(text))
+                            })
+                            .map(|_| crate::text::Column::Whole)
+                    })?;
+                Some((index, column))
             })
             .ok_or_else(|| format!("no row contains {text:?}"))?;
-        let hunk = self
-            .rows
-            .rows
-            .get(..=found)
-            .unwrap_or_default()
-            .iter()
-            .rev()
-            .find_map(|row| row.hunk)
-            .unwrap_or(0);
-        self.select_hunk(hunk);
+        self.go_to(self.place_of(row, column, None));
+        self.reveal_cursor();
         Ok(())
     }
 

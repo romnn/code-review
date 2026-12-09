@@ -163,12 +163,6 @@ impl RowKey {
         self.unit
     }
 
-    /// The head line `row` shows, if it shows one.
-    #[must_use]
-    pub(crate) fn head_of(row: &Row) -> Option<usize> {
-        Line::of(row).head
-    }
-
     /// The same line as another unit's, for the rows of another snapshot, where the row's unit
     /// went to `unit`.
     #[must_use]

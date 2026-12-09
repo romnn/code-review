@@ -11,6 +11,8 @@
 #   shot <name>       save a screenshot to target/qa/<name>.png; review-tui writes its screen to
 #                     target/qa/tui/<name>.txt and, with its colors, <name>.ansi
 #   expect <regex>    fail unless the previous answer matches the extended regex
+#   hold-demo-save    hold the demo review's lock so saves stay outstanding
+#   release-demo-save release that lock
 #   exited            wait for the app to quit by itself, as after `key q`, and fail if it does
 #                     not within a minute; `launch` starts the next one
 #   gui <command>     run the command only in review-gui, and `tui <command>` only in
@@ -71,9 +73,11 @@ runtime=""
 sway_pid=""
 app_pid=""
 socket=""
+demo_lock=""
 
 cleanup() {
     local status=$?
+    release_demo_save
     if [[ -n $app_pid ]] && kill -0 "$app_pid" 2>/dev/null; then
         kill "$app_pid" 2>/dev/null || true
         wait "$app_pid" 2>/dev/null || true
@@ -119,6 +123,23 @@ start_sway() {
     done
     echo "qa: sway did not create a socket after $attempt tries; see $out/sway.log" >&2
     exit 1
+}
+
+hold_demo_save() {
+    local -a locks=("$out"/smoke-demo/data/reviews/*/review.lock)
+    if [[ -z $app_pid || -n $demo_lock || ${#locks[@]} != 1 || ! -f ${locks[0]} ]]; then
+        echo "qa: hold-demo-save needs one open demo review and no held lock" >&2
+        exit 1
+    fi
+    exec {demo_lock}<"${locks[0]}"
+    flock -x -w 10 "$demo_lock"
+}
+
+release_demo_save() {
+    if [[ -n $demo_lock ]]; then
+        exec {demo_lock}<&-
+        demo_lock=""
+    fi
 }
 
 # Sends one command to the app and reads its answer into `answer`.
@@ -229,6 +250,14 @@ while IFS= read -r line || [[ -n $line ]]; do
                 echo "qa: expected /${line#expect }/ in: $answer" >&2
                 exit 1
             fi
+            continue
+            ;;
+        hold-demo-save)
+            hold_demo_save
+            continue
+            ;;
+        release-demo-save)
+            release_demo_save
             continue
             ;;
         exited)

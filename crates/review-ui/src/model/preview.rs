@@ -14,7 +14,7 @@ use std::sync::Arc;
 use review_core::tree::NodeKind;
 
 use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
-use super::selected::ViewLanding;
+use super::selected::{Destination, ViewLanding};
 use super::{Mode, Model};
 use crate::rows::Layout;
 use crate::scroll;
@@ -154,13 +154,17 @@ impl Model {
             self.rebuild_folder();
             return;
         }
-        self.hunk = 0;
         self.diff_scroll.stop();
         self.diff_scroll.jump(0.0);
         self.text.reset();
         self.unified_text.reset();
         self.pending_nav.reset();
         self.pending_nav.set_landing(ViewLanding::ShowFolder);
+        if let Some(path) = self.diff_file() {
+            let on = self.places.get(path).map(|place| place.on.clone());
+            self.pending_nav
+                .set_destination(Some(Destination::OpenFile(on)));
+        }
         self.request_layout();
         self.pump_highlights();
     }
@@ -180,7 +184,6 @@ impl Model {
         self.selected = None;
         self.drop_list_selection();
         self.wheel_momentum.stop();
-        self.hunk = 0;
         self.pending_nav.reset();
         self.request_layout();
     }
@@ -211,8 +214,11 @@ impl Model {
             self.set_status("The folder's diff is still loading.");
             return;
         }
-        let Some(row) = self.hunk_rows.get(self.hunk).map(|rows| rows.start) else {
-            self.set_status("No hunk is selected.");
+        let Some(hunk) = self.hunk() else {
+            self.say_no_hunk();
+            return;
+        };
+        let Some(row) = self.hunk_rows.get(hunk).map(|rows| rows.start) else {
             return;
         };
         let Some(target) = self.rows.row_on_screen(row) else {
@@ -228,7 +234,7 @@ impl Model {
         };
         let opening = Opening {
             key: RowKey::of(&self.rows, target),
-            hunk: self.rows.hunks.get(self.hunk).cloned(),
+            hunk: self.rows.hunks.get(hunk).cloned(),
             from: Arc::clone(&self.rows),
             row,
             on_screen: scroll::rows(row) - self.diff_scroll.offset(),
@@ -237,20 +243,18 @@ impl Model {
         };
         // The preview ends here, so the file's own rows replace it.
         self.show_file(&opening.path);
-        self.opening = Some(opening);
-        self.land_opening();
+        if self.rows.rows.is_empty() {
+            self.pending_nav
+                .set_destination(Some(Destination::OpenFromFolder(opening)));
+        } else {
+            self.land_opening(opening);
+        }
     }
 
     /// Lands the file opened from a folder's diff at its hunk, once its rows are laid out:
     /// at once, or as its text lands.
-    pub(super) fn land_opening(&mut self) {
-        if self.rows.rows.is_empty() {
-            return;
-        }
-        let Some(opening) = self.opening.take() else {
-            return;
-        };
-        if self.selected.as_deref() != Some(opening.path.as_str()) {
+    pub(super) fn land_opening(&mut self, opening: Opening) {
+        if self.mode != Mode::Diff || self.selected.as_deref() != Some(opening.path.as_str()) {
             return;
         }
         let landed = opening.key.find(&self.rows).map(|source| {
@@ -269,8 +273,13 @@ impl Model {
             self.diff_scroll.stop();
             self.diff_scroll.jump((landed - opening.on_screen).max(0.0));
         }
-        if let Some(hunk) = opening.hunk.and_then(|hunk| self.rows.hunk_like(&hunk)) {
-            self.hunk = hunk;
+        if let Some(hunk) = opening
+            .hunk
+            .and_then(|hunk| self.rows.hunk_like(&hunk))
+            .and_then(|hunk| self.rows.hunks.get(hunk))
+            .cloned()
+        {
+            self.go_to(super::cursor::On::Hunk(hunk));
         }
         if opening.buffer {
             self.enter_buffer();

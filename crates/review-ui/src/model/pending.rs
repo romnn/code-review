@@ -847,6 +847,12 @@ impl Model {
             texts,
         } = verified;
         self.checking = None;
+        if matches!(self.cursor.on, super::cursor::On::Line { .. }) {
+            self.cursor.on = super::cursor::On::Nothing;
+        }
+        if matches!(self.scrolled_from, Some(super::cursor::On::Line { .. })) {
+            self.scrolled_from = None;
+        }
         // Places kept in the pending view name units the review state never decided.
         self.places.clear();
         // A whole file opened from the pending view shows that revision's text, and opens again

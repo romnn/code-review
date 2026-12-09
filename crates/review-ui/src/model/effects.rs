@@ -372,6 +372,11 @@ impl Driver {
         &self.model
     }
 
+    /// Reports which diff screen rows the front end painted after its frame layout.
+    pub fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
+        self.model.did_draw_diff(rows);
+    }
+
     /// Changes the model with `change`, then runs its after-update step (which saves the
     /// folded folders when they changed), and returns what `change` returned with every effect
     /// queued since the last update.

@@ -85,7 +85,10 @@ impl Model {
             let unit = self
                 .places
                 .get(&path)
-                .and_then(|place| Some(place.hunk.as_ref()?.unit))
+                .and_then(|place| match &place.on {
+                    super::cursor::On::Hunk(hunk) => Some(hunk.unit),
+                    _ => None,
+                })
                 .map(|unit| unit.to_string());
             return Some(Place { path, unit });
         }

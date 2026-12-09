@@ -176,7 +176,6 @@ impl Model {
         self.wheel_momentum.stop();
         self.selected = None;
         self.drop_list_selection();
-        self.hunk = 0;
         self.pending_nav.reset();
         self.request_layout();
     }
@@ -244,7 +243,6 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
-        self.opening = None;
         self.reveal_in_tree(path);
         let previewing = self.folder.take().is_some();
         if previewing || self.selected.as_deref() != Some(path) {
@@ -313,13 +311,13 @@ impl Model {
             return;
         };
         let place = self.places.get(path).cloned();
-        self.hunk = 0;
         self.pending_nav.reset();
         self.pending_nav
-            .set_landing(super::selected::ViewLanding::ShowFile {
-                place,
-                after: super::selected::AfterShowFile::Default,
-            });
+            .set_destination(Some(super::selected::Destination::OpenFile(
+                place.as_ref().map(|place| place.on.clone()),
+            )));
+        self.pending_nav
+            .set_landing(super::selected::ViewLanding::ShowFile { place });
         self.request_layout();
     }
 
@@ -338,7 +336,7 @@ impl Model {
             self.places.insert(
                 path,
                 Place {
-                    hunk: self.rows.hunks.get(self.hunk).cloned(),
+                    on: self.cursor.on.clone(),
                     top,
                     key,
                     view: self.presented.view,
@@ -505,10 +503,10 @@ impl Model {
         // its place.
         if self.folder.is_some() {
             self.enter_mode(Mode::Diff);
-            if self.diff_file().is_some() {
-                self.reveal_hunk();
-            } else {
+            if self.diff_file().is_none() {
                 self.follow_view();
+            } else {
+                self.focus_file_diff();
             }
             return;
         }
@@ -521,12 +519,22 @@ impl Model {
         }
         if self.selected.is_some() {
             self.enter_mode(Mode::Diff);
-            self.reveal_hunk();
+            self.focus_file_diff();
+        }
+    }
+
+    fn focus_file_diff(&mut self) {
+        if self.target().rows().is_none()
+            && let Some(hunk) = self.first_review_hunk()
+        {
+            self.select_hunk(hunk);
+        } else {
+            self.reveal_cursor();
         }
     }
 
     /// Esc or `h` in the diff: back to the files, with the shown file under the cursor; in
-    /// scroll mode, first goes out of it and back to the hunk it began at.
+    /// scroll mode, first returns to the place where scrolling began.
     pub(super) fn focus_tree(&mut self) {
         if self.mode == Mode::Diff && self.scroll_mode {
             self.leave_scroll_mode();

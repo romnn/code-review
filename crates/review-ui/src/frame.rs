@@ -479,12 +479,19 @@ pub struct ListScroll {
     /// Rows scrolled past the top; the one place a list's position lives.
     offset: f64,
     animation: Option<Animation>,
-    /// Whether the eased scroll is a wheel's glide, which anything else that moves the list
-    /// ends, so the glide never resumes over it.
-    glide: bool,
+    /// What started the animation, which determines whether selection follows it.
+    motion: Motion,
     request: Option<Request>,
     /// A track click's page, the offset it eases to.
     page: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Motion {
+    #[default]
+    Reveal,
+    Scroll,
+    Glide,
 }
 
 impl ListScroll {
@@ -509,7 +516,7 @@ impl ListScroll {
 
     /// Puts the list at `offset` at once; the layout phase keeps it within the list.
     pub fn jump(&mut self, offset: f64) {
-        self.end_glide();
+        self.stop();
         self.offset = offset;
     }
 
@@ -540,8 +547,28 @@ impl ListScroll {
         viewport: Option<f64>,
         now: Instant,
     ) {
-        self.end_glide();
+        self.end_manual();
+        self.page = None;
         self.ease(target, count, viewport, now);
+    }
+
+    /// Starts or retargets an eased manual scroll.
+    pub(crate) fn ease_manual(
+        &mut self,
+        target: f64,
+        count: usize,
+        viewport: Option<f64>,
+        now: Instant,
+    ) {
+        self.end_glide();
+        self.page = None;
+        self.ease(target, count, viewport, now);
+        self.motion = Motion::Scroll;
+    }
+
+    /// Whether a manual scroll is queued or on its way.
+    pub(crate) fn manually_scrolling(&self) -> bool {
+        self.page.is_some() || (self.animating() && self.motion != Motion::Reveal)
     }
 
     /// Starts or retargets the eased scroll to `target`, within the list.
@@ -562,15 +589,21 @@ impl ListScroll {
         viewport: Option<f64>,
         now: Instant,
     ) {
-        let glide = self.animation.filter(|_| self.glide);
+        let glide = self.animation.filter(|_| self.motion == Motion::Glide);
         self.stop();
         self.animation = scroll::notch(glide, self.offset, delta, max_offset(count, viewport), now);
-        self.glide = self.animation.is_some();
+        self.motion = Motion::Glide;
     }
 
     /// Ends a running glide where the list is, as anything else that moves the list does.
     fn end_glide(&mut self) {
-        if self.glide {
+        if self.motion == Motion::Glide {
+            self.stop();
+        }
+    }
+
+    pub(crate) fn end_manual(&mut self) {
+        if self.manually_scrolling() {
             self.stop();
         }
     }
@@ -579,7 +612,7 @@ impl ListScroll {
     /// wheel takes over or the rows change under them.
     pub fn stop(&mut self) {
         self.animation = None;
-        self.glide = false;
+        self.motion = Motion::Reveal;
         self.page = None;
     }
 
@@ -628,14 +661,14 @@ impl ListScroll {
         now: Instant,
     ) -> bool {
         if let Some(target) = self.page.take() {
-            self.ease_to(target, count, viewport, now);
+            self.ease_manual(target, count, viewport, now);
         }
         let running = match self.animation {
             Some(animation) => {
                 self.offset = animation.value_at(now);
                 if animation.done(now) {
                     self.animation = None;
-                    self.glide = false;
+                    self.motion = Motion::Reveal;
                 }
                 self.animation.is_some()
             }

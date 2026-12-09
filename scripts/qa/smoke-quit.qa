@@ -1,28 +1,47 @@
-# Quitting saves what the reviewer did first: three hunks approved and q, typed faster than the
-# marks save, are all there when the review opens again, at the hunk where the reviewer quit.
-# Both front ends end their smoke runs with it, since it relaunches.
+# Quitting saves the first approval. The terminal also sends two more presses without a
+# frame between them. GPUI can repaint between dispatched keys, so the GUI sends one Space.
+# Both front ends end their smoke runs with this script, since it relaunches.
 launch --demo
 file src/compat.rs
 key 0
 state
 expect "progress":\{"files":\[6,59\],"hunks":\[20,302\],"auto_approved":10\}
-rapid key space space space q
+gui rapid key space q
+tui rapid key space space space q
 exited
 launch --demo-revision 1
-expect "progress":\{"files":\[7,59\],"hunks":\[23,302\],"auto_approved":10\}
-# The review opens where the reviewer quit.
+expect "progress":\{"files":\[6,59\],"hunks":\[21,302\],"auto_approved":10\}
+# The review opens where the reviewer quit. Approve both remaining compat hunks from frames
+# while the lock keeps their saves outstanding.
 state
 expect "selected":"src/compat.rs"
-expect "hunk":2,"hunks"
-
-# While quitting waits it takes no new marks, and quitting again drops nothing: of two approvals
-# before q and a third after it, then q again, both approvals before q are recorded, which
-# finishes the file.
-file src/generated/schema.rs
+expect "hunk":1,"hunks"
 key 0
-state
-expect "progress":\{"files":\[7,59\],"hunks":\[23,302\],"auto_approved":10\}
-rapid key space space q space q
+hold-demo-save
+rapid key space
+frame
+rapid state
+expect "hunk":2,"hunks"
+rapid key space
+
+# Set up a visible unreviewed hunk before q. Space would approve it if the quit guard let it.
+rapid file src/generated/schema.rs
+rapid key 0
+frame
+rapid state
+expect "selected":"src/generated/schema.rs"
+expect "hunk":0,"hunks"
+expect "queued":2
+rapid key q space q
+rapid state
+expect Saving 2 changes to the review before quitting
+release-demo-save
 exited
 launch --demo-revision 1
-expect "progress":\{"files":\[8,59\],"hunks":\[25,302\],"auto_approved":10\}
+expect "progress":\{"files":\[7,59\],"hunks":\[23,302\],"auto_approved":10\}
+# The very same mark succeeds once quitting is no longer waiting.
+file src/generated/schema.rs
+key 0
+key space
+state
+expect "progress":\{"files":\[7,59\],"hunks":\[24,302\],"auto_approved":10\}

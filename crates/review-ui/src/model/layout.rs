@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::present::{diff_anchor, diff_offset};
+use super::present::diff_anchor;
 use super::{Mode, Model};
 use crate::frame::{
     self, Geometry, Grid, List, ListScroll, Metrics, PAN_SLACK, Sizes, TextPan, Wheel, pan_extent,
@@ -123,6 +123,8 @@ impl Model {
                 self.measure_buffer_text();
             }
         }
+        let manual = self.diff_scroll.manually_scrolling();
+        let before = self.diff_scroll.offset();
         let mut running = false;
         for list in List::ALL {
             let count = self.scroll_rows(list);
@@ -133,11 +135,23 @@ impl Model {
             }
         }
         if self.list_shown(List::Diff) {
-            self.follow_view();
+            if self.mode == Mode::Diff && self.shows_data() {
+                self.follow_entries();
+            } else if manual && (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
+                self.follow_view();
+            }
         }
         running |= self.step_pages_glide(now);
         running |= self.step_flash(now);
         running
+    }
+
+    /// Records the diff screen rows painted in the frame that just finished.
+    ///
+    /// The front end reports its own row coverage after painting, using the same installed
+    /// rows as the layout phase of that frame.
+    pub(super) fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
+        self.drawn_diff = rows;
     }
 
     /// The rows `list` has now.
@@ -212,12 +226,16 @@ impl Model {
     /// dragged past the list's edge.
     pub fn scroll_list_by(&mut self, list: List, delta: f64) {
         if list == List::Diff {
-            self.pending_nav.cancel_diff_navigation();
+            self.pending_nav.manual_scroll();
         }
+        let before = self.diff_scroll.offset();
         let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
             scroll.scroll_by(delta, count, viewport);
+        }
+        if list == List::Diff && (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
+            self.follow_view();
         }
     }
 
@@ -238,6 +256,7 @@ impl Model {
                 (rows, None)
             }
         };
+        let before = self.diff_scroll.offset();
         let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
@@ -253,8 +272,10 @@ impl Model {
             }
         }
         if list == List::Diff {
-            self.pending_nav.cancel_diff_navigation();
-            self.follow_view();
+            self.pending_nav.manual_scroll();
+            if (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
+                self.follow_view();
+            }
         }
     }
 
@@ -264,14 +285,18 @@ impl Model {
         if !self.settings.mouse.scroll {
             return;
         }
+        let before = self.diff_scroll.offset();
         let count = self.scroll_rows(list);
         let viewport = self.grid().viewports.of(list);
         if let Some(scroll) = self.list_scroll_mut(list) {
+            scroll.stop();
             scroll.scroll_to(offset, count, viewport);
         }
         if list == List::Diff {
-            self.pending_nav.cancel_diff_navigation();
-            self.follow_view();
+            self.pending_nav.manual_scroll();
+            if (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
+                self.follow_view();
+            }
         }
     }
 
@@ -281,7 +306,7 @@ impl Model {
             return;
         }
         if list == List::Diff {
-            self.pending_nav.cancel_diff_navigation();
+            self.pending_nav.manual_scroll();
         }
         let count = self.scroll_rows(list);
         let grid = self.grid();
@@ -352,6 +377,9 @@ impl Model {
             }
             super::selected::ActiveWrap::Idle => {}
         }
+        if self.installed_view().is_none() {
+            return;
+        }
         let room = self.wrap_room_for(requested_data || self.shows_data());
         if room == self.rows.wrapped {
             return;
@@ -367,12 +395,8 @@ impl Model {
         }
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
-        let viewport = self.grid().viewports.diff;
-        self.diff_scroll.jump(frame::clamp(
-            diff_offset(&self.rows, place),
-            self.scroll_rows(List::Diff),
-            viewport,
-        ));
+        self.land_wrap(place);
+        self.reproject_diff_cursor();
     }
 
     fn diff_text_mut(&mut self) -> &mut TextPan {

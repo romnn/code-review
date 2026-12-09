@@ -1108,7 +1108,6 @@ impl Model {
         }
         if std::mem::take(&mut self.text_waits) {
             self.rebuild();
-            self.land_opening();
         }
         self.show_arrived_data();
         if self.arrived() {
@@ -1369,18 +1368,10 @@ impl Model {
             Origin::Review(path) => Some((path, buffer.cursor)),
             _ => None,
         });
-        // In a review buffer, the hunk under its cursor is the one the keys act on.
-        let hunk = review_buffer
-            .and_then(|_| self.buffer_hunk())
-            .unwrap_or(self.hunk);
-        let selected = self.rows.hunks.get(hunk);
+        let hunk = self
+            .buffer_hunk()
+            .and_then(|hunk| self.rows.hunks.get(hunk));
         WasOn {
-            hunk: selected.cloned(),
-            hunk_line: self
-                .hunk_rows
-                .get(hunk)
-                .and_then(|rows| self.rows.row_on_screen(rows.start))
-                .and_then(RowKey::head_of),
             top: self
                 .rows
                 .row_on_screen(Anchor::at(offset).row)
@@ -1389,7 +1380,7 @@ impl Model {
             buffer: review_buffer.map(|(path, cursor)| BufferRestore {
                 path: path.clone(),
                 cursor,
-                had_hunk: selected.is_some(),
+                hunk: hunk.cloned(),
             }),
             tree: self.tree_node().map(|node| TreeSpot {
                 kind: node.kind,
@@ -1399,9 +1390,8 @@ impl Model {
     }
 
     /// Lays out the new snapshot where the reviewer `was`, coming from the snapshot `old`: the
-    /// same file, or the one now where it was in the tree; the same hunk, or the nearest; the
-    /// same top row; the tree cursor on the same node; and a review buffer the reviewer was
-    /// in, on the same hunk.
+    /// same file or the one now where it was in the tree, the cursor if it carries, and the
+    /// same top row. A review buffer keeps its own cursor.
     ///
     /// Buffers of the old snapshot's files go, and so does the way back from a definition into
     /// one, since their change markers number the old snapshot's hunks.
@@ -1449,21 +1439,22 @@ impl Model {
         let follow =
             |unit: review_core::UnitId| moved.any(unit.index()).map(|index| view.id(index));
         for place in self.places.values_mut() {
-            place.hunk = place
-                .hunk
-                .take()
-                .and_then(|hunk| carried(&hunk, old, view, moved));
+            place.on = match &place.on {
+                super::cursor::On::Hunk(hunk) => carried(hunk, old, view, moved)
+                    .map_or(super::cursor::On::Nothing, super::cursor::On::Hunk),
+                on => carry_cursor(on, old, view, moved),
+            };
             place.key = place
                 .key
                 .take()
                 .and_then(|key| follow(key.unit()).map(|unit| key.with_unit(unit)));
         }
 
-        self.hunk = 0;
-        let carried_hunk = was
-            .hunk
-            .as_ref()
-            .and_then(|hunk| carried(hunk, old, view, moved));
+        self.cursor.on = carry_cursor(&self.cursor.on, old, view, moved);
+        self.scrolled_from = self
+            .scrolled_from
+            .take()
+            .map(|on| carry_cursor(&on, old, view, moved));
         let top_moved = was.top.map(|key| {
             let unit = moved.any(key.unit().index()).map(|index| view.id(index));
             (key, unit)
@@ -1489,7 +1480,14 @@ impl Model {
         }
         let restore = was
             .buffer
-            .filter(|buffer| self.diff_file() == Some(buffer.path.as_str()));
+            .filter(|buffer| self.diff_file() == Some(buffer.path.as_str()))
+            .map(|mut buffer| {
+                buffer.hunk = buffer
+                    .hunk
+                    .take()
+                    .and_then(|hunk| carried(&hunk, old, view, moved));
+                buffer
+            });
         if self.selected.is_none() && self.folder.is_none() {
             self.enter_mode(Mode::Tree);
         } else if self.mode == Mode::Buffer && self.buffer.is_none() && restore.is_none() {
@@ -1498,8 +1496,6 @@ impl Model {
         self.pending_nav
             .set_landing(super::selected::ViewLanding::KeepCapturePlace(Box::new(
                 super::selected::CaptureLanding {
-                    carried_hunk,
-                    hunk_line: was.hunk_line,
                     top: top_moved,
                     anchor: was.anchor,
                 },
@@ -1535,33 +1531,10 @@ impl Model {
             .and_then(|before| before.iter().rev().find_map(file))
             .or_else(|| visible.iter().find_map(file))
     }
-
-    /// The hunk whose first row is nearest the head line `line`, or the first.
-    pub(super) fn nearest_hunk(&self, line: Option<usize>) -> usize {
-        let Some(line) = line else {
-            return 0;
-        };
-        self.hunk_rows
-            .iter()
-            .enumerate()
-            .filter_map(|(hunk, rows)| {
-                let head = self
-                    .rows
-                    .row_on_screen(rows.start)
-                    .and_then(RowKey::head_of)?;
-                Some((hunk, head.abs_diff(line)))
-            })
-            .min_by_key(|&(_, distance)| distance)
-            .map_or(0, |(hunk, _)| hunk)
-    }
 }
 
 /// Where the reviewer was in the snapshot on screen, to keep the place in the next one.
 struct WasOn {
-    /// The selected hunk.
-    hunk: Option<crate::rows::Hunk>,
-    /// The head line the selected hunk starts on.
-    hunk_line: Option<usize>,
     /// The diff's top row.
     top: Option<RowKey>,
     /// Where the diff is scrolled.
@@ -1815,6 +1788,88 @@ fn same_code(
     let base =
         |view: Option<RevisionView<'_>>| view.and_then(|view| Some(view.record()?.base.clone()));
     tree.is_some() && tree == old_tree && base(old.view()) == base(history.view(tip).ok())
+}
+
+/// Carries an actionable cursor only where the new snapshot proves the same place.
+fn carry_cursor(
+    on: &super::cursor::On,
+    old: Option<&RevisionView<'_>>,
+    new: &RevisionView<'_>,
+    moved: &Moved,
+) -> super::cursor::On {
+    use super::cursor::On;
+    use review_core::Side;
+
+    let old_file = |path: &str| {
+        old?.diff()
+            .files
+            .iter()
+            .find(|file| file.display_path() == path)
+    };
+    let at_path = |path: &str| {
+        new.diff()
+            .files
+            .iter()
+            .find(|file| file.display_path() == path)
+    };
+    let at_unit = |index| new.file(new.id(index)).ok();
+    let followed = |file: &review_core::analysis::FileChange| {
+        let mut files = file
+            .units
+            .iter()
+            .filter_map(|unit| moved.any(*unit).and_then(at_unit));
+        let next = files.next()?;
+        files
+            .all(|file| file.display_path() == next.display_path())
+            .then_some(next)
+    };
+    let place = |file: &review_core::analysis::FileChange| On::File(file.display_path().to_owned());
+    match on {
+        On::Nothing => On::Nothing,
+        On::Hunk(hunk) => {
+            if let Some(unit) = moved
+                .unchanged(hunk.unit.index())
+                .map(|index| new.id(index))
+            {
+                let change = hunk
+                    .change
+                    .as_ref()
+                    .and_then(|change| carried_change(change, old, new, moved));
+                return On::Hunk(crate::rows::Hunk { unit, change });
+            }
+            moved
+                .any(hunk.unit.index())
+                .and_then(at_unit)
+                .map_or(On::Nothing, place)
+        }
+        On::File(path) => at_path(path)
+            .or_else(|| old_file(path).and_then(followed))
+            .map_or(On::Nothing, place),
+        On::Line { line, text, nth } => {
+            let Some(before) = old_file(&line.path) else {
+                return at_path(&line.path).map_or(On::Nothing, place);
+            };
+            let Some(after) = followed(before).or_else(|| at_path(&line.path)) else {
+                return On::Nothing;
+            };
+            let same_blob = match line.side {
+                Side::Head => before.new.as_ref().zip(after.new.as_ref()),
+                Side::Base => before.old.as_ref().zip(after.old.as_ref()),
+            }
+            .is_some_and(|(before, after)| before.oid == after.oid);
+            if same_blob {
+                let mut line = line.clone();
+                line.path = after.display_path().to_owned();
+                On::Line {
+                    line,
+                    text: text.clone(),
+                    nth: *nth,
+                }
+            } else {
+                place(after)
+            }
+        }
+    }
 }
 
 /// `hunk` of the snapshot `old` as the snapshot `new` has it, `moved` linking their units.

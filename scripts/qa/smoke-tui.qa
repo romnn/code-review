@@ -197,9 +197,9 @@ key n
 key n
 state
 expect "mode":"Diff"
-expect "target":"Diff","query":"balance","matches":13,"current":4
+expect "target":"Diff","query":"balance","matches":13,"current":6
 expect "hunk":1,"hunks"
-expect "status":"Match 5 of 13"
+expect "status":"Match 7 of 13"
 shot 11-diff-find
 key escape
 

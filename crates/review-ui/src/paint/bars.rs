@@ -129,7 +129,10 @@ pub fn hunk_place(model: &Model) -> Option<(String, Option<usize>)> {
     }
     Some(match model.mode {
         Mode::Tree => (plural(count, "hunk"), None),
-        Mode::Diff => (format!("hunk {}/{count}", model.hunk + 1), Some(model.hunk)),
+        Mode::Diff => match model.hunk() {
+            Some(hunk) => (format!("hunk {}/{count}", hunk + 1), Some(hunk)),
+            None => (format!("hunk –/{count}"), None),
+        },
         Mode::Buffer => {
             let reviewed = model
                 .selected
@@ -470,7 +473,7 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
                     Mode::Buffer => model.buffer_hunk().is_some(),
                     Mode::Diff => match &model.rows.data {
                         Some(data) => data.marks(),
-                        None => !model.rows.hunks.is_empty(),
+                        None => model.hunk().is_some(),
                     },
                     Mode::Tree => model
                         .rows

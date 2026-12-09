@@ -112,8 +112,10 @@ read no unit may show as reviewed.
   a review, its verification or a capture before a frame showed it: one handled before the
   review's first frame acts on the empty panes, where nothing is to review, and one before the
   verified review's on the pending view, where nothing is to mark. A key's own effects, such as
-  Space moving on to the next change, apply at once, so quick taps keep working, and so do the
-  outcomes of the reviewer's own actions, such as a save.
+  Space moving on to the next change, apply at once. The diff can take another mark once a frame
+  paints the selected hunk in the installed rows, even while the earlier save is still pending
+  ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)). The outcomes of the reviewer's
+  own actions, such as a completed save, also apply at once.
 - **The opened review shows whatever the reviewer is in the middle of,** since before it no
   rows showed that it could pull from under them; what the pending view waits for, and a
   capture, waits while marks are saved or an overlay, a picker, a drag or a search being typed

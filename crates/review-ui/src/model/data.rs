@@ -73,6 +73,18 @@ pub struct DataRead {
     shows: Structured,
 }
 
+#[cfg(test)]
+impl DataRead {
+    /// Lets a test supply value rows for an entry before the read is published.
+    pub(super) fn entries_mut(&mut self) -> &mut [DataEntry] {
+        let Structured::Entries(compared) = &mut self.shows else {
+            panic!("the fixture must have structured entries");
+        };
+        let compared = Arc::get_mut(compared).unwrap();
+        Arc::get_mut(&mut compared.entries).unwrap()
+    }
+}
+
 /// What the selected file's data view does, for QA mode's `state`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataState {
@@ -777,7 +789,7 @@ impl Model {
     fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
         self.data.on.remove(path);
         self.pending_nav
-            .set_landing(super::selected::ViewLanding::ShowTextAt { unit, line });
+            .set_destination(Some(super::selected::Destination::Unit { unit, line }));
         self.request_layout();
         self.revealed();
         self.set_status(format!(

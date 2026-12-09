@@ -1191,8 +1191,8 @@ impl App {
     #[tracing::instrument(skip_all)]
     pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
         self.publish();
-        let size = terminal.size()?;
-        let area = Rect::new(0, 0, size.width, size.height);
+        terminal.autoresize()?;
+        let area = terminal.get_frame().area();
         self.follow_field();
         // The model reads and decodes images only while the terminal shows them.
         let shows = self.images.cell().is_some();
@@ -1237,7 +1237,6 @@ impl App {
         // failed write there is reported with `eprintln!`, which panics on a terminal that went
         // away.
         let drawing = tracing::info_span!("terminal_draw").entered();
-        terminal.autoresize()?;
         let mut frame = terminal.get_frame();
         let scene = Scene {
             palette,
@@ -1264,8 +1263,9 @@ impl App {
             list,
             first: first_row(self.model(), list),
         });
+        self.driver.did_draw_diff(drawn.diff);
         let dropped = self.update(|model| {
-            drawn.into_iter().fold(false, |dropped, (pane, rows)| {
+            drawn.text.into_iter().fold(false, |dropped, (pane, rows)| {
                 model.show_text(pane, rows) || dropped
             })
         });

@@ -155,6 +155,12 @@ impl Model {
     pub(super) fn toggle_buffer(&mut self) {
         if self.mode == Mode::Buffer {
             self.leave_buffer();
+        } else if self.mode == Mode::Diff
+            && !self.shows_data()
+            && !self.layout_pending_initial()
+            && self.hunk().is_none()
+        {
+            self.say_no_hunk();
         } else {
             self.enter_buffer();
         }
@@ -163,6 +169,10 @@ impl Model {
     /// Opens the selected file as a buffer, with the cursor on the selected hunk; from a
     /// folder's diff, the selected hunk's file.
     pub(super) fn enter_buffer(&mut self) {
+        self.enter_buffer_at(self.hunk());
+    }
+
+    pub(super) fn enter_buffer_at(&mut self, hunk: Option<usize>) {
         let Some(path) = self.diff_file().map(str::to_owned) else {
             if self.folder.is_some() {
                 self.open_from_folder(true);
@@ -188,7 +198,7 @@ impl Model {
             self.set_status("This file is binary or not read yet.");
             return;
         };
-        let selected = self.rows.hunks.get(self.hunk);
+        let selected = hunk.and_then(|hunk| self.rows.hunks.get(hunk));
         // A data view's selected entry opens at its first line in the new version.
         let start_row = self.entry_head_line().or_else(|| {
             selected.and_then(|hunk| match hunk.at() {

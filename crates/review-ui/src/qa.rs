@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 
-use crate::model::{DataState, Model, Phase};
+use crate::model::{DataState, Mode, Model, Phase};
 use crate::paint::{Palette, bars, files};
 use crate::rows::{Body, Cell};
 use crate::state::{self, Progress};
@@ -111,7 +111,8 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
 fn put_review(answer: &mut Map<String, Value>, model: &Model) {
     let hunk_units = model.hunk_units();
     let hunk_badges: Vec<String> = model
-        .hunk_badge(model.hunk)
+        .hunk()
+        .and_then(|hunk| model.hunk_badge(hunk))
         .into_iter()
         .map(|badge| format!("{badge:?}"))
         .collect();
@@ -161,7 +162,7 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
                     .is_some_and(|syntax| syntax.head.is_some() || syntax.base.is_some())
             ),
         ),
-        ("hunk", json!(model.hunk)),
+        ("hunk", json!(model.hunk())),
         ("hunks", json!(model.rows.hunks.len())),
         (
             "hunk_units",
@@ -181,13 +182,17 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
             "hunk_rows",
             json!(
                 model
-                    .hunk_rows
-                    .get(model.hunk)
+                    .hunk()
+                    .and_then(|hunk| model.hunk_rows.get(hunk))
                     .map(|rows| [rows.start, rows.end])
             ),
         ),
         ("pending", json!(model.pending.len())),
         ("queued", json!(model.saves_waiting())),
+        (
+            "target_file",
+            json!(model.hunk_section().map(|section| &section.path)),
+        ),
         ("row_count", json!(model.rows.screen.len())),
     ];
     answer.extend(entries.map(|(key, value)| (key.to_owned(), value)));
@@ -369,6 +374,14 @@ fn find(model: &Model) -> Value {
             "matches": find.matches.len(),
             "current": find.current,
             "current_column": current.map(|found| format!("{:?}", found.column)),
+            "current_file": current.and_then(|found| {
+                if find.target == Mode::Buffer {
+                    model.buffer.as_ref().map(crate::model::buffer::Buffer::title)
+                } else {
+                    model.rows.rows.get(found.row).and_then(|row| model.rows.files.get(row.file))
+                        .map(|section| section.path.as_str())
+                }
+            }),
             "editing": find.editing,
         })
     }))

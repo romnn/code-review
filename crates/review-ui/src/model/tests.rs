@@ -204,6 +204,13 @@ impl Host {
         self.try_update(|model| model.dispatch(action));
     }
 
+    /// Draws after the scroll settles, keeping the geometry of the previous frame.
+    fn review_frame(&mut self) {
+        self.try_update(|model| {
+            layout_frame(model, *model.geometry(), Instant::now() + scroll::DURATION);
+        });
+    }
+
     /// Delivers a key bound to `action` as a front end does, `held` saying whether it repeats.
     fn key(&mut self, action: Action, held: bool) {
         self.try_update(|model| model.key(action, held));
@@ -301,6 +308,26 @@ fn loaded(review: Review) -> Loaded {
         initial: super::InitialReview::Verified(history),
         found: None,
     }
+}
+
+/// Draws a frame at the test geometry and reports the screen rows it showed.
+fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) -> bool {
+    let running = model.layout(geometry, now);
+    let offset = model.diff_scroll.offset();
+    let height = model.grid().viewports.of(List::Diff).unwrap_or_default();
+    let first = scroll::whole_rows(offset);
+    let end = match model.settings.front_end {
+        FrontEnd::Terminal => first + scroll::whole_rows(height),
+        FrontEnd::Window => scroll::whole_rows((offset + height).ceil()),
+    }
+    .min(model.rows.screen.len());
+    let painted = if model.list_shown(List::Diff) {
+        first.min(end)..end
+    } else {
+        0..0
+    };
+    model.did_draw_diff(painted);
+    running
 }
 
 /// The configuration's defaults, with no configuration file.
@@ -431,7 +458,7 @@ fn a_quick_round_trip_returns_to_the_place_left_and_marks_what_shows() {
     host.dispatch(Action::PreviousHunk);
     host.dispatch(Action::NextHunk);
     lay_out(&mut host);
-    let hunk = host.model().hunk;
+    let hunk = host.model().hunk().unwrap();
     assert!(hunk > 0, "the engine has hunks to move through");
     let units = host.model().hunk_units();
     let top = host.model().diff_scroll.target();
@@ -450,12 +477,13 @@ fn a_quick_round_trip_returns_to_the_place_left_and_marks_what_shows() {
     let model = host.model();
     assert_eq!(model.selected.as_deref(), Some(engine));
     assert_eq!(model.rows.files[0].path, engine);
-    assert_eq!(model.hunk, hunk);
+    assert_eq!(model.hunk().unwrap(), hunk);
     assert_eq!(model.hunk_units(), units);
     assert!((model.diff_scroll.target() - top).abs() < f64::EPSILON);
 
     // The mark lands on that hunk.
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let saved = host.run_job();
     host.complete(saved);
@@ -506,6 +534,7 @@ fn a_mark_landing_after_moving_on_keeps_the_next_file_in_place() {
         .to_owned();
     host.update(|model| model.show_file(&other));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(host.jobs.len(), 1, "the mark is being saved");
 
@@ -521,7 +550,7 @@ fn a_mark_landing_after_moving_on_keeps_the_next_file_in_place() {
     host.dispatch(Action::TreeDown);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
     assert_eq!(host.model().rows.files[0].path, engine);
-    let opened_at = host.model().hunk;
+    let opened_at = host.model().hunk().unwrap();
 
     // The mark lands: the tree takes it in, and the engine stays at the hunk it opened at.
     let saved = host.run_job();
@@ -529,20 +558,20 @@ fn a_mark_landing_after_moving_on_keeps_the_next_file_in_place() {
     assert!(!host.model().saving);
     let model = host.model();
     assert_eq!(model.rows.files[0].path, engine);
-    assert_eq!(model.hunk, opened_at);
+    assert_eq!(model.hunk().unwrap(), opened_at);
     let view = model.view().unwrap();
     let approved = |hunk: usize| {
         crate::state::badges(&view, &[model.rows.hunks[hunk].unit], &model.pending)
             .into_iter()
             .all(crate::state::is_approved)
     };
-    assert!(model.hunk > 0);
+    assert!(model.hunk().unwrap() > 0);
     assert!(
-        (0..model.hunk).all(approved),
+        (0..model.hunk().unwrap()).all(approved),
         "every hunk before is approved"
     );
     assert!(
-        !approved(model.hunk),
+        !approved(model.hunk().unwrap()),
         "the selected hunk needs the reviewer"
     );
 }
@@ -1008,6 +1037,7 @@ fn a_saved_pull_request_shows_its_approvals_before_syncing() {
     show_opened(&mut host);
     assert_eq!(host.model().file_totals(), (1, 1));
     assert!(host.model().sync.step().is_some(), "sync can happen now");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().status.starts_with("Not marked while syncing"));
     assert!(host.model().pending.is_empty());
@@ -1347,6 +1377,7 @@ fn quitting_waits_for_queued_marks() {
     // The engine's last two hunks are approved, the third press resetting the last again,
     // which is the mark whose loss would leave code approved.
     for _ in 0..3 {
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     assert_eq!(host.model().saves.len(), 2, "one mark saves, two wait");
@@ -1423,6 +1454,7 @@ fn marks_are_refused_while_quitting_waits() {
         .map(|hunk| (hunk.unit, MarkVerdict::Unseen))
         .collect();
     let before = recorded(&host.review, &units);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let wanted = host.model().pending.clone();
     host.dispatch(Action::Quit);
@@ -1433,6 +1465,7 @@ fn marks_are_refused_while_quitting_waits() {
         Action::ToggleFlag,
         Action::ResetReview,
     ] {
+        host.review_frame();
         host.dispatch(action);
         assert!(host.model().saves.is_empty(), "{action:?} queued nothing");
         assert_eq!(host.model().pending, wanted, "{action:?} changed nothing");
@@ -1459,6 +1492,7 @@ fn a_second_quit_while_waiting_drops_nothing() {
     host.update(|model| model.show_file("src/parser.rs"));
     host.dispatch(Action::FocusDiff);
     for _ in 0..3 {
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     assert_eq!(host.model().saves.len(), 2, "one mark saves, two wait");
@@ -1521,6 +1555,7 @@ fn a_failed_mark_stops_quitting() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
 
@@ -1555,6 +1590,7 @@ fn a_mark_after_a_stopped_quit_makes_the_next_quit_ordinary() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
     let data = data_dir(&host);
@@ -1563,6 +1599,7 @@ fn a_mark_after_a_stopped_quit_makes_the_next_quit_ordinary() {
     set_writable(&data, true);
     assert_eq!(host.model().quitting, Quitting::Stopped);
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(host.model().quitting, Quitting::No);
     let wanted = host.model().pending.clone();
@@ -1588,6 +1625,7 @@ fn failing_queued_marks_need_exactly_two_quits() {
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
     for _ in 0..3 {
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     host.dispatch(Action::Quit);
@@ -1607,6 +1645,7 @@ fn failing_queued_marks_need_exactly_two_quits() {
     host.update(|model| model.show_file("src/parser.rs"));
     host.dispatch(Action::FocusDiff);
     for _ in 0..3 {
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     assert_eq!(host.model().saves.len(), 2);
@@ -1663,7 +1702,9 @@ fn an_unattended_quit_is_not_cancelled_by_a_failed_mark() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.update(|model| model.quit(QuitKind::Unattended));
 
@@ -1686,7 +1727,9 @@ fn an_unattended_quit_is_not_cancelled_by_a_failed_mark() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
     let data = data_dir(&host);
@@ -1764,7 +1807,7 @@ fn the_review_opens_where_the_reviewer_quit() {
     for _ in 0..5 {
         host.dispatch(Action::NextHunk);
     }
-    assert_eq!(host.model().hunk, 5);
+    assert_eq!(host.model().hunk().unwrap(), 5);
     assert!(host.jobs.is_empty(), "moving around saves nothing");
     host.dispatch(Action::Quit);
     host.settle();
@@ -1772,7 +1815,7 @@ fn the_review_opens_where_the_reviewer_quit() {
 
     let host = Host::open(reopen());
     assert_eq!(host.model().selected.as_deref(), Some("server.go"));
-    assert_eq!(host.model().hunk, 5);
+    assert_eq!(host.model().hunk().unwrap(), 5);
 
     let review = reopen();
     let save = |place: crate::folders::Place| {
@@ -1800,7 +1843,7 @@ fn the_review_opens_where_the_reviewer_quit() {
     let host = Host::open(reopen());
     assert_eq!(host.model().selected.as_deref(), Some("src/engine.rs"));
     assert_eq!(
-        host.model().hunk,
+        host.model().hunk().unwrap(),
         2,
         "at its first hunk that needs the reviewer"
     );
@@ -1924,7 +1967,11 @@ fn marked_words_show_on_marks_in_the_themes_colors() {
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
-    assert_eq!(host.model().hunk, 2, "the rewrite is the hunk to review");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        2,
+        "the rewrite is the hunk to review"
+    );
     let (themes, styles) = {
         let settings = &host.model().settings;
         (settings.themes.clone(), settings.styles.clone())
@@ -2057,7 +2104,7 @@ fn selection_and_flash_change_only_backgrounds() {
             host.dispatch(Action::Copy);
             let flashed = painted_bytes(host.model(), rows.clone());
             let ends = host.model().flash_ends().unwrap();
-            host.update(|model| model.layout(fixed_window(), ends));
+            host.update(|model| layout_frame(model, fixed_window(), ends));
             for shown in [&selected, &flashed] {
                 let pairs = plain.iter().flatten().zip(shown.iter().flatten());
                 for ((color, under), (shown_color, behind)) in pairs {
@@ -2197,7 +2244,7 @@ fn the_buffer_keeps_syntax_colors_under_the_selection() {
             );
         }
         let ends = host.model().flash_ends().unwrap();
-        host.update(|model| model.layout(fixed_window(), ends));
+        host.update(|model| layout_frame(model, fixed_window(), ends));
     }
 }
 
@@ -2776,7 +2823,7 @@ fn enter_brings_the_other_end_of_a_same_file_move_into_view() {
             ),
             "following hunk {from} shows the note at hunk {to} on screen rows {screen:?}"
         );
-        assert_eq!(model.hunk, to);
+        assert_eq!(model.hunk().unwrap(), to);
     }
 }
 
@@ -2993,10 +3040,10 @@ fn a_copy_flashes_what_it_copied() {
     assert_eq!(tint(host.model()), palette.copied);
     assert!(host.model().busy());
     let early = ends.checked_sub(Duration::from_millis(1)).unwrap();
-    let running = host.update(|model| model.layout(fixed_window(), early));
+    let running = host.update(|model| layout_frame(model, fixed_window(), early));
     assert!(running, "the frame before the end asks for the next");
     assert_eq!(tint(host.model()), palette.copied);
-    let running = host.update(|model| model.layout(fixed_window(), ends));
+    let running = host.update(|model| layout_frame(model, fixed_window(), ends));
     assert!(!running);
     assert_eq!(host.model().flash_ends(), None);
     assert_eq!(tint(host.model()), palette.selection);
@@ -3098,7 +3145,7 @@ fn the_buffer_acts_on_the_hunk_it_was_opened_from() {
         assert_eq!(model.buffer_hunk(), Some(hunk));
         host.dispatch(Action::ToggleBuffer);
         assert_eq!(
-            host.model().hunk,
+            host.model().hunk().unwrap(),
             hunk,
             "back at the hunk it was opened from"
         );
@@ -3145,7 +3192,7 @@ fn a_copy_under_the_buffers_cursor_flashes() {
     let character = 0..1;
     assert_eq!(line(host.model()).selected, [character]);
     let ends = host.model().flash_ends().unwrap();
-    host.update(|model| model.layout(fixed_window(), ends));
+    host.update(|model| layout_frame(model, fixed_window(), ends));
     // Then the cursor's block again.
     assert_eq!(first(host.model()), Some(palette.text));
     assert!(
@@ -3180,7 +3227,7 @@ fn without_navigate_a_press_only_selects() {
     let mut host = Host::open_with(demo(dir.path()), settings);
     let (row, line) = engine_line(&mut host);
     host.dispatch(Action::FirstHunk);
-    let hunk = host.model().hunk;
+    let hunk = host.model().hunk().unwrap();
     let other = (0..host.model().rows.rows.len())
         .rev()
         .find(|&other| {
@@ -3190,7 +3237,11 @@ fn without_navigate_a_press_only_selects() {
         })
         .unwrap();
     host.update(|model| model.press_text(text_press(other, 0)));
-    assert_eq!(host.model().hunk, hunk, "the press selected no hunk");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        hunk,
+        "the press selected no hunk"
+    );
     host.update(|model| model.press_text(text_press(row, 0)));
     host.update(|model| drag_to(model, TextPos { row, col: 4 }));
     host.update(release);
@@ -4411,7 +4462,7 @@ fn without_select_a_press_only_navigates() {
     let mut host = Host::open_with(demo(dir.path()), settings);
     engine_line(&mut host);
     host.dispatch(Action::FirstHunk);
-    let first = host.model().hunk;
+    let first = host.model().hunk().unwrap();
     let (row, hunk) = (0..host.model().rows.rows.len())
         .rev()
         .find_map(|row| {
@@ -4423,7 +4474,7 @@ fn without_select_a_press_only_navigates() {
     host.update(|model| drag_to(model, TextPos { row, col: 4 }));
     host.update(release);
     assert_eq!(host.model().selection(), None);
-    assert_eq!(host.model().hunk, hunk);
+    assert_eq!(host.model().hunk().unwrap(), hunk);
 }
 
 /// With `[tui.mouse] scroll` off, the wheel and a sideways turn move nothing, while the scroll and
@@ -4482,7 +4533,7 @@ fn text_press(row: usize, col: usize) -> TextPress {
 
 /// Runs a frame's layout phase in the fixed window, as a front end does before it draws.
 fn lay_out(host: &mut Host) {
-    host.update(|model| model.layout(fixed_window(), Instant::now()));
+    host.update(|model| layout_frame(model, fixed_window(), Instant::now()));
 }
 
 /// A note wider than the diff, such as a symlink's entry before a change, can be panned to its
@@ -4759,7 +4810,7 @@ fn a_finished_side_shows_no_change_bar() {
         diff_half: 20.0,
         ..fixed_window()
     };
-    host.update(|model| model.layout(narrow, Instant::now()));
+    host.update(|model| layout_frame(model, narrow, Instant::now()));
     let model = host.model();
     let palette = Palette::of(model);
     // A screen row with a line on its left whose piece ended on an earlier screen row.
@@ -4803,7 +4854,7 @@ fn another_layout_shows_the_wrapped_line_from_its_start() {
         },
         ..fixed_window()
     };
-    host.update(|model| model.layout(narrow, Instant::now()));
+    host.update(|model| layout_frame(model, narrow, Instant::now()));
     let model = host.model();
     let (row, screen) = (0..model.rows.rows.len())
         .map(|row| (row, model.rows.screen_rows(row)))
@@ -4817,7 +4868,7 @@ fn another_layout_shows_the_wrapped_line_from_its_start() {
         .line;
     host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
     host.dispatch(Action::ToggleLayout);
-    host.update(|model| model.layout(narrow, Instant::now()));
+    host.update(|model| layout_frame(model, narrow, Instant::now()));
     let model = host.model();
     assert!(model.side_by_side());
     let top = scroll::whole_rows(model.diff_scroll.offset());
@@ -4850,7 +4901,7 @@ fn a_remembered_place_shows_the_wrapped_line_from_its_start() {
         },
         ..fixed_window()
     };
-    host.update(|model| model.layout(short, Instant::now()));
+    host.update(|model| layout_frame(model, short, Instant::now()));
     let model = host.model();
     let (row, screen) = (0..model.rows.rows.len())
         .map(|row| (row, model.rows.screen_rows(row)))
@@ -4865,9 +4916,9 @@ fn a_remembered_place_shows_the_wrapped_line_from_its_start() {
     host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
     host.update(|model| model.show_file("src/format.rs"));
     host.dispatch(Action::ToggleLayout);
-    host.update(|model| model.layout(short, Instant::now()));
+    host.update(|model| layout_frame(model, short, Instant::now()));
     host.update(|model| model.show_file("src/engine.rs"));
-    host.update(|model| model.layout(short, Instant::now()));
+    host.update(|model| layout_frame(model, short, Instant::now()));
     let model = host.model();
     let top = scroll::whole_rows(model.diff_scroll.offset());
     let piece = &model.rows.screen[top];
@@ -5001,7 +5052,7 @@ fn a_match_on_a_wrapped_piece_shows() {
         diff_list: 12.0,
         ..fixed_window()
     };
-    host.update(|model| model.layout(narrow, Instant::now()));
+    host.update(|model| layout_frame(model, narrow, Instant::now()));
     // The last piece of the last line that wraps, which is far down the file.
     let model = host.model();
     let (row, screen) = (0..model.rows.rows.len())
@@ -5045,7 +5096,7 @@ fn a_tall_match_shows_whole() {
         },
         ..fixed_window()
     };
-    host.update(|model| model.layout(short, Instant::now()));
+    host.update(|model| layout_frame(model, short, Instant::now()));
     // Seven screen rows of the last line without deleted text that wraps onto eight or more.
     let model = host.model();
     let (row, screen) = (0..model.rows.rows.len())
@@ -5115,7 +5166,7 @@ fn a_resize_rewraps_and_keeps_the_selection_and_the_place() {
         diff_list: 30.0,
         ..fixed_window()
     };
-    host.update(|model| model.layout(narrower, Instant::now()));
+    host.update(|model| layout_frame(model, narrower, Instant::now()));
     let model = host.model();
     assert_eq!(model.rows.wrapped.map(|room| room.whole), Some(30));
     assert_eq!(model.selected_text(), selected, "the same text selected");
@@ -5181,7 +5232,7 @@ fn the_diff_can_pan_past_its_cell_estimates_to_drawn_code() {
     };
     let end = |host: &mut Host, geometry| {
         host.update(|model| {
-            model.layout(geometry, Instant::now());
+            layout_frame(model, geometry, Instant::now());
             model.set_text_offset(f64::MAX);
         });
         host.model().diff_text().offset()
@@ -5261,7 +5312,7 @@ fn the_buffer_waits_for_its_width_to_follow_its_cursor_sideways() {
         },
         ..window
     };
-    host.update(|model| model.layout(unmeasured, Instant::now()));
+    host.update(|model| layout_frame(model, unmeasured, Instant::now()));
     host.dispatch(Action::ToggleBuffer);
     let buffer = host.model().buffer.as_ref().unwrap();
     let row = buffer
@@ -5282,7 +5333,7 @@ fn the_buffer_waits_for_its_width_to_follow_its_cursor_sideways() {
 
     // The first layout with the list's width shows the cursor with four cells after it, and
     // with its height centers the cursor's line.
-    host.update(|model| model.layout(window, Instant::now()));
+    host.update(|model| layout_frame(model, window, Instant::now()));
     assert_eq!(offset(&host), scroll::rows(column) + 1.0 + 4.0 - CODE_ROOM);
     let rows = host.model().list_rows(List::Buffer);
     assert_eq!(
@@ -5292,7 +5343,7 @@ fn the_buffer_waits_for_its_width_to_follow_its_cursor_sideways() {
     // Later layouts leave the reviewer's own pan alone.
     host.update(|model| model.pan_buffer(-3.0));
     let panned = offset(&host);
-    host.update(|model| model.layout(window, Instant::now()));
+    host.update(|model| layout_frame(model, window, Instant::now()));
     assert_eq!(offset(&host), panned);
 }
 
@@ -5322,12 +5373,12 @@ fn the_buffer_cursor_keeps_in_view_when_its_room_narrows() {
         buffer_list: scroll::float(column) + 24.0,
         ..window
     };
-    host.update(|model| model.layout(wide, Instant::now()));
+    host.update(|model| layout_frame(model, wide, Instant::now()));
     host.update(|model| model.set_buffer_cursor(row, column));
     assert_eq!(offset(&host), 0.0, "the cursor shows at the left edge");
 
     // The room narrows to forty cells, which end before the cursor.
-    host.update(|model| model.layout(window, Instant::now()));
+    host.update(|model| layout_frame(model, window, Instant::now()));
     assert_eq!(offset(&host), scroll::rows(column) + 1.0 + 4.0 - CODE_ROOM);
 
     // A cursor the reviewer panned out of view stays out of view when the room changes.
@@ -5339,7 +5390,7 @@ fn the_buffer_cursor_keeps_in_view_when_its_room_narrows() {
         buffer_list: window.buffer_list - 2.0,
         ..window
     };
-    host.update(|model| model.layout(narrower, Instant::now()));
+    host.update(|model| layout_frame(model, narrower, Instant::now()));
     assert_eq!(offset(&host), 3.0, "the reviewer's pan is kept");
 }
 
@@ -5738,12 +5789,17 @@ fn formatting_only_hunks_are_approved_automatically() {
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
     // The demo accepted the first hunk; the reflow, the second, needs no mark.
-    assert_eq!(host.model().hunk, 2, "the diff opens past the reflow");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        2,
+        "the diff opens past the reflow"
+    );
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Auto]);
     let (reviewed, _) = host.model().totals();
     assert_eq!(host.model().auto_approved(), 10);
 
     // Approving the one open hunk finishes the file.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert!(!host.model().file_open(), "the file needs nothing more");
@@ -5751,6 +5807,7 @@ fn formatting_only_hunks_are_approved_automatically() {
 
     // Space on the reflow resets it explicitly, and it needs review again.
     host.dispatch(Action::PreviousHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         host.model()
@@ -5829,7 +5886,7 @@ fn n_and_shift_n_step_through_the_visible_files() {
     host.dispatch(Action::PreviousFile);
     assert_eq!(shown(host.model()), "src/engine.rs");
     assert_eq!(
-        host.model().hunk,
+        host.model().hunk().unwrap(),
         2,
         "at its first hunk that needs the reviewer"
     );
@@ -6810,7 +6867,7 @@ fn a_renamed_files_header_stays_at_the_top() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     // The section whose header is at the top, and the path it was renamed from.
     let top = |model: &Model| {
@@ -6862,7 +6919,7 @@ fn a_reverted_hunks_line_is_not_found_in_another_file() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
     let folder = folder_at(host.model(), "dir");
@@ -7024,6 +7081,17 @@ fn a_full_data_directory_says_so_once() {
     assert_eq!(host.model().status, "storage full: run `cr drop`");
 }
 
+fn diff_text_shown(model: &Model) -> String {
+    model
+        .rows
+        .rows
+        .iter()
+        .flat_map(rows::Row::cells)
+        .map(|cell| cell.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The text the selected hunk adds.
 fn selected_text(model: &Model) -> String {
     let view = model.view().unwrap();
@@ -7061,7 +7129,7 @@ fn a_live_review_shows_an_edit_and_keeps_the_place() {
     );
     assert_eq!(model.shown, shown + 1);
     assert_eq!(model.selected.as_deref(), Some("a.rs"));
-    assert_eq!(model.hunk, 1);
+    assert_eq!(model.hunk().unwrap(), 1);
     assert!(selected_text(model).contains("two"));
     assert_eq!(
         model.folds.units,
@@ -7079,7 +7147,7 @@ fn a_capture_keeps_the_outcome_of_the_last_action() {
     host.update(|model| model.fail("Could not record the approval."));
     edit_and_capture(&mut host, &repo, "uno", "two");
     assert!(
-        selected_text(host.model()).contains("uno"),
+        diff_text_shown(host.model()).contains("uno"),
         "the capture shows"
     );
     assert_eq!(host.model().status, "Could not record the approval.");
@@ -7091,7 +7159,9 @@ fn a_capture_keeps_the_outcome_of_the_last_action() {
 fn a_capture_clears_what_the_status_said_about_the_last_one() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(host.model().totals(), (2, 2));
@@ -7124,15 +7194,20 @@ fn a_refresh_never_answers_over_a_newer_outcome() {
     assert_eq!(host.model().status, "");
 }
 
-/// A review key on a hunk that just changed marks it at once, as the last frame showed it;
-/// marking records the capture it was made on.
+/// A changed hunk loses the cursor. Selecting it again makes it possible to mark its capture.
 #[test]
-fn a_review_key_on_a_hunk_that_just_changed_marks_it() {
+fn a_capture_requires_selecting_a_changed_hunk_again() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     edit_and_capture(&mut host, &repo, "uno", "two");
-    assert!(selected_text(host.model()).contains("uno"));
+    assert!(diff_text_shown(host.model()).contains("uno"));
+    assert_eq!(host.model().hunk(), None);
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().pending.is_empty());
+    host.dispatch(Action::FirstHunk);
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "the mark is queued");
     host.settle();
@@ -7150,6 +7225,7 @@ fn a_key_before_the_next_frame_acts_on_what_the_last_frame_showed() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     edit_and_capture(&mut host, &repo, "uno", "two");
+    host.dispatch(Action::FirstHunk);
     let shown = host.model().shown;
 
     std::fs::write(repo.join("a.rs"), two_hunks("tres", "two")).unwrap();
@@ -7165,6 +7241,7 @@ fn a_key_before_the_next_frame_acts_on_what_the_last_frame_showed() {
     assert_eq!(host.model().shown, shown);
     assert!(selected_text(host.model()).contains("uno"));
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     let review = host.review.clone();
@@ -7288,12 +7365,15 @@ fn a_key_held_across_a_change_never_marks_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     edit_and_capture(&mut host, &repo, "uno", "two");
+    host.dispatch(Action::FirstHunk);
     host.update(Model::hold);
     edit_and_capture(&mut host, &repo, "tres", "two");
     host.key(Action::ToggleApprove, true);
     assert!(host.model().status.starts_with("Not marked"), "still held");
     assert!(host.model().saves.is_empty());
 
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "a new press marks");
 }
@@ -7305,6 +7385,7 @@ fn a_capture_waits_for_marks_and_is_taken_again() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().saves.is_empty() || host.model().saving);
 
@@ -7361,7 +7442,7 @@ fn a_capture_of_another_snapshot_is_taken_again() {
     host.dispatch(Action::CloseOverlay);
     host.draw();
     assert_eq!(host.model().shown, shown + 1);
-    assert!(selected_text(host.model()).contains("uno"));
+    assert!(diff_text_shown(host.model()).contains("uno"));
 
     host.settle();
     let model = host.model();
@@ -7376,7 +7457,8 @@ fn a_capture_of_another_snapshot_is_taken_again() {
     // Compared with the snapshot on screen, the top hunk did not change, so it takes a mark;
     // compared with the one before, it would have, and would refuse it.
     host.dispatch(Action::FirstHunk);
-    assert!(selected_text(host.model()).contains("uno"));
+    assert!(diff_text_shown(host.model()).contains("uno"));
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "{}", host.model().status);
 }
@@ -7400,7 +7482,7 @@ fn the_watch_brings_a_change_to_the_window() {
         assert_eq!(host.waits.len(), 1, "the next wait starts");
     }
     host.settle();
-    assert!(selected_text(host.model()).contains("uno"));
+    assert!(diff_text_shown(host.model()).contains("uno"));
 }
 
 /// Once the watch could not watch a directory, as when the system's limit on watches is
@@ -8000,7 +8082,7 @@ fn a_capture_that_read_trust_before_a_revocation_never_shows_it() {
     // The capture shows with the next frame, without its reading of the grant.
     host.draw();
     assert!(
-        selected_text(host.model()).contains("uno"),
+        diff_text_shown(host.model()).contains("uno"),
         "the capture shows"
     );
     assert_eq!(host.model().trust, Trust::Denied, "the revocation shows");
@@ -8087,6 +8169,7 @@ fn quitting_waits_for_trust_and_the_engine() {
 
     // A mark saves while the reviewer quits; no decision on trust is taken meanwhile.
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
     host.dispatch(Action::ToggleTrust);
@@ -8272,7 +8355,7 @@ fn a_review_buffer_keeps_its_hunk_under_the_cursor() {
     edit_and_capture(&mut host, &repo, &more, "two");
     let model = host.model();
     assert_eq!(model.mode, Mode::Buffer);
-    assert_eq!(model.buffer_hunk(), Some(model.hunk));
+    assert_eq!(model.buffer_hunk(), Some(model.hunk().unwrap()));
     assert!(selected_text(model).contains("two"));
 }
 
@@ -8308,7 +8391,7 @@ fn a_capture_leaves_the_buffer_of_a_folder_that_disappears() {
     assert!(model.buffer.is_none());
     assert_eq!(model.folder(), None);
     assert_eq!(model.shown_file(), Some("z.rs"));
-    assert_eq!(hunk_file(model), "z.rs");
+    assert_eq!(model.hunk(), None);
 }
 
 /// A folder the tree cursor lands on because the one under it went takes the review keys as
@@ -8341,6 +8424,7 @@ fn a_folder_the_cursor_lands_on_takes_review_keys_once_shown() {
     host.update(|model| model.capture(false));
     host.settle();
     assert_eq!(host.model().tree_node().unwrap().path, "y");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         host.model().status.starts_with("Approved y"),
@@ -8417,27 +8501,28 @@ fn hunk_keys_stay_in_the_file_by_default() {
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
     host.dispatch(Action::LastHunk);
-    let last = host.model().hunk;
+    let last = host.model().hunk().unwrap();
     host.dispatch(Action::NextHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
-    assert_eq!(host.model().hunk, last);
+    assert_eq!(host.model().hunk().unwrap(), last);
     assert_eq!(host.model().status, "This is the file's last hunk.");
     host.dispatch(Action::FirstHunk);
     host.dispatch(Action::PreviousHunk);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
     assert_eq!(host.model().status, "This is the file's first hunk.");
     // The engine's only open hunk is its last; past it `]` stays and names the next file, and
     // once it is approved, says the file is done.
     host.dispatch(Action::NextOpenHunk);
-    assert_eq!(host.model().hunk, 2);
+    assert_eq!(host.model().hunk().unwrap(), 2);
     let next = host.model().next_open_file().unwrap();
     host.dispatch(Action::NextOpenHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
-    assert_eq!(host.model().hunk, 2);
+    assert_eq!(host.model().hunk().unwrap(), 2);
     assert_eq!(
         host.model().status,
         format!("This is the file's last hunk to review; {next} is next.")
     );
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(
         host.model().status,
@@ -8470,11 +8555,15 @@ fn hunks_step_on_into_the_next_file() {
         "the whole file shows without hunk headers"
     );
     host.dispatch(Action::FirstHunk);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
     host.dispatch(Action::NextHunk);
-    assert_eq!(host.model().hunk, 1, "an approved hunk is a stop too");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        1,
+        "an approved hunk is a stop too"
+    );
     host.dispatch(Action::LastHunk);
-    let last = host.model().hunk;
+    let last = host.model().hunk().unwrap();
     let next = host
         .model()
         .adjacent_file(true)
@@ -8483,14 +8572,14 @@ fn hunks_step_on_into_the_next_file() {
     host.dispatch(Action::NextHunk);
     assert_eq!(host.model().selected.as_deref(), Some(next.as_str()));
     assert_eq!(host.model().rows.files[0].path, next);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
     assert!(
         !host.model().diff_scroll.animating(),
         "another file shows at its hunk at once, without a glide from its last place"
     );
     host.dispatch(Action::PreviousHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
-    assert_eq!(host.model().hunk, last);
+    assert_eq!(host.model().hunk().unwrap(), last);
 }
 
 /// `]` skips approved hunks and, with `[diff] cross_files`, goes on into the next file that
@@ -8507,12 +8596,12 @@ fn hunks_to_review_step_past_approved_ones_and_on_into_the_next_file() {
     // hunk is its last.
     host.dispatch(Action::FirstHunk);
     host.dispatch(Action::NextOpenHunk);
-    let open = host.model().hunk;
+    let open = host.model().hunk().unwrap();
     assert_eq!(open, 2);
     let next = host.model().next_open_file().unwrap();
     host.dispatch(Action::NextOpenHunk);
     assert_eq!(host.model().selected.as_deref(), Some(next.as_str()));
-    let hunk = host.model().hunk;
+    let hunk = host.model().hunk().unwrap();
     assert!(
         !hunk_badges(host.model(), hunk)
             .into_iter()
@@ -8520,12 +8609,16 @@ fn hunks_to_review_step_past_approved_ones_and_on_into_the_next_file() {
         "it lands on a hunk that needs the reviewer"
     );
     // Back before the next file's first open hunk is the engine's last one.
-    while host.model().open_hunk_before(host.model().hunk).is_some() {
+    while host
+        .model()
+        .open_hunk_before(host.model().hunk().unwrap())
+        .is_some()
+    {
         host.dispatch(Action::PreviousOpenHunk);
     }
     host.dispatch(Action::PreviousOpenHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
-    assert_eq!(host.model().hunk, open);
+    assert_eq!(host.model().hunk().unwrap(), open);
 }
 
 /// By default a hunk the keys go to shows with a fifth of the diff clear above it and, as far
@@ -8569,7 +8662,11 @@ fn a_file_opens_at_its_first_change() {
     host.update(|model| model.show_file("src/engine.rs"));
     lay_out(&mut host);
     let model = host.model();
-    assert_eq!(model.hunk, 2, "the first hunk that needs the reviewer");
+    assert_eq!(
+        model.hunk().unwrap(),
+        2,
+        "the first hunk that needs the reviewer"
+    );
     let viewport = model.grid().viewports.diff.unwrap();
     let start = scroll::rows(model.hunk_rows[2].start);
     let top = model.diff_scroll.offset();
@@ -8584,7 +8681,7 @@ fn a_file_opens_at_its_first_change() {
 
 /// Lays the window out once every eased scroll has arrived.
 fn settle_scroll(host: &mut Host) {
-    host.update(|model| model.layout(fixed_window(), Instant::now() + scroll::DURATION));
+    host.update(|model| layout_frame(model, fixed_window(), Instant::now() + scroll::DURATION));
 }
 
 /// The lines the diff's top row shows: its head and its base line.
@@ -8606,20 +8703,24 @@ fn scroll_mode_makes_the_hunk_keys_scroll() {
     host.dispatch(Action::FirstHunk);
     settle_scroll(&mut host);
     host.dispatch(Action::NextHunk);
-    assert_eq!(host.model().hunk, 1);
+    assert_eq!(host.model().hunk().unwrap(), 1);
     settle_scroll(&mut host);
     host.dispatch(Action::ToggleScrollMode);
     assert!(host.model().scroll_mode);
     let top = host.model().diff_scroll.target();
     host.dispatch(Action::NextHunk);
     assert!((host.model().diff_scroll.target() - (top + 1.0)).abs() < f64::EPSILON);
-    assert_eq!(host.model().hunk, 1, "the selection stays while it shows");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        1,
+        "the selection stays while it shows"
+    );
     host.dispatch(Action::PreviousHunk);
     assert!((host.model().diff_scroll.target() - top).abs() < f64::EPSILON);
     host.dispatch(Action::ToggleScrollMode);
     assert!(!host.model().scroll_mode);
     host.dispatch(Action::NextHunk);
-    assert_eq!(host.model().hunk, 2);
+    assert_eq!(host.model().hunk().unwrap(), 2);
 }
 
 /// Esc in scroll mode leaves it and goes back to the hunk it began at, however far the view
@@ -8639,12 +8740,16 @@ fn escape_leaves_scroll_mode_at_its_hunk() {
         host.dispatch(Action::NextHunk);
     }
     settle_scroll(&mut host);
-    assert_ne!(host.model().hunk, 1, "the selection followed the view");
+    assert_ne!(
+        host.model().hunk().unwrap(),
+        1,
+        "the selection followed the view"
+    );
     host.dispatch(Action::FocusTree);
     assert!(!host.model().scroll_mode);
     assert_eq!(host.model().mode, Mode::Diff);
     assert_eq!(
-        host.model().hunk,
+        host.model().hunk().unwrap(),
         1,
         "back at the hunk scroll mode began at"
     );
@@ -8683,11 +8788,11 @@ fn the_selected_hunk_follows_the_view() {
         settle_scroll(&mut host);
         let model = host.model();
         assert!(
-            on_screen(model, model.hunk)
+            on_screen(model, model.hunk().unwrap())
                 || !(0..model.hunk_rows.len()).any(|hunk| on_screen(model, hunk)),
             "the selected hunk shows whenever any does"
         );
-        moved |= model.hunk > 0;
+        moved |= model.hunk().unwrap() > 0;
     }
     assert!(moved, "scrolling down selects later hunks");
 
@@ -8701,7 +8806,7 @@ fn the_selected_hunk_follows_the_view() {
     settle_scroll(&mut host);
     let model = host.model();
     assert!(model.diff_scroll.offset() > before, "the track paged");
-    assert!(on_screen(model, model.hunk));
+    assert!(on_screen(model, model.hunk().unwrap()));
 }
 
 /// In the hunks view, an approved hunk folds the moment it is approved, while Space moves on to
@@ -8719,7 +8824,7 @@ fn a_saved_approval_keeps_the_line_at_the_top() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
@@ -8728,9 +8833,10 @@ fn a_saved_approval_keeps_the_line_at_the_top() {
     host.dispatch(Action::FirstHunk);
     host.dispatch(Action::NextHunk);
     settle(&mut host);
-    assert_eq!(host.model().hunk, 1);
+    assert_eq!(host.model().hunk().unwrap(), 1);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert_eq!(host.model().hunk, 2);
+    assert_eq!(host.model().hunk().unwrap(), 2);
     let folded = |model: &Model| {
         model
             .rows
@@ -8753,7 +8859,7 @@ fn a_saved_approval_keeps_the_line_at_the_top() {
         start >= top && start < top + 8.0,
         "the next hunk shows from its start"
     );
-    assert_eq!(model.hunk, 2, "and stays selected");
+    assert_eq!(model.hunk().unwrap(), 2, "and stays selected");
 }
 
 /// While an eased scroll is still on its way, the selection follows only what is on screen,
@@ -8773,9 +8879,9 @@ fn a_scroll_on_its_way_selects_nothing_unseen() {
     // its way however long the dispatch took.
     let before = Instant::now();
     host.dispatch(Action::HalfPageDown);
-    host.update(|model| model.layout(fixed_window(), before));
+    host.update(|model| layout_frame(model, fixed_window(), before));
     assert_eq!(host.model().hunk_units(), first, "nothing else showed yet");
-    host.dispatch(Action::ToggleApprove);
+    host.key(Action::ToggleApprove, false);
     let marked: Vec<UnitId> = host.model().pending.keys().copied().collect();
     assert!(
         marked.iter().all(|unit| first.contains(unit)),
@@ -8797,7 +8903,7 @@ fn switching_the_layout_keeps_the_place() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     // The head line the top row shows, on either side of a pair.
     let top_head = |model: &Model| {
@@ -8875,7 +8981,7 @@ fn a_pair_below_an_inserted_line_keeps_its_place() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     // The code of each side of the top row.
     let top = |model: &Model| -> Vec<Option<String>> {
@@ -8944,7 +9050,7 @@ fn the_view_keeps_the_place() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     let engine = "src/engine.rs";
     host.update(|model| model.show_file(engine));
@@ -8991,7 +9097,7 @@ fn hunks_can_land_in_the_middle() {
     host.dispatch(Action::FocusDiff);
     settle_scroll(&mut host);
     let centered = |model: &Model| {
-        let rows = &model.hunk_rows[model.hunk];
+        let rows = &model.hunk_rows[model.hunk().unwrap()];
         let viewport = model.grid().viewports.diff.unwrap();
         let expected = scroll::centered(
             viewport,
@@ -9007,7 +9113,11 @@ fn hunks_can_land_in_the_middle() {
     for _ in 1..host.model().hunk_rows.len() {
         host.dispatch(Action::NextHunk);
         settle_scroll(&mut host);
-        assert!(centered(host.model()), "hunk {}", host.model().hunk);
+        assert!(
+            centered(host.model()),
+            "hunk {}",
+            host.model().hunk().unwrap()
+        );
     }
 
     // With margins, `z z` still centers once.
@@ -9051,7 +9161,7 @@ fn the_last_hunk_of_a_long_file_lands_past_its_end() {
         let model = host.model();
         let viewport = model.grid().viewports.diff.unwrap();
         let rows = model.list_rows(List::Diff);
-        let hunk = model.hunk_rows[model.hunk].clone();
+        let hunk = model.hunk_rows[model.hunk().unwrap()].clone();
         let lands = landing(position, viewport, hunk.start, hunk.end);
         assert!(
             lands > crate::frame::max_offset(rows, Some(viewport)),
@@ -9109,7 +9219,7 @@ fn a_short_file_and_the_tree_end_at_their_last_row() {
         let model = host.model();
         let viewport = model.grid().viewports.diff.unwrap();
         let rows = model.list_rows(List::Diff);
-        let hunk = &model.hunk_rows[model.hunk];
+        let hunk = &model.hunk_rows[model.hunk().unwrap()];
         assert!(scroll::rows(rows) <= viewport, "the file fits");
         assert!(landing(position, viewport, hunk.start, hunk.end) > 0.0);
         assert_eq!(model.scroll_rows(List::Diff), rows);
@@ -9405,6 +9515,7 @@ fn a_new_branch_is_announced_and_moves_nothing() {
     assert_eq!(host.model().status, "Now on feat/renamed.");
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     host.settle();
     let history = host.review.history().unwrap();
@@ -9426,6 +9537,7 @@ fn a_capture_older_than_a_change_never_shows() {
     host.settle();
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
     let shown = host.model().shown;
 
     std::fs::write(repo.join("a.rs"), two_hunks("uno", "2")).unwrap();
@@ -9439,6 +9551,7 @@ fn a_capture_older_than_a_change_never_shows() {
     assert_eq!(host.model().shown, shown, "the older capture does not show");
     host.pass_loading();
     assert!(bar(host.model()).contains("updating…"));
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         !host.model().status.starts_with("Not marked"),
@@ -9473,6 +9586,7 @@ fn a_busy_checkout_keeps_the_view_and_takes_marks() {
     host.settle();
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
     let shown = host.model().shown;
 
     let merge_head = repo.join(".git/MERGE_HEAD");
@@ -9483,6 +9597,7 @@ fn a_busy_checkout_keeps_the_view_and_takes_marks() {
     let model = host.model();
     assert_eq!(model.shown, shown, "the view stays");
     assert!(bar(model).contains("git: merging"), "{}", bar(model));
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "the mark is queued");
     host.settle();
@@ -9617,6 +9732,7 @@ fn approving_what_is_committed_keeps_every_mark() {
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::LastHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleFlag);
     host.settle();
 
@@ -9773,6 +9889,7 @@ fn approved_checkout_host(dir: &Path) -> Host {
     host.update(Model::changed);
     host.settle();
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert!(log_of(dir).exists(), "the approval recorded the capture");
@@ -9802,6 +9919,7 @@ fn a_replaced_log_stops_the_review_and_says_so() {
     assert!(bar(model).contains("log replaced"));
     host.update(Model::changed);
     assert!(host.jobs.is_empty(), "nothing is captured any more");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert!(
@@ -9823,6 +9941,7 @@ fn a_mark_on_a_replaced_log_writes_nothing_and_stops_the_review() {
     let first = text.lines().next().unwrap();
     std::fs::write(&log, format!("{first}\n")).unwrap();
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "the mark shows at once");
     host.settle();
@@ -9855,6 +9974,7 @@ fn a_mark_a_replaced_log_refused_stops_the_quit_that_waited_for_it() {
     let first = text.lines().next().unwrap();
     std::fs::write(&log, format!("{first}\n")).unwrap();
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saves.is_empty(), "the mark is being saved");
     host.dispatch(Action::Quit);
@@ -9970,6 +10090,7 @@ fn a_change_under_way_still_takes_marks_on_the_capture_it_overlapped() {
     host.settle();
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
     let shown = host.model().shown;
 
     // A capture completes and shows; the notice of a write it overlapped arrives after it.
@@ -9979,8 +10100,10 @@ fn a_change_under_way_still_takes_marks_on_the_capture_it_overlapped() {
     host.complete(capture);
     host.draw();
     assert_eq!(host.model().shown, shown + 1);
+    host.dispatch(Action::FirstHunk);
     std::fs::write(repo.join("a.rs"), two_hunks("uno", "dos")).unwrap();
     host.update(Model::stirred);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         !host.model().status.starts_with("Not marked"),
@@ -10022,7 +10145,7 @@ fn a_checkpoint_shows_progress_mid_burst_while_keeping_updating() {
     host.update(Model::checkpoint);
     host.settle();
     assert_eq!(host.model().shown, shown + 1, "checkpoint shows mid-burst");
-    assert!(selected_text(host.model()).contains("mid"));
+    assert!(diff_text_shown(host.model()).contains("mid"));
     assert!(
         host.model().live.as_ref().unwrap().updating(),
         "updating stays visible until quiet"
@@ -10034,7 +10157,7 @@ fn a_checkpoint_shows_progress_mid_burst_while_keeping_updating() {
     host.update(Model::changed);
     host.settle();
     assert_eq!(host.model().shown, shown + 2);
-    assert!(selected_text(host.model()).contains("final"));
+    assert!(diff_text_shown(host.model()).contains("final"));
     assert!(!host.model().live.as_ref().unwrap().updating());
     assert!(!bar(host.model()).contains("updating…"));
 }
@@ -10073,7 +10196,7 @@ fn a_superseded_capture_skips_derivation_and_starts_its_successor() {
 
     host.settle();
     assert_eq!(host.model().shown, shown + 1);
-    assert!(selected_text(host.model()).contains("fresh"));
+    assert!(diff_text_shown(host.model()).contains("fresh"));
     assert!(!host.model().live.as_ref().unwrap().updating());
 }
 
@@ -10671,6 +10794,7 @@ fn a_mark_on_a_replaced_clone_stops_the_servers_and_the_review() {
     git_in(&repo, &["add", "--all"]);
     git_in(&repo, &["commit", "--quiet", "-m", "again"]);
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "the mark shows at once");
     let marked = host.run_newest_job();
@@ -10784,6 +10908,7 @@ fn rust_checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
 fn buffer_on_the_call(host: &mut Host) {
     host.update(|model| model.show_file("src/main.rs"));
     host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
     host.dispatch(Action::ToggleBuffer);
     host.update(|model| model.set_buffer_cursor(3, "    let _ = util::".len()));
     assert_eq!(host.model().mode, Mode::Buffer);
@@ -11094,6 +11219,7 @@ fn a_lookup_queued_before_the_review_ends_starts_no_server() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _repo) = live_host(dir.path());
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     let lookup = queued(&mut host);
@@ -11275,6 +11401,7 @@ fn a_revocation_stops_the_servers_before_it_is_recorded() {
     trust(&mut host);
     let process = looked_up(&mut host, dir.path());
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::ToggleTrust);
     let recording = |host: &Host| {
@@ -11553,6 +11680,653 @@ fn folder_host(dir: &Path, files: &[&str]) -> (Host, std::path::PathBuf) {
     (host, repo)
 }
 
+/// A folder diff with a match just below a.rs's change and well above b.rs's first change.
+fn folder_match_host(dir: &Path) -> (Host, std::path::PathBuf) {
+    folder_match_host_with_context(dir, 40)
+}
+
+pub(super) fn folder_match_layout(dir: &Path, layout: crate::config::DiffLayout) -> Arc<Layout> {
+    let dir = tempfile::tempdir_in(dir).unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    if host.model().rows.presentation.layout != layout {
+        host.dispatch(Action::ToggleLayout);
+        host.settle();
+        folder_match_frame(&mut host);
+    }
+    assert_eq!(host.model().rows.presentation.layout, layout);
+    Arc::clone(&host.model().rows)
+}
+
+fn folder_match_host_with_context(dir: &Path, context: usize) -> (Host, std::path::PathBuf) {
+    folder_match_host_with_a(
+        dir,
+        context,
+        "fn a() -> u32 { 1 }\n",
+        "fn a() -> u32 { 2 }\n",
+    )
+}
+
+fn folder_match_host_with_a(
+    dir: &Path,
+    context: usize,
+    a_before: &str,
+    a_after: &str,
+) -> (Host, std::path::PathBuf) {
+    let b = |first: u32, second: u32| {
+        formatdoc! {"
+            // {}anchor_token
+            {}const FIRST: u32 = {first};
+            {}const SECOND: u32 = {second};
+        ", "unchanged context ".repeat(5), "// before first change\n".repeat(32), "// between changes\n".repeat(32)}
+    };
+    let (b_before, b_after) = (b(1, 2), b(10, 20));
+    let (review, repo) = worktree_review_of(
+        dir,
+        &[
+            ("src/a.rs", a_before),
+            ("src/b.rs", &b_before),
+            ("src/c.rs", "fn c() -> u32 { 1 }\n"),
+        ],
+        &[
+            ("src/a.rs", a_after),
+            ("src/b.rs", &b_after),
+            ("src/c.rs", "fn c() -> u32 { 2 }\n"),
+        ],
+    );
+    let mut settings = hunks_apart();
+    settings.context = context;
+    settings.appearance.applied.layout = crate::config::DiffLayout::Unified;
+    let mut host = Host::open_with(review, settings);
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    folder_match_frame(&mut host);
+    host.dispatch(Action::SwitchPane);
+    folder_match_frame(&mut host);
+    (host, repo)
+}
+
+fn folder_match_frame(host: &mut Host) {
+    let short = Geometry {
+        heights: Heights {
+            diff: Some(12.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    host.draw();
+    host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
+}
+
+/// Searches through the diff's find field and checks that both the match and the neighbouring
+/// file's hunk show, above b.rs's changes.
+fn find_folder_match(host: &mut Host) {
+    folder_search(host, "anchor_token");
+    host.dispatch(Action::NextFile);
+    folder_match_frame(host);
+
+    let model = host.model();
+    let find = model.search_of(Mode::Diff).unwrap();
+    let found = &find.matches[find.current.unwrap()];
+    let row = &model.rows.rows[found.row];
+    assert_eq!(model.rows.files[row.file].path, "src/b.rs");
+    assert_eq!(row.hunk, None);
+    let shows = |rows: &Range<usize>| {
+        scroll::shows(
+            rows,
+            model.diff_scroll.offset(),
+            model.grid().viewports.diff,
+        )
+    };
+    assert!(shows(&model.rows.screen_rows(found.row)), "the match shows");
+    assert!(shows(&model.hunk_rows[0]), "a.rs's hunk shows");
+    assert!(
+        !shows(&model.hunk_rows[1]),
+        "b.rs's first hunk is below the view"
+    );
+    assert!(
+        !shows(&model.hunk_rows[2]),
+        "b.rs's second hunk is below the view"
+    );
+}
+
+fn folder_search(host: &mut Host, query: &str) {
+    host.dispatch(Action::OpenFind);
+    folder_match_frame(host);
+    host.update(|model| model.edit_field(Field::Find, query));
+    folder_match_frame(host);
+    host.update(|model| model.submit_field(Field::Find));
+    folder_match_frame(host);
+}
+
+#[test]
+fn a_folder_match_opens_its_own_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    for key in [Action::ToggleBuffer, Action::Activate] {
+        find_folder_match(&mut host);
+        let model = host.model();
+        assert_eq!(hunk_file(model), "src/b.rs", "the cursor's file");
+        let palette = crate::paint::Palette::of(model);
+        let header = crate::paint::header::file_header(
+            model,
+            &palette,
+            crate::paint::Room {
+                budget: 120.0,
+                cell: 1.0,
+                gap: 1.0,
+            },
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(header.name.text, "b.rs");
+        assert_eq!(crate::paint::bars::hunk_place(model).unwrap().0, "hunk 2/4");
+        for row in model.hunk_rows[0].clone() {
+            assert!(!matches!(
+                crate::paint::code::frame(model, row),
+                crate::paint::code::Frame::Hunk { selected: true, .. }
+            ));
+        }
+        host.dispatch(key);
+        folder_match_frame(&mut host);
+        assert_eq!(host.model().diff_file(), Some("src/b.rs"));
+        if key == Action::ToggleBuffer {
+            assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+            host.dispatch(Action::ToggleBuffer);
+        }
+        host.dispatch(Action::FocusTree);
+        let folder = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(folder));
+        folder_match_frame(&mut host);
+        host.dispatch(Action::SwitchPane);
+        folder_match_frame(&mut host);
+    }
+}
+
+#[test]
+fn a_folder_match_marks_only_after_its_hunk_is_drawn() {
+    for front_end in [FrontEnd::Terminal, FrontEnd::Window] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut host, _) = folder_match_host(dir.path());
+        host.update(|model| model.settings.front_end = front_end);
+        find_folder_match(&mut host);
+        for (action, verdict) in [
+            (Action::ToggleFlag, MarkVerdict::Flagged),
+            (Action::ResetReview, MarkVerdict::Unseen),
+            (Action::ToggleApprove, MarkVerdict::Accepted),
+        ] {
+            host.dispatch(Action::FirstHunk);
+            folder_match_frame(&mut host);
+            host.dispatch(Action::NextFile);
+            folder_match_frame(&mut host);
+            let unit = host.model().hunk_units()[0];
+            host.key(action, false);
+            assert!(
+                host.model().pending.is_empty(),
+                "{front_end:?} {action:?} reveals"
+            );
+            host.key(action, false);
+            assert!(
+                host.model().pending.is_empty(),
+                "{front_end:?} {action:?} before draw"
+            );
+            folder_match_frame(&mut host);
+            host.key(action, false);
+            assert_eq!(host.model().pending, HashMap::from([(unit, verdict)]));
+            host.settle();
+            folder_match_frame(&mut host);
+        }
+    }
+}
+
+#[test]
+fn a_fractional_terminal_offset_does_not_mark_the_row_below_the_paint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    host.update(|model| model.settings.front_end = FrontEnd::Terminal);
+    find_folder_match(&mut host);
+    let model = host.model();
+    let hunk = model.hunk().unwrap();
+    let unit = model.hunk_units()[0];
+    let row = model.hunk_rows[hunk].start;
+    let height = model.grid().viewports.of(List::Diff).unwrap();
+    let offset = scroll::rows(row) - height + 0.5;
+    host.update(|model| model.diff_scroll.jump(offset));
+    host.review_frame();
+    assert_eq!(host.model().diff_scroll.offset(), offset);
+    assert_eq!(host.model().drawn_diff.end, row);
+
+    host.key(Action::ToggleApprove, false);
+    assert!(host.model().pending.is_empty());
+    host.review_frame();
+    host.key(Action::ToggleApprove, false);
+    assert_eq!(
+        host.model().pending,
+        HashMap::from([(unit, MarkVerdict::Accepted)])
+    );
+}
+
+#[test]
+fn a_folder_match_survives_layout_and_density() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    for action in [Action::ToggleLayout, Action::ToggleWrap] {
+        host.dispatch(action);
+        folder_match_frame(&mut host);
+        assert_folder_match(host.model());
+        if action == Action::ToggleLayout {
+            let model = host.model();
+            let found = model.current_match().unwrap();
+            assert_ne!(found.row, model.rows.rows[found.row].source);
+        }
+    }
+    host.update(Model::open_settings);
+    host.update(|model| {
+        model.click_setting(settings::Choice::Density(
+            crate::config::Density::Comfortable,
+        ));
+    });
+    host.update(Model::close_settings);
+    folder_match_frame(&mut host);
+    assert_folder_match(host.model());
+    let model = host.model();
+    let found = model.current_match().unwrap();
+    let pieces = model.rows.screen_rows(found.row);
+    assert!(pieces.len() > 1);
+    assert!(model.target().rows().unwrap().start > pieces.start);
+    let almost_closed = Geometry {
+        diff_half: 12.0,
+        diff_list: 12.0,
+        heights: Heights {
+            diff: Some(4.0),
+            ..fixed_window().heights
+        },
+        ..fixed_window()
+    };
+    host.update(|model| layout_frame(model, almost_closed, Instant::now() + scroll::DURATION));
+    let model = host.model();
+    assert_folder_match(model);
+    assert!(model.hunk_was_drawn(0), "the tail of a.rs is still visible");
+    assert!(
+        !scroll::shows(
+            model.target().rows().unwrap(),
+            model.diff_scroll.offset(),
+            model.grid().viewports.diff,
+        ),
+        "the match is now outside the viewport"
+    );
+    host.dispatch(Action::ToggleBuffer);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+#[test]
+fn a_head_match_survives_layout_but_the_hidden_base_match_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    folder_search(&mut host, "FIRST: u32 = 10");
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    host.dispatch(Action::ToggleLayout);
+    folder_match_frame(&mut host);
+    assert_eq!(host.model().current_match().unwrap().column, Column::Right);
+
+    folder_search(&mut host, "FIRST: u32 = 1;");
+    assert_eq!(host.model().current_match().unwrap().column, Column::Left);
+    host.dispatch(Action::ToggleLayout);
+    folder_match_frame(&mut host);
+    assert!(host.model().current_match().is_none());
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    assert_eq!(host.model().hunk(), None);
+}
+
+fn assert_folder_match(model: &Model) {
+    let found = model.current_match().expect("the active match remains");
+    let row = &model.rows.rows[found.row];
+    assert_eq!(model.rows.files[row.file].path, "src/b.rs");
+    assert_eq!(hunk_file(model), "src/b.rs");
+    assert!(
+        cursor::cell_in(row, found.column)
+            .unwrap()
+            .text
+            .contains("anchor_token"),
+        "the match is in the resolved cell"
+    );
+}
+
+#[test]
+fn a_folder_match_steps_from_its_own_row() {
+    for (action, hunk) in [
+        (Action::NextHunk, 1),
+        (Action::PreviousHunk, 0),
+        (Action::NextOpenHunk, 1),
+        (Action::PreviousOpenHunk, 0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut host, _) = folder_match_host(dir.path());
+        find_folder_match(&mut host);
+        host.dispatch(action);
+        folder_match_frame(&mut host);
+        assert_eq!(host.model().hunk(), Some(hunk), "{action:?}");
+        assert!(host.model().current_match().is_none());
+        assert!(host.model().hunk_was_drawn(hunk));
+    }
+}
+
+#[test]
+fn a_folder_match_follows_only_manual_scroll_and_escape_returns_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    host.dispatch(Action::ToggleScrollMode);
+    host.update(|model| model.wheel_list(List::Diff, Wheel::Precise(1.0)));
+    folder_match_frame(&mut host);
+    assert_folder_match(host.model());
+    host.update(|model| model.wheel_list(List::Diff, Wheel::Precise(5.0)));
+    folder_match_frame(&mut host);
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    assert_eq!(host.model().hunk(), None);
+    assert!(host.model().current_match().is_none());
+    host.dispatch(Action::FocusTree);
+    folder_match_frame(&mut host);
+    assert_folder_match(host.model());
+
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    let sliver = scroll::rows(host.model().hunk_rows[0].end) - 0.5;
+    host.update(|model| model.drag_list_to(List::Diff, sliver));
+    folder_match_frame(&mut host);
+    assert!(host.model().hunk_was_drawn(0));
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    assert_eq!(host.model().hunk(), None);
+    let change = scroll::rows(host.model().hunk_rows[1].start);
+    host.update(|model| model.drag_list_to(List::Diff, change));
+    folder_match_frame(&mut host);
+    assert_eq!(host.model().hunk(), Some(1));
+}
+
+#[test]
+fn a_folder_match_carries_only_on_the_same_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    let b = repo.join("src/b.rs");
+    let before = std::fs::read_to_string(&b).unwrap();
+    for (path, text, keeps_match) in [
+        (
+            repo.join("src/c.rs"),
+            "fn c() -> u32 { 3 }\n".to_owned(),
+            true,
+        ),
+        (
+            repo.join("src/a.rs"),
+            "fn a() -> u32 { 5 }\n".to_owned(),
+            true,
+        ),
+        (
+            b,
+            formatdoc!(
+                "
+            // inserted above
+            {before}
+        "
+            ),
+            false,
+        ),
+    ] {
+        std::fs::write(path, text).unwrap();
+        host.update(|model| model.capture(false));
+        host.settle();
+        folder_match_frame(&mut host);
+        if keeps_match {
+            assert_folder_match(host.model());
+        } else {
+            assert_eq!(hunk_file(host.model()), "src/b.rs");
+            assert!(host.model().current_match().is_none());
+            assert_eq!(host.model().hunk(), None);
+            for action in [Action::ToggleApprove, Action::ToggleBuffer] {
+                host.dispatch(action);
+                assert!(
+                    host.model()
+                        .status
+                        .contains("No hunk is selected in src/b.rs")
+                );
+                assert!(host.model().pending.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_match_yields_to_the_content_picker() {
+    for (query, path, hunk) in [("SECOND", "src/b.rs", 2), ("fn a()", "src/a.rs", 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut host, _) = folder_match_host(dir.path());
+        find_folder_match(&mut host);
+        let unit = host.model().rows.hunks[hunk].unit;
+        host.dispatch(Action::SearchContent);
+        host.update(|model| model.edit_field(Field::PickerQuery, query));
+        host.settle();
+        host.dispatch(Action::PickerOpen);
+        host.settle();
+        folder_match_frame(&mut host);
+        assert_eq!(host.model().diff_file(), Some(path));
+        assert_eq!(host.model().hunk_units(), [unit]);
+        assert!(host.model().current_match().is_none());
+        host.dispatch(Action::ToggleLayout);
+        folder_match_frame(&mut host);
+        assert_eq!(host.model().hunk_units(), [unit]);
+        host.key(Action::ToggleApprove, false);
+        assert_eq!(
+            host.model().pending,
+            HashMap::from([(unit, MarkVerdict::Accepted)])
+        );
+    }
+}
+
+fn assert_folder_match_is_drawn(model: &Model) {
+    assert_folder_match(model);
+    let found = model.current_match().unwrap();
+    let screen = model.rows.first_on_screen(found.row);
+    assert!(
+        model.drawn_diff.contains(&screen),
+        "the match at {screen} must be present in {:?}",
+        model.drawn_diff
+    );
+}
+
+#[test]
+fn a_folder_match_supersedes_a_waiting_destination() {
+    for action in [
+        Action::ToggleFold,
+        Action::ToggleApprove,
+        Action::ToggleLayout,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut host, _) = folder_match_host_with_context(dir.path(), 240);
+        find_folder_match(&mut host);
+        host.dispatch(Action::FirstHunk);
+        folder_match_frame(&mut host);
+        if action == Action::ToggleLayout {
+            host.update(Model::rebuild_folder);
+        } else {
+            host.dispatch(action);
+        }
+        assert!(
+            host.model().selected_layout.has_active(),
+            "{action:?} queued a layout"
+        );
+        host.dispatch(Action::NextFile);
+        folder_match_frame(&mut host);
+        host.settle();
+        folder_match_frame(&mut host);
+        assert_folder_match_is_drawn(host.model());
+        host.dispatch(Action::ToggleBuffer);
+        host.settle();
+        folder_match_frame(&mut host);
+        assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+    }
+}
+
+#[test]
+fn a_folder_match_supersedes_a_waiting_unfold() {
+    let dir = tempfile::tempdir().unwrap();
+    let lines = [10, 40];
+    let spacer = "// between units\n".repeat(20);
+    let base = formatdoc!(
+        "
+        fn a() {{}}
+        {spacer}const OTHER: u32 = 0;
+    "
+    );
+    let head = |label| {
+        formatdoc!(
+            "
+        {}{spacer}const OTHER: u32 = 1;
+    ",
+            statements(&lines, label)
+        )
+    };
+    let (mut host, repo) = folder_match_host_with_a(dir.path(), 240, &base, &head("1"));
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+
+    std::fs::write(repo.join("src/a.rs"), head("2")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    folder_match_frame(&mut host);
+    host.dispatch(Action::FirstHunk);
+    assert!(
+        host.model()
+            .hunk()
+            .is_some_and(|hunk| host.model().rows.hunks[hunk].change.is_some())
+    );
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    folder_match_frame(&mut host);
+
+    folder_search(&mut host, "anchor_token");
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert!(
+        host.model().status.starts_with("Unfolded"),
+        "{}",
+        host.model().status
+    );
+    assert!(host.model().selected_layout.has_active());
+    host.dispatch(Action::NextFile);
+    host.settle();
+    folder_match_frame(&mut host);
+    assert_folder_match_is_drawn(host.model());
+    host.dispatch(Action::ToggleBuffer);
+    host.settle();
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+#[test]
+fn clicking_folder_context_names_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    let at = host.model().current_match().unwrap().row;
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    host.update(|model| model.press_text(text_press(at, 4)));
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    assert_eq!(host.model().hunk(), Some(1));
+
+    host.update(|model| {
+        model.folds.context = 3;
+        model.rebuild_folder();
+    });
+    folder_match_frame(&mut host);
+    let at = host
+        .model()
+        .rows
+        .rows
+        .iter()
+        .position(|row| row.file == 1 && row.kind() == rows::RowKind::Gap)
+        .unwrap();
+    host.dispatch(Action::FirstHunk);
+    assert_eq!(hunk_file(host.model()), "src/a.rs");
+    host.update(|model| model.expand_gap(at));
+    folder_match_frame(&mut host);
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    assert_eq!(host.model().hunk(), None);
+}
+
+#[test]
+fn a_deleted_match_file_leaves_no_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    std::fs::remove_file(repo.join("src/b.rs")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    folder_match_frame(&mut host);
+    assert!(host.model().hunk().is_none());
+    assert!(host.model().current_match().is_none());
+}
+
+#[test]
+fn a_data_search_keeps_its_match_and_d_returns_to_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::LastHunk);
+    let text_place = host.model().hunk_units();
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "lexer"));
+    host.update(|model| model.submit_field(Field::Find));
+    let matched = |model: &Model| {
+        let found = model.current_match().expect("a data search result");
+        let entry = model.rows.entry_at(found.row).unwrap();
+        let cell = super::cursor::cell_in(&model.rows.rows[found.row], found.column).unwrap();
+        (entry, cell.own_code())
+    };
+    let before = matched(host.model());
+    host.dispatch(Action::ToggleLayout);
+    lay_out(&mut host);
+    assert_eq!(matched(host.model()), before);
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    assert_eq!(host.model().hunk_units(), text_place);
+}
+
+#[test]
+fn a_buffer_capture_keeps_the_cursor_on_unchanged_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = live_host(dir.path());
+    host.dispatch(Action::ToggleBuffer);
+    let row = 10;
+    host.update(|model| model.set_buffer_cursor(row, 0));
+    assert!(host.model().buffer_hunk().is_none());
+    edit_and_capture(&mut host, &repo, "uno", "two");
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, row);
+    assert!(host.model().buffer_hunk().is_none());
+}
+
+fn target_hunk_shows(model: &Model) -> bool {
+    model
+        .hunk()
+        .and_then(|hunk| model.hunk_rows.get(hunk))
+        .is_some_and(|rows| {
+            scroll::shows(
+                rows,
+                model.diff_scroll.target(),
+                model.grid().viewports.diff,
+            )
+        })
+}
+
 /// The path of the file the selected hunk is in.
 fn hunk_file(model: &Model) -> String {
     model
@@ -11581,7 +12355,10 @@ fn tab_on_a_folder_focuses_its_diff() {
     assert_eq!(model.tree_node().unwrap().path, "src");
     assert_eq!(sections(model), ["src/a.rs", "src/b.rs"]);
     assert_eq!(model.rows.hunks.len(), 4, "two hunks of each file");
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (0, "src/a.rs"));
+    assert_eq!(
+        (model.hunk().unwrap(), hunk_file(model).as_str()),
+        (0, "src/a.rs")
+    );
     let header = |model: &Model| {
         let room = crate::paint::Room {
             budget: 160.0,
@@ -11603,7 +12380,10 @@ fn tab_on_a_folder_focuses_its_diff() {
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::NextHunk);
     let model = host.model();
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/b.rs"));
+    assert_eq!(
+        (model.hunk().unwrap(), hunk_file(model).as_str()),
+        (2, "src/b.rs")
+    );
     assert_eq!(header(model).0, "src/b.rs", "the header follows the hunk");
     assert_eq!(model.tree_node().unwrap().path, "src");
     host.dispatch(Action::PreviousHunk);
@@ -11614,13 +12394,13 @@ fn tab_on_a_folder_focuses_its_diff() {
         host.dispatch(Action::LastHunk);
         host.dispatch(Action::NextHunk);
         let model = host.model();
-        assert_eq!(model.hunk, 3);
+        assert_eq!(model.hunk().unwrap(), 3);
         assert_eq!(model.status, "This is the folder's last hunk.");
         assert_eq!(model.folder(), Some("src"));
         host.dispatch(Action::FirstHunk);
         host.dispatch(Action::PreviousHunk);
         let model = host.model();
-        assert_eq!(model.hunk, 0);
+        assert_eq!(model.hunk().unwrap(), 0);
         assert_eq!(model.status, "This is the folder's first hunk.");
         assert_eq!(model.folder(), Some("src"));
     }
@@ -11642,12 +12422,16 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     let before = accepted(host.model());
     select_shown(&mut host, 1);
     let unit = host.model().hunk_units()[0];
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert_eq!(model.pending.get(&unit), Some(&MarkVerdict::Accepted));
     let view = model.view().unwrap();
     assert_eq!(view.file(unit).unwrap().display_path(), "src/a.rs");
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/b.rs"));
+    assert_eq!(
+        (model.hunk().unwrap(), hunk_file(model).as_str()),
+        (2, "src/b.rs")
+    );
     host.settle();
     let model = host.model();
     assert_eq!(model.folder(), Some("src"));
@@ -11661,17 +12445,21 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     select_shown(&mut host, 0);
     host.dispatch(Action::NextOpenHunk);
     let model = host.model();
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (2, "src/b.rs"));
+    assert_eq!(
+        (model.hunk().unwrap(), hunk_file(model).as_str()),
+        (2, "src/b.rs")
+    );
     let next = model.hunk_units();
 
     // Approving the last hunk of a.rs folds it to its path and advances to b.rs.
     select_shown(&mut host, 0);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     settle_scroll(&mut host);
     let model = host.model();
     assert_eq!(model.hunk_units(), next);
-    assert!(model.hunk_in_view());
+    assert!(target_hunk_shows(model));
     let header = model.rows.files[0].header_row;
     assert_eq!(model.rows.rows[header + 1].file, 1);
 }
@@ -11805,7 +12593,7 @@ fn a_hidden_files_line_is_not_found_in_the_file_left() {
         ..fixed_window()
     };
     let settle = |host: &mut Host| {
-        host.update(|model| model.layout(short, Instant::now() + scroll::DURATION));
+        host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
     };
     let head = |row: &rows::Row| row.cells().find_map(|cell| Some(cell.head.as_ref()?.line));
     let sections = |model: &Model| -> Vec<String> {
@@ -12011,6 +12799,7 @@ fn an_approved_file_stays_until_the_cursor_leaves_it() {
     let hidden = host.model().review_hidden();
     host.update(|model| model.show_file("android/LedgerBridge.java"));
     host.settle();
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let shown =
         |model: &Model| shown_files(model).contains(&"android/LedgerBridge.java".to_owned());
@@ -12040,6 +12829,7 @@ fn an_approved_file_stays_until_the_cursor_leaves_it() {
 fn approve_in_tree(host: &mut Host, path: &str) {
     host.update(|model| model.show_file(path));
     host.settle();
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
 }
@@ -12131,6 +12921,7 @@ fn a_folder_clicked_shows_and_marks_only_the_files_that_need_review() {
     assert_ne!(wanted.len(), files_under(model, "src").len());
     assert_eq!(sections(model), wanted);
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert_eq!(model.pending.len(), 0, "nothing is marked");
@@ -12236,6 +13027,7 @@ fn an_edited_approved_file_comes_back_beside_the_selection() {
     host.dispatch(Action::ToggleNeedsReview);
     host.update(|model| model.show_file("a.rs"));
     host.settle();
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     host.dispatch(Action::TreeDown);
@@ -12266,6 +13058,7 @@ fn finish_under_o(host: &mut Host, hunks: usize) {
     lay_out(host);
     for _ in 0..hunks {
         settle_scroll(host);
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     host.settle();
@@ -12388,7 +13181,10 @@ fn a_capture_keeps_the_folders_diff() {
     assert_eq!(model.mode, Mode::Diff);
     assert_eq!(model.folder(), Some("src"));
     assert_eq!(model.tree_node().unwrap().path, "src");
-    assert_eq!((model.hunk, hunk_file(model).as_str()), (3, "src/b.rs"));
+    assert_eq!(
+        (model.hunk().unwrap(), hunk_file(model).as_str()),
+        (3, "src/b.rs")
+    );
     assert!(
         model
             .rows
@@ -12407,6 +13203,10 @@ fn a_revision_switch_keeps_the_folders_diff() {
     let src = folder_at(host.model(), "src");
     host.update(|model| model.tree_move_to(src));
     host.dispatch(Action::SwitchPane);
+    folder_search(&mut host, "reconcile");
+    assert!(host.model().current_match().is_some());
+    host.dispatch(Action::ToggleScrollMode);
+    assert!(host.model().scrolled_from.is_some());
     prepare(
         &DemoPaths::under(dir.path()),
         &fixture_dir(),
@@ -12423,6 +13223,16 @@ fn a_revision_switch_keeps_the_folders_diff() {
     assert_eq!(model.folder(), Some("src"));
     assert_eq!(model.tree_node().unwrap().path, "src");
     assert_eq!(sections(model), files_under(model, "src"));
+    assert_eq!(model.hunk(), None);
+    assert!(model.current_match().is_none());
+    assert!(model.scrolled_from.is_none());
+    host.dispatch(Action::FocusTree);
+    assert!(
+        host.model().current_match().is_none(),
+        "Escape ignores the old match"
+    );
+    host.dispatch(Action::NextFile);
+    assert_eq!(host.model().search_of(Mode::Diff).unwrap().current, Some(0));
 }
 
 /// A file of a folder's diff whose hunks the reviewer folded still needs review: approving the
@@ -12439,6 +13249,7 @@ fn a_folded_file_still_needs_review_in_a_folders_diff() {
     assert_eq!(model.rows.hunks.len(), 2, "z.rs folds to its path");
     for hunk in [0, 1] {
         select_shown(&mut host, hunk);
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
     assert_eq!(
@@ -12468,6 +13279,7 @@ fn a_folders_file_opens_at_its_hunk_once_its_text_lands() {
         let model = host.model();
         assert_eq!(model.shown_file(), Some("src/b.rs"));
         assert!(model.rows.rows.is_empty(), "b.rs waits for its text");
+        host.dispatch(Action::ToggleWrap);
         host.settle();
         let model = host.model();
         assert_eq!(model.hunk_units(), [unit]);
@@ -12477,7 +13289,7 @@ fn a_folders_file_opens_at_its_hunk_once_its_text_lands() {
             assert_eq!(buffer.line(buffer.cursor.row).trim(), "two");
         } else {
             assert_eq!(model.mode, Mode::Diff);
-            assert!(model.hunk_in_view());
+            assert!(target_hunk_shows(model));
         }
     }
 }
@@ -12540,7 +13352,8 @@ fn notches_glide_in_the_diff_and_the_tree() {
         },
         ..fixed_window()
     };
-    let frame = |host: &mut Host, now: Instant| host.update(|model| model.layout(window, now));
+    let frame =
+        |host: &mut Host, now: Instant| host.update(|model| layout_frame(model, window, now));
     let start = Instant::now();
     frame(&mut host, start);
     for list in [List::Diff, List::Tree] {
@@ -12587,7 +13400,8 @@ fn a_key_mid_glide_keeps_the_revealed_row() {
         },
         ..fixed_window()
     };
-    let frame = |host: &mut Host, now: Instant| host.update(|model| model.layout(window, now));
+    let frame =
+        |host: &mut Host, now: Instant| host.update(|model| layout_frame(model, window, now));
     let start = Instant::now();
     frame(&mut host, start);
     host.update(|model| model.tree_move_to(0));
@@ -12722,7 +13536,11 @@ fn a_press_below_the_last_row_presses_nothing() {
     lay_out(&mut host);
     let press = below(host.model());
     host.update(|model| model.press_text(press));
-    assert_eq!(host.model().hunk, 0, "the last hunk is not selected");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        0,
+        "the last hunk is not selected"
+    );
     assert_eq!(host.model().selection(), None);
 }
 
@@ -12795,7 +13613,7 @@ fn switching_the_view_keeps_the_code_in_place() {
         },
         ..fixed_window()
     };
-    let lay_out = |host: &mut Host| host.update(|model| model.layout(short, Instant::now()));
+    let lay_out = |host: &mut Host| host.update(|model| layout_frame(model, short, Instant::now()));
     host.update(|model| model.show_file("scheduler.rs"));
     lay_out(&mut host);
     // A gap at the top, past the file's start.
@@ -13098,7 +13916,7 @@ fn a_change_since_review_is_selected_at_the_change() {
         .map(rows::Row::kind)
         .collect();
     assert_eq!(hunk, [rows::RowKind::Edited]);
-    let start = model.hunk_rows[model.hunk].start;
+    let start = model.hunk_rows[model.hunk().unwrap()].start;
     assert_eq!(
         model.rows.row_on_screen(start).map(rows::Row::kind),
         Some(rows::RowKind::Edited)
@@ -13151,17 +13969,22 @@ fn each_change_since_review_is_approved_on_its_own() {
     assert_eq!(run_lines(host.model()), [11, 41]);
     assert_eq!(host.model().rows.hunks.len(), 2, "a stop for each change");
     host.dispatch(Action::NextHunk);
-    assert_eq!(host.model().hunk, 1);
+    assert_eq!(host.model().hunk().unwrap(), 1);
     host.dispatch(Action::PreviousHunk);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
 
     // The approval shows nothing until it is saved, so the other change never looks approved.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().pending.is_empty());
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Changed]);
     host.settle();
     assert_eq!(run_lines(host.model()), [41]);
-    assert_eq!(host.model().hunk, 0, "the change left is selected");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        0,
+        "the change left is selected"
+    );
     assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Changed]);
     assert!(
         host.model().status.contains("1 change of this unit left"),
@@ -13189,6 +14012,7 @@ fn each_change_since_review_is_approved_on_its_own() {
     assert_eq!((cell.base, cell.reviewed.as_ref()), (None, None));
     host.dispatch(Action::ToggleView);
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     let view = host.model().view().unwrap();
@@ -13215,7 +14039,7 @@ fn switching_views_keeps_the_selected_change() {
     for _ in 0..2 {
         host.dispatch(Action::ToggleView);
         let model = host.model();
-        assert_eq!(model.rows.hunks[model.hunk].at(), Some(41));
+        assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
     }
 }
 
@@ -13234,10 +14058,12 @@ fn the_buffer_approves_only_the_change_under_the_cursor() {
 
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 25);
     assert_eq!(host.model().buffer_hunk(), None);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saves.is_empty() && !host.model().saving);
 
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 41);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(run_lines(host.model()), [11]);
@@ -13250,6 +14076,7 @@ fn a_flag_on_a_change_since_review_flags_the_unit() {
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleFlag);
     host.settle();
     let model = host.model();
@@ -13288,8 +14115,12 @@ fn an_approval_of_a_change_approved_meanwhile_is_refused() {
         .unwrap();
 
     // The keys come as a front end delivers them; Space moves on to the second change at once.
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
-    assert_eq!(host.model().rows.hunks[host.model().hunk].at(), Some(41));
+    assert_eq!(
+        host.model().rows.hunks[host.model().hunk().unwrap()].at(),
+        Some(41)
+    );
     host.key(Action::Quit, false);
     host.settle();
     assert_eq!(host.quits, 0, "the refusal keeps the app open");
@@ -13308,7 +14139,7 @@ fn an_approval_of_a_change_approved_meanwhile_is_refused() {
     );
     let model = host.model();
     assert_eq!(
-        model.rows.hunks[model.hunk].at(),
+        model.rows.hunks[model.hunk().unwrap()].at(),
         Some(41),
         "the selection stays"
     );
@@ -13324,12 +14155,14 @@ fn changes_pressed_while_another_saves_are_all_approved() {
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
     let unit = host.model().rows.hunks[0].unit;
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
-    assert_eq!(model.hunk, 1, "on to the second change at once");
+    assert_eq!(model.hunk().unwrap(), 1, "on to the second change at once");
     assert_eq!(model.hunk_badge(0), Some(rows::Badge::Accepted));
     assert_eq!(model.hunk_badge(1), Some(rows::Badge::Changed));
     host.dispatch(Action::PreviousHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         host.model().status.starts_with("Already approved"),
@@ -13342,6 +14175,7 @@ fn changes_pressed_while_another_saves_are_all_approved() {
         "a press that waits says so at once, with no progress to show once it saved"
     );
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(host.model().saves.len(), 1, "one saves, one waits");
     host.settle();
@@ -13361,8 +14195,10 @@ fn a_flag_after_a_change_approval_shows_on_every_change() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(host.model().hunk_badge(0), Some(rows::Badge::Accepted));
+    host.review_frame();
     host.dispatch(Action::ToggleFlag);
     let model = host.model();
     assert_eq!(model.hunk_badge(0), Some(rows::Badge::Flagged));
@@ -13386,7 +14222,9 @@ fn a_file_whose_changes_are_all_saving_is_no_stop() {
         settings,
     );
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saving, "the approvals are still saving");
     host.update(|model| model.show_file("b.rs"));
@@ -13423,14 +14261,15 @@ fn a_saved_approval_keeps_the_next_change_on_screen() {
         "{:?}",
         run_lines(host.model())
     );
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert_eq!(host.model().hunk, 1);
-    assert!(host.model().hunk_in_view());
+    assert_eq!(host.model().hunk().unwrap(), 1);
+    assert!(target_hunk_shows(host.model()));
     host.settle();
     lay_out(&mut host);
     assert_eq!(host.model().hunk_rows.len(), 1);
     assert!(
-        host.model().hunk_in_view(),
+        target_hunk_shows(host.model()),
         "{}",
         host.model().diff_scroll.offset()
     );
@@ -13455,6 +14294,7 @@ fn approving_a_units_last_change_keeps_the_code_on_screen() {
     assert_eq!(run_lines(host.model()), [151]);
     let before = host.model().diff_scroll.target();
     assert!(before > 100.0, "the change is far down the unit: {before}");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     lay_out(&mut host);
@@ -13477,18 +14317,16 @@ fn space_on_a_folded_unit_shows_its_changes() {
         Vec::<usize>::new(),
         "one folded hunk"
     );
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saves.is_empty() && !host.model().saving);
     assert_eq!(run_lines(host.model()), [11, 41]);
     let model = host.model();
-    assert_eq!(model.rows.hunks[model.hunk].at(), Some(11));
+    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(11));
     assert!(model.status.starts_with("Unfolded"), "{}", model.status);
 }
 
-/// The selected change is kept as itself, not by its place among the unit's changes: when
-/// another window approves the change before it, the same change stays selected, and when it
-/// approves the selected one, the next is selected, which a held Space never acts on and a
-/// press does, as a terminal's every key is.
+/// A sibling's approval preserves this change. An explicit approval can advance the cursor.
 #[test]
 fn the_selected_change_is_kept_by_where_it_is() {
     let dir = tempfile::tempdir().unwrap();
@@ -13496,7 +14334,7 @@ fn the_selected_change_is_kept_by_where_it_is() {
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::NextHunk);
     let unit = host.model().rows.hunks[0].unit;
-    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk].at();
+    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(31));
     let review = host.review.clone();
     let approve_elsewhere = |index: usize| {
@@ -13516,11 +14354,16 @@ fn the_selected_change_is_kept_by_where_it_is() {
     assert_eq!(selected(&host), Some(31), "the same change");
 
     approve_elsewhere(0);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     // The other window's approval shows as a change on disk would, with no key between.
     host.update(Model::refresh);
     host.settle();
-    assert_eq!(selected(&host), Some(51), "the next change");
+    assert_eq!(
+        selected(&host),
+        Some(51),
+        "the key advanced to the next change"
+    );
     // The press that was saving is refused; the key still held never acts on the change now
     // selected.
     host.key(Action::ToggleApprove, true);
@@ -13530,6 +14373,8 @@ fn the_selected_change_is_kept_by_where_it_is() {
         "{}",
         host.model().status
     );
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     host.settle();
     assert_eq!(run_lines(host.model()), Vec::<usize>::new(), "a new press");
@@ -13543,6 +14388,7 @@ fn held_repeats_across_an_approval_approve_only_the_first_change() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     for _ in 0..5 {
         host.key(Action::ToggleApprove, true);
@@ -13550,19 +14396,19 @@ fn held_repeats_across_an_approval_approve_only_the_first_change() {
     host.settle();
     let model = host.model();
     assert_eq!(run_lines(model), [41]);
-    assert_eq!(model.rows.hunks[model.hunk].at(), Some(41));
+    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
     assert!(model.saves.is_empty() && !model.saving);
     assert!(model.status.contains("held down"), "{}", model.status);
 }
 
-/// Quick taps of Space, as a terminal delivers every key, approve one change each, as many
-/// as there are taps, before any of the approvals saves.
+/// Quick taps of Space with a frame between them approve one change each before any save finishes.
 #[test]
-fn quick_taps_approve_a_change_each() {
+fn quick_taps_with_frames_approve_a_change_each() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 30, 50, 70]);
     host.dispatch(Action::FocusDiff);
     for _ in 0..4 {
+        host.review_frame();
         host.key(Action::ToggleApprove, false);
     }
     host.settle();
@@ -13582,12 +14428,14 @@ fn space_j_space_before_a_save_approve_the_changes_each_sees() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 30, 50]);
     host.dispatch(Action::FocusDiff);
-    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk].at();
+    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(11));
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert_eq!(selected(&host), Some(31));
     host.key(Action::NextHunk, false);
     assert_eq!(selected(&host), Some(51));
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert!(host.model().saving && host.model().saves.len() == 1);
     host.settle();
@@ -13613,7 +14461,7 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     );
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::NextHunk);
-    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk].at();
+    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(41));
     host.update(Model::hold);
 
@@ -13630,6 +14478,7 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     assert_eq!(run_lines(host.model()), [41, 61, 81]);
     assert_eq!(selected(&host), Some(61), "the same change, moved");
 
+    host.review_frame();
     host.key(Action::ToggleApprove, true);
     host.settle();
     assert_eq!(
@@ -13651,6 +14500,7 @@ fn repeats_after_a_reveal_approve_nothing() {
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::ToggleFold);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert!(host.model().status.starts_with("Unfolded"));
     host.key(Action::ToggleApprove, true);
@@ -13666,8 +14516,9 @@ fn repeats_after_a_reveal_approve_nothing() {
     lay_out(&mut host);
     host.update(|model| {
         model.drag_list_to(List::Diff, 1e6);
-        model.hunk = 0;
+        model.go_to(cursor::On::Hunk(model.rows.hunks[0].clone()));
     });
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert!(
         host.model().status.contains("off screen"),
@@ -13703,11 +14554,12 @@ fn the_selected_change_survives_leaving_the_file_and_switching_views() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = edits_and_a_removal(dir.path());
     host.dispatch(Action::FocusDiff);
-    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk].at();
+    let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(run_lines(host.model()), [11, 26, 41]);
     // Approving the second edit leaves the first and the removal after it, which shows against
     // text in no file.
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(run_lines(host.model()), [11, 41]);
@@ -13740,11 +14592,12 @@ fn space_on_a_removal_in_the_buffer_shows_it_in_the_diff() {
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::ToggleBuffer);
     assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, 41);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saves.is_empty() && !host.model().saving);
     let model = host.model();
     assert_eq!(model.mode, Mode::Diff);
-    assert_eq!(model.rows.hunks[model.hunk].at(), Some(41));
+    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
     assert!(
         model.status.starts_with("This change only removes"),
         "{}",
@@ -13796,9 +14649,11 @@ fn the_file_meter_counts_units_not_changes() {
     host.dispatch(Action::ToggleFold);
     assert_eq!(meter(&host), "0/1", "folding counts the same");
     host.dispatch(Action::ToggleFold);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(meter(&host), "0/1");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(meter(&host), "1/1");
@@ -13820,14 +14675,17 @@ fn a_press_on_a_change_saving_waits_after_a_shift_above_it() {
     assert_eq!(run_lines(host.model()), [12, 42]);
 
     // The insertion saves while the edit below it waits.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::NextHunk);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let inserted = host.run_job();
     host.complete(inserted);
     assert!(host.model().saving, "the edit is saving now");
 
     // Space again on the edit, as the rows read after the insertion show it.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saves.is_empty(), "nothing queued twice");
     host.settle();
@@ -14346,6 +15204,7 @@ fn a_changed_pdf_shows_its_pages() {
     // In the diff, the PDF's one unit is the whole PDF, whatever page shows.
     host.dispatch(Action::FocusDiff);
     assert!(host.model().approves_pdf());
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
     let view = host.model().view().unwrap();
@@ -14746,7 +15605,8 @@ fn notches_glide_in_the_page_viewer() {
             .viewer
             .pan
     };
-    let frame = |host: &mut Host, now| host.update(|model| model.layout(fixed_window(), now));
+    let frame =
+        |host: &mut Host, now| host.update(|model| layout_frame(model, fixed_window(), now));
     let start = Instant::now();
     let third = scroll::DURATION / 3;
 
@@ -15521,6 +16381,7 @@ fn a_key_on_the_pending_view_records_nothing() {
     assert_eq!(model.selected.as_deref(), Some("b.rs"), "the file stays");
     let unit = model.hunk_units()[0];
     let evidence = model.view().unwrap().evidence_digest(unit).unwrap();
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     host.settle();
     let Some(review_core::store::events::Event::Mark(mark)) = logged(&host.review).pop() else {
@@ -15646,9 +16507,47 @@ fn the_verification_reads_on_from_the_pending_view() {
         assert_eq!(model.replaced(), Some(Replaced::Log));
         assert!(model.checking().is_some(), "the pending view stays");
         assert!(!model.busy());
+        host.review_frame();
         host.dispatch(Action::ToggleApprove);
         assert!(host.model().saves.is_empty());
     }
+}
+
+#[test]
+fn verification_does_not_keep_a_pending_line_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = recorded_checkout(dir.path(), false);
+    show_opened(&mut host);
+    host.update(|model| model.show_file("b.rs"));
+    let read = run_until(&mut host, |outcome| {
+        matches!(outcome, Outcome::TextsRead(_))
+    });
+    host.complete(read);
+    host.draw();
+    host.dispatch(Action::FocusDiff);
+    folder_search(&mut host, "b();");
+    assert!(host.model().current_match().is_some());
+    assert!(matches!(
+        host.model().cursor.on,
+        super::cursor::On::Line { .. }
+    ));
+    host.dispatch(Action::ToggleScrollMode);
+    std::fs::write(
+        repo.join("b.rs"),
+        indoc!(
+            "
+            fn b() { b(); }
+            fn c() { c(); }
+        "
+        ),
+    )
+    .unwrap();
+
+    host.settle();
+    folder_match_frame(&mut host);
+    assert!(host.model().checking().is_none());
+    assert!(host.model().current_match().is_none());
+    assert!(host.model().scrolled_from.is_none());
 }
 
 /// A whole file opened from the pending view opens again from the verified review, which shows
@@ -15699,7 +16598,8 @@ fn a_reopened_whole_file_shows_its_cursor() {
         },
         ..fixed_window()
     };
-    let lay_out = |host: &mut Host| host.update(|model| model.layout(window, Instant::now()));
+    let lay_out =
+        |host: &mut Host| host.update(|model| layout_frame(model, window, Instant::now()));
     lay_out(&mut host);
     show_opened(&mut host);
     host.update(|model| model.show_file("a.rs"));
@@ -15776,6 +16676,7 @@ fn a_busy_or_full_checkout_verifies_its_last_recorded_revision() {
         assert!(!model.view().unwrap().is_provisional());
         host.update(|model| model.show_file("b.rs"));
         host.dispatch(Action::FocusDiff);
+        host.review_frame();
         host.key(Action::ToggleApprove, false);
         host.settle();
         assert!(
@@ -16665,6 +17566,7 @@ fn the_first_markable_frame_compares_with_the_base_the_lookup_decides() {
         host.update(|model| model.show_file("b.rs"));
         host.dispatch(Action::FocusDiff);
         let unit = host.model().hunk_units()[0];
+        host.review_frame();
         host.key(Action::ToggleApprove, false);
         host.settle();
         let Some(review_core::store::events::Event::Mark(mark)) = logged(&host.review).pop() else {
@@ -16770,6 +17672,8 @@ fn a_failed_lookup_opens_on_the_default_branch_until_one_succeeds() {
     );
     host.update(|model| model.show_file("b.rs"));
     host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     host.settle();
     assert_eq!(host.model().file_totals(), (1, 1));
@@ -17132,7 +18036,7 @@ fn a_one_file_folders_diff_keys_act_on_its_file() {
         assert_eq!(folder_model.folder(), Some("src"), "{action:?}");
         assert_eq!(folder_model.rows.rows, file_model.rows.rows, "{action:?}");
         assert_eq!(folder_model.mode, file_model.mode, "{action:?}");
-        assert_eq!(folder_model.hunk, file_model.hunk, "{action:?}");
+        assert_eq!(folder_model.hunk(), file_model.hunk(), "{action:?}");
         assert_eq!(
             folder_model.entry_head_line(),
             file_model.entry_head_line(),
@@ -17227,6 +18131,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = data_shown(data_review(dir.path()), "data.json");
     let units = host.model().view().unwrap().units_of_file("data.json");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     let marked = |model: &Model, verdict: MarkVerdict| {
@@ -17248,6 +18153,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
             super::plural(units.len(), "unit")
         )
     );
+    host.review_frame();
     host.dispatch(Action::ResetReview);
     assert_eq!(marked(host.model(), MarkVerdict::Unseen), units.len());
 
@@ -17297,6 +18203,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
 
     host.dispatch(Action::FocusTree);
     assert!(host.model().shows_data());
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert_eq!(marked(model, MarkVerdict::Accepted), units.len() - 1);
@@ -17337,13 +18244,13 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
     assert!(!model.shows_data());
     assert_eq!(model.data_state(), None, "the data view is off");
     assert_eq!(
-        model.hunk,
+        model.hunk().unwrap(),
         model.rows.hunks.len() - 1,
         "the hunk of the keys"
     );
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
         model.rows.rows[rows]
             .iter()
@@ -17375,7 +18282,7 @@ fn d_back_keeps_the_text_place() {
     host.dispatch(Action::LastHunk);
     host.update(|model| model.diff_scroll.stop());
     lay_out(&mut host);
-    let hunk = host.model().hunk;
+    let hunk = host.model().hunk().unwrap();
     let units = host.model().hunk_units();
     let top = host.model().diff_scroll.target();
     assert!(hunk > 0, "the file has hunks to move through");
@@ -17390,7 +18297,7 @@ fn d_back_keeps_the_text_place() {
     lay_out(&mut host);
     let model = host.model();
     assert!(!model.shows_data());
-    assert_eq!(model.hunk, hunk);
+    assert_eq!(model.hunk().unwrap(), hunk);
     assert_eq!(model.hunk_units(), units);
     assert!((model.diff_scroll.target() - top).abs() < f64::EPSILON);
 }
@@ -17437,6 +18344,7 @@ fn a_json_file_the_engine_falls_back_on_shows_its_text_and_why() {
             .any(|row| row.text() == format!("No data view: {reason} · d hides this"))
     );
     assert!(!model.rows.hunks.is_empty(), "the text shows its hunks");
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(!host.model().pending.is_empty(), "the text is approved");
 }
@@ -17615,6 +18523,7 @@ fn the_toml_data_view_approves_only_what_it_shows() {
     );
     let comment = host.model().rows.data.as_ref().unwrap().text_only.clone();
     assert_eq!(comment.len(), 1);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     let accepted: Vec<UnitId> = units
@@ -17662,7 +18571,7 @@ fn enter_jumps_to_the_toml_declaration() {
     assert!(!model.shows_data());
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     let code: Vec<String> = model.rows.rows[rows]
         .iter()
         .flat_map(rows::Row::cells)
@@ -17774,6 +18683,7 @@ fn the_yaml_data_view_approves_only_what_it_shows() {
     );
     let commented = host.model().rows.data.as_ref().unwrap().text_only.clone();
     assert_eq!(commented.len(), 1);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     let accepted: Vec<UnitId> = units
@@ -17804,7 +18714,7 @@ fn enter_jumps_to_the_yaml_declaration() {
     assert!(!model.shows_data());
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     let code: Vec<String> = model.rows.rows[rows]
         .iter()
         .flat_map(rows::Row::cells)
@@ -17927,7 +18837,7 @@ fn a_capture_keeps_the_text_place_of_a_data_view() {
     host.dispatch(Action::LastHunk);
     host.update(|model| model.diff_scroll.stop());
     lay_out(&mut host);
-    let hunk = host.model().hunk;
+    let hunk = host.model().hunk().unwrap();
     let line = host.model().rows.hunks[hunk].at();
     assert!(hunk > 0, "the file has hunks to move through");
     host.dispatch(Action::ToggleData);
@@ -17949,8 +18859,8 @@ fn a_capture_keeps_the_text_place_of_a_data_view() {
     lay_out(&mut host);
     let model = host.model();
     assert!(!model.shows_data());
-    assert_eq!(model.hunk, hunk);
-    assert_eq!(model.rows.hunks[model.hunk].at(), line);
+    assert_eq!(model.hunk().unwrap(), hunk);
+    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), line);
 }
 
 /// The data view of `old` changed to `new` in `data.json`, its first entry's text shown with
@@ -17966,7 +18876,7 @@ fn enter_on_first_entry(old: &str, new: &str) -> (Host, String) {
     assert!(!model.shows_data(), "{}", model.status);
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     let text = model.rows.rows[rows]
         .iter()
         .flat_map(rows::Row::cells)
@@ -18175,7 +19085,7 @@ fn enter_on_a_large_reorder_is_prompt() {
     assert!(!model.shows_data(), "{}", model.status);
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
         model.rows.rows[rows]
             .iter()
@@ -18223,7 +19133,7 @@ fn enter_on_a_key_reorder_finds_the_keys_the_text_moves() {
     let model = host.model();
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     let kinds: Vec<_> = model.rows.rows[rows]
         .iter()
         .flat_map(rows::Row::cells)
@@ -18262,7 +19172,7 @@ fn enter_past_many_changed_key_lines_is_prompt() {
     assert!(!model.shows_data(), "{}", model.status);
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
         model.rows.rows[rows]
             .iter()
@@ -18534,12 +19444,79 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     );
 }
 
+#[test]
+fn expanding_data_moves_keeps_a_match_in_its_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "changelog.json";
+    let moved_value = r#"{"title": "second footer_marker"}"#;
+    let base = MOVES_OLD.replace(r#"{"title": "second"}"#, moved_value);
+    let head = MOVES_NEW
+        .replace(r#"{"title": "second"}"#, moved_value)
+        .replace(r#""footer": "new""#, r#""footer": "footer_marker""#);
+    let review = review_of(dir.path(), &[(path, &base)], &[(path, &head)]);
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    host.dispatch(Action::ToggleData);
+
+    // Moves normally show only their paths, which the search skips.
+    // Give this move a value row so expansion inserts a match before the footer.
+    let mut completion = run_until(&mut host, |outcome| matches!(outcome, Outcome::DataRead(_)));
+    let Outcome::DataRead(Some(read)) = completion.outcome.as_mut() else {
+        panic!("the data read must succeed");
+    };
+    let entries = read.entries_mut();
+    let moved = entries
+        .iter()
+        .position(|entry| entry.from.as_deref() == Some("/unreleased/1"))
+        .unwrap();
+    let summary = entries[moved].within.unwrap();
+    entries[moved].shows = rows::EntryShows::Value {
+        text: moved_value.to_owned(),
+        chunks: Vec::new(),
+    };
+    host.complete(completion);
+    host.settle();
+    lay_out(&mut host);
+
+    folder_search(&mut host, "footer_marker");
+    let find = host.model().search_of(Mode::Diff).unwrap();
+    assert_eq!(find.matches.len(), 1);
+    let old_ordinal = find.current.unwrap();
+    let found = host.model().current_match().expect("the changed footer");
+    let before = found.row;
+    let footer = host.model().rows.entry_at(before).unwrap();
+    assert_eq!(
+        host.model().data_entries().unwrap()[footer].pointer,
+        "/footer"
+    );
+
+    host.update(|model| model.select_entry_at(summary));
+    host.dispatch(Action::Activate);
+    let model = host.model();
+    let find = model.search_of(Mode::Diff).unwrap();
+    assert_eq!(find.matches.len(), 2);
+    assert_eq!(
+        model.rows.entry_at(find.matches[old_ordinal].row),
+        Some(moved)
+    );
+    let current = model.current_match().unwrap();
+    assert_eq!(model.rows.entry_at(current.row), Some(footer));
+    assert!(current.row > before);
+
+    host.dispatch(Action::Activate);
+    let current = host.model().current_match().unwrap();
+    assert_eq!(current.row, before);
+    assert_eq!(host.model().rows.entry_at(current.row), Some(footer));
+}
+
 /// Space in a data view whose moves fold under a summary marks nothing, since the summary
 /// hides where each value went; once it is expanded, Space approves what the view shows.
 #[test]
 fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = moves_shown(dir.path());
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert!(model.pending.is_empty(), "{}", model.status);
@@ -18557,6 +19534,7 @@ fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     host.update(|model| model.select_entry_at(summary));
     host.dispatch(Action::Activate);
     lay_out(&mut host);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert!(!model.pending.is_empty(), "{}", model.status);
@@ -18631,7 +19609,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
     // The moved lines are only re-indented in the text, so their hunk is the unit that says so.
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert_eq!(
         model.rows.rows[rows.start].text(),
         "L10–11",
@@ -18660,7 +19638,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
 fn selected_hunk_text(model: &Model) -> String {
     let rows = model
         .rows
-        .rows_on_screen(model.hunk_rows[model.hunk].clone());
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     model.rows.rows[rows]
         .iter()
         .flat_map(rows::Row::cells)
@@ -18970,10 +19948,11 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
     host.update(|model| model.show_file("note.txt"));
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.update(|model| model.apply_approved(crate::config::Approved::Shown));
     lay_out(&mut host);
-    assert_eq!(host.model().hunk, 1, "the next hunk is selected");
+    assert_eq!(host.model().hunk().unwrap(), 1, "the next hunk is selected");
     let contrast = |one: crate::color::Rgba, other: crate::color::Rgba| {
         let (light, dark) = {
             let (a, b) = (one.luminance(), other.luminance());
@@ -19051,6 +20030,46 @@ fn numbered_lines(count: usize, edited: &[usize], tag: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn an_offloaded_picker_hit_respects_the_landing_and_focus() {
+    for line_hit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let base = numbered_lines(1_600, &[], "0");
+        let head = numbered_lines(1_600, &[10, 800, 1_550], "unique_hit");
+        let review = review_of(
+            dir.path(),
+            &[("a.rs", "fn a() {}\n"), ("big.rs", &base)],
+            &[("a.rs", "fn a() { a(); }\n"), ("big.rs", &head)],
+        );
+        let mut host = Host::open_with(review, whole_file());
+        host.update(|model| model.show_file("a.rs"));
+        let (action, query) = if line_hit {
+            (Action::SearchContent, "unique_hit")
+        } else {
+            (Action::FindFiles, "big.rs")
+        };
+        host.dispatch(action);
+        host.update(|model| model.edit_field(Field::PickerQuery, query));
+        host.settle();
+        let hit = &host.model().picker.as_ref().unwrap().entries()[0];
+        assert_eq!(hit.path, "big.rs");
+        assert_eq!(hit.line.is_some(), line_hit);
+        host.dispatch(Action::PickerOpen);
+        assert!(host.model().layout_pending_initial());
+        assert_eq!(host.model().mode, Mode::Diff);
+        if line_hit {
+            host.dispatch(Action::FocusTree);
+        }
+        host.settle();
+        assert_eq!(host.model().shown_file(), Some("big.rs"));
+        assert_eq!(host.model().hunk(), Some(0));
+        assert_eq!(
+            host.model().mode,
+            if line_hit { Mode::Tree } else { Mode::Diff }
+        );
+    }
 }
 
 /// Large files and large folders offload their diff layout to `Lane::Selected` and install rows
@@ -19358,6 +20377,7 @@ fn space_on_a_loading_folder_approves_nothing_and_says_why() {
     assert_eq!(host.model().hunk_rows.len(), 0);
 
     // Pressing Space before the folder layout lands approves nothing and explains why.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(
         host.model().pending.is_empty(),
@@ -19375,6 +20395,7 @@ fn space_on_a_loading_folder_approves_nothing_and_says_why() {
 
     // Entering the diff pane while the folder is still blank also refuses marks and navigation.
     host.dispatch(Action::SwitchPane);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().pending.is_empty());
     assert!(host.model().saves.is_empty() && !host.model().saving);
@@ -19389,6 +20410,7 @@ fn space_on_a_loading_folder_approves_nothing_and_says_why() {
     host.dispatch(Action::FocusTree);
     host.settle();
     assert_eq!(host.model().rows.files.len(), 16);
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert_eq!(
         host.model().pending.len(),
@@ -19424,6 +20446,7 @@ fn leaving_buffer_while_capture_layout_runs_does_not_reopen_it() {
     lay_out(&mut host);
     host.settle();
     host.dispatch(Action::SwitchPane);
+    host.dispatch(Action::FirstHunk);
     host.dispatch(Action::ToggleBuffer);
     assert_eq!(host.model().mode, Mode::Buffer);
     assert!(host.model().buffer.is_some());
@@ -19459,6 +20482,7 @@ fn leaving_buffer_while_capture_layout_runs_does_not_reopen_it() {
     assert!(host.model().buffer.is_none());
 
     // Conversely, staying in the buffer through a capture still restores it once layout lands.
+    host.dispatch(Action::FirstHunk);
     host.dispatch(Action::ToggleBuffer);
     assert_eq!(host.model().mode, Mode::Buffer);
     std::fs::write(
@@ -19490,9 +20514,10 @@ fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
     host.settle();
     host.dispatch(Action::SwitchPane);
     assert_eq!(host.model().rows.hunks.len(), 3);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
 
     // Approve hunk 0: queues both a mark save and an offloaded layout.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saving);
     assert!(host.model().busy());
@@ -19510,13 +20535,14 @@ fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
     // Once the layout publishes, the cursor must still advance to hunk 1.
     host.settle();
     assert_eq!(
-        host.model().hunk,
+        host.model().hunk().unwrap(),
         1,
         "fast save must not cancel the advance to the next unreviewed hunk"
     );
 
     // If the reviewer explicitly moves before the offloaded layout publishes, the pending advance
     // is cancelled and the late completion must not override their navigation.
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let save_idx = host
         .jobs
@@ -19527,10 +20553,10 @@ fn fast_save_does_not_cancel_advance_after_approving_a_large_diff_hunk() {
     assert!(matches!(*save.outcome, Outcome::Marked(_)));
     host.complete(save);
     host.dispatch(Action::PreviousHunk);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
     host.settle();
     assert_eq!(
-        host.model().hunk,
+        host.model().hunk().unwrap(),
         0,
         "explicit navigation must cancel pending advance after approval"
     );
@@ -19549,16 +20575,22 @@ fn resetting_a_hunk_cancels_the_pending_approval_advance() {
     host.settle();
     host.dispatch(Action::FocusDiff);
     assert_eq!(host.model().rows.hunks.len(), 3);
-    assert_eq!(host.model().hunk, 0);
+    assert_eq!(host.model().hunk().unwrap(), 0);
 
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().selected_layout.has_active());
+    host.review_frame();
     host.dispatch(Action::ResetReview);
     let unit = host.model().rows.hunks[0].unit;
     assert_eq!(host.model().pending.get(&unit), Some(&MarkVerdict::Unseen));
     host.settle();
     assert!(host.model().hunk_open(0));
-    assert_eq!(host.model().hunk, 0, "the reopened hunk stays selected");
+    assert_eq!(
+        host.model().hunk().unwrap(),
+        0,
+        "the reopened hunk stays selected"
+    );
 }
 
 fn large_json(value: u8) -> String {
@@ -19761,6 +20793,7 @@ fn move_publication_preserves_a_mark_saved_while_pending() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _) = moved_capture(dir.path());
     let unit = host.model().view().unwrap().units_of_file("target.txt")[0];
+    host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let saved = host.run_newest_job();
     assert!(matches!(*saved.outcome, Outcome::Marked(_)));
