@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.0
+
 - **Breaking:** a reboot or remount that renumbers the disk, or switching between the musl and
   glibc builds of `cr`, no longer opens every checkout's review empty. A checkout keeps its review
   for good, and a clone made anew at the same path continues it. `cr` asks for trust in each
