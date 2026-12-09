@@ -89,7 +89,7 @@ pub use fields::{Field, FieldState};
 pub use live::{Replaced, abbreviated, base_note, branch_and_base};
 pub use pending::{Checking, Step};
 use pool::Lane;
-pub use presented::{FrameCoverage, KeyFocus, PresentedFrame};
+pub use presented::{FrameCoverage, KeyFocus, PickerTarget, PresentedFrame};
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
 pub use select::{Clickable, DrawnRow, DrawnText, Hit, Pointer, Reach, TextPress, list_of};

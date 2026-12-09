@@ -346,10 +346,17 @@ fn present_at_scroll_offset(model: &mut Model) {
     };
     let buffer = scroll::whole_rows(model.buffer_scroll.offset());
     let height = scroll::whole_rows(model.grid().viewports.of(List::Buffer).unwrap_or_default());
-    model.present(model.frame_targets(&super::FrameCoverage {
-        diff: painted,
-        buffer: buffer..buffer + height,
-    }));
+    model.present(
+        model.frame_targets(super::FrameCoverage {
+            diff: painted,
+            buffer: buffer..buffer + height,
+            picker: model
+                .picker
+                .as_ref()
+                .filter(|_| model.overlay == Some(Overlay::Picker))
+                .map(Into::into),
+        }),
+    );
 }
 
 /// The configuration's defaults, with no configuration file.

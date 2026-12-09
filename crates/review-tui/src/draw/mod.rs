@@ -16,7 +16,9 @@ use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba, rgb};
 use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
-use review_ui::model::{Clickable, DrawnRow, DrawnText, Mode, Model, Overlay, SheetStep};
+use review_ui::model::{
+    Clickable, DrawnRow, DrawnText, Mode, Model, Overlay, PickerTarget, SheetStep,
+};
 use review_ui::paint::Palette;
 use review_ui::paint::display::DisplayLine;
 use review_ui::text::{Column, Pane, Value};
@@ -134,6 +136,7 @@ pub struct Scene<'a> {
 pub struct DrawnFrame {
     pub text: Vec<(Pane, DrawnText)>,
     pub diff: Range<usize>,
+    pub picker: Option<PickerTarget>,
 }
 
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
@@ -204,6 +207,7 @@ pub fn frame(
         .chain([(Pane::Diff, notes)])
         .collect();
     clickables.clear();
+    let mut picker = None;
     panes.overlay = match model.overlay {
         Some(Overlay::Help) => Some(sheet::draw(
             &mut painter,
@@ -217,7 +221,10 @@ pub fn frame(
             Some(panes.area)
         }
         Some(Overlay::Picker) => {
-            picker::draw(&mut painter, model, &palette, panes, editor, clickables)
+            let (area, target) =
+                picker::draw(&mut painter, model, &palette, panes, editor, clickables).unzip();
+            picker = target;
+            area
         }
         Some(Overlay::Settings) => {
             settings::draw(&mut painter, model, &palette, panes, editor, clickables)
@@ -240,7 +247,11 @@ pub fn frame(
     if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &images);
     }
-    DrawnFrame { text: shown, diff }
+    DrawnFrame {
+        text: shown,
+        diff,
+        picker,
+    }
 }
 
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row

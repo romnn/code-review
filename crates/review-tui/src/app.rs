@@ -1298,12 +1298,11 @@ impl App {
         } else {
             0..0
         };
-        let frame = self
-            .model()
-            .frame_targets(&review_ui::model::FrameCoverage {
-                diff: drawn.diff,
-                buffer,
-            });
+        let frame = self.model().frame_targets(review_ui::model::FrameCoverage {
+            diff: drawn.diff,
+            buffer,
+            picker: drawn.picker,
+        });
         self.panes = Some(panes);
         let dropped = self.update(|model| {
             drawn.text.into_iter().fold(false, |dropped, (pane, rows)| {
@@ -3692,6 +3691,24 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         assert!(app.model().picker.is_none());
         assert_eq!(app.model().mode, Mode::Diff);
+    }
+
+    #[test]
+    fn picker_result_hidden_by_help_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
+        assert_eq!(app.model().overlay, Some(Overlay::Help));
+
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().overlay, Some(Overlay::Help));
+        assert_eq!(app.model().mode, Mode::Tree);
     }
 
     #[test]

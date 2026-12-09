@@ -23,7 +23,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex, window_border};
 use review_ui::frame::List;
 use review_ui::model::buffer::Marker;
-use review_ui::model::{Mode, Overlay, Phase, Updated};
+use review_ui::model::{Mode, Overlay, Phase, PickerTarget, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
 use review_ui::paint::bars::{self, BarRoom};
 use review_ui::paint::code::{self, At, BufferLines, Frame};
@@ -1736,6 +1736,7 @@ impl ReviewApp {
         &self,
         diff: Rc<FrameCell<Range<usize>>>,
         buffer: Rc<FrameCell<Range<usize>>>,
+        picker: Option<PickerTarget>,
         platform_draw: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1765,9 +1766,10 @@ impl ReviewApp {
                 after_paint
                     .update(cx, |this, cx| {
                         if platform_draw {
-                            let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
+                            let mut frame = this.frame_targets(review_ui::model::FrameCoverage {
                                 diff: diff.take(),
                                 buffer: buffer.take(),
+                                picker,
                             });
                             if let Some((field, id, text)) = this.field_selection(cx) {
                                 frame.field_selection(field, id, text);
@@ -1843,6 +1845,7 @@ impl Render for ReviewApp {
         };
         let bars = self.render_bars(window, cx);
         let find_bar = self.render_find_bar();
+        let (picker, picker_target) = self.render_picker(cx).unzip();
         let overlay = match self.overlay {
             Some(Overlay::Help) => Some(self.render_help(window).into_any_element()),
             Some(Overlay::Overview) => Some(
@@ -1911,7 +1914,7 @@ impl Render for ReviewApp {
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
                     .child(overlay)
             }))
-            .children(self.render_picker(cx).map(|picker| {
+            .children(picker.map(|picker| {
                 // The picker owns the pointer and the keyboard too; its query or its list
                 // takes the keys, each in its own context.
                 let owner = div()
@@ -1924,7 +1927,7 @@ impl Render for ReviewApp {
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(diff, buffer, platform_draw, cx))
+            .child(self.relayout_check(diff, buffer, picker_target, platform_draw, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)
