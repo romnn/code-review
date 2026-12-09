@@ -38,19 +38,12 @@ jobs:
             - name: Cache file-system lookups in git
               if: runner.os == 'Windows'
               run: git config --global core.fscache true
-            # A Dev Drive is a ReFS volume that Defender scans asynchronously.
-            - uses: samypr100/setup-dev-drive@v4
-              if: runner.os == 'Windows'
-              with:
-                  drive-size: 10GB
-                  trusted-dev-drive: true
-            - name: Put temporary files on the Dev Drive
+            - name: Put temporary files on the D drive
               if: runner.os == 'Windows'
               shell: pwsh
               run: |
-                  $tmp = New-Item -ItemType Directory -Force "$env:DEV_DRIVE\tmp"
-                  "TMP=$tmp" >> $env:GITHUB_ENV
-                  "TEMP=$tmp" >> $env:GITHUB_ENV
+                  "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+                  "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
             - uses: jdx/mise-action@v5
               with:
                   auto_update: true
