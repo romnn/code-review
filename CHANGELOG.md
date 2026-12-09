@@ -9,9 +9,6 @@
   earlier version of `cr` refuses a checkout once this version has opened it, instead of opening
   an empty review: quit every running `cr` before upgrading, and upgrade every `cr` you run.
 
-- Review shortcuts use the selection and view from the last presented frame, including when
-  scroll, resize, or a switch to the file buffer or data view arrives in the same input batch.
-
 - Review shortcuts use the targets from the last presented frame. Repeated navigation keys
   in one batch all move, and Enter opens the displayed hunk, file, or picker result.
   The engine can refuse a queued mark if another provisional capture takes its revision number

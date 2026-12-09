@@ -380,6 +380,7 @@ impl ReviewApp {
         window.on_next_frame(move |window, cx| {
             this.update(cx, |this, cx| {
                 let next = this.next_frame.take();
+                let previous_focus = this.presented_focus();
                 if let Some(frame) = this.awaiting_frame.take() {
                     this.confirmed_frames += 1;
                     this.driver.present(frame);
@@ -391,6 +392,8 @@ impl ReviewApp {
                     // The armed draw must happen on this platform tick.
                     this.platform_draw = true;
                     window.refresh();
+                } else if this.presented_focus() != previous_focus {
+                    this.sync_focus(window, cx);
                 }
             });
         });
@@ -1031,6 +1034,45 @@ mod frame_tests {
                 .update(cx, |app, window, cx| {
                     app.key(Action::ToggleApprove, false, window, cx);
                     assert!(app.pending.contains_key(&second));
+                })
+                .unwrap();
+        });
+    }
+
+    #[gpui::test]
+    fn frame_confirmation_focuses_the_settings_search_field(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        use review_ui::model::Field;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        ready(cx, window, None);
+        cx.dispatch_keystroke(handle, Keystroke::parse("shift-t").unwrap());
+        for _ in 0..4 {
+            frame(cx, handle);
+        }
+        begin_frame(cx, handle);
+
+        cx.dispatch_keystroke(handle, Keystroke::parse("tab").unwrap());
+        frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, _| {
+                    assert!(matches!(app.next_frame, Some(super::NextFrame::Confirm)));
+                    assert!(!app.publishes());
+                    assert!(app.overlay_focus.is_focused(window));
+                })
+                .unwrap();
+        });
+        begin_frame(cx, handle);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    assert_eq!(app.presented_field(), Some(Field::SettingsSearch));
+                    let input = app.input(Field::SettingsSearch).unwrap();
+                    assert!(input.focus_handle(cx).is_focused(window));
                 })
                 .unwrap();
         });
