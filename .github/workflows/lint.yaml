@@ -52,8 +52,9 @@ jobs:
               run: task audit
             - name: Check for unused dependencies
               run: task unused-dependencies
-            - name: Lint (all feature combinations × targets)
-              run: task lint:fc
+            - name: Lint (every target, maximal features)
+              # One lint per package and target, with every feature the package has.
+              run: task lint:fc -- --maximal-features
 
     spellcheck:
         runs-on: ubuntu-24.04

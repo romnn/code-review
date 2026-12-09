@@ -16,8 +16,7 @@ jobs:
     test:
         name: test (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
-        # Windows runs the whole feature matrix, both PDF engines included, in about 90 minutes
-        # cold; leave room for that and the post-job Rust cache upload.
+        # Leaves room for a cold Windows build and the post-job Rust cache upload.
         timeout-minutes: 120
         strategy:
             fail-fast: false
@@ -25,15 +24,22 @@ jobs:
                 os: [ubuntu-24.04, macos-latest, windows-latest]
         steps:
             - uses: actions/checkout@v7
+            # The tests' temporary git repositories go on D:, the runner's work disk, instead of
+            # C:'s user temp directory: this cut the Windows test run by about a quarter on the same
+            # runner image. Turning off Defender and enabling git's fscache on top made it slower.
+            - name: Put temporary files on the D drive
+              if: runner.os == 'Windows'
+              shell: pwsh
+              run: |
+                  "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+                  "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
             - uses: jdx/mise-action@v5
               with:
                   auto_update: true
                   install: false
                   cache: true
                   env: false
-            - run: >-
-                  mise install task aqua:nextest-rs/nextest/cargo-nextest
-                  github:romnn/cargo-feature-combinations
+            - run: mise install task aqua:nextest-rs/nextest/cargo-nextest
             - name: Install gpui system libraries
               if: runner.os == 'Linux'
               run: task deps:linux
@@ -53,8 +59,16 @@ jobs:
                   path: crates/review-languages/_cache
                   key: grammars-${{ runner.os }}-${{ hashFiles('crates/review-languages/languages.toml', 'crates/review-grammar-sources/src/**') }}
                   restore-keys: grammars-${{ runner.os }}-
-            - name: Feature-combination tests
+            # One run of every workspace member with every feature, PDF support included.
+            - name: Tests
               # Every failure at once, instead of stopping at the first one.
-              run: task test:fc -- --no-fail-fast
+              run: task test -- --all-features --no-fail-fast
+            # review-ui's build without PDF support has tests of its own; that code is the same on
+            # every OS.
+            - name: Tests without PDF support
+              if: runner.os == 'Linux'
+              run: >-
+                  cargo nextest run -P default -p review-ui --no-default-features --no-tests warn
+                  --no-fail-fast
             - name: Doc-tests
               run: task test:doc
