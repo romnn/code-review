@@ -250,17 +250,38 @@ impl GitSession {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
+        if let Some(changes) = self.try_diff_tree_bounded(base, head) {
+            return Ok(changes);
+        }
+        self.blobs.repo().diff_tree(base, head)
+    }
+
+    /// Returns raw changes for `(base, head)` only when served by the bounded tree-pair batch
+    /// window, returning `None` instead of running the unbounded single-pair fallback.
+    pub(crate) fn try_diff_tree_bounded(
+        &mut self,
+        base: &ObjectId,
+        head: &ObjectId,
+    ) -> Option<Vec<RawChange>> {
         let repo = self.blobs.repo();
-        if let Some(changes) = self.configured.take(
+        self.configured.take(
             repo,
             DiffRenames::Configured,
             self.trees.as_ref(),
             base,
             head,
-        ) {
-            return Ok(changes);
-        }
-        repo.diff_tree(base, head)
+        )
+    }
+
+    /// Restores a bounded raw diff taken from [`Self::try_diff_tree_bounded`] when speculative
+    /// preparation could not reserve budget for its key list.
+    pub(crate) fn restore_diff_tree(
+        &mut self,
+        base: ObjectId,
+        head: ObjectId,
+        changes: Vec<RawChange>,
+    ) {
+        self.configured.buffered.insert((base, head), changes);
     }
 
     /// Lists changed entries with fixed rename detection (`-l1000`), serving from the bounded
@@ -278,6 +299,14 @@ impl GitSession {
             return Ok(changes);
         }
         repo.diff_tree_fixed(base, head)
+    }
+
+    /// Returns the planned analysis snapshot pair at `index`, when a replay plan is attached.
+    pub(crate) fn planned_analysis(&self, index: usize) -> Option<(&ObjectId, &ObjectId)> {
+        self.configured
+            .upcoming
+            .get(index)
+            .map(|(base, head)| (base, head))
     }
 }
 

@@ -18,6 +18,7 @@ pub mod github;
 mod info;
 mod live;
 mod memo;
+mod replay;
 mod retention;
 mod trust;
 
@@ -33,6 +34,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::archive::OpenedArchive;
+use self::replay::ReplaySession;
 use crate::analysis::build::{analyze_in, analyze_prepared, build_diff, prepare_analysis};
 use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, AnalysisDraft, CompletedDiff};
 use crate::correspond::{
@@ -277,6 +279,13 @@ pub enum RefreshStep {
 enum Preparation {
     Synchronous,
     Display,
+}
+
+/// Events and optional provisional revision number supplied to a replay session.
+struct HistoryBatch {
+    events: Vec<Event>,
+    prefix: Prefix,
+    provisional: Option<RevisionNumber>,
 }
 
 /// Who writes a freshly computed analysis or correspondence to the cache.
@@ -1379,7 +1388,7 @@ impl Review {
             return Ok(RevisionAnalysis::Complete(Arc::new(analysis)));
         }
         progress(RefreshStep::Analyzing);
-        let mut draft = build_diff(
+        let draft = build_diff(
             git,
             base,
             head,
@@ -1387,9 +1396,27 @@ impl Review {
             prepared,
             Some(self.memo.evidence_cache()),
         )?;
-        if !draft.needs_detection() {
+        self.finish_draft(git, draft, Preparation::Display, publish)
+    }
+
+    /// Completes or remembers an assembled [`AnalysisDraft`] according to `preparation` and
+    /// `publish`, running move detection and cache publication on the calling thread.
+    fn finish_draft(
+        &self,
+        git: &mut GitSession,
+        mut draft: AnalysisDraft,
+        preparation: Preparation,
+        publish: Publish,
+    ) -> Result<RevisionAnalysis, Error> {
+        if preparation == Preparation::Synchronous || !draft.needs_detection() {
             let completed = draft.into_completed(&|| false, &|_| false, git.blobs())?;
             match publish {
+                Publish::Now if preparation == Preparation::Synchronous => {
+                    let path = self
+                        .dir
+                        .analysis(&completed.analysis.base, &completed.analysis.head);
+                    cache::install(&self.dir, &path, completed.analysis.as_ref());
+                }
                 Publish::Now => self.publish(&completed.analysis),
                 Publish::Provisional => {
                     self.publish_provisional(&completed.analysis, completed.key().as_str(), || {
@@ -1400,7 +1427,11 @@ impl Review {
             }
             return Ok(RevisionAnalysis::Complete(completed.analysis));
         }
-        draft.base_tree = self.memo.evidence_cache().tree_of(git.repo(), base).ok();
+        draft.base_tree = self
+            .memo
+            .evidence_cache()
+            .tree_of(git.repo(), draft.base())
+            .ok();
         let draft = Arc::new(draft);
         self.memo.keep_prepared(Arc::clone(&draft));
         Ok(RevisionAnalysis::Draft(draft))
@@ -1665,7 +1696,39 @@ impl Review {
     ) -> Result<History, Error> {
         let provisional = live.as_ref().map(|live| live.number);
         events.extend(live.map(Event::Revision));
+        let session = ReplaySession::new(
+            self.archive.repo().clone(),
+            self.alignment,
+            self.memo.evidence_cache(),
+        );
+        self.extend_history_with_session(
+            history,
+            HistoryBatch {
+                events,
+                prefix,
+                provisional,
+            },
+            progress,
+            preparation,
+            session,
+        )
+    }
+
+    fn extend_history_with_session(
+        &self,
+        history: &History,
+        batch: HistoryBatch,
+        progress: &dyn Fn(Replay),
+        preparation: Preparation,
+        mut session: ReplaySession<'_>,
+    ) -> Result<History, Error> {
+        let HistoryBatch {
+            events,
+            prefix,
+            provisional,
+        } = batch;
         let total = revision_events(&self.dir.events(), &events, history.revisions().len())?.len();
+        session.set_provisional(provisional.map(|_| total.saturating_sub(1)));
         let analysis_publish = |revision: &RevisionEvent| {
             if Some(revision.number) == provisional {
                 Publish::Provisional
@@ -1680,7 +1743,7 @@ impl Review {
                 Publish::Now
             }
         };
-        let git = std::cell::RefCell::new(self.git_session());
+        let replay = std::cell::RefCell::new(session);
         // A revision's analysis is asked for once the revision before it is linked, so each
         // ask counts every revision before it as replayed.
         let mut replayed = 0;
@@ -1690,28 +1753,35 @@ impl Review {
                 prefix,
                 provisional: provisional.is_some(),
                 analysis: &mut |revision| {
+                    let rev_index = replayed;
                     progress(Replay { replayed, total });
                     replayed += 1;
                     tracing::info_span!("analysis").in_scope(|| {
-                        self.revision_analysis(
-                            &mut git.borrow_mut(),
+                        self.replay_revision(
+                            &mut replay.borrow_mut(),
+                            rev_index,
                             &revision.base,
                             &revision.head,
                             analysis_publish(revision),
-                            &mut |_| {},
                             preparation,
                         )
                     })
                 },
                 links: &|revision, older, newer| {
                     tracing::info_span!("links").in_scope(|| {
-                        self.links(&mut git.borrow_mut(), older, newer, links_publish(revision))
+                        self.links(
+                            replay.borrow_mut().git_mut(),
+                            older,
+                            newer,
+                            links_publish(revision),
+                        )
                     })
                 },
             },
             |analysis_pairs, correspond_pairs| {
-                git.borrow_mut()
-                    .plan_diffs(analysis_pairs, correspond_pairs);
+                replay
+                    .borrow_mut()
+                    .set_plan(analysis_pairs, correspond_pairs);
             },
         )?;
         progress(Replay {
@@ -1719,6 +1789,50 @@ impl Review {
             total,
         });
         Ok(extended)
+    }
+
+    fn replay_revision(
+        &self,
+        replay: &mut ReplaySession<'_>,
+        rev_index: usize,
+        base: &ObjectId,
+        head: &ObjectId,
+        publish: Publish,
+        preparation: Preparation,
+    ) -> Result<RevisionAnalysis, Error> {
+        if let Some(analysis) = self
+            .memo
+            .analysis(base, head)
+            .or_else(|| cached_analysis(&self.dir, base, head, self.alignment).map(Arc::new))
+        {
+            replay.skip_cached(rev_index);
+            return Ok(RevisionAnalysis::Complete(analysis));
+        }
+        if preparation == Preparation::Display
+            && let Some(draft) = self.memo.prepared(base, head)
+        {
+            replay.skip_cached(rev_index);
+            return Ok(RevisionAnalysis::Draft(draft));
+        }
+        let draft = if publish == Publish::Provisional {
+            // The provisional tail has no look-ahead successor; validate its digest before
+            // sizing blobs or constructing file jobs.
+            replay.skip_cached(rev_index);
+            let prepared = prepare_analysis(replay.git_mut(), base, head, self.alignment)?;
+            if let Some(cached) = cached_provisional_analysis(
+                &self.dir,
+                base,
+                head,
+                self.alignment,
+                prepared.inputs_digest(),
+            ) {
+                return Ok(RevisionAnalysis::Complete(Arc::new(cached)));
+            }
+            replay.build_prepared(rev_index, base, head, prepared)?
+        } else {
+            replay.build_revision(rev_index, base, head)?
+        };
+        self.finish_draft(replay.git_mut(), draft, preparation, publish)
     }
 
     /// Returns the links between the analyses, from the memo or their correspondence.

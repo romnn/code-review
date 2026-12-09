@@ -28,6 +28,8 @@ enum Process {
         child: Child,
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
+        #[cfg(test)]
+        permit: Option<super::ChildPermit>,
     },
     Closed,
 }
@@ -66,9 +68,15 @@ impl BlobReader {
                 args: "cat-file --batch".to_owned(),
                 source,
             })?;
+        #[cfg(test)]
+        let permit = repo.acquire_child_permit();
         let Some(stdin) = child.stdin.take() else {
             drop(child.kill());
             drop(child.wait());
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
+            }
             return Err(Error::UnexpectedOutput {
                 program: "git",
                 command: "cat-file --batch".to_owned(),
@@ -79,6 +87,10 @@ impl BlobReader {
             drop(stdin);
             drop(child.kill());
             drop(child.wait());
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
+            }
             return Err(Error::UnexpectedOutput {
                 program: "git",
                 command: "cat-file --batch".to_owned(),
@@ -90,6 +102,8 @@ impl BlobReader {
                 child,
                 stdin,
                 stdout,
+                #[cfg(test)]
+                permit,
             },
             lease: repo.lease.clone(),
         })
@@ -140,12 +154,18 @@ impl BlobReader {
             mut child,
             stdin,
             stdout,
+            #[cfg(test)]
+            permit,
         } = std::mem::replace(&mut self.process, Process::Closed)
         {
             drop(stdin);
             drop(stdout);
             drop(child.kill());
             drop(child.wait());
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
+            }
         }
     }
 }
@@ -207,6 +227,8 @@ impl Drop for BlobReader {
             mut child,
             stdin,
             stdout,
+            #[cfg(test)]
+            permit,
         } = std::mem::replace(&mut self.process, Process::Closed)
         {
             // Close both pipes before reaping so git exits instead of blocking on unread output.
@@ -215,6 +237,10 @@ impl Drop for BlobReader {
             if let Err(err) = child.wait() {
                 // Nothing can be done about a failed reap during drop.
                 drop(err);
+            }
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
             }
         }
     }
