@@ -1,7 +1,7 @@
 //! Repositories cr owns in its data directory: the archive of a review's snapshots, and the
 //! transient repositories fetches land in.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
@@ -258,15 +258,25 @@ fn is_empty_object_db(repo: &Repo) -> bool {
 /// stdout well below every platform's pipe buffer size.
 const CHECK_CHUNK: usize = 64;
 
-/// A persistent `git cat-file --batch-check` process answering object existence and type queries.
-struct BatchCheck {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+/// A persistent `git cat-file --batch-check` process answering object existence, type, and size
+/// queries.
+pub(crate) struct BatchCheck {
+    process: CheckProcess,
+}
+
+enum CheckProcess {
+    Alive {
+        child: Child,
+        stdin: ChildStdin,
+        stdout: BufReader<ChildStdout>,
+        #[cfg(test)]
+        permit: Option<super::ChildPermit>,
+    },
+    Closed,
 }
 
 impl BatchCheck {
-    fn spawn(repo: &Repo) -> Result<Self, Error> {
+    pub(crate) fn spawn(repo: &Repo) -> Result<Self, Error> {
         let mut child = repo
             .command()
             .args(["cat-file", "--batch-check"])
@@ -279,21 +289,29 @@ impl BatchCheck {
                 args: "cat-file --batch-check".to_owned(),
                 source,
             })?;
-        let stdin = child.stdin.take();
-        let stdout =
-            child
-                .stdout
-                .take()
-                .map(BufReader::new)
-                .ok_or_else(|| Error::UnexpectedOutput {
-                    program: "git",
-                    command: "cat-file --batch-check".to_owned(),
-                    detail: "no stdout pipe".to_owned(),
-                })?;
-        Ok(Self {
-            child,
-            stdin,
-            stdout,
+        #[cfg(test)]
+        let permit = repo.acquire_child_permit();
+        if let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
+            return Ok(Self {
+                process: CheckProcess::Alive {
+                    child,
+                    stdin,
+                    stdout: BufReader::new(stdout),
+                    #[cfg(test)]
+                    permit,
+                },
+            });
+        }
+        drop(child.kill());
+        drop(child.wait());
+        #[cfg(test)]
+        if let Some(permit) = permit {
+            permit.reaped();
+        }
+        Err(Error::UnexpectedOutput {
+            program: "git",
+            command: "cat-file --batch-check".to_owned(),
+            detail: "missing stdio pipe".to_owned(),
         })
     }
 
@@ -301,46 +319,151 @@ impl BatchCheck {
     /// `None` when the object is missing.
     fn types(&mut self, oids: &[ObjectId]) -> Result<Vec<Option<ObjectKind>>, Error> {
         let mut results = Vec::with_capacity(oids.len());
-        let io_error = |source| Error::io("talk to git cat-file --batch-check", "", source);
-        let stdin = self.stdin.as_mut().ok_or_else(|| Error::UnexpectedOutput {
-            program: "git",
-            command: "cat-file --batch-check".to_owned(),
-            detail: "stdin closed".to_owned(),
-        })?;
-        for chunk in oids.chunks(CHECK_CHUNK) {
-            for oid in chunk {
-                writeln!(stdin, "{oid}").map_err(io_error)?;
+        self.query_chunks(oids.iter(), |_, line| {
+            if line.ends_with(" missing") || line.is_empty() {
+                results.push(None);
+                return Ok(());
             }
-            stdin.flush().map_err(io_error)?;
-            for _ in chunk {
-                let mut line = String::new();
-                self.stdout.read_line(&mut line).map_err(io_error)?;
-                let trimmed = line.trim_end();
-                if trimmed.ends_with(" missing") || trimmed.is_empty() {
-                    results.push(None);
-                    continue;
+            let kind = line
+                .split(' ')
+                .nth(1)
+                .and_then(ObjectKind::parse)
+                .ok_or_else(|| Error::UnexpectedOutput {
+                    program: "git",
+                    command: "cat-file --batch-check".to_owned(),
+                    detail: line.to_owned(),
+                })?;
+            results.push(Some(kind));
+            Ok(())
+        })?;
+        Ok(results)
+    }
+
+    /// Queries the byte size of each blob OID in `oids`, omitting missing or non-blob entries.
+    pub(crate) fn blob_sizes(
+        &mut self,
+        oids: &[&ObjectId],
+    ) -> Result<HashMap<ObjectId, u64>, Error> {
+        let mut sizes = HashMap::with_capacity(oids.len());
+        self.query_chunks(oids.iter().copied(), |oid, line| {
+            if line.ends_with(" missing") || line.is_empty() {
+                return Ok(());
+            }
+            let mut fields = line.split(' ');
+            if let (Some(_), Some("blob"), Some(size)) =
+                (fields.next(), fields.next(), fields.next())
+                && let Ok(bytes) = size.parse::<u64>()
+            {
+                sizes.insert(oid.clone(), bytes);
+            }
+            Ok(())
+        })?;
+        Ok(sizes)
+    }
+
+    fn query_chunks<'a>(
+        &mut self,
+        oids: impl Iterator<Item = &'a ObjectId>,
+        mut on_line: impl FnMut(&ObjectId, &str) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let outcome = (|| {
+            let io_error = |source| Error::io("talk to git cat-file --batch-check", "", source);
+            let CheckProcess::Alive { stdin, stdout, .. } = &mut self.process else {
+                return Err(Error::UnexpectedOutput {
+                    program: "git",
+                    command: "cat-file --batch-check".to_owned(),
+                    detail: "stdin closed".to_owned(),
+                });
+            };
+            let oids: Vec<&ObjectId> = oids.collect();
+            for chunk in oids.chunks(CHECK_CHUNK) {
+                for oid in chunk {
+                    writeln!(stdin, "{oid}").map_err(io_error)?;
                 }
-                let kind = trimmed
-                    .split(' ')
-                    .nth(1)
-                    .and_then(ObjectKind::parse)
-                    .ok_or_else(|| Error::UnexpectedOutput {
-                        program: "git",
-                        command: "cat-file --batch-check".to_owned(),
-                        detail: trimmed.to_owned(),
-                    })?;
-                results.push(Some(kind));
+                stdin.flush().map_err(io_error)?;
+                for &oid in chunk {
+                    let mut line = String::new();
+                    let read = stdout.read_line(&mut line).map_err(io_error)?;
+                    if read == 0 {
+                        return Err(Error::UnexpectedOutput {
+                            program: "git",
+                            command: "cat-file --batch-check".to_owned(),
+                            detail: "unexpected EOF".to_owned(),
+                        });
+                    }
+                    on_line(oid, line.trim_end())?;
+                }
+            }
+            Ok(())
+        })();
+        if outcome.is_err() {
+            self.close(true);
+        }
+        outcome
+    }
+
+    fn close(&mut self, kill: bool) {
+        if let CheckProcess::Alive {
+            mut child,
+            stdin,
+            stdout,
+            #[cfg(test)]
+            permit,
+        } = std::mem::replace(&mut self.process, CheckProcess::Closed)
+        {
+            drop(stdin);
+            drop(stdout);
+            if kill {
+                drop(child.kill());
+            }
+            drop(child.wait());
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
             }
         }
-        Ok(results)
     }
 }
 
 impl Drop for BatchCheck {
     fn drop(&mut self) {
-        drop(self.stdin.take());
-        if let Err(err) = self.child.wait() {
-            drop(err);
+        self.close(false);
+    }
+}
+
+/// Lazily started [`BatchCheck`] reused across blob-size queries in a replay.
+pub(crate) struct LazyBatchCheck {
+    repo: Repo,
+    check: Option<BatchCheck>,
+}
+
+impl LazyBatchCheck {
+    pub(crate) fn new(repo: &Repo) -> Self {
+        Self {
+            repo: repo.clone(),
+            check: None,
+        }
+    }
+
+    /// Queries blob byte sizes for `oids`, returning an empty map on spawn or protocol failure so
+    /// callers fall back to conservative ceilings.
+    pub(crate) fn blob_sizes(&mut self, oids: &[&ObjectId]) -> HashMap<ObjectId, u64> {
+        if oids.is_empty() {
+            return HashMap::new();
+        }
+        let check = if let Some(check) = self.check.as_mut() {
+            check
+        } else {
+            let Ok(spawned) = BatchCheck::spawn(&self.repo) else {
+                return HashMap::new();
+            };
+            self.check.insert(spawned)
+        };
+        if let Ok(sizes) = check.blob_sizes(oids) {
+            sizes
+        } else {
+            self.check = None;
+            HashMap::new()
         }
     }
 }

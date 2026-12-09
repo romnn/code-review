@@ -32,7 +32,7 @@ pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
-pub(crate) use private::{PrivateRepo, refuse_inside};
+pub(crate) use private::{LazyBatchCheck, PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::WorktreeCapture;
 pub(crate) use state::IndexStamp;
@@ -41,6 +41,57 @@ pub use state::{BranchIdentity, Busy, Head};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store::InUse;
+
+/// Per-repository Git child-process counter for tests, avoiding process-global cross-test
+/// interference and requiring explicit reaping after `wait`.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct ChildCounter {
+    live: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl ChildCounter {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub(crate) fn live(&self) -> usize {
+        self.live.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn peak(&self) -> usize {
+        self.peak.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn acquire(self: &Arc<Self>) -> ChildPermit {
+        let now = self.live.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        self.peak
+            .fetch_max(now, std::sync::atomic::Ordering::AcqRel);
+        ChildPermit {
+            counter: Arc::clone(self),
+        }
+    }
+}
+
+/// Token held by one live spawned Git child until `wait` completes.
+///
+/// Intentionally does not decrement on `Drop` so unwinding past a child's `wait` leaves
+/// [`ChildCounter::live`] nonzero instead of masking an unreaped child.
+#[cfg(test)]
+pub(crate) struct ChildPermit {
+    counter: Arc<ChildCounter>,
+}
+
+#[cfg(test)]
+impl ChildPermit {
+    pub(crate) fn reaped(self) {
+        self.counter
+            .live
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 
 /// Configuration every git command the engine runs gets, as `-c` options.
 ///
@@ -197,9 +248,9 @@ impl DiffRenames {
     }
 }
 
-/// Maximum stdout bytes buffered from one batched `git diff-tree --stdin` process before
-/// terminating and falling back to individual diffs.
-const MAX_DIFF_BATCH_STDOUT_BYTES: usize = 8 << 20;
+/// Maximum stdout bytes buffered from one speculative bounded Git policy command (`diff-tree
+/// --stdin` or speculative `check-attr --stdin`) before terminating and falling back.
+pub(crate) const MAX_BOUNDED_STDOUT_BYTES: usize = 8 << 20;
 
 /// A git repository, addressed by its working tree or git directory, that commands only read.
 ///
@@ -232,6 +283,9 @@ pub struct Repo {
 pub(crate) struct CloneContext {
     pub config: Vec<ConfigEntry>,
     pub dir: PathBuf,
+    /// Optional per-replay child-process counter attached by tests.
+    #[cfg(test)]
+    pub children: Option<Arc<ChildCounter>>,
 }
 
 /// A key of a repository's configuration with its value, as git prints them.
@@ -539,6 +593,8 @@ impl Repo {
         Ok(Arc::new(CloneContext {
             config: entries.collect(),
             dir: self.work_tree().unwrap_or(self.git_dir()).to_path_buf(),
+            #[cfg(test)]
+            children: None,
         }))
     }
 
@@ -547,16 +603,66 @@ impl Repo {
         self.run_text(["rev-parse", "--show-object-format"])
     }
 
+    /// Attaches a per-replay child-process counter for tests.
+    #[cfg(test)]
+    pub(crate) fn with_child_counter(&self, counter: Arc<ChildCounter>) -> Self {
+        let mut cloned = self.clone();
+        let ctx = cloned
+            .clone
+            .as_deref()
+            .expect("archive repo has clone context");
+        cloned.clone = Some(Arc::new(CloneContext {
+            config: ctx.config.clone(),
+            dir: ctx.dir.clone(),
+            children: Some(counter),
+        }));
+        cloned
+    }
+
+    #[cfg(test)]
+    fn child_counter(&self) -> Option<&Arc<ChildCounter>> {
+        self.clone
+            .as_deref()
+            .and_then(|context| context.children.as_ref())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acquire_child_permit(&self) -> Option<ChildPermit> {
+        self.child_counter().map(ChildCounter::acquire)
+    }
+
     /// Runs a git command and returns its standard output.
     fn run<I, S>(&self, args: I) -> Result<Output, Error>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        Self::run_command(self.command(), args)
+        Self::run_command_tracked(
+            self.command(),
+            args,
+            #[cfg(test)]
+            self.child_counter(),
+        )
     }
 
-    fn run_command<I, S>(mut command: Command, args: I) -> Result<Output, Error>
+    fn run_command<I, S>(command: Command, args: I) -> Result<Output, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        Self::run_command_tracked(
+            command,
+            args,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn run_command_tracked<I, S>(
+        mut command: Command,
+        args: I,
+        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
+    ) -> Result<Output, Error>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -570,15 +676,25 @@ impl Repo {
             .map(|arg| arg.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
-        let output = command
+        let spawn_err = |source| Error::Spawn {
+            program: "git",
+            args: shown.clone(),
+            source,
+        };
+        let child = command
             .args(&args)
             .stdin(Stdio::null())
-            .output()
-            .map_err(|source| Error::Spawn {
-                program: "git",
-                args: shown.clone(),
-                source,
-            })?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(spawn_err)?;
+        #[cfg(test)]
+        let permit = children.map(ChildCounter::acquire);
+        let output = child.wait_with_output().map_err(spawn_err)?;
+        #[cfg(test)]
+        if let Some(permit) = permit {
+            permit.reaped();
+        }
         if !output.status.success() {
             return Err(Error::CommandFailed {
                 program: "git",
@@ -667,8 +783,7 @@ impl Repo {
             return Ok(Vec::new());
         }
         let input = object_lines(oids);
-        let output = Self::run_command_with_input(
-            self.command(),
+        let output = self.run_with_input(
             &["cat-file", "--batch-check", "--buffer"],
             input.as_bytes(),
             &[0],
@@ -696,8 +811,7 @@ impl Repo {
             return Err(Error::MissingObject(missing));
         }
         let input = object_lines(roots);
-        let output = Self::run_command_with_input(
-            self.command(),
+        let output = self.run_with_input(
             &[
                 "rev-list",
                 "--objects",
@@ -802,8 +916,7 @@ impl Repo {
             input.push_str(snapshot.as_str());
             input.push_str("^{tree}\n");
         }
-        let Ok(output) = Self::run_command_with_input(
-            self.command(),
+        let Ok(output) = self.run_with_input(
             &[
                 "cat-file",
                 "--batch-check=%(objecttype) %(objectname)",
@@ -838,14 +951,14 @@ impl Repo {
     /// documented tree-pair protocol under `renames`.
     ///
     /// Any command failure, non-empty stderr diagnostic, stdout exceeding
-    /// [`MAX_DIFF_BATCH_STDOUT_BYTES`], or unexpected header or record returns `None` so the
+    /// [`MAX_BOUNDED_STDOUT_BYTES`], or unexpected header or record returns `None` so the
     /// caller takes the ordinary [`Self::diff_tree_with`] path.
     pub(crate) fn try_diff_tree_batch(
         &self,
         tree_pairs: &[(&ObjectId, &ObjectId)],
         renames: DiffRenames,
     ) -> Option<Vec<Vec<RawChange>>> {
-        self.try_diff_tree_batch_bounded(tree_pairs, renames, MAX_DIFF_BATCH_STDOUT_BYTES)
+        self.try_diff_tree_batch_bounded(tree_pairs, renames, MAX_BOUNDED_STDOUT_BYTES)
     }
 
     fn try_diff_tree_batch_bounded(
@@ -867,11 +980,13 @@ impl Repo {
             input.push_str(head_tree.as_str());
             input.push('\n');
         }
-        let stdout = Self::run_diff_batch_bounded(
+        let stdout = Self::run_command_with_input_bounded(
             self.command(),
             &args,
             input.as_bytes(),
             max_stdout_bytes,
+            #[cfg(test)]
+            self.child_counter(),
         )?;
         diff_tree::parse_tree_batch(&stdout, tree_pairs).ok()
     }
@@ -1226,8 +1341,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(HashMap::new());
         }
-        let output = Self::run_command_with_paths(
-            self.command(),
+        let output = self.run_with_paths(
             &[
                 "check-attr",
                 "-z",
@@ -1241,6 +1355,74 @@ impl Repo {
             &[0],
         )?;
         Ok(parse_generated_attributes(&output.stdout))
+    }
+
+    /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev` with stdout capped at
+    /// `max_stdout_bytes`, returning `None` on overflow, stderr diagnostics, or failure so callers
+    /// defer to [`Self::generated_attributes`].
+    pub(crate) fn try_generated_attributes_bounded(
+        &self,
+        rev: &ObjectId,
+        paths: &[&str],
+        max_stdout_bytes: usize,
+    ) -> Option<HashMap<String, bool>> {
+        if paths.is_empty() {
+            return Some(HashMap::new());
+        }
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        let stdout = Self::run_command_with_input_bounded(
+            self.command(),
+            &[
+                "check-attr",
+                "-z",
+                "--stdin",
+                "--source",
+                rev.as_str(),
+                "linguist-generated",
+                "diff",
+            ],
+            &input,
+            max_stdout_bytes,
+            #[cfg(test)]
+            self.child_counter(),
+        )?;
+        Some(parse_generated_attributes(&stdout))
+    }
+
+    /// Runs this repository's git command with NUL-terminated `paths` on stdin.
+    fn run_with_paths<'a>(
+        &self,
+        args: &[&str],
+        paths: impl IntoIterator<Item = &'a [u8]>,
+        success: &[i32],
+    ) -> Result<Output, Error> {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path);
+            input.push(0);
+        }
+        self.run_with_input(args, &input, success)
+    }
+
+    /// Runs this repository's git command with `input` on stdin.
+    fn run_with_input(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        success: &[i32],
+    ) -> Result<Output, Error> {
+        Self::run_command_with_input_tracked(
+            self.command(),
+            args,
+            input,
+            success,
+            #[cfg(test)]
+            self.child_counter(),
+        )
     }
 
     /// Runs `command` with `args`, writing NUL-terminated `paths` to its standard input, and
@@ -1262,10 +1444,27 @@ impl Repo {
     /// Runs `command` with `args`, writing `input` to its standard input, and returns its
     /// standard output when it exits with one of the `success` codes.
     fn run_command_with_input(
+        command: Command,
+        args: &[&str],
+        input: &[u8],
+        success: &[i32],
+    ) -> Result<Output, Error> {
+        Self::run_command_with_input_tracked(
+            command,
+            args,
+            input,
+            success,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn run_command_with_input_tracked(
         mut command: Command,
         args: &[&str],
         input: &[u8],
         success: &[i32],
+        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
     ) -> Result<Output, Error> {
         use std::io::Write as _;
 
@@ -1282,6 +1481,8 @@ impl Repo {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(spawn_err)?;
+        #[cfg(test)]
+        let permit = children.map(ChildCounter::acquire);
         // Feed stdin from a thread so a large input cannot deadlock against stdout.
         let stdin = child.stdin.take();
         let (output, written) = std::thread::scope(|scope| {
@@ -1296,6 +1497,10 @@ impl Repo {
             (output, written)
         });
         let output = output.map_err(spawn_err)?;
+        #[cfg(test)]
+        if let Some(permit) = permit {
+            permit.reaped();
+        }
         let written = written.map_err(|_| Error::UnexpectedOutput {
             program: "git",
             command: shown.clone(),
@@ -1323,16 +1528,18 @@ impl Repo {
         })
     }
 
-    /// Runs a batched `git diff-tree --stdin` command with stdout capped at `max_stdout_bytes`.
+    /// Runs a speculative Git command with `input` on stdin and stdout capped at
+    /// `max_stdout_bytes`.
     ///
     /// Returns `None` on spawn/I/O error, non-zero exit, any stderr diagnostic, or stdout
     /// exceeding `max_stdout_bytes` (terminating and reaping the child), so callers fall back to
-    /// ordinary individual diff calls.
-    fn run_diff_batch_bounded(
+    /// ordinary unbounded commands.
+    fn run_command_with_input_bounded(
         mut command: Command,
         args: &[&str],
         input: &[u8],
         max_stdout_bytes: usize,
+        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
     ) -> Option<Vec<u8>> {
         use std::io::{Read as _, Write as _};
 
@@ -1343,11 +1550,17 @@ impl Repo {
             .stderr(Stdio::piped())
             .spawn()
             .ok()?;
+        #[cfg(test)]
+        let permit = children.map(ChildCounter::acquire);
         let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             drop(child.kill());
             drop(child.wait());
+            #[cfg(test)]
+            if let Some(permit) = permit {
+                permit.reaped();
+            }
             return None;
         };
         let (out, exceeded, stderr_bytes, written, status) = std::thread::scope(|scope| {
@@ -1375,6 +1588,10 @@ impl Repo {
             )
         });
         let status = status.ok()?;
+        #[cfg(test)]
+        if let Some(permit) = permit {
+            permit.reaped();
+        }
         if exceeded || !status.success() {
             return None;
         }

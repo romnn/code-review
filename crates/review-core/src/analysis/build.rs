@@ -54,6 +54,36 @@ impl PreparedAnalysis {
     pub(crate) fn inputs_digest(&self) -> &str {
         &self.inputs_digest
     }
+
+    /// Returns the ordered file keys prepared for this snapshot pair.
+    pub(crate) fn keys(&self) -> &[FileEvidenceKey] {
+        &self.keys
+    }
+}
+
+/// Computes the exact heap estimate of the [`PreparedAnalysis`] that `changes` will produce,
+/// before running `check-attr` or hashing its inputs.
+pub(crate) fn prepared_estimated_bytes_from_changes(changes: &[RawChange]) -> usize {
+    let side_bytes = |side: &Option<RawSide>| {
+        side.as_ref()
+            .map_or(0, |side| side.path.len() + side.oid.as_str().len())
+    };
+    let keys_bytes: usize = changes
+        .iter()
+        .map(|change| {
+            size_of::<FileEvidenceKey>() + side_bytes(&change.old) + side_bytes(&change.new)
+        })
+        .sum();
+    // SHA-256 hex digest is 64 bytes.
+    size_of::<PreparedAnalysis>() + 64 + keys_bytes
+}
+
+/// Result of bounded speculative preparation from already-fetched raw `changes`.
+pub(crate) enum BoundedPrepare {
+    Ready(PreparedAnalysis),
+    /// Bounded `check-attr` exceeded its stdout cap or failed; returns `changes` for mandatory
+    /// front preparation.
+    Deferred(Vec<RawChange>),
 }
 
 /// Computes the effective Git inputs (`diff_tree` and `generated_attributes`) and their digest
@@ -68,12 +98,47 @@ pub(crate) fn prepare_analysis(
     head: &ObjectId,
     alignment: Alignment,
 ) -> Result<PreparedAnalysis, Error> {
-    let keys = file_evidence_keys(git, base, head, alignment)?;
+    let changes = tracing::info_span!("diff_tree").in_scope(|| git.diff_tree(base, head))?;
+    let keys = file_evidence_keys(git.repo(), base, head, alignment, changes)?;
     let inputs_digest = inputs_digest(base, head, alignment, &keys)?;
     Ok(PreparedAnalysis {
         keys,
         inputs_digest,
     })
+}
+
+/// Attempts speculative preparation from already-fetched raw `changes` while capping each
+/// `git check-attr` stdout read at `max_attr_stdout_bytes`.
+pub(crate) fn try_prepare_analysis_bounded(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    changes: Vec<RawChange>,
+    max_attr_stdout_bytes: usize,
+) -> BoundedPrepare {
+    let generated = tracing::info_span!("attributes").in_scope(|| {
+        let (head_paths, base_paths) = attribute_paths(&changes);
+        let mut generated =
+            repo.try_generated_attributes_bounded(head, &head_paths, max_attr_stdout_bytes)?;
+        generated.extend(repo.try_generated_attributes_bounded(
+            base,
+            &base_paths,
+            max_attr_stdout_bytes,
+        )?);
+        Some(generated)
+    });
+    let Some(generated) = generated else {
+        return BoundedPrepare::Deferred(changes);
+    };
+    let keys = build_file_evidence_keys(changes, alignment, &generated);
+    match inputs_digest(base, head, alignment, &keys) {
+        Ok(inputs_digest) => BoundedPrepare::Ready(PreparedAnalysis {
+            keys,
+            inputs_digest,
+        }),
+        Err(_) => BoundedPrepare::Deferred(keys.into_iter().map(|key| key.change).collect()),
+    }
 }
 
 /// Computes an analysis whose chunks `alignment` cuts, reusing pre-move file-local evidence
@@ -366,6 +431,24 @@ pub(crate) fn build_diff(
     prepared: PreparedAnalysis,
     cache: Option<&SharedEvidenceCache>,
 ) -> Result<AnalysisDraft, Error> {
+    let repo = git.repo().clone();
+    let parses = cache.map(SharedEvidenceCache::parses);
+    build_diff_with(&repo, base, head, alignment, prepared, cache, |_, key| {
+        compute_file_with(key, git.blobs(), parses.as_ref(), true)
+    })
+}
+
+/// Assembles an [`AnalysisDraft`] from `prepared`, serving file-evidence cache hits in order and
+/// calling `resolve` on each cache miss.
+pub(crate) fn build_diff_with(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    prepared: PreparedAnalysis,
+    cache: Option<&SharedEvidenceCache>,
+    mut resolve: impl FnMut(usize, &FileEvidenceKey) -> Result<CachedFile, Error>,
+) -> Result<AnalysisDraft, Error> {
     let PreparedAnalysis {
         keys,
         inputs_digest,
@@ -378,19 +461,17 @@ pub(crate) fn build_diff(
     let miss_count = keys.len().saturating_sub(hit_count);
 
     let mut builder = Builder {
-        blobs: git.blobs(),
-        parses: cache.map(|cache| cache.parses.clone()),
         files: Vec::with_capacity(keys.len()),
         coverage: Vec::with_capacity(keys.len()),
         units: Vec::new(),
         regions: HashMap::new(),
     };
     tracing::info_span!("files", hits = hit_count, misses = miss_count).in_scope(|| {
-        for (key, hit) in keys.into_iter().zip(hits) {
+        for (idx, (key, hit)) in keys.into_iter().zip(hits).enumerate() {
             if let Some(file) = hit {
                 builder.emit_file(key.change, key.language, &file);
             } else {
-                let file = builder.compute_file(&key)?;
+                let file = resolve(idx, &key)?;
                 if let Some(cache) = cache {
                     let file = Arc::new(file);
                     builder.emit_file(key.change.clone(), key.language, &file);
@@ -411,41 +492,37 @@ pub(crate) fn build_diff(
         coverage: builder.coverage,
         units: builder.units,
         regions: builder.regions,
-        repo: builder.blobs.repo().clone(),
+        repo: repo.clone(),
         index: cache.map(|cache| cache.base.clone()),
-        parses: builder.parses,
+        parses: cache.map(|cache| cache.parses.clone()),
         base_tree: None,
         key: DiffKey(inputs_digest.into()),
     })
 }
 
-/// Runs git's rename-detecting diff and attribute queries to produce ordered per-file cache keys.
-fn file_evidence_keys(
-    git: &mut GitSession,
-    base: &ObjectId,
-    head: &ObjectId,
+/// Splits changed entries into paths whose `.gitattributes` come from `head` versus deletions
+/// whose attributes come from `base`.
+fn attribute_paths(changes: &[RawChange]) -> (Vec<&str>, Vec<&str>) {
+    let head_paths = changes
+        .iter()
+        .filter_map(|change| change.new.as_ref().map(|side| side.path.as_str()))
+        .collect();
+    let base_paths = changes
+        .iter()
+        .filter(|change| change.new.is_none())
+        .filter_map(|change| change.old.as_ref().map(|side| side.path.as_str()))
+        .collect();
+    (head_paths, base_paths)
+}
+
+/// Builds sorted per-file evidence keys from raw `changes` and resolved `generated` attributes.
+fn build_file_evidence_keys(
+    mut changes: Vec<RawChange>,
     alignment: Alignment,
-) -> Result<Vec<FileEvidenceKey>, Error> {
-    let mut changes = tracing::info_span!("diff_tree").in_scope(|| git.diff_tree(base, head))?;
+    generated: &HashMap<String, bool>,
+) -> Vec<FileEvidenceKey> {
     changes.sort_by(|left, right| display_path(left).cmp(display_path(right)));
-
-    let generated = tracing::info_span!("attributes").in_scope(|| {
-        let head_paths: Vec<&str> = changes
-            .iter()
-            .filter_map(|change| change.new.as_ref().map(|side| side.path.as_str()))
-            .collect();
-        let base_paths: Vec<&str> = changes
-            .iter()
-            .filter(|change| change.new.is_none())
-            .filter_map(|change| change.old.as_ref().map(|side| side.path.as_str()))
-            .collect();
-        let repo = git.repo();
-        let mut generated = repo.generated_attributes(head, &head_paths)?;
-        generated.extend(repo.generated_attributes(base, &base_paths)?);
-        Ok::<_, Error>(generated)
-    })?;
-
-    Ok(changes
+    changes
         .into_iter()
         .map(|change| {
             let path = display_path(&change);
@@ -458,7 +535,24 @@ fn file_evidence_keys(
                 language,
             }
         })
-        .collect())
+        .collect()
+}
+
+/// Resolves attribute queries on already-fetched `changes` to produce ordered per-file cache keys.
+fn file_evidence_keys(
+    repo: &Repo,
+    base: &ObjectId,
+    head: &ObjectId,
+    alignment: Alignment,
+    changes: Vec<RawChange>,
+) -> Result<Vec<FileEvidenceKey>, Error> {
+    let generated = tracing::info_span!("attributes").in_scope(|| {
+        let (head_paths, base_paths) = attribute_paths(&changes);
+        let mut generated = repo.generated_attributes(head, &head_paths)?;
+        generated.extend(repo.generated_attributes(base, &base_paths)?);
+        Ok::<_, Error>(generated)
+    })?;
+    Ok(build_file_evidence_keys(changes, alignment, &generated))
 }
 
 /// Computes the SHA-256 digest of the effective Git inputs for `(base, head)`.
@@ -598,9 +692,7 @@ enum SideContent {
     Symlink(String),
 }
 
-struct Builder<'a> {
-    blobs: &'a mut LazyBlobs,
-    parses: Option<SharedParseCache>,
+struct Builder {
     files: Vec<FileChange>,
     coverage: Vec<copies::FileCoverage>,
     units: Vec<Unit>,
@@ -608,144 +700,163 @@ struct Builder<'a> {
     regions: HashMap<UnitIndex, usize>,
 }
 
-impl Builder<'_> {
-    fn read_side(&mut self, side: &RawSide) -> Result<SideContent, Error> {
-        match side.mode.entry_type() {
-            EntryType::Submodule => return Ok(SideContent::Submodule),
-            EntryType::Symlink => {
-                let target = match self.blobs.read(&side.oid)? {
-                    Blob::Content(bytes) => escape_bytes(&bytes),
-                    Blob::Oversized { size } => format!("({size} bytes)"),
-                };
-                return Ok(SideContent::Symlink(target));
-            }
-            EntryType::File | EntryType::Other => {}
+fn read_side(blobs: &mut LazyBlobs, side: &RawSide) -> Result<SideContent, Error> {
+    match side.mode.entry_type() {
+        EntryType::Submodule => return Ok(SideContent::Submodule),
+        EntryType::Symlink => {
+            let target = match blobs.read(&side.oid)? {
+                Blob::Content(bytes) => escape_bytes(&bytes),
+                Blob::Oversized { size } => format!("({size} bytes)"),
+            };
+            return Ok(SideContent::Symlink(target));
         }
-        Ok(match self.blobs.read(&side.oid)? {
-            Blob::Oversized { .. } => SideContent::Opaque(FileUnit::Oversized),
-            Blob::Content(bytes) => {
-                let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
-                if probe.contains(&0) {
-                    SideContent::Opaque(FileUnit::Binary)
-                } else {
-                    match String::from_utf8(bytes) {
-                        Ok(text) => SideContent::Text(text),
-                        Err(_) => SideContent::Opaque(FileUnit::NotUtf8),
-                    }
+        EntryType::File | EntryType::Other => {}
+    }
+    Ok(match blobs.read(&side.oid)? {
+        Blob::Oversized { .. } => SideContent::Opaque(FileUnit::Oversized),
+        Blob::Content(bytes) => {
+            let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
+            if probe.contains(&0) {
+                SideContent::Opaque(FileUnit::Binary)
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(text) => SideContent::Text(text),
+                    Err(_) => SideContent::Opaque(FileUnit::NotUtf8),
                 }
             }
-        })
+        }
+    })
+}
+
+fn metadata_units(change: &RawChange) -> (Vec<FileUnit>, bool) {
+    let RawChange { old, new, status } = change;
+    let mut file_units = Vec::new();
+    if matches!(status, ChangeStatus::Renamed { .. }) {
+        file_units.push(FileUnit::Rename);
     }
+    let old_type = old.as_ref().map(|side| side.mode.entry_type());
+    let new_type = new.as_ref().map(|side| side.mode.entry_type());
+    let type_changed =
+        matches!((old_type, new_type), (Some(before), Some(after)) if before != after);
+    if type_changed {
+        file_units.push(FileUnit::Type);
+    } else if let (Some(old), Some(new)) = (old, new)
+        && old.mode != new.mode
+    {
+        file_units.push(FileUnit::Mode);
+    }
+    (file_units, type_changed)
+}
 
-    /// Computes pre-move file-local evidence for `key`.
-    fn compute_file(&mut self, key: &FileEvidenceKey) -> Result<CachedFile, Error> {
-        let RawChange { old, new, status } = &key.change;
-        let path = display_path(&key.change);
-        let mut file_units: Vec<FileUnit> = Vec::new();
-        if matches!(status, ChangeStatus::Renamed { .. }) {
-            file_units.push(FileUnit::Rename);
-        }
-
-        let old_type = old.as_ref().map(|side| side.mode.entry_type());
-        let new_type = new.as_ref().map(|side| side.mode.entry_type());
-        let oids_differ = old.as_ref().map(|side| &side.oid) != new.as_ref().map(|side| &side.oid);
-        let type_changed =
-            matches!((old_type, new_type), (Some(before), Some(after)) if before != after);
-        if type_changed {
-            file_units.push(FileUnit::Type);
-        } else if let (Some(old), Some(new)) = (old, new)
-            && old.mode != new.mode
-        {
-            file_units.push(FileUnit::Mode);
-        }
-        let mut old_content = old.as_ref().map(|side| self.read_side(side)).transpose()?;
-        let mut new_content = new.as_ref().map(|side| self.read_side(side)).transpose()?;
-        let old_target = link_target(old_content.as_ref());
-        let new_target = link_target(new_content.as_ref());
-        if type_changed {
-            // The type unit covers the metadata; content stays its own evidence.
-            // A side that is a regular file is diffed against an empty other side, so introduced or
-            // removed code is always shown, while symlink targets and submodule commits appear in
-            // the type unit's description.
-            let regular = |content: Option<_>| {
-                content.filter(|content| {
-                    !matches!(content, SideContent::Submodule | SideContent::Symlink(_))
-                })
-            };
-            old_content = regular(old_content);
-            new_content = regular(new_content);
-        }
-        let content = content_change(old_content, new_content, oids_differ || type_changed);
-        let coverage = file_coverage(old_type, new_type, oids_differ, &content);
-        let texts = match content {
-            ContentChange::None => None,
-            ContentChange::Unit(unit) => {
-                file_units.push(unit);
-                None
-            }
-            ContentChange::Text(file_texts) => Some(file_texts),
+/// Computes pre-move file-local evidence for `key` using `blobs` and optional syntax `parses`.
+pub(crate) fn compute_file_with(
+    key: &FileEvidenceKey,
+    blobs: &mut LazyBlobs,
+    parses: Option<&SharedParseCache>,
+    parallel_pair: bool,
+) -> Result<CachedFile, Error> {
+    let RawChange { old, new, .. } = &key.change;
+    let path = display_path(&key.change);
+    let (mut file_units, type_changed) = metadata_units(&key.change);
+    let old_type = old.as_ref().map(|side| side.mode.entry_type());
+    let new_type = new.as_ref().map(|side| side.mode.entry_type());
+    let oids_differ = old.as_ref().map(|side| &side.oid) != new.as_ref().map(|side| &side.oid);
+    let mut old_content = old
+        .as_ref()
+        .map(|side| read_side(blobs, side))
+        .transpose()?;
+    let mut new_content = new
+        .as_ref()
+        .map(|side| read_side(blobs, side))
+        .transpose()?;
+    let old_target = link_target(old_content.as_ref());
+    let new_target = link_target(new_content.as_ref());
+    if type_changed {
+        // The type unit covers the metadata; content stays its own evidence.
+        // A side that is a regular file is diffed against an empty other side, so introduced or
+        // removed code is always shown, while symlink targets and submodule commits appear in
+        // the type unit's description.
+        let regular = |content: Option<_>| {
+            content.filter(|content| {
+                !matches!(content, SideContent::Submodule | SideContent::Symlink(_))
+            })
         };
-
-        let head_text = texts
-            .as_ref()
-            .and_then(|file_texts| file_texts.new.as_deref());
-        let noise = noise::classify(path, key.is_generated, head_text);
-        let mut units = Vec::with_capacity(file_units.len());
-        for kind in file_units {
-            units.push(CachedUnit {
-                kind: UnitKind::File(kind),
-                formatting_only: false,
-                region: None,
-            });
-        }
-        let mut formatting_only = false;
-        if let Some(file_texts) = &texts {
-            let file_chunks = chunks(
-                key.language,
-                key.alignment,
-                file_texts.old.as_deref().map(|text| TextSide {
-                    text,
-                    oid: old.as_ref().map(|side| &side.oid),
-                }),
-                file_texts.new.as_deref().map(|text| TextSide {
-                    text,
-                    oid: new.as_ref().map(|side| &side.oid),
-                }),
-                self.parses.as_ref(),
-            );
-            formatting_only = file_chunks.formatting_only;
-            units.reserve(file_chunks.chunks.len());
-            for FileChunk {
-                chunk,
-                proven,
-                region,
-            } in file_chunks.chunks
-            {
-                units.push(CachedUnit {
-                    kind: UnitKind::Chunk(chunk),
-                    formatting_only: proven,
-                    region: Some(region),
-                });
-            }
-        }
-        if units.is_empty() {
-            // Every changed entry yields at least one unit, so nothing can escape review.
-            units.push(CachedUnit {
-                kind: UnitKind::File(FileUnit::Other),
-                formatting_only: false,
-                region: None,
-            });
-        }
-        Ok(CachedFile {
-            old_target,
-            new_target,
-            noise,
-            formatting_only,
-            coverage,
-            units,
-        })
+        old_content = regular(old_content);
+        new_content = regular(new_content);
     }
+    let content = content_change(old_content, new_content, oids_differ || type_changed);
+    let coverage = file_coverage(old_type, new_type, oids_differ, &content);
+    let texts = match content {
+        ContentChange::None => None,
+        ContentChange::Unit(unit) => {
+            file_units.push(unit);
+            None
+        }
+        ContentChange::Text(file_texts) => Some(file_texts),
+    };
 
+    let head_text = texts
+        .as_ref()
+        .and_then(|file_texts| file_texts.new.as_deref());
+    let noise = noise::classify(path, key.is_generated, head_text);
+    let mut units = Vec::with_capacity(file_units.len());
+    for kind in file_units {
+        units.push(CachedUnit {
+            kind: UnitKind::File(kind),
+            formatting_only: false,
+            region: None,
+        });
+    }
+    let mut formatting_only = false;
+    if let Some(file_texts) = &texts {
+        let file_chunks = chunks_with_pair(
+            key.language,
+            key.alignment,
+            file_texts.old.as_deref().map(|text| TextSide {
+                text,
+                oid: old.as_ref().map(|side| &side.oid),
+            }),
+            file_texts.new.as_deref().map(|text| TextSide {
+                text,
+                oid: new.as_ref().map(|side| &side.oid),
+            }),
+            parses,
+            parallel_pair,
+        );
+        formatting_only = file_chunks.formatting_only;
+        units.reserve(file_chunks.chunks.len());
+        for FileChunk {
+            chunk,
+            proven,
+            region,
+        } in file_chunks.chunks
+        {
+            units.push(CachedUnit {
+                kind: UnitKind::Chunk(chunk),
+                formatting_only: proven,
+                region: Some(region),
+            });
+        }
+    }
+    if units.is_empty() {
+        // Every changed entry yields at least one unit, so nothing can escape review.
+        units.push(CachedUnit {
+            kind: UnitKind::File(FileUnit::Other),
+            formatting_only: false,
+            region: None,
+        });
+    }
+    Ok(CachedFile {
+        old_target,
+        new_target,
+        noise,
+        formatting_only,
+        coverage,
+        units,
+    })
+}
+
+impl Builder {
     /// Emits `cached` into the assembled review with fresh file and unit indices.
     fn emit_file(&mut self, change: RawChange, language: Option<Language>, cached: &CachedFile) {
         let RawChange { old, new, status } = change;
@@ -933,16 +1044,32 @@ fn is_pdf_text(content: Option<&SideContent>) -> bool {
 /// Key for pre-move file-local evidence: the full raw change (both paths, modes, IDs and
 /// status), plus alignment, the freshly resolved generated-file flag and effective language.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
-struct FileEvidenceKey {
+pub(crate) struct FileEvidenceKey {
     change: RawChange,
     alignment: Alignment,
     is_generated: bool,
     language: Option<Language>,
 }
 
+impl FileEvidenceKey {
+    /// Returns the raw Git change described by this key.
+    pub(crate) fn change(&self) -> &RawChange {
+        &self.change
+    }
+
+    /// Approximate heap bytes retained by this key.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let side_bytes = |side: &Option<RawSide>| {
+            side.as_ref()
+                .map_or(0, |side| side.path.len() + side.oid.as_str().len())
+        };
+        size_of::<Self>() + side_bytes(&self.change.old) + side_bytes(&self.change.new)
+    }
+}
+
 /// Pre-move file-local evidence for one entry, before move detection assigns [`Unit::moved`].
 #[derive(Debug, Clone)]
-struct CachedFile {
+pub(crate) struct CachedFile {
     old_target: Option<String>,
     new_target: Option<String>,
     noise: Option<NoiseCategory>,
@@ -1012,6 +1139,16 @@ impl SharedEvidenceCache {
             inner: Arc::new(Mutex::new(FileEvidenceCache::with_limit(limit))),
             ..Self::default()
         }
+    }
+
+    /// Returns the shared bounded syntax-parse cache.
+    pub(crate) fn parses(&self) -> SharedParseCache {
+        self.parses.clone()
+    }
+
+    /// Checks whether `key` is currently cached without updating LRU recency.
+    pub(crate) fn peek_hit(&self, key: &FileEvidenceKey) -> bool {
+        self.lock().entries.contains_key(key)
     }
 
     fn lookup_batch(&self, keys: &[FileEvidenceKey]) -> Vec<Option<Arc<CachedFile>>> {
@@ -1121,7 +1258,7 @@ impl<K: Eq + std::hash::Hash, V> ByteLru<K, V> {
 /// slot, and `Arc` headers.
 /// The lock is held only for lookups and inserts, never while parsing or shrinking buffers.
 #[derive(Clone)]
-struct SharedParseCache {
+pub(crate) struct SharedParseCache {
     inner: Arc<Mutex<ByteLru<ParsedKey, syntax::ParsedFile>>>,
     limit: usize,
 }
@@ -1269,13 +1406,13 @@ fn fetch_blob(
 }
 
 /// Approximate heap footprint of one cached file and its key.
+pub(crate) fn file_entry_bytes(key: &FileEvidenceKey, file: &CachedFile) -> usize {
+    entry_bytes(key, file)
+}
+
+/// Approximate heap footprint of one cached file and its key.
 fn entry_bytes(key: &FileEvidenceKey, file: &CachedFile) -> usize {
-    let side_bytes = |side: &Option<RawSide>| {
-        side.as_ref()
-            .map_or(0, |side| side.path.len() + side.oid.as_str().len())
-    };
-    let key_bytes =
-        size_of::<FileEvidenceKey>() + side_bytes(&key.change.old) + side_bytes(&key.change.new);
+    let key_bytes = key.estimated_bytes();
     let target_bytes = file.old_target.as_ref().map_or(0, String::len)
         + file.new_target.as_ref().map_or(0, String::len);
     let unit_bytes: usize = file
@@ -1852,10 +1989,12 @@ fn parse_pair(
     language: Language,
     old: TextSide<'_>,
     new: TextSide<'_>,
+    parallel_pair: bool,
 ) -> Option<(Arc<syntax::ParsedFile>, Arc<syntax::ParsedFile>)> {
     let lookup = |side: TextSide<'_>| cache?.get(side.oid?, language);
     let (old_hit, new_hit) = (lookup(old), lookup(new));
-    if old_hit.is_none()
+    if parallel_pair
+        && old_hit.is_none()
         && new_hit.is_none()
         && let Some(workers) = parse_workers_for(old.text, new.text)
     {
@@ -1875,12 +2014,24 @@ fn parse_pair(
     Some((resolve(old_hit, old)?, resolve(new_hit, new)?))
 }
 
+#[cfg(test)]
 fn chunks(
     language: Option<Language>,
     alignment: Alignment,
     old_side: Option<TextSide<'_>>,
     new_side: Option<TextSide<'_>>,
     cache: Option<&SharedParseCache>,
+) -> FileChunks {
+    chunks_with_pair(language, alignment, old_side, new_side, cache, true)
+}
+
+fn chunks_with_pair(
+    language: Option<Language>,
+    alignment: Alignment,
+    old_side: Option<TextSide<'_>>,
+    new_side: Option<TextSide<'_>>,
+    cache: Option<&SharedParseCache>,
+    parallel_pair: bool,
 ) -> FileChunks {
     let old = Side::new(old_side.map_or("", |side| side.text));
     let new = Side::new(new_side.map_or("", |side| side.text));
@@ -1889,7 +2040,7 @@ fn chunks(
     // The formatting proof needs both whole files; additions and deletions have nothing to prove.
     let parsed = match (language, old_side, new_side) {
         (Some(language), Some(old_side), Some(new_side)) if !hunks.is_empty() => {
-            parse_pair(cache, language, old_side, new_side)
+            parse_pair(cache, language, old_side, new_side, parallel_pair)
         }
         _ => None,
     };
