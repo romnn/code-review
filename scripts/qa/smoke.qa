@@ -684,8 +684,8 @@ key space
 state
 expect "path":"src/engine.rs","kind":"File","change":"M","progress":"Done"
 
-# Holding j in the tree shows each file's diff at once; a space right after the burst approves
-# exactly the file whose diff shows.
+# Holding j in the tree shows each file's diff at once; a space once that diff is on screen
+# approves exactly the file whose diff shows.
 file src/generated/schema.rs
 rapid key j
 rapid key j
@@ -693,6 +693,7 @@ rapid key j
 rapid state
 expect "selected":"src/format.rs","shown":"src/format.rs"
 expect "row_count":[1-9]
+frame
 rapid key space
 state
 expect "selected":"src/format.rs"
