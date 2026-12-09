@@ -16,8 +16,7 @@ jobs:
     test:
         name: test (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
-        # Windows runs the whole feature matrix, both PDF engines included, in about 90 minutes
-        # cold; leave room for that and the post-job Rust cache upload.
+        # Leaves room for a cold Windows build and the post-job Rust cache upload.
         timeout-minutes: 120
         strategy:
             fail-fast: false
@@ -31,9 +30,7 @@ jobs:
                   install: false
                   cache: true
                   env: false
-            - run: >-
-                  mise install task aqua:nextest-rs/nextest/cargo-nextest
-                  github:romnn/cargo-feature-combinations
+            - run: mise install task aqua:nextest-rs/nextest/cargo-nextest
             - name: Install gpui system libraries
               if: runner.os == 'Linux'
               run: task deps:linux
@@ -53,8 +50,9 @@ jobs:
                   path: crates/review-languages/_cache
                   key: grammars-${{ runner.os }}-${{ hashFiles('crates/review-languages/languages.toml', 'crates/review-grammar-sources/src/**') }}
                   restore-keys: grammars-${{ runner.os }}-
-            - name: Feature-combination tests
+            # One run of every workspace member with every feature, so each test runs once.
+            - name: Tests
               # Every failure at once, instead of stopping at the first one.
-              run: task test:fc -- --no-fail-fast
+              run: task test -- --no-fail-fast
             - name: Doc-tests
               run: task test:doc

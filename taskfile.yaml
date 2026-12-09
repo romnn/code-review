@@ -34,9 +34,9 @@ tasks:
             - cargo fc check --all-targets {{.CLI_ARGS}}
 
     test:
-        desc: "run tests"
+        desc: "run every workspace member's tests with all features"
         cmds:
-            - cargo nextest run -P default --workspace --all-targets --no-tests warn {{.CLI_ARGS}}
+            - cargo nextest run -P default --workspace --all-targets --all-features --no-tests warn {{.CLI_ARGS}}
 
     test:fc:
         desc: "run tests for every feature combination"
