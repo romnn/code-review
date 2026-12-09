@@ -285,9 +285,9 @@ impl Review {
     /// its working tree holds, on whatever branch, keyed by its working tree and its clone (see
     /// [`ReviewTarget::Checkout`]).
     ///
-    /// The clone's identity is kept in `data_dir`, bound to its common git directory; every
-    /// worktree of the clone shares it, and a clone made anew at the same path gets another,
-    /// and so another review, leaving the old one stored under its key.
+    /// The clone's identity is kept in `data_dir`, bound to the path of its common git
+    /// directory for good; every worktree of the clone shares it, and a clone made anew at the
+    /// same path continues its review, without its trust (see [`Self::trusted`]).
     /// The first open after an earlier version kept the identity in the clone itself keeps it,
     /// when a review of the clone is stored.
     ///
@@ -311,9 +311,10 @@ impl Review {
         Self::open(&data_dir, repo, ReviewTarget::Checkout { clone })
     }
 
-    /// Returns whether the repository is still the clone the review belongs to, which only a
-    /// review of a checkout can stop being: another clone made at the same path has another
-    /// identity, and the review's history is not in it.
+    /// Returns whether the repository is still the clone the review was opened on, which only a
+    /// review of a checkout can stop being: when its worktree path is now a worktree of a
+    /// clone at another path, or a clone made anew took the place of the one it was opened on.
+    /// Opened again, the review of the clone made anew is this review.
     ///
     /// # Errors
     ///
@@ -321,7 +322,9 @@ impl Review {
     pub fn verify_clone(&self) -> Result<bool, Error> {
         match &self.meta.target {
             ReviewTarget::Checkout { clone } => {
-                Ok(clone::clone_id(self.dir.data_dir(), &self.repo)?.as_ref() == Some(clone))
+                let current = clone::current(self.dir.data_dir(), &self.repo)?;
+                Ok(current.id.as_ref() == Some(clone)
+                    && self.directory.as_ref() == Some(&current.directory))
             }
             _ => Ok(true),
         }

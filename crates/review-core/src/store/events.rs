@@ -56,6 +56,24 @@ pub struct TrustEvent {
     /// hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<TrustScope>,
+    /// For a grant, the clone's common git directory the review was opened on; it holds only
+    /// while that directory is there. `None` for a revocation, and for a grant written before
+    /// grants recorded it, which holds nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<CloneDirectory>,
+}
+
+/// What tells a clone's common git directory apart from another directory made at its path,
+/// leaving out what a reboot or a remount can change while it stays the same directory, such
+/// as the device number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneDirectory {
+    /// The inode, or on Windows the file index, which counts reuses of its record.
+    pub inode: u64,
+    /// The creation time in nanoseconds since the Unix epoch, where the filesystem keeps one,
+    /// so a new directory that reuses the inode still differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
 }
 
 /// What a trust decision covers.

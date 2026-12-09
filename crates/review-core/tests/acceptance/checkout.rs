@@ -481,32 +481,71 @@ fn nothing_is_captured_while_git_is_busy() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Another clone made at the same path gets a review of its own, and the old review no longer
-/// captures it.
+/// A clone made anew at the same path stops the review open on the old one, and opened again
+/// continues it: what it holds unchanged stays reviewed.
 #[gtest]
-fn another_clone_at_the_same_path_is_another_review() -> eyre::Result<()> {
+fn a_clone_made_anew_at_the_same_path_keeps_its_review() -> eyre::Result<()> {
     let test = TestRepo::new()?;
     test.write("lib.rs", "fn first() {}\n")?;
     test.commit("first")?;
+    test.write("lib.rs", "fn second() {}\n")?;
     let first = open(&test)?;
-    expect_that!(open(&test)?.key(), eq(first.key()));
-    expect_true!(first.verify_clone()?);
+    accept_all(&first, &capture(&first)?)?;
 
     std::fs::remove_dir_all(test.path().join(".git"))?;
     test.git(&["init", "--quiet", "--initial-branch=main"])?;
+    test.write("lib.rs", "fn first() {}\n")?;
     test.commit("again")?;
-    let second = open(&test)?;
-    expect_that!(second.key(), not(eq(first.key())));
+    test.write("lib.rs", "fn second() {}\n")?;
     expect_false!(first.verify_clone()?);
-    let captured = first.live_history(&[])?;
-    expect_true!(matches!(captured, Capture::Replaced));
+    expect_true!(matches!(first.live_history(&[])?, Capture::Replaced));
     expect_that!(first.refresh(), err(matches_pattern!(Error::CloneReplaced)));
+    let second = open(&test)?;
+    expect_that!(second.key(), eq(first.key()));
+    expect_that!(
+        state_of(&capture(&second)?, "second")?,
+        matches_pattern!(UnitState::Reviewed { .. })
+    );
+    Ok(())
+}
+
+/// A binding an earlier version wrote, whose identity no longer matches the directory, as after
+/// a reboot that renumbered the device or from a build that read no creation time, leaves the
+/// clone its review and its trust, and is written again without the identity, which earlier
+/// versions then fail to read rather than bind another id.
+#[gtest]
+fn an_earlier_versions_binding_keeps_the_review() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.write("lib.rs", "fn first() {}\n")?;
+    test.commit("first")?;
+    let review = open(&test)?;
+    review.set_trusted(true)?;
+    let binding = std::fs::read_dir(test.data_dir().join("clones"))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .ok_or_else(|| eyre::eyre!("no binding"))?;
+    let read = || -> eyre::Result<serde_json::Value> {
+        Ok(serde_json::from_str(&std::fs::read_to_string(&binding)?)?)
+    };
+    let bound = read()?;
+    expect_that!(bound.get("identity"), none());
+
+    let mut earlier = bound.clone();
+    earlier["identity"] = "1:2:".into();
+    std::fs::write(&binding, earlier.to_string())?;
+    let reopened = open(&test)?;
+    expect_that!(reopened.key(), eq(review.key()));
+    expect_true!(reopened.trusted()?);
+    expect_that!(read()?, eq(&bound));
     Ok(())
 }
 
 /// The checkout is never trusted by default; one grant covers whatever it holds after later
 /// edits and commits, until it is revoked, and only while it is the same clone; decisions older
-/// versions recorded, for tools running in copies of the code, grant nothing.
+/// versions recorded, for tools running in copies of the code or naming no directory, grant
+/// nothing.
 #[gtest]
 fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
     let test = TestRepo::new()?;
@@ -515,8 +554,8 @@ fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
     let review = open(&test)?;
     expect_false!(review.trusted()?);
 
-    // Grants of the whole review, of one snapshot and of the checkout's copies, as older logs
-    // hold them, still decode and apply to nothing.
+    // Grants of the whole review, of one snapshot, of the checkout's copies and of the checkout
+    // in no directory, as older logs hold them, still decode and apply to nothing.
     let tree = review
         .repo()
         .tree_of(&review.repo().resolve_commit("HEAD")?)?;
@@ -526,6 +565,7 @@ fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
             {{"event":"trust","trusted":true,"at":0}}
             {{"event":"trust","trusted":true,"at":0,"scope":{{"kind":"snapshot","tree":"{tree}"}}}}
             {{"event":"trust","trusted":true,"at":0,"scope":{{"kind":"checkout"}}}}
+            {{"event":"trust","trusted":true,"at":0,"scope":{{"kind":"in_checkout"}}}}
         "#},
     )?;
     // Opened again, as a log replaced under an open review is refused.
@@ -542,7 +582,8 @@ fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
     review.set_trusted(false)?;
     expect_false!(review.trusted()?);
 
-    // Another clone at the same path is another review, and the grant stays with the first.
+    // Another clone at the same path continues the review, but not the grant, which it gets
+    // only of its own.
     review.set_trusted(true)?;
     std::fs::remove_dir_all(test.path().join(".git"))?;
     test.git(&["init", "--quiet", "--initial-branch=main"])?;
@@ -552,7 +593,13 @@ fn trust_in_a_checkout_is_one_grant_for_its_clone() -> eyre::Result<()> {
         review.tree_on_disk(),
         err(matches_pattern!(Error::CloneReplaced))
     );
-    expect_false!(open(&test)?.trusted()?);
+    // A grant made in a window still open on the old clone is for the old clone.
+    review.set_trusted(true)?;
+    let anew = open(&test)?;
+    expect_that!(anew.key(), eq(review.key()));
+    expect_false!(anew.trusted()?);
+    anew.set_trusted(true)?;
+    expect_true!(open(&test)?.trusted()?);
     Ok(())
 }
 
