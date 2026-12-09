@@ -38,6 +38,11 @@ tasks:
         cmds:
             - cargo nextest run -P default --workspace --all-targets --all-features --no-tests warn {{.CLI_ARGS}}
 
+    test:without-pdf:
+        desc: "run review-ui's tests without PDF support, which `task test` builds in"
+        cmds:
+            - cargo nextest run -P default -p review-ui --no-default-features --no-tests warn {{.CLI_ARGS}}
+
     test:fc:
         desc: "run tests for every feature combination"
         cmds:
