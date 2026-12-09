@@ -23,7 +23,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex, window_border};
 use review_ui::frame::List;
 use review_ui::model::buffer::Marker;
-use review_ui::model::{Mode, Overlay, Phase, PickerTarget, Updated};
+use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
 use review_ui::paint::bars::{self, BarRoom};
 use review_ui::paint::code::{self, At, BufferLines, Frame};
@@ -195,10 +195,10 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
 /// shows.
 const TREE_ROW: &str = "tree-row";
 
-/// Receives the visible range from the list that paints the code.
-struct CodeCoverage(Rc<FrameCell<Range<usize>>>);
+/// Receives the visible range from a list when it paints.
+pub(super) struct RowCoverage(Rc<FrameCell<Range<usize>>>);
 
-impl UniformListDecoration for CodeCoverage {
+impl UniformListDecoration for RowCoverage {
     fn compute(
         &self,
         visible: Range<usize>,
@@ -955,7 +955,7 @@ impl ReviewApp {
     /// The diff list of the selected file, with its scrollbars, or a loading or empty state.
     fn render_diff(
         &self,
-        coverage: CodeCoverage,
+        coverage: RowCoverage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.palette();
@@ -1051,7 +1051,7 @@ impl ReviewApp {
     /// matches and the selection.
     fn render_buffer(
         &self,
-        coverage: CodeCoverage,
+        coverage: RowCoverage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.palette();
@@ -1099,7 +1099,7 @@ impl ReviewApp {
         &self,
         lines: BufferLines,
         colors: &Palette,
-        coverage: CodeCoverage,
+        coverage: RowCoverage,
     ) -> impl IntoElement + use<> {
         let colors = *colors;
         let row_height = self.sizes().row_height();
@@ -1736,7 +1736,7 @@ impl ReviewApp {
         &self,
         diff: Rc<FrameCell<Range<usize>>>,
         buffer: Rc<FrameCell<Range<usize>>>,
-        picker: Option<PickerTarget>,
+        picker: Rc<FrameCell<Range<usize>>>,
         platform_draw: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1766,10 +1766,10 @@ impl ReviewApp {
                 after_paint
                     .update(cx, |this, cx| {
                         if platform_draw {
-                            let mut frame = this.frame_targets(review_ui::model::FrameCoverage {
+                            let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
                                 diff: diff.take(),
                                 buffer: buffer.take(),
-                                picker,
+                                picker: picker.take(),
                             });
                             if let Some((field, id, text)) = this.field_selection(cx) {
                                 frame.field_selection(field, id, text);
@@ -1822,8 +1822,9 @@ impl Render for ReviewApp {
         self.images.retain(self.driver.model(), window);
         let diff = Rc::new(FrameCell::default());
         let buffer = Rc::new(FrameCell::default());
+        let picker = Rc::new(FrameCell::default());
         let right = if self.mode == Mode::Buffer && self.buffer.is_some() {
-            self.render_buffer(CodeCoverage(Rc::clone(&buffer)), cx)
+            self.render_buffer(RowCoverage(Rc::clone(&buffer)), cx)
                 .into_any_element()
         } else if self.viewing_pages() {
             v_flex()
@@ -1840,12 +1841,11 @@ impl Render for ReviewApp {
                 .h_full()
                 .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
-                .child(self.render_diff(CodeCoverage(Rc::clone(&diff)), cx))
+                .child(self.render_diff(RowCoverage(Rc::clone(&diff)), cx))
                 .into_any_element()
         };
         let bars = self.render_bars(window, cx);
         let find_bar = self.render_find_bar();
-        let (picker, picker_target) = self.render_picker(cx).unzip();
         let overlay = match self.overlay {
             Some(Overlay::Help) => Some(self.render_help(window).into_any_element()),
             Some(Overlay::Overview) => Some(
@@ -1914,20 +1914,23 @@ impl Render for ReviewApp {
                     .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
                     .child(overlay)
             }))
-            .children(picker.map(|picker| {
-                // The picker owns the pointer and the keyboard too; its query or its list
-                // takes the keys, each in its own context.
-                let owner = div()
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .track_focus(&self.overlay_focus);
-                Self::follows_drags(owner, cx)
-                    .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
-                    .child(picker)
-            }))
+            .children(
+                self.render_picker(RowCoverage(Rc::clone(&picker)), cx)
+                    .map(|picker| {
+                        // The picker owns the pointer and the keyboard too; its query or its list
+                        // takes the keys, each in its own context.
+                        let owner = div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .track_focus(&self.overlay_focus);
+                        Self::follows_drags(owner, cx)
+                            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Overlay, cx))
+                            .child(picker)
+                    }),
+            )
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(diff, buffer, picker_target, platform_draw, cx))
+            .child(self.relayout_check(diff, buffer, picker, platform_draw, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

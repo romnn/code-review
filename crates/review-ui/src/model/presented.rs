@@ -7,7 +7,7 @@ use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, ShownRun, UnitId};
 
 use super::guard::Aim;
-use super::picker::{Picker, Results};
+use super::picker::Results;
 use super::preview::Opening;
 use super::{Field, Mode, Model, Overlay};
 use crate::keymap::Area;
@@ -15,15 +15,15 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// What a front end drew in the code panes and the picker.
+/// The rows a front end drew in the code panes and the picker.
 #[derive(Default)]
 pub struct FrameCoverage {
     /// Screen rows of the diff, including wrapped pieces.
     pub diff: Range<usize>,
     /// Lines of the whole-file buffer.
     pub buffer: Range<usize>,
-    /// The picker the frame drew, if any.
-    pub picker: Option<PickerTarget>,
+    /// Picker result rows.
+    pub picker: Range<usize>,
 }
 
 /// The focus shown by a frame. A reopened text field receives a new identity.
@@ -101,25 +101,12 @@ pub(super) enum DiffActivation {
     Open(Opening),
 }
 
-/// The query and entries of the picker drawn in a frame.
-pub struct PickerTarget {
+pub(super) struct PickerTarget {
     pub(super) id: u64,
     pub(super) generation: u64,
-    pub(super) searching: bool,
     pub(super) results: Option<Arc<Results>>,
-    pub(super) selected: usize,
-}
-
-impl From<&Picker> for PickerTarget {
-    fn from(picker: &Picker) -> Self {
-        Self {
-            id: picker.id,
-            generation: picker.generation,
-            searching: picker.searching,
-            results: picker.results.clone(),
-            selected: picker.selected,
-        }
-    }
+    /// The selected row, if drawn after its query finished.
+    pub(super) selected: Option<usize>,
 }
 
 pub(super) struct ShownFind {
@@ -296,12 +283,12 @@ impl Model {
 
     /// Resolves input against the same selection and rows that the front end drew.
     #[must_use]
-    pub fn frame_targets(&self, coverage: FrameCoverage) -> PresentedFrame {
+    pub fn frame_targets(&self, coverage: &FrameCoverage) -> PresentedFrame {
         PresentedFrame {
             shown: self.shown,
             mode: self.mode,
             snapshot: self.snapshot.clone(),
-            review: self.frame_review(&coverage),
+            review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
             folder: self.folder().map(str::to_owned),
@@ -351,19 +338,20 @@ impl Model {
                 matches: Arc::clone(&find.matches),
             }),
             open_buffer: self.frame_open_buffer(),
-            picker: coverage.picker,
+            picker: self.picker.as_ref().map(|picker| PickerTarget {
+                id: picker.id,
+                generation: picker.generation,
+                results: picker.results.clone(),
+                selected: (!picker.searching && coverage.picker.contains(&picker.selected))
+                    .then_some(picker.selected),
+            }),
             #[cfg(test)]
-            coverage: coverage.diff,
+            coverage: coverage.diff.clone(),
         }
     }
 
-    pub(super) fn present(&mut self, frame: PresentedFrame) -> bool {
-        let frame = Arc::new(frame);
-        self.presented_frame = Some(Arc::clone(&frame));
-        frame
-            .picker
-            .as_ref()
-            .is_some_and(|picker| self.picker_presented(picker))
+    pub(super) fn present(&mut self, frame: PresentedFrame) {
+        self.presented_frame = Some(Arc::new(frame));
     }
 
     fn frame_diff_activation(&self) -> DiffActivation {

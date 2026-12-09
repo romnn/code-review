@@ -659,16 +659,21 @@ expect "title":"README.md"
 expect "row":2,"col":2
 key escape
 
-# Enter typed before the search answers opens the newest query's first hit, not an older one.
+# Early Enter leaves the picker open. Enter after the result shows opens it.
 key ctrl-g
 key f n space r e c o n c i l e enter
+state
+expect "overlay":"Picker"
+expect "path":"src/engine.rs","line":43
+key enter
 state
 expect "overlay":null
 expect "status":"src/engine.rs:44"
 
 # A hit on an indented line outside every hunk opens the buffer at the match itself.
 key ctrl-g
-key s e l f . a p p l i e d enter
+key s e l f . a p p l i e d
+key enter
 state
 expect "mode":"Buffer"
 expect "row":20,"col":8

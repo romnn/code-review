@@ -493,10 +493,9 @@ fn show(
             let reached =
                 send(terminal.backend_mut(), outgoing).and_then(|()| draw(&mut terminal, &mut app));
             match reached {
-                Ok(again) => {
+                Ok(()) => {
                     drew_first = !cadence.drawn();
                     cadence.did_draw();
-                    cadence.record(now, again, false);
                 }
                 Err(err) => {
                     // The marks are saved before the session ends, which nobody sees any more.
@@ -620,12 +619,13 @@ fn handle_terminal_batch(
 pub(crate) fn draw<W: Write>(
     terminal: &mut Terminal<CrosstermBackend<W>>,
     app: &mut App,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     app.set_cell(cell_size());
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
     let frame = app.render_frame(terminal);
     execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-    Ok(app.present(frame?))
+    app.present(frame?);
+    Ok(())
 }
 
 /// The size of the terminal's cells in pixels, as the system reports the window's size, which

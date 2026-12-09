@@ -110,13 +110,9 @@ read no unit may show as reviewed.
   position for every press. Enter after movement in the same batch still opens the hunk or file
   the frame showed. An off-screen diff hunk can be revealed by Space and marked once its
   selection and a row show together ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)).
-  A held review key carries the capture identity as well as its subject.
-- **Picker Enter is the one queued navigation intent.** Ctrl+G opens the content picker, and
-  Ctrl+P opens the file picker. Enter can queue the initial query before the picker's first
-  frame. Enter while typing queues the current query if its results have yet to show. The intent
-  names the picker and query and runs when that result is presented, including when the job
-  finished before Enter arrived. Closing the picker or changing its query cancels the intent.
-  It changes navigation only.
+  A held review key carries the capture identity as well as its subject. Enter in either
+  picker follows the same rule and does nothing until the selected result for the current
+  query appears in a presented frame. Opening another overlay closes the picker.
 - **The front end publishes the record at its presentation boundary.** The terminal publishes
   after flushing its output and ending the synchronized update. The desktop schedules a platform
   draw before GPUI can present changed targets. The callback forces that draw, and the following
@@ -130,7 +126,7 @@ read no unit may show as reviewed.
   A key on empty panes or on the pending view has no mark target and is never replayed on the
   verified review. A completed save updates the model when it lands.
 - **The opened review shows whatever the reviewer is in the middle of.** The pending view and
-  a capture wait while marks are saved or an overlay, picker, drag, or search being typed is
+  a capture wait while marks are saved or an overlay, drag, or search being typed is
   under way. A review that opens after the app closed never shows, and its engine stops on a
   thread of its own as it is dropped ([ADR 14](0014-only-background-work-reaches-the-engine.md)).
 - **The panes are there from the first frame, and fill as the review lands.** The first frame

@@ -1155,7 +1155,6 @@ impl Model {
             || !self.saves.is_empty()
             || self.quitting.over()
             || self.overlay.is_some()
-            || self.picker.is_some()
             || self.settings_panel.is_some()
             || self.pressed_pane().is_some()
             || self.find.as_ref().is_some_and(|find| find.editing)

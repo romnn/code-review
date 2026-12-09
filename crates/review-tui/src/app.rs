@@ -450,14 +450,6 @@ impl App {
             focus,
             takes_text: focus.field().is_some(),
         };
-        if is_plain(&key.keystroke, "enter")
-            && !self.matcher.continues(key, &target)
-            && self.update(Model::queue_initial_picker_enter) == Some(true)
-        {
-            let replays = self.matcher.flush(&target);
-            self.replay(replays);
-            return;
-        }
         // The field's editing keys come first, as a text input's own bindings do, after the
         // keys waiting for a sequence they do not go on with.
         if let Some(field) = typing
@@ -1203,15 +1195,14 @@ impl App {
     ///
     /// Returns the terminal's error when it cannot be measured or drawn to.
     #[tracing::instrument(skip_all)]
-    pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<bool, B::Error> {
+    pub fn render<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
         let frame = self.render_frame(terminal)?;
-        Ok(self.present(frame))
+        self.present(frame);
+        Ok(())
     }
 
-    pub(crate) fn present(&mut self, frame: review_ui::model::PresentedFrame) -> bool {
-        let Updated { value, effects } = self.driver.present(frame);
-        self.run(effects);
-        value == Some(true)
+    pub(crate) fn present(&mut self, frame: review_ui::model::PresentedFrame) {
+        self.driver.present(frame);
     }
 
     pub(crate) fn render_frame<B: Backend>(
@@ -1298,11 +1289,20 @@ impl App {
         } else {
             0..0
         };
-        let frame = self.model().frame_targets(review_ui::model::FrameCoverage {
-            diff: drawn.diff,
-            buffer,
-            picker: drawn.picker,
-        });
+        let picker = panes
+            .picker
+            .filter(|at| at.list.width > 0)
+            .map_or(0..0, |at| {
+                let first = first_row(self.model(), List::Picker);
+                first..first + usize::from(at.list.height)
+            });
+        let frame = self
+            .model()
+            .frame_targets(&review_ui::model::FrameCoverage {
+                diff: drawn.diff,
+                buffer,
+                picker,
+            });
         self.panes = Some(panes);
         let dropped = self.update(|model| {
             drawn.text.into_iter().fold(false, |dropped, (pane, rows)| {
@@ -3678,7 +3678,7 @@ mod tests {
     }
 
     #[test]
-    fn review_2_enter_after_opening_a_picker_in_the_same_batch() {
+    fn enter_opens_the_picker_result_only_after_it_shows() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
         let (mut app, receiver) = demo(dir.path());
@@ -3689,12 +3689,33 @@ mod tests {
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.model().mode, Mode::Tree);
         settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+        let shown = app
+            .model()
+            .picker
+            .as_ref()
+            .unwrap()
+            .entry()
+            .unwrap()
+            .path
+            .clone();
+
+        app.update(|model| model.scroll_list_by(List::Picker, 3.0));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().overlay, Some(Overlay::Picker));
+
+        app.update(|model| model.scroll_list_by(List::Picker, -3.0));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
         assert!(app.model().picker.is_none());
         assert_eq!(app.model().mode, Mode::Diff);
+        assert_eq!(app.model().selected.as_deref(), Some(shown.as_str()));
     }
 
     #[test]
-    fn picker_result_hidden_by_help_does_not_open() {
+    fn dismissing_help_after_opening_a_picker_returns_enter_to_the_tree() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
         let (mut app, receiver) = demo(dir.path());
@@ -3709,6 +3730,15 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().overlay, Some(Overlay::Help));
         assert_eq!(app.model().mode, Mode::Tree);
+        assert!(app.model().picker.is_none());
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
+        assert_eq!(app.model().overlay, None);
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(app.model().mode, Mode::Diff);
     }
 
     #[test]

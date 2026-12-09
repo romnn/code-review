@@ -38,7 +38,7 @@ use review_ui::keymap::Binding;
 use review_ui::keys::{
     KeyDown, Keystroke, Matcher, Modifiers, Outcome, Replay, Resolution, Target,
 };
-use review_ui::model::{Action, Field, KeyFocus, Model};
+use review_ui::model::{Action, Field, KeyFocus};
 
 use super::ReviewApp;
 
@@ -215,16 +215,6 @@ impl ReviewApp {
             focus,
             takes_text,
         };
-        if key.keystroke.key == "enter"
-            && key.keystroke.modifiers == Modifiers::default()
-            && !self.keys.matcher.continues(key, &target)
-            && self.update_model(window, cx, Model::queue_initial_picker_enter) == Some(true)
-        {
-            let replays = self.keys.matcher.flush(&target);
-            self.run_steps(replay_steps(replays, takes_text), window, cx);
-            self.arm_key_timeout(window, cx);
-            return true;
-        }
         let Resolution { replays, outcome } =
             self.keys.matcher.key_down(key, &target, Instant::now());
         let mut steps = replay_steps(replays, takes_text);

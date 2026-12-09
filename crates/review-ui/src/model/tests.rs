@@ -346,17 +346,16 @@ fn present_at_scroll_offset(model: &mut Model) {
     };
     let buffer = scroll::whole_rows(model.buffer_scroll.offset());
     let height = scroll::whole_rows(model.grid().viewports.of(List::Buffer).unwrap_or_default());
-    model.present(
-        model.frame_targets(super::FrameCoverage {
-            diff: painted,
-            buffer: buffer..buffer + height,
-            picker: model
-                .picker
-                .as_ref()
-                .filter(|_| model.overlay == Some(Overlay::Picker))
-                .map(Into::into),
-        }),
-    );
+    let picker = model.list_scroll(List::Picker).map_or(0..0, |list| {
+        let height = model.grid().viewports.of(List::Picker).unwrap_or_default();
+        let first = scroll::whole_rows(list.offset());
+        first..first + scroll::whole_rows(height)
+    });
+    model.present(model.frame_targets(&super::FrameCoverage {
+        diff: painted,
+        buffer: buffer..buffer + height,
+        picker,
+    }));
 }
 
 /// The configuration's defaults, with no configuration file.
@@ -615,7 +614,7 @@ fn a_mark_landing_after_moving_on_keeps_the_next_file_in_place() {
 }
 
 /// A picker's searches land only while they are its newest: an older one that ends last never
-/// replaces the newer one's entries. Enter waits for its own query and a later edit cancels it.
+/// replaces the newer one's entries.
 #[test]
 fn only_the_newest_picker_search_lands() {
     let dir = tempfile::tempdir().unwrap();
@@ -642,25 +641,6 @@ fn only_the_newest_picker_search_lands() {
     host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
     assert!(host.jobs.is_empty());
 
-    // Enter while a search runs waits for it; a newer query supersedes that search.
-    host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
-    host.review_frame();
-    host.update(|model| model.submit_field(Field::PickerQuery));
-    host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
-    let older = host.run_job();
-    host.complete(older);
-    assert!(
-        host.model().picker.is_some(),
-        "the older result opens nothing"
-    );
-    let newer = host.run_job();
-    host.complete(newer);
-    assert!(host.model().picker.is_some());
-    host.present_current();
-    assert!(
-        host.model().picker.is_some(),
-        "the edit cancelled the queued Enter"
-    );
     host.key(Action::PickerOpen, false);
     assert!(host.model().picker.is_none());
     assert_eq!(host.model().selected.as_deref(), Some("src/engine.rs"));
@@ -739,14 +719,16 @@ fn the_picker_says_it_searches_only_once_a_search_lasts() {
     assert_eq!(count(&host), "searching…");
     assert_eq!(first(&host).as_deref(), Some("src/engine.rs"));
 
-    // Enter waits for the newest result, which opens its first entry when it is presented.
+    // Only Enter after the newest result shows opens its first entry.
     host.review_frame();
     host.update(|model| model.submit_field(Field::PickerQuery));
-    assert!(host.model().picker.is_some(), "Enter waits for the result");
+    assert!(host.model().picker.is_some());
     let found = host.run_job();
     host.complete(found);
     assert!(host.model().picker.is_some());
     host.present_current();
+    assert!(host.model().picker.is_some());
+    host.update(|model| model.submit_field(Field::PickerQuery));
     assert!(host.model().picker.is_none(), "Enter opened the result");
     assert_ne!(host.model().selected.as_deref(), Some("src/engine.rs"));
     assert!(!host.model().busy());
@@ -8487,11 +8469,10 @@ fn the_disk_check_says_what_runs_after_another_key() {
     assert_eq!(status_line(&host), "Checking the code on disk…");
 }
 
-/// A capture that waits behind the open picker while the bar says the review updates leaves
-/// the model idle, so a front end that waits for it to settle still takes the key that closes
-/// the picker, which lets the capture show.
+/// A capture that waits behind an overlay leaves the model idle. Replacing the picker with
+/// Help closes the picker, and closing Help lets the capture show.
 #[test]
-fn a_capture_waiting_behind_the_picker_leaves_the_model_idle() {
+fn a_capture_waiting_behind_the_picker_and_help_leaves_the_model_idle() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = checkout_host(dir.path());
     host.settle();
@@ -8519,7 +8500,12 @@ fn a_capture_waiting_behind_the_picker_leaves_the_model_idle() {
     assert!(!host.model().busy(), "nothing runs while the capture waits");
 
     host.present_current();
-    host.dispatch(Action::PickerClose);
+    host.dispatch(Action::ToggleHelp);
+    host.settle();
+    assert!(host.model().picker.is_none());
+    assert!(host.model().live.as_ref().unwrap().has_waiting());
+    host.present_current();
+    host.dispatch(Action::CloseOverlay);
     host.settle();
     assert!(!host.model().live.as_ref().unwrap().has_waiting());
     assert!(!bar(host.model()).contains("updating…"));
@@ -12113,23 +12099,6 @@ fn review_1_hunk_navigation_uses_the_presented_scroll_mode() {
 }
 
 #[test]
-fn review_1_picker_enter_waits_for_a_result_that_has_finished() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut host, _) = folder_match_host(dir.path());
-    host.key(Action::SearchContent, false);
-    host.review_frame();
-    host.update(|model| model.edit_field(Field::PickerQuery, "SECOND"));
-    host.review_frame();
-    host.settle_frames(Host::prepare_frame);
-    assert!(host.model().picker.as_ref().unwrap().entry().is_some());
-    host.key(Action::PickerOpen, false);
-    assert!(host.model().picker.is_some());
-    host.review_frame();
-    assert!(host.model().picker.is_none());
-    assert_eq!(host.model().diff_file(), Some("src/b.rs"));
-}
-
-#[test]
 fn review_1_held_press_does_not_alias_another_provisional_capture() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
@@ -12250,14 +12219,16 @@ fn review_2_pan_stays_in_the_presented_diff_after_opening_a_buffer() {
 }
 
 #[test]
-fn review_2_picker_intent_expires_when_its_query_changes() {
+fn picker_enter_ignores_the_previous_query_after_an_edit() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _) = folder_match_host(dir.path());
     host.key(Action::FindFiles, false);
     host.update(|model| model.edit_field(Field::PickerQuery, "a.rs"));
+    host.settle();
     host.review_frame();
-    host.key(Action::PickerOpen, false);
     host.update(|model| model.edit_field(Field::PickerQuery, "b.rs"));
+    host.key(Action::PickerOpen, false);
+    assert!(host.model().picker.is_some());
     host.settle_frames(Host::prepare_frame);
     host.review_frame();
     assert_eq!(
@@ -12353,21 +12324,22 @@ fn frame_boundary_picker_enter_uses_the_shown_entry() {
 }
 
 #[test]
-fn frame_boundary_content_picker_queued_enter_keeps_the_old_key_context() {
+fn frame_boundary_content_picker_enter_requires_a_presented_result() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _) = folder_match_host(dir.path());
     host.dispatch(Action::SearchContent);
     host.review_frame();
     host.update(|model| model.edit_field(Field::PickerQuery, "SECOND"));
+    host.review_frame();
     host.key(Action::PickerOpen, false);
     host.settle_frames(Host::prepare_frame);
-    assert!(host.model().picker.is_some());
+    assert!(host.model().picker.as_ref().unwrap().entry().is_some());
+    host.key(Action::PickerOpen, false);
     host.review_frame();
+    assert!(host.model().picker.is_some());
+    host.key(Action::PickerOpen, false);
     assert_eq!(host.model().diff_file(), Some("src/b.rs"));
-    assert!(
-        host.model().picker.is_none(),
-        "the queued Enter opened the match"
-    );
+    assert!(host.model().picker.is_none());
     host.key(Action::ToggleBuffer, false);
     assert_eq!(
         host.model().mode,

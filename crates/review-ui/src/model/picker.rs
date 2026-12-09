@@ -170,8 +170,6 @@ pub struct Picker {
     /// Files whose text could not be read (binary or failing), so they are not read again.
     pub unreadable: HashSet<String>,
     reading: Option<String>,
-    /// The query Enter asked to open once its first result is presented.
-    open_when_found: Option<u64>,
 }
 
 /// What one search needs, moved to the background.
@@ -264,6 +262,7 @@ impl Model {
         if self.settings_panel.is_some() {
             self.close_settings();
         }
+        self.discard_picker();
         let changed = Arc::new(self.candidates());
         self.picker_runs += 1;
         self.picker = Some(Picker {
@@ -287,7 +286,6 @@ impl Model {
             texts: HashMap::new(),
             unreadable: HashSet::new(),
             reading: None,
-            open_when_found: None,
         });
         self.set_overlay(Some(Overlay::Picker));
         self.drop_list_selection();
@@ -356,7 +354,6 @@ impl Model {
         picker.cancel.store(true, Ordering::Relaxed);
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation = self.picker_runs;
-        picker.open_when_found = None;
         self.start_picker_search(delay);
     }
 
@@ -410,28 +407,6 @@ impl Model {
             picker.scroll.request(Request::Top(0));
         }
         self.read_preview();
-    }
-
-    pub(super) fn picker_presented(&mut self, shown: &super::presented::PickerTarget) -> bool {
-        let Some(picker) = self
-            .picker
-            .as_mut()
-            .filter(|picker| picker.id == shown.id && picker.generation == shown.generation)
-        else {
-            return false;
-        };
-        if !shown.searching
-            && picker.open_when_found.take() == Some(shown.generation)
-            && let Some(entry) = shown
-                .results
-                .as_ref()
-                .and_then(|results| results.entries.first())
-                .cloned()
-        {
-            self.open_entry(entry);
-            return true;
-        }
-        false
     }
 
     /// Reads, in the background, the text of the selected entry's file when the preview needs
@@ -536,30 +511,17 @@ impl Model {
         }
     }
 
-    pub(super) fn close_picker(&mut self) {
+    pub(super) fn discard_picker(&mut self) {
         if let Some(picker) = self.picker.take() {
             picker.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    pub(super) fn close_picker(&mut self) {
         self.set_overlay(None);
     }
 
-    /// Consumes Enter immediately after opening a picker whose first frame is still pending.
-    /// This queues only the picker's initial query.
-    pub fn queue_initial_picker_enter(&mut self) -> bool {
-        let shown = self
-            .presented_frame
-            .as_ref()
-            .and_then(|frame| frame.picker.as_ref());
-        let Some(picker) = self.picker.as_mut().filter(|picker| {
-            shown.is_none_or(|shown| shown.id != picker.id) && picker.generation == picker.id
-        }) else {
-            return false;
-        };
-        picker.open_when_found = Some(picker.generation);
-        true
-    }
-
-    /// Opens the presented entry, or queues an open for the query whose results are unseen.
+    /// Opens the presented entry of the current query.
     pub(super) fn picker_open(&mut self) {
         let Some(shown) = self
             .presented_frame
@@ -568,17 +530,16 @@ impl Model {
         else {
             return;
         };
-        let Some(picker) = self.picker.as_mut().filter(|picker| picker.id == shown.id) else {
-            return;
-        };
-        if shown.searching || picker.generation != shown.generation {
-            picker.open_when_found = Some(picker.generation);
+        if !self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.id == shown.id && picker.generation == shown.generation)
+        {
             return;
         }
         let entry = shown
-            .results
-            .as_ref()
-            .and_then(|results| results.entries.get(shown.selected))
+            .selected
+            .and_then(|selected| shown.results.as_ref()?.entries.get(selected))
             .cloned();
         if let Some(entry) = entry {
             self.open_entry(entry);

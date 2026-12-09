@@ -8,7 +8,7 @@ use review_ui::frame::List;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::Model;
 use review_ui::model::picker::Picker;
-use review_ui::model::{Clickable, Field, PickerTarget};
+use review_ui::model::{Clickable, Field};
 use review_ui::paint::Palette;
 use review_ui::paint::picker::{self, Content, Preview};
 
@@ -26,7 +26,7 @@ const GLYPH: u16 = 2;
 
 /// The open picker over the screen.
 ///
-/// Returns the area inside the border and the picker drawn there.
+/// Returns where its text is: inside its border.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -34,7 +34,7 @@ pub fn draw(
     panes: &Panes,
     editor: &LineEdit,
     clickables: &mut Vec<(Rect, Clickable)>,
-) -> Option<(Rect, PickerTarget)> {
+) -> Option<Rect> {
     let (Some(picker), Some(at)) = (model.picker.as_ref(), panes.picker) else {
         return None;
     };
@@ -57,7 +57,7 @@ pub fn draw(
         &shown,
         Brush::piece(&footer, surface),
     );
-    Some((at.area.inner(Margin::new(1, 1)), picker.into()))
+    Some(at.area.inner(Margin::new(1, 1)))
 }
 
 /// The box's border in the first of `colors`, and in the second, hairline, the rules under

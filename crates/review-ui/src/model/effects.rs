@@ -372,10 +372,11 @@ impl Driver {
         &self.model
     }
 
-    /// Publishes the input targets that the front end has shown. Returns whether a queued
-    /// navigation intent changed the view and needs another draw.
-    pub fn present(&mut self, frame: super::PresentedFrame) -> Updated<bool> {
-        self.update(|model| model.present(frame))
+    /// Publishes the input targets that the front end has shown.
+    pub fn present(&mut self, frame: super::PresentedFrame) {
+        if !self.model.quitting.over() {
+            self.model.present(frame);
+        }
     }
 
     /// Changes the model with `change`, then runs its after-update step (which saves the

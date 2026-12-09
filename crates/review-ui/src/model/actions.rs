@@ -280,6 +280,7 @@ impl Model {
         let presented = self.presented_frame.clone();
         let frame = presented.as_deref();
         let capture = frame.filter(|frame| frame.shown == self.shown);
+        let pane = capture.filter(|_| self.overlay.is_none());
         let diff = capture.filter(|frame| frame.accepts_diff(self));
         let diff_projection =
             diff.filter(|frame| frame.layout_generation == self.layout_generation);
@@ -320,14 +321,12 @@ impl Model {
             Action::TreeUp if tree.is_some() => self.tree_move(-1),
             Action::TreeCollapse if tree.is_some() => self.tree_left(),
             Action::TreeExpand | Action::Activate
-                if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Tree)
+                if let Some(frame) = pane.filter(|frame| frame.mode == Mode::Tree)
                     && let Some(node) = frame.node.as_ref() =>
             {
                 self.tree_open(node, action == Action::Activate && frame.tree_folder_open);
             }
-            Action::Activate
-                if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Diff) =>
-            {
+            Action::Activate if let Some(frame) = pane.filter(|frame| frame.mode == Mode::Diff) => {
                 self.diff_activate(frame);
             }
             Action::FocusDiff | Action::SwitchPane

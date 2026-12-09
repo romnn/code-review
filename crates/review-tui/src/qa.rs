@@ -240,16 +240,12 @@ pub fn run(settings: Settings, opener: Opener) -> color_eyre::eyre::Result<()> {
             || session.app.quitting()
             || session.app.model().publishes()
             || session.app.has_outgoing();
-        let again = if cadence.should_draw(now, urgent) {
-            let again = session.render();
+        if cadence.should_draw(now, urgent) {
+            session.render();
             cadence.did_draw();
-            cadence.record(now, again, false);
-            again
-        } else {
-            false
-        };
+        }
         // A command whose work settled answers now that a frame shows it.
-        if let Some(command) = waiting.take_if(|_| !again && !session.app.busy()) {
+        if let Some(command) = waiting.take_if(|_| !session.app.busy()) {
             answer(&session.reply(&command));
         }
         while waiting.is_none()
@@ -345,11 +341,11 @@ fn answer(text: &str) {
 
 impl Session {
     /// Draws a frame and keeps what the app copied.
-    fn render(&mut self) -> bool {
-        let again = match self.app.render(&mut self.terminal) {
-            Ok(again) => again,
+    fn render(&mut self) {
+        match self.app.render(&mut self.terminal) {
+            Ok(()) => {}
             Err(never) => match never {},
-        };
+        }
         for outgoing in self.app.take_outgoing() {
             match outgoing {
                 Outgoing::Copy(text) => self.clipboard = Some(text),
@@ -358,7 +354,6 @@ impl Session {
                 Outgoing::Title(_) | Outgoing::Escape(_) => {}
             }
         }
-        again
     }
 
     /// Starts a command and returns it when its answer waits for the app to settle.
@@ -367,9 +362,8 @@ impl Session {
             return None;
         }
         if line == "frame" {
-            let again = self.render();
+            self.render();
             cadence.did_draw();
-            cadence.record(Instant::now(), again, false);
             answer("ok");
             return None;
         }

@@ -287,7 +287,11 @@ impl Model {
 
     /// Opens `overlay` over the panes, or closes the open one with `None`. The overlay it
     /// replaces takes its text along: its selection, the press on it and what it showed.
+    /// Replacing the picker also closes it and cancels its search.
     pub(super) fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        if overlay != Some(Overlay::Picker) {
+            self.discard_picker();
+        }
         if self.overlay != overlay {
             self.selecting.drawn.remove(&Pane::Overlay);
             self.drop_selection(|selection| selection.pane == Pane::Overlay);

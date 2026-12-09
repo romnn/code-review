@@ -380,14 +380,11 @@ impl ReviewApp {
         window.on_next_frame(move |window, cx| {
             this.update(cx, |this, cx| {
                 let next = this.next_frame.take();
-                let changed = this.awaiting_frame.take().is_some_and(|frame| {
+                if let Some(frame) = this.awaiting_frame.take() {
                     this.confirmed_frames += 1;
-                    let Updated { value, effects } = this.driver.present(frame);
-                    this.run(effects, window, cx);
-                    this.sync(window, cx);
-                    value == Some(true)
-                });
-                if changed || matches!(next, Some(NextFrame::Redraw)) || this.publishes() {
+                    this.driver.present(frame);
+                }
+                if matches!(next, Some(NextFrame::Redraw)) || this.publishes() {
                     let Updated { effects, .. } = this.driver.update(Model::publish);
                     this.run(effects, window, cx);
                     this.sync(window, cx);
