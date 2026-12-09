@@ -2152,6 +2152,8 @@ input against background work. `state` prints the visible UI state as JSON, writ
 `scripts/qa/run.sh` (`task qa -- <script>`) runs the app inside a headless sway, feeds it a
 script, checks answers with `expect` lines, waits with `exited` for an app that quits by itself
 (as after `key q`) and saves `grim` screenshots to `target/qa/`.
+`task qa` pins the bundled DejaVu fonts, and running `scripts/qa/run.sh` directly uses the
+machine's fonts.
 `review-tui --qa` speaks the same protocol (with `paste` for a bracketed paste, and positions in
 cells; see `crates/review-tui/src/qa.rs`), drawing into ratatui's off-screen `TestBackend`
 without sway; `QA_FRONT_END=tui` (`task qa:tui -- <script>`) makes the runner drive it, and `shot`

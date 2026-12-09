@@ -488,6 +488,7 @@ expect ^"balances\.iter\(\)"$
 state
 expect "selection":null
 expect "find":null
+expect "status":""
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.

@@ -69,7 +69,6 @@ tasks:
         cmds:
             - >-
                 FONTCONFIG_FILE="{{.ROOT_DIR}}/scripts/qa/fonts.conf"
-                XDG_CACHE_HOME="{{.ROOT_DIR}}/target/qa/cache"
                 scripts/qa/run.sh {{.CLI_ARGS}}
 
     qa:tui:

@@ -95,7 +95,7 @@ start() {
     # The session's own configuration file outlives restarts, so remembered pane widths and
     # diff styles can be checked across launches; delete it for the defaults.
     local -a env=(-u DISPLAY WAYLAND_DISPLAY="$socket" CODE_REVIEW_QA_SWAY=1
-        FONTCONFIG_FILE="$root/scripts/qa/fonts.conf" XDG_CACHE_HOME="$dir/runtime"
+        FONTCONFIG_FILE="$root/scripts/qa/fonts.conf"
         CODE_REVIEW_CONFIG="$out/${QA_SESSION:-session}-config.toml"
         CODE_REVIEW_DEMO_DIR="$out/${QA_SESSION:-session}-demo")
     if [[ ${QA_VULKAN:-} == lavapipe ]]; then
