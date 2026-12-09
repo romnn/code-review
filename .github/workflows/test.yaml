@@ -50,14 +50,16 @@ jobs:
                   path: crates/review-languages/_cache
                   key: grammars-${{ runner.os }}-${{ hashFiles('crates/review-languages/languages.toml', 'crates/review-grammar-sources/src/**') }}
                   restore-keys: grammars-${{ runner.os }}-
-            # One run of every workspace member with every feature.
+            # One run of every workspace member with every feature, PDF support included.
             - name: Tests
               # Every failure at once, instead of stopping at the first one.
-              run: task test -- --no-fail-fast
+              run: task test -- --all-features --no-fail-fast
             # review-ui's build without PDF support has tests of its own; that code is the same on
             # every OS.
             - name: Tests without PDF support
               if: runner.os == 'Linux'
-              run: task test:without-pdf -- --no-fail-fast
+              run: >-
+                  cargo nextest run -P default -p review-ui --no-default-features --no-tests warn
+                  --no-fail-fast
             - name: Doc-tests
               run: task test:doc

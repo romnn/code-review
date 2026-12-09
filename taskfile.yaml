@@ -34,14 +34,9 @@ tasks:
             - cargo fc check --all-targets {{.CLI_ARGS}}
 
     test:
-        desc: "run every workspace member's tests with all features"
+        desc: "run tests"
         cmds:
-            - cargo nextest run -P default --workspace --all-targets --all-features --no-tests warn {{.CLI_ARGS}}
-
-    test:without-pdf:
-        desc: "run review-ui's tests without PDF support, which `task test` builds in"
-        cmds:
-            - cargo nextest run -P default -p review-ui --no-default-features --no-tests warn {{.CLI_ARGS}}
+            - cargo nextest run -P default --workspace --all-targets --no-tests warn {{.CLI_ARGS}}
 
     test:fc:
         desc: "run tests for every feature combination"
