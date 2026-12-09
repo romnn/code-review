@@ -26,7 +26,7 @@ jobs:
             - uses: actions/checkout@v7
             # The tests' temporary git repositories go on D:, the runner's work disk, instead of
             # C:'s slower user temp directory.
-            - name: Put temporary files on D:
+            - name: Put temporary files on the D drive
               if: runner.os == 'Windows'
               shell: pwsh
               run: |
