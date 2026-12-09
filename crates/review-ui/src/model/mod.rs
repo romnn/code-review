@@ -46,6 +46,7 @@ use crate::{find, keymap};
 mod actions;
 pub mod buffer;
 pub mod compare;
+mod cursor;
 mod data;
 mod diff;
 mod effects;
@@ -80,6 +81,7 @@ mod trust;
 pub(crate) mod viewer;
 
 pub use actions::Action;
+pub use cursor::Target;
 pub use data::{DataRead, DataState};
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
 pub use effects::{Completion, Driver, Effect, Job, SheetStep, Updated};
@@ -241,8 +243,7 @@ pub enum Phase {
 /// unified row at the top, which survives any change of layout, density or font.
 #[derive(Debug, Clone, Default)]
 struct Place {
-    /// The selected hunk: its index depends on the view, the hunk does not.
-    hunk: Option<crate::rows::Hunk>,
+    on: cursor::On,
     top: present::Anchor,
     /// What the top row showed, to find it again in rows laid out in another view or layout.
     key: Option<present::RowKey>,
@@ -269,9 +270,6 @@ pub struct Find {
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,
-    /// In the diff, the hunk the current match selected; once another hunk is selected, `n`
-    /// and `N` search from there instead.
-    hunk: Option<usize>,
     /// Whether the bar takes typing; after Enter, the matches stay for `n` and `N`.
     pub editing: bool,
 }
@@ -526,7 +524,6 @@ pub struct Model {
     /// on it; only while the files have the keys.
     folder: Option<preview::FolderPreview>,
     /// A file opened from a folder's diff that waits for its rows to land at its hunk.
-    opening: Option<preview::Opening>,
     /// The mode that owns the keyboard when no overlay does.
     pub mode: Mode,
     /// How the window divides its width.
@@ -561,8 +558,9 @@ pub struct Model {
     selected_layout: selected::SelectedLayout,
     /// Model-owned navigation intent applied once the next requested layout installs.
     pending_nav: selected::PendingNav,
-    /// The selected hunk, by index into the layout's hunks.
-    pub hunk: usize,
+    cursor: cursor::DiffCursor,
+    /// The viewport of the last laid-out frame of these diff rows.
+    drawn_diff: Option<(f64, f64)>,
     /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
     /// Enter there again follows the next.
     followed: Option<(review_core::UnitId, usize)>,
@@ -643,8 +641,8 @@ pub struct Model {
     about_view: bool,
     /// Whether the diff is in scroll mode, where the hunk keys scroll a line.
     pub scroll_mode: bool,
-    /// The first unit of the hunk selected when scroll mode began, which Esc goes back to.
-    scrolled_from: Option<rows::Hunk>,
+    /// The place scroll mode began at, which Esc goes back to.
+    scrolled_from: Option<cursor::On>,
     /// When the status line last reported a failure, for tinting it.
     pub failed_at: Option<Instant>,
     /// What the definition lookup that runs does.
@@ -720,7 +718,6 @@ impl Model {
             tree_scroll: ListScroll::default(),
             selected: None,
             folder: None,
-            opening: None,
             mode: Mode::Tree,
             screen: Screen::Split,
             overlay: None,
@@ -736,7 +733,8 @@ impl Model {
             hunk_rows: Vec::new(),
             selected_layout: selected::SelectedLayout::default(),
             pending_nav: selected::PendingNav::default(),
-            hunk: 0,
+            cursor: cursor::DiffCursor::default(),
+            drawn_diff: None,
             followed: None,
             folds: initial_folds(&settings),
             places: HashMap::new(),
@@ -1211,15 +1209,10 @@ impl Model {
         // The page viewer belongs to the diff, so the files or the buffer close it.
         if mode != Mode::Diff {
             self.close_viewer();
-            self.pending_nav.cancel_after_approval();
+            self.pending_nav.leave_diff();
         }
         if mode != Mode::Buffer {
             self.pending_nav.cancel_buffer_restore();
-        }
-        // A file opened from a folder's diff opens only while the keys stay where it was
-        // opened, so it never takes them back.
-        if mode != self.mode {
-            self.opening = None;
         }
         self.mode = mode;
         self.drop_list_selection();
@@ -1261,25 +1254,24 @@ impl Model {
     /// The units of the selected hunk.
     #[must_use]
     pub fn hunk_units(&self) -> Vec<UnitId> {
-        self.rows
-            .hunks
-            .get(self.hunk)
+        self.hunk()
+            .and_then(|hunk| self.rows.hunks.get(hunk))
             .map(|hunk| vec![hunk.unit])
             .unwrap_or_default()
     }
 
-    /// The row the diff's keyboard target starts at: the selected hunk's header.
+    /// The row the selected hunk starts at.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn hunk_start(&self) -> Option<usize> {
-        let screen = self.hunk_rows.get(self.hunk)?.start;
+        let screen = self.hunk_rows.get(self.hunk()?)?.start;
         self.rows.screen.get(screen).map(|piece| piece.row)
     }
 
-    /// The file section the selected hunk is in, which in a folder's diff names its file.
+    /// The file section of the diff cursor's place.
     #[must_use]
     pub(crate) fn hunk_section(&self) -> Option<&rows::FileSection> {
-        let row = self.rows.rows.get(self.hunk_start()?)?;
-        self.rows.files.get(row.file)
+        self.rows.files.get(self.target().file?)
     }
 
     /// Opens the cheat sheet or the overview over the window.

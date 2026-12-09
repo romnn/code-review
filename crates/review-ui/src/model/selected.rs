@@ -107,10 +107,18 @@ pub(super) struct InstalledView {
 }
 
 /// Extra follow-up action run once a newly selected file's rows install.
-#[derive(Debug, Clone)]
-pub(super) enum AfterShowFile {
-    /// Standard `show_selected` landing (remembered place, or first open hunk).
-    Default,
+#[derive(Debug)]
+pub(super) enum Destination {
+    /// Open a new text view at the remembered place or the first open hunk.
+    OpenFile(Option<super::cursor::On>),
+    /// Reveal the cursor after the viewport is reprojected.
+    Reveal,
+    /// Select a hunk of a unit in the newly installed rows.
+    Unit { unit: UnitId, line: Option<usize> },
+    /// Go to the next open hunk after an approval.
+    Advance(ApprovalAdvance),
+    /// Land a file opened from a folder's diff.
+    OpenFromFolder(super::preview::Opening),
     /// `step_hunk` crossing files: select `hunk` at once (clamped to the last hunk).
     SelectHunkAtOnce(usize),
     /// `step_open_hunk` / `step_file` crossing files: select the first (`forward`) or last open
@@ -137,12 +145,9 @@ pub(super) struct InPlaceLanding {
     pub(super) select_first_entry: bool,
 }
 
-/// Place carried across a live capture onto the new snapshot (diff scroll and hunk only; buffer
-/// restoration lives separately in [`PendingNav`] so leaving buffer mode cancels it).
+/// The diff viewport carried across a live capture.
 #[derive(Debug, Clone)]
 pub(super) struct CaptureLanding {
-    pub(super) carried_hunk: Option<Hunk>,
-    pub(super) hunk_line: Option<usize>,
     pub(super) top: Option<(RowKey, Option<UnitId>)>,
     pub(super) anchor: Anchor,
 }
@@ -152,19 +157,14 @@ pub(super) struct CaptureLanding {
 pub(super) struct BufferRestore {
     pub(super) path: String,
     pub(super) cursor: TextPos,
-    pub(super) had_hunk: bool,
+    pub(super) hunk: Option<Hunk>,
 }
 
 /// How the next installed view should position hunk selection and diff scroll.
 #[derive(Debug, Clone)]
 pub(super) enum ViewLanding {
-    /// Reveal the currently selected hunk after folding/unfolding.
-    RevealHunk,
-    /// Open a file at its remembered place or first open hunk, with an optional follow-up.
-    ShowFile {
-        place: Option<Place>,
-        after: AfterShowFile,
-    },
+    /// Restore the viewport of a newly shown file.
+    ShowFile { place: Option<Place> },
     /// Open a new folder preview from its top.
     ShowFolder,
     /// Rebuild the current folder preview, keeping the top line anchored.
@@ -185,14 +185,19 @@ pub(super) enum ViewLanding {
     },
     /// Restore the diff's top line after wrap width changed.
     FollowWrap { place: DiffAnchor },
-    /// Select the first hunk of `unit` in diff mode (after unfolding its changes).
-    SelectUnit(UnitId),
     /// Jump to the top of a newly shown data view, optionally revealing the selected entry.
     DataTop { reveal: bool },
-    /// Show a data file's text at the hunk of `unit` starting at `line`.
-    ShowTextAt { unit: UnitId, line: Option<usize> },
     /// Jump to the top of a newly selected PDF page pair.
     StepPage,
+}
+
+impl ViewLanding {
+    fn same_view(&self) -> bool {
+        !matches!(
+            self,
+            Self::ShowFile { .. } | Self::ShowFolder | Self::DataTop { .. } | Self::StepPage
+        )
+    }
 }
 
 /// Model-owned navigation intent applied when the next requested layout installs.
@@ -202,7 +207,7 @@ pub(super) enum ViewLanding {
 #[derive(Debug, Default)]
 pub(super) struct PendingNav {
     landing: Option<ViewLanding>,
-    after_approval: Option<ApprovalAdvance>,
+    destination: Option<Destination>,
     buffer_restore: Option<BufferRestore>,
 }
 
@@ -216,7 +221,7 @@ impl PendingNav {
     /// Clears every pending navigation intent (used when changing target or snapshot).
     pub(super) fn reset(&mut self) {
         self.landing = None;
-        self.after_approval = None;
+        self.destination = None;
         self.buffer_restore = None;
     }
 
@@ -232,32 +237,26 @@ impl PendingNav {
         }
     }
 
-    /// Attaches a follow-up action onto a pending `ShowFile` landing.
-    pub(super) fn set_after_show_file(&mut self, after: AfterShowFile) {
-        if let Some(ViewLanding::ShowFile { after: slot, .. }) = &mut self.landing {
-            *slot = after;
-        }
-    }
-
-    /// Schedules an advance to the next unreviewed hunk once the next layout installs.
-    pub(super) fn set_after_approval(&mut self, advance: ApprovalAdvance) {
-        self.after_approval = Some(advance);
+    pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
+        self.destination = destination;
     }
 
     /// Cancels an advance if a later verdict replaces any of the approval's units.
     pub(super) fn supersede_approval(&mut self, units: &[UnitId]) {
-        if self
-            .after_approval
-            .as_ref()
-            .is_some_and(|advance| units.iter().any(|unit| advance.approved.contains(unit)))
+        if let Some(Destination::Advance(advance)) = &self.destination
+            && units.iter().any(|unit| advance.approved.contains(unit))
         {
-            self.after_approval = None;
+            self.destination = None;
         }
     }
 
-    /// Cancels any deferred approval advance (e.g. when leaving diff mode).
-    pub(super) fn cancel_after_approval(&mut self) {
-        self.after_approval = None;
+    pub(super) fn leave_diff(&mut self) {
+        if matches!(
+            self.destination,
+            Some(Destination::Advance(_) | Destination::OpenFromFolder(_))
+        ) {
+            self.destination = None;
+        }
     }
 
     /// Schedules restoration of the review buffer across a live capture.
@@ -271,20 +270,10 @@ impl PendingNav {
         self.buffer_restore = None;
     }
 
-    /// Cancels deferred approval advance and scroll-restoring landings when the reviewer
-    /// explicitly navigates or scrolls the diff.
-    pub(super) fn cancel_diff_navigation(&mut self) {
-        self.after_approval = None;
-        if matches!(
-            self.landing,
-            Some(
-                ViewLanding::KeepInPlace(_)
-                    | ViewLanding::KeepFolderTop { .. }
-                    | ViewLanding::Transition { .. }
-                    | ViewLanding::FollowWrap { .. }
-                    | ViewLanding::RevealHunk
-            )
-        ) {
+    /// Manual scrolling replaces earlier navigation and same-view viewport anchors.
+    pub(super) fn manual_scroll(&mut self) {
+        self.destination = None;
+        if self.landing.as_ref().is_some_and(ViewLanding::same_view) {
             self.landing = None;
         }
     }
@@ -563,7 +552,7 @@ impl Model {
             &waiting.built.view.target,
             &waiting.built.folds,
         ) {
-            self.install_selected_layout(waiting.built);
+            self.install_built_layout(waiting.built);
             return;
         }
         if !self.selected_layout.busy() {
@@ -624,7 +613,7 @@ impl Model {
             self.selected_layout.waiting = None;
             self.selected_layout.queued = None;
             if let Some(built) = compute_layout(request, &|| false) {
-                self.install_selected_layout(built);
+                self.install_built_layout(built);
             }
             return;
         }
@@ -934,6 +923,9 @@ impl Model {
     fn clear_installed_rows(&mut self) {
         self.rows = Arc::new(Layout::default());
         self.hunk_rows.clear();
+        self.drawn_diff = None;
+        self.cursor.clear_target();
+        self.refresh_find(Mode::Diff);
         self.selected_layout.installed = None;
     }
 
@@ -964,8 +956,7 @@ impl Model {
 
     /// Installs `built`'s rows, review targets and fold caches atomically, then applies any
     /// pending model-owned navigation intent.
-    fn install_selected_layout(&mut self, built: BuiltLayout) {
-        let selected_hunk = self.rows.hunks.get(self.hunk).cloned();
+    fn install_built_layout(&mut self, built: BuiltLayout) {
         self.rows = built.layout;
         self.hunk_rows = built.hunk_rows;
         let folds = Arc::unwrap_or_clone(built.folds);
@@ -977,44 +968,47 @@ impl Model {
         self.folds.pending = folds.pending;
         self.selected_layout.installed = Some(built.view);
 
-        if let Some(found) = selected_hunk.and_then(|hunk| self.rows.hunk_like(&hunk)) {
-            self.hunk = found;
-        }
-        self.hunk = self.hunk.min(self.hunk_rows.len().saturating_sub(1));
+        self.install_selected_layout();
+    }
+
+    /// Finishes publishing a new projection, including an in-place rewrap.
+    pub(super) fn install_selected_layout(&mut self) {
+        self.drawn_diff = None;
         self.remark_buffer();
         self.refresh_find(Mode::Diff);
-
         let PendingNav {
             landing,
-            after_approval,
+            destination,
             buffer_restore,
         } = self.pending_nav.take_all();
-        if let Some(landing) = landing {
-            self.apply_landing(landing);
-        }
-        if let Some(ApprovalAdvance { after, .. }) = after_approval
-            && self.mode == Mode::Diff
-            && !self.shows_data()
+        let capture_without_anchor = landing.is_some_and(|landing| self.apply_landing(landing));
+        self.cursor
+            .resolve(&self.rows, &self.hunk_rows, self.find.as_mut());
+        if capture_without_anchor
+            && let Some(rows) = self.target().rows()
+            && let Some(offset) = self.stop_target(rows, self.diff_scroll.offset())
         {
-            self.after_approval(&after);
+            self.diff_scroll.jump(frame::clamp(
+                offset,
+                self.scroll_rows(List::Diff),
+                self.grid().viewports.diff,
+            ));
+        }
+        if let Some(destination) = destination {
+            self.apply_destination(destination);
         }
         if let Some(restore) = buffer_restore
             && self.mode == Mode::Buffer
         {
             self.apply_buffer_restore(restore);
         }
-        self.land_opening();
     }
 
-    /// Positions hunk selection and diff scroll according to `landing` after rows install.
-    fn apply_landing(&mut self, landing: ViewLanding) {
+    /// Positions the viewport and reports when a capture lost its top row.
+    fn apply_landing(&mut self, landing: ViewLanding) -> bool {
         match landing {
-            ViewLanding::RevealHunk => self.reveal_hunk(),
-            ViewLanding::ShowFile { place, after } => {
-                self.apply_show_file_landing(place.as_ref(), after);
-            }
+            ViewLanding::ShowFile { place } => self.apply_show_file_landing(place.as_ref()),
             ViewLanding::ShowFolder => {
-                self.hunk = 0;
                 self.diff_scroll.stop();
                 self.diff_scroll.jump(0.0);
                 self.text.reset();
@@ -1030,7 +1024,7 @@ impl Model {
                 }
             }
             ViewLanding::KeepInPlace(in_place) => self.apply_in_place_landing(&in_place),
-            ViewLanding::KeepCapturePlace(capture) => self.apply_capture_landing(*capture),
+            ViewLanding::KeepCapturePlace(capture) => return self.apply_capture_landing(*capture),
             ViewLanding::Transition {
                 before,
                 diff,
@@ -1045,13 +1039,6 @@ impl Model {
                     viewport,
                 ));
             }
-            ViewLanding::SelectUnit(unit) => {
-                if self.mode == Mode::Diff
-                    && let Some(first) = self.rows.hunk_of(unit, None)
-                {
-                    self.select_hunk(first);
-                }
-            }
             ViewLanding::DataTop { reveal } => {
                 if self.shows_data() {
                     self.diff_scroll.stop();
@@ -1061,16 +1048,12 @@ impl Model {
                     }
                 }
             }
-            ViewLanding::ShowTextAt { unit, line } => {
-                if let Some(hunk) = self.rows.hunk_of(unit, line) {
-                    self.select_hunk_at_once(hunk);
-                }
-            }
             ViewLanding::StepPage => {
                 self.diff_scroll.stop();
                 self.diff_scroll.jump(0.0);
             }
         }
+        false
     }
 
     /// Applies [`ViewLanding::KeepInPlace`] after rows install.
@@ -1083,14 +1066,12 @@ impl Model {
             key,
             select_first_entry,
         } = in_place;
-        let same = selected
-            .as_ref()
-            .filter(|(_, hunk)| self.rows.hunks.get(self.hunk) == Some(hunk));
+        let same = selected.as_ref().and_then(|(start, hunk)| {
+            let at = self.rows.hunks.iter().position(|own| own == hunk)?;
+            Some((*start, self.hunk_rows.get(at)?))
+        });
         let offset = match same {
-            Some(&(start, _)) => self
-                .hunk_rows
-                .get(self.hunk)
-                .map(|rows| *target + scroll::rows(rows.start) - scroll::rows(start)),
+            Some((start, rows)) => Some(*target + scroll::rows(rows.start) - scroll::rows(start)),
             None => key
                 .as_ref()
                 .and_then(|key| key.find_line(&self.rows))
@@ -1110,20 +1091,10 @@ impl Model {
     }
 
     /// Applies [`ViewLanding::KeepCapturePlace`] after a live capture's rows install.
-    fn apply_capture_landing(&mut self, capture: CaptureLanding) {
-        let CaptureLanding {
-            carried_hunk,
-            hunk_line,
-            top,
-            anchor,
-        } = capture;
-        let followed = carried_hunk
-            .as_ref()
-            .and_then(|hunk| self.rows.hunk_like(hunk));
-        self.hunk = followed.unwrap_or_else(|| self.nearest_hunk(hunk_line));
-        let top_anchor = top
-            .and_then(|(key, unit)| key.find_moved(unit, &self.rows))
-            .map_or(anchor, |row| Anchor { row, ..anchor });
+    fn apply_capture_landing(&mut self, capture: CaptureLanding) -> bool {
+        let CaptureLanding { top, anchor } = capture;
+        let found = top.and_then(|(key, unit)| key.find_moved(unit, &self.rows));
+        let top_anchor = found.map_or(anchor, |row| Anchor { row, ..anchor });
         let viewport = self.grid().viewports.diff;
         self.diff_scroll.stop();
         self.diff_scroll.jump(frame::clamp(
@@ -1131,27 +1102,25 @@ impl Model {
             self.scroll_rows(List::Diff),
             viewport,
         ));
+        found.is_none()
     }
 
     /// Reopens the review buffer at the cursor saved before a live capture, while the reviewer is
     /// still in buffer mode.
     fn apply_buffer_restore(&mut self, restore: BufferRestore) {
-        let BufferRestore {
-            path,
-            cursor,
-            had_hunk,
-        } = restore;
+        let BufferRestore { path, cursor, hunk } = restore;
         if self
             .installed_view()
             .and_then(|view| view.target.diff_file())
             == Some(path.as_str())
         {
-            self.enter_buffer();
-        }
-        if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
-            self.set_buffer_cursor(cursor.row, cursor.col);
-            if had_hunk && self.buffer_hunk() != Some(self.hunk) {
-                self.set_buffer_cursor(start.row, start.col);
+            let destination = hunk.as_ref().and_then(|hunk| self.rows.hunk_like(hunk));
+            self.enter_buffer_at(destination);
+            if let Some(start) = self.buffer.as_ref().map(|buffer| buffer.cursor) {
+                self.set_buffer_cursor(cursor.row, cursor.col);
+                if destination.is_some() && self.buffer_hunk() != destination {
+                    self.set_buffer_cursor(start.row, start.col);
+                }
             }
         }
         if self.mode == Mode::Buffer && self.buffer.is_none() {
@@ -1183,19 +1152,11 @@ impl Model {
     }
 
     /// Applies [`ViewLanding::ShowFile`] after a file's rows and review targets are installed.
-    fn apply_show_file_landing(&mut self, place: Option<&Place>, after: AfterShowFile) {
-        self.hunk = 0;
+    fn apply_show_file_landing(&mut self, place: Option<&Place>) {
+        self.diff_scroll.stop();
         if self.shows_data() {
-            self.diff_scroll.stop();
             self.diff_scroll.jump(0.0);
         } else {
-            if let Some(hunk) = place.and_then(|place| self.rows.hunk_like(place.hunk.as_ref()?)) {
-                self.hunk = hunk;
-            }
-            if place.is_none() {
-                self.select_first_open_hunk();
-            }
-            self.diff_scroll.stop();
             let top = place.map_or_else(Anchor::default, |place| match &place.key {
                 Some(key)
                     if place.view != self.presented.view
@@ -1206,19 +1167,66 @@ impl Model {
                 }
                 _ => place.top,
             });
-            let offset = match place {
-                Some(_) => diff_offset(&self.rows, DiffAnchor::line(top)),
-                None => self.hunk_landing().unwrap_or(0.0),
-            };
+            let offset = diff_offset(&self.rows, DiffAnchor::line(top));
             self.diff_scroll.jump(offset);
             self.text.reset();
             self.unified_text.reset();
         }
+    }
 
-        match after {
-            AfterShowFile::Default => {}
-            AfterShowFile::SelectHunkAtOnce(hunk) => self.select_hunk_at_once(hunk),
-            AfterShowFile::SelectOpenHunk { forward } => {
+    fn apply_destination(&mut self, destination: Destination) {
+        use super::cursor::On;
+        match destination {
+            Destination::OpenFile(place) => {
+                if self.shows_data() {
+                    return;
+                }
+                if let Some(place) = place {
+                    let on = match place {
+                        On::Hunk(hunk) => self
+                            .rows
+                            .hunk_like(&hunk)
+                            .and_then(|at| self.rows.hunks.get(at))
+                            .cloned()
+                            .map_or(On::Nothing, On::Hunk),
+                        other => other,
+                    };
+                    self.go_to(on);
+                } else {
+                    if let Some(hunk) = self
+                        .open_hunk_after(None)
+                        .and_then(|hunk| self.rows.hunks.get(hunk))
+                        .or_else(|| self.rows.hunks.first())
+                        .cloned()
+                    {
+                        self.go_to(On::Hunk(hunk));
+                    }
+                    if let Some(offset) = self.hunk_landing() {
+                        self.diff_scroll.jump(offset);
+                    }
+                }
+            }
+            Destination::Reveal => self.reveal_cursor(),
+            Destination::Unit { unit, line } => {
+                if self.mode == Mode::Diff
+                    && let Some(hunk) = self
+                        .rows
+                        .hunk_of(unit, line)
+                        .and_then(|hunk| self.rows.hunks.get(hunk))
+                        .cloned()
+                {
+                    self.go_to(On::Hunk(hunk));
+                    self.reveal_hunk();
+                }
+            }
+            Destination::Advance(advance) => {
+                if self.mode == Mode::Diff && !self.shows_data() {
+                    self.after_approval(&advance.after);
+                }
+            }
+            Destination::OpenFromFolder(opening) => self.land_opening(opening),
+            Destination::SelectHunkAtOnce(hunk) => self.select_hunk_at_once(hunk),
+            Destination::SelectOpenHunk { forward } => {
                 let hunk = if forward {
                     self.open_hunk_after(None)
                 } else {
@@ -1226,9 +1234,11 @@ impl Model {
                 };
                 self.select_hunk_at_once(hunk.unwrap_or(0));
             }
-            AfterShowFile::Follow(link) => self.land_on_link(&link),
-            AfterShowFile::OpenChanged { path, line, column } => {
-                self.open_changed_after_layout(&path, line, column);
+            Destination::Follow(link) => self.land_on_link(&link),
+            Destination::OpenChanged { path, line, column } => {
+                if self.diff_file() == Some(path.as_str()) {
+                    self.open_changed_after_layout(&path, line, column);
+                }
             }
         }
     }

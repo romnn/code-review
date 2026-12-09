@@ -1,5 +1,5 @@
-# Quitting saves what the reviewer did first: three hunks approved and q, typed faster than the
-# marks save, are all there when the review opens again, at the hunk where the reviewer quit.
+# Quitting saves the approval made on the frame that showed. Further presses before the next
+# frame cannot mark the hunk reached by the advance.
 # Both front ends end their smoke runs with it, since it relaunches.
 launch --demo
 file src/compat.rs
@@ -9,11 +9,14 @@ expect "progress":\{"files":\[6,59\],"hunks":\[20,302\],"auto_approved":10\}
 rapid key space space space q
 exited
 launch --demo-revision 1
-expect "progress":\{"files":\[7,59\],"hunks":\[23,302\],"auto_approved":10\}
-# The review opens where the reviewer quit.
+expect "progress":\{"files":\[6,59\],"hunks":\[21,302\],"auto_approved":10\}
+# The review opens where the reviewer quit. The next two hunks each show before approval.
 state
 expect "selected":"src/compat.rs"
-expect "hunk":2,"hunks"
+expect "hunk":1,"hunks"
+key 0
+key space
+key space
 
 # While quitting waits it takes no new marks, and quitting again drops nothing: of two approvals
 # before q and a third after it, then q again, both approvals before q are recorded, which
@@ -22,7 +25,8 @@ file src/generated/schema.rs
 key 0
 state
 expect "progress":\{"files":\[7,59\],"hunks":\[23,302\],"auto_approved":10\}
-rapid key space space q space q
+key space
+rapid key space q space q
 exited
 launch --demo-revision 1
 expect "progress":\{"files":\[8,59\],"hunks":\[25,302\],"auto_approved":10\}

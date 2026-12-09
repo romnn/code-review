@@ -572,11 +572,11 @@ impl Model {
         });
         if self.layout_pending_initial() {
             self.pending_nav
-                .set_after_show_file(super::selected::AfterShowFile::OpenChanged {
+                .set_destination(Some(super::selected::Destination::OpenChanged {
                     path: path.to_owned(),
                     line,
                     column,
-                });
+                }));
             return;
         }
         self.open_changed_after_layout(path, line, column);

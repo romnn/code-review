@@ -920,23 +920,21 @@ impl Model {
             None
         };
         let lines = self.lines_shown(|_| true);
-        let selected = self.rows.hunks.get(self.hunk).cloned();
         // The rows the lines were taken on, to keep a wrapped line's piece where the other
         // view shows the very same text.
         let old = std::sync::Arc::clone(&self.rows);
+        if in_diff
+            && self.diff_file().is_some()
+            && let super::cursor::On::Hunk(hunk) = &self.cursor.on
+        {
+            self.pending_nav
+                .set_destination(Some(super::selected::Destination::Unit {
+                    unit: hunk.unit,
+                    line: hunk.at(),
+                }));
+        }
         self.apply_view(view);
         let viewport = self.grid().viewports.diff;
-        // One change since review of a unit is found as itself, which none of its rows may
-        // show, as for one that only removes lines; any other hunk by its line.
-        let hunk = match selected.filter(|hunk| hunk.change.is_some()) {
-            Some(change) if in_diff => self.rows.hunk_like(&change),
-            _ => hunk_line
-                .as_ref()
-                .and_then(|line| self.hunk_of(line.key.unit())),
-        };
-        if let Some(hunk) = hunk {
-            self.hunk = hunk;
-        }
         // The first of those lines the other view shows too keeps its row.
         let kept = hunk_line.iter().chain(&lines).find_map(|line| {
             let source = line.key.find_line(&self.rows)?;
@@ -964,18 +962,21 @@ impl Model {
         }
         // A hunk of code shows once a line of it shows whole, never by a sliver of a row.
         let offset = self.diff_scroll.offset();
-        let shown = self.hunk_rows.get(self.hunk).is_none_or(|rows| {
-            let code = rows.clone().any(|index| {
-                self.rows
-                    .row_on_screen(index)
-                    .is_some_and(crate::rows::Row::is_code)
+        let shown = self
+            .hunk()
+            .and_then(|hunk| self.hunk_rows.get(hunk))
+            .is_none_or(|rows| {
+                let code = rows.clone().any(|index| {
+                    self.rows
+                        .row_on_screen(index)
+                        .is_some_and(crate::rows::Row::is_code)
+                });
+                if code {
+                    self.hunk_line_shown().is_some()
+                } else {
+                    crate::scroll::shows(rows, offset, viewport)
+                }
             });
-            if code {
-                self.hunk_line_shown().is_some()
-            } else {
-                crate::scroll::shows(rows, offset, viewport)
-            }
-        });
         if !shown && let Some(target) = self.hunk_target(offset) {
             self.diff_scroll.jump(crate::frame::clamp(
                 target,
@@ -988,7 +989,7 @@ impl Model {
     /// The line of code of the selected hunk whole in the diff's viewport nearest the reading
     /// line, and how far down the viewport it is.
     fn hunk_line_shown(&self) -> Option<LookedAt> {
-        let hunk = self.hunk;
+        let hunk = self.hunk()?;
         self.lines_shown(|row| row.hunk == Some(hunk))
             .into_iter()
             .next()

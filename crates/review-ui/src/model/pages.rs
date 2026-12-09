@@ -325,7 +325,10 @@ impl Model {
             .snapshot
             .as_ref()
             .and_then(crate::state::Snapshot::view);
-        let unit = self.rows.hunks.get(self.hunk).map(|hunk| hunk.unit);
+        let unit = self
+            .hunk()
+            .and_then(|hunk| self.rows.hunks.get(hunk))
+            .map(|hunk| hunk.unit);
         view.zip(unit).is_some_and(|(view, unit)| {
             matches!(
                 view.unit(unit).map(|record| &record.kind),

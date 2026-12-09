@@ -777,7 +777,7 @@ impl Model {
     fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
         self.data.on.remove(path);
         self.pending_nav
-            .set_landing(super::selected::ViewLanding::ShowTextAt { unit, line });
+            .set_destination(Some(super::selected::Destination::Unit { unit, line }));
         self.request_layout();
         self.revealed();
         self.set_status(format!(

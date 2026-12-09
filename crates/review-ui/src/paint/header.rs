@@ -142,8 +142,8 @@ pub fn file_header(
     room: Room,
     meter_gap: f32,
 ) -> Option<FileHeader> {
-    // A folder's diff names the folder while the tree has the keys, and the selected hunk's
-    // file and scope once the diff has them; a folder of one file shows that file's header, as
+    // A folder's diff names the folder while the tree has the keys, and the cursor's file
+    // once the diff has them. A folder of one file shows that file's header, as
     // the file's own diff does. While an offloaded layout has not landed yet, keep the header
     // blank rather than reporting zero files or no selection.
     if model.rows.files.is_empty() {
@@ -343,7 +343,10 @@ fn folder_header(
 /// The selected hunk's scopes, outermost first, and label for the file header, in either view:
 /// a hunk has a header row of its own only while folded or tagged.
 fn hunk_scope(model: &Model) -> (Vec<String>, Option<String>) {
-    let Some(note) = model.rows.hunk_notes.get(model.hunk) else {
+    let Some(note) = model
+        .hunk()
+        .and_then(|hunk| model.rows.hunk_notes.get(hunk))
+    else {
         return (Vec::new(), None);
     };
     let scopes = note

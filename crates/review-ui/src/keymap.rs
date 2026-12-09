@@ -404,7 +404,7 @@ const DEFAULTS: &[Default] = &[
         &["escape", "h", "left"],
         DIFF,
         "Diff",
-        "back to the files · out of scroll mode, back to its hunk",
+        "back to the files · out of scroll mode, back to its start",
         None,
         None,
     ),

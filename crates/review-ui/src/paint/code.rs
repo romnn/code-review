@@ -106,7 +106,7 @@ pub fn frame(model: &Model, index: usize) -> Frame {
                 .is_some_and(|rows| rows.contains(&index));
         return Frame::Entry { selected };
     }
-    let selected = (model.mode == Mode::Diff).then_some(model.hunk);
+    let selected = (model.mode == Mode::Diff).then(|| model.hunk()).flatten();
     match hunk_at(model, index) {
         Some(hunk) => Frame::Hunk {
             tone: hunk_tone(model, hunk),

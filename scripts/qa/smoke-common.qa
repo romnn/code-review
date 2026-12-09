@@ -285,6 +285,29 @@ key enter
 state
 expect "mode":"Diff"
 expect "selected":"src/compat.rs","shown":"src/compat.rs","folder":null
+# Search in the folder names the matching file as the target and opens it with =.
+key escape
+key k k k
+key tab
+key /
+key b a l a n c e
+key enter
+state
+expect "target_file":"src/engine.rs".*"current_file":"src/engine.rs"
+key n
+state
+expect "target_file":"src/engine.rs".*"current_file":"src/engine.rs"
+key n
+state
+expect "target_file":"src/engine.rs".*"current_file":"src/engine.rs"
+key =
+state
+expect "mode":"Buffer"
+expect "title":"src/engine.rs"
+shot 06-folder-search
+key =
+file src/compat.rs
+key 0
 # A folder of one file shows that file's diff under the file's header alone, without the
 # folder's header repeating its path.
 key escape

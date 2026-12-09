@@ -4,27 +4,12 @@
 
 use std::sync::Arc;
 
+use super::cursor::{COLUMNS, On, cell_in};
 use super::{Filter, Find, Mode, Model};
 use crate::find::{self, Match, Spot};
-use crate::rows::{Body, Cell, Row};
+use crate::rows::Cell;
 use crate::scroll;
 use crate::text::Column;
-
-/// Each line in `row`, with the column it shows in: one across the width, both halves of a
-/// side-by-side row, or none for a note.
-fn row_cells(row: &Row) -> impl Iterator<Item = (Column, &Cell)> {
-    let halves = match &row.body {
-        Body::Code(cell) => [(Column::Whole, Some(cell)), (Column::Whole, None)],
-        Body::Pair(pair) => [
-            (Column::Left, pair.left.as_ref()),
-            (Column::Right, pair.right.as_ref()),
-        ],
-        Body::Note(_) => [(Column::Whole, None), (Column::Whole, None)],
-    };
-    halves
-        .into_iter()
-        .filter_map(|(column, cell)| Some((column, cell?)))
-}
 
 /// The matches of `query` in the code of `cell`, row `row` in `column`. An edited line's deleted
 /// text is no code to find: the line's own code is searched, and a match across deleted text
@@ -89,7 +74,7 @@ impl Model {
             Mode::Buffer => self.buffer.as_ref().map_or(Spot::whole(0, 0), |buffer| {
                 Spot::whole(buffer.cursor.row, buffer.cursor.col)
             }),
-            _ => Spot::whole(self.hunk_start().unwrap_or(0), 0),
+            _ => self.search_spot(),
         };
         self.find = Some(Find {
             target,
@@ -98,7 +83,6 @@ impl Model {
             matches: Arc::new(Vec::new()),
             current: None,
             origin,
-            hunk: None,
             editing: true,
         });
     }
@@ -133,16 +117,21 @@ impl Model {
                 .iter()
                 .enumerate()
                 .flat_map(|(index, row)| {
-                    row_cells(row)
+                    COLUMNS
+                        .into_iter()
+                        .filter_map(|column| Some((column, cell_in(row, column)?)))
                         .flat_map(|(column, cell)| cell_matches(index, column, cell, &query))
                         .collect::<Vec<_>>()
                 })
                 .collect(),
             Mode::Tree => Vec::new(),
         };
+        let data = self.shows_data();
         if let Some(find) = &mut self.find {
+            find.current = find
+                .current
+                .filter(|&index| target == Mode::Diff && data && index < matches.len());
             find.matches = Arc::new(matches);
-            find.current = None;
         }
     }
 
@@ -167,20 +156,12 @@ impl Model {
         };
         let target = find.target;
         let origin = find.editing.then_some(find.origin);
-        let current = find
-            .current
-            .and_then(|index| find.matches.get(index))
-            .map(find::Match::start);
         let place = match target {
             Mode::Buffer => self
                 .buffer
                 .as_ref()
                 .map(|buffer| Spot::whole(buffer.cursor.row, buffer.cursor.col)),
-            // From the current match while its hunk stays selected, else from the selected hunk.
-            Mode::Diff => current
-                .filter(|_| find.hunk == Some(self.hunk))
-                .or_else(|| self.hunk_start().map(|row| Spot::whole(row, 0)))
-                .or(current),
+            Mode::Diff => Some(self.search_spot()),
             Mode::Tree => None,
         };
         // While the query is typed, every match is found from where the search started.
@@ -195,9 +176,6 @@ impl Model {
                 ..place
             }
         };
-        let Some(find) = self.find.as_mut() else {
-            return;
-        };
         let Some(index) = find::next_from(&find.matches, from, forward) else {
             if !find.query.is_empty() {
                 self.set_status(if target == Mode::Diff {
@@ -208,32 +186,61 @@ impl Model {
             }
             return;
         };
-        find.current = Some(index);
-        let total = find.matches.len();
         let Some(found) = find.matches.get(index).cloned() else {
             return;
         };
-        self.set_status(format!("Match {} of {total}", index + 1));
+        let total = find.matches.len();
         match target {
-            Mode::Buffer => self.set_buffer_cursor(found.row, found.range.start),
-            Mode::Diff => {
-                // The selected hunk follows the match, so the review keys act on what it
-                // found: the hunk that holds it, or for unchanged code the nearest one.
-                let side = usize::from(found.column == Column::Right);
-                let last = found.range.end.saturating_sub(1).max(found.range.start);
-                let screen = self.rows.screen_row_of(found.row, side, found.range.start)
-                    ..self.rows.screen_row_of(found.row, side, last) + 1;
-                if let Some(hunk) = find::nearest_hunk(&self.hunk_rows, screen.start) {
-                    self.hunk = hunk;
-                    self.drop_list_selection();
+            Mode::Diff if !self.shows_data() => {
+                let nth = find
+                    .matches
+                    .iter()
+                    .take(index)
+                    .filter(|other| other.row == found.row && other.column == found.column)
+                    .count();
+                let on = self.place_of(found.row, found.column, Some(nth));
+                let unnumbered = matches!(on, On::Hunk(_));
+                self.go_to(on);
+                self.drop_list_selection();
+                if unnumbered && let Some(find) = &mut self.find {
+                    find.current = Some(index);
                 }
-                let hunk = self.hunk;
-                if let Some(find) = &mut self.find {
-                    find.hunk = Some(hunk);
-                }
-                self.reveal_match(screen);
+                self.reveal_match(self.match_screen(&found));
             }
-            Mode::Tree => {}
+            Mode::Diff => {
+                if let Some(find) = &mut self.find {
+                    find.current = Some(index);
+                }
+                self.reveal_match(self.match_screen(&found));
+            }
+            Mode::Buffer => {
+                if let Some(find) = &mut self.find {
+                    find.current = Some(index);
+                }
+                self.set_buffer_cursor(found.row, found.range.start);
+            }
+            Mode::Tree => return,
+        }
+        self.set_status(format!("Match {} of {total}", index + 1));
+    }
+
+    fn match_screen(&self, found: &Match) -> std::ops::Range<usize> {
+        let side = usize::from(found.column == Column::Right);
+        let last = found.range.end.saturating_sub(1).max(found.range.start);
+        self.rows.screen_row_of(found.row, side, found.range.start)
+            ..self.rows.screen_row_of(found.row, side, last) + 1
+    }
+
+    /// Reveals the cursor's place after a navigation or viewport reprojection.
+    pub(super) fn reveal_cursor(&mut self) {
+        if let Some(found) = self.current_match() {
+            self.reveal_match(self.match_screen(found));
+        } else if matches!(self.cursor.on, On::Line { .. }) {
+            if let Some(rows) = self.target().rows().cloned() {
+                self.reveal_diff_rows(rows);
+            }
+        } else {
+            self.reveal_hunk();
         }
     }
 
@@ -244,8 +251,8 @@ impl Model {
         let viewport = self.grid().viewports.diff.unwrap_or(0.0);
         let fits = scroll::whole_rows(viewport).saturating_sub(8);
         let span = self
-            .hunk_rows
-            .get(self.hunk)
+            .hunk()
+            .and_then(|hunk| self.hunk_rows.get(hunk))
             .map(|rows| rows.start.min(screen.start)..rows.end.max(screen.end))
             .filter(|span| span.len() <= fits);
         let alone = if screen.len() <= scroll::whole_rows(viewport) {

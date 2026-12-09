@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Search in a folder diff keeps review actions on the matched file through layout changes and
+  captures. An off-screen hunk must appear in a frame before a review key can mark it.
+
 - A folder showing one changed file uses that file's own view, folds, spacing and diff actions.
   Consecutive lines read without extra blank rows between hunks.
 

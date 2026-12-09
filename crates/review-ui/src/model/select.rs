@@ -625,7 +625,9 @@ impl Model {
                 caret: None,
             }
         };
-        if self.settings.mouse.navigate && self.navigate_press(pane, pos, screen, clicks, opens) {
+        if self.settings.mouse.navigate
+            && self.navigate_press(pane, column, pos, screen, clicks, opens)
+        {
             return;
         }
         if !self.settings.mouse.select {
@@ -700,6 +702,7 @@ impl Model {
     fn navigate_press(
         &mut self,
         pane: Pane,
+        column: Column,
         pos: TextPos,
         screen: usize,
         clicks: usize,
@@ -713,12 +716,12 @@ impl Model {
                 if self.mode != Mode::Diff {
                     self.enter_mode(Mode::Diff);
                 }
+                if !self.shows_data() {
+                    self.go_to(self.place_of(pos.row, column, None));
+                }
                 if self.is_gap(pos.row) {
                     self.expand_gap(pos.row);
                     return true;
-                }
-                if let Some(hunk) = self.rows.rows.get(pos.row).and_then(|row| row.hunk) {
-                    self.hunk = hunk;
                 }
                 if let Some(entry) = self.rows.entry_at(pos.row) {
                     self.select_entry_at(entry);

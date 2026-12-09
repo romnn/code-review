@@ -103,7 +103,11 @@ impl Model {
         let what = if self.approves_pdf() {
             "the PDF".to_owned()
         } else {
-            format!("hunk {} of {}", self.hunk + 1, self.rows.hunks.len())
+            format!(
+                "hunk {} of {}",
+                self.hunk().ok_or_else(nothing)? + 1,
+                self.rows.hunks.len()
+            )
         };
         Ok((units, what))
     }
@@ -244,23 +248,14 @@ impl Model {
             self.set_status(why);
             return;
         }
-        // The selected hunk must be on screen; one scrolled away is shown first, not marked.
-        // A diff without rows yet has no hunk to show.
-        if self.mode == Mode::Diff && !self.rows.hunks.is_empty() && !self.hunk_in_view() {
-            self.reveal_hunk();
-            self.revealed();
-            self.set_status(format!(
-                "Hunk {} of {} was off screen; it shows now. Press again to mark it.",
-                self.hunk + 1,
-                self.rows.hunks.len()
-            ));
-            return;
-        }
         if let Some(why) = self.mark_refusal() {
             // A refused press acts on nothing, so no repeat acts on what shows next, though it
             // resolves to the same units, as a folder of the one file a data view shows does.
             self.revealed();
             self.set_status(why);
+            return;
+        }
+        if !self.diff_mark_ready() {
             return;
         }
         let (units, what) = match self.review_target() {
@@ -313,7 +308,8 @@ impl Model {
         }
         if let Some(advance) = advance {
             if self.selected_layout.has_active() {
-                self.pending_nav.set_after_approval(advance);
+                self.pending_nav
+                    .set_destination(Some(super::selected::Destination::Advance(advance)));
             } else {
                 self.after_approval(&advance.after);
             }
@@ -334,11 +330,38 @@ impl Model {
         }
     }
 
+    /// Text hunks can be marked once their rows have been drawn.
+    fn diff_mark_ready(&mut self) -> bool {
+        if self.snapshot.is_none()
+            || self.mode != Mode::Diff
+            || self.shows_data()
+            || self.installed_view().is_none()
+        {
+            return true;
+        }
+        let Some(hunk) = self.hunk() else {
+            self.say_no_hunk();
+            self.revealed();
+            return false;
+        };
+        if self.hunk_was_drawn(hunk) {
+            return true;
+        }
+        self.reveal_hunk();
+        self.revealed();
+        self.set_status(format!(
+            "Hunk {} of {} was off screen; press again once it shows.",
+            hunk + 1,
+            self.rows.hunks.len()
+        ));
+        false
+    }
+
     /// The display hunk the review keys act on: the selected hunk in the diff, the one under the
     /// cursor in a review buffer, and none in the tree, whose keys act on files and folders.
     pub(super) fn target_hunk(&self) -> Option<&rows::Hunk> {
         let hunk = match self.mode {
-            Mode::Diff => Some(self.hunk),
+            Mode::Diff => self.hunk(),
             Mode::Buffer => self.buffer_hunk(),
             Mode::Tree => None,
         }?;
@@ -352,7 +375,10 @@ impl Model {
         self.folds.units.remove(&unit);
         self.folds.opened.insert(unit);
         self.pending_nav
-            .set_landing(super::selected::ViewLanding::SelectUnit(unit));
+            .set_destination(Some(super::selected::Destination::Unit {
+                unit,
+                line: None,
+            }));
         self.rebuild();
         self.set_status("Unfolded: press Space to approve this change.");
     }
@@ -539,7 +565,7 @@ impl Model {
     /// An approval uses these to advance after the rows lay out again.
     fn hunks_after(&self) -> Vec<(UnitId, Option<usize>)> {
         let hunks = &self.rows.hunks;
-        let next = (self.hunk + 1).min(hunks.len());
+        let next = self.hunk().map_or(0, |hunk| hunk + 1).min(hunks.len());
         let (before, after) = hunks.split_at(next);
         after
             .iter()
@@ -948,7 +974,7 @@ impl Model {
         self.places.clear();
         self.set_buffer(None);
         self.clear_selected_rows();
-        self.hunk = 0;
+        self.cursor.on = super::cursor::On::Nothing;
         self.selected = None;
         self.folder = None;
         self.refresh_tree();

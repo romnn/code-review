@@ -41,19 +41,21 @@ list, so the diff's keys can act on them as they act on one file's.
   is found by its unit and line in the rows the approval lays out again, since a file done folds
   to its path and drops its hunks. What is left to review comes from the review state: a file
   whose hunks the reviewer folded away still needs review, and the status line says so.
-- **Every hunk a key acts on is one the diff shows, of a file the tree shows of the folder,**
-  checked when a key marks it: the preview stays on exactly those files after every update, a
-  filter's hidden files never show, and the selected hunk must be on screen, as in a file's diff
+- **The diff cursor owns the keys' place.** Reviewer navigation names a hunk, a line in a
+  file, or the file itself. A line in unchanged code resolves to the nearest hunk of that file,
+  if one exists. The header names the cursor's file and shows its selected hunk's scope when
+  there is one. The folder and its meter show while the tree has the keys.
+- **A mark requires a hunk in the last drawn viewport of the installed rows.** Pressing a mark
+  key on an off-screen hunk reveals it. Another press can mark it once a frame shows it
   ([ADR 13](0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
-- **The header names the selected hunk's file and scope** while the diff has the keys, as a
-  file's diff names its own, and the folder, its file count and meter while the tree has them.
-  The tree's progress counts each approval as it is made.
-- **In a multi-file diff, `=` and Enter open the selected hunk's file,** `=` as the whole file at the hunk, Enter in
-  its own diff with the hunk selected at the same place on screen; with no hunk selected they
-  say so, so the viewport never picks a file. A file whose text is still being read opens at
-  the hunk once it lands, unless the keys moved to another mode meanwhile, so the opening never
-  takes them back. Enter still follows a move and expands a collapsed unit first, as its
-  hints say, and opens the file where a file's diff would fold or unfold the hunk.
+- **In a multi-file diff, `=` and Enter open the selected hunk's file.** The whole file opens
+  at the hunk with `=`, or its own diff opens with Enter. With no hunk selected the keys say
+  so. Enter still follows a move and expands a collapsed unit first.
+- **The last navigation wins.** A newer navigation replaces an earlier destination waiting
+  for layout. Manual scrolling hands the cursor to the file at the reading line, selecting
+  its nearest visible hunk when one shows. A rebuild resolves the existing place again.
+  Across captures, a hunk follows an unchanged link and a line follows the same blob on
+  its side. A surviving file can stay selected without a hunk.
 
 ## Consequences
 
