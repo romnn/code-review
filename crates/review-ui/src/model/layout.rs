@@ -146,14 +146,6 @@ impl Model {
         running
     }
 
-    /// Records the diff screen rows painted in the frame that just finished.
-    ///
-    /// The front end reports its own row coverage after painting, using the same installed
-    /// rows as the layout phase of that frame.
-    pub(super) fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
-        self.drawn_diff = rows;
-    }
-
     /// The rows `list` has now.
     #[must_use]
     pub fn list_rows(&self, list: List) -> usize {
@@ -393,6 +385,7 @@ impl Model {
             self.request_layout();
             return;
         }
+        self.layout_generation += 1;
         rows::project(Arc::make_mut(&mut self.rows), room);
         self.hunk_rows = super::hunk_rows(&self.rows);
         self.land_wrap(place);

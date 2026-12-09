@@ -54,7 +54,6 @@
 
 use std::cell::Cell;
 use std::io::Write as _;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -756,14 +755,14 @@ async fn draw_frame(
     this: &WeakEntity<ReviewApp>,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
-    let rendered = Rc::new(Cell::new(false));
-    let flag = Rc::clone(&rendered);
-    this.update_in(cx, |_, window, cx| {
-        cx.notify();
-        window.on_next_frame(move |_, _| flag.set(true));
+    this.update_in(cx, |this, window, cx| {
+        this.schedule_frame(window, cx, true);
     })
     .map_err(|err| err.to_string())?;
-    while !rendered.get() {
+    while this
+        .update(cx, |this, _| this.next_frame.is_some())
+        .map_err(|err| err.to_string())?
+    {
         cx.background_executor().timer(POLL).await;
     }
     Ok(())

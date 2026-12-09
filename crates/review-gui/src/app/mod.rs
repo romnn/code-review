@@ -163,6 +163,12 @@ struct Input {
     subscription: Subscription,
 }
 
+#[derive(Clone, Copy)]
+enum NextFrame {
+    Confirm,
+    Redraw,
+}
+
 /// The review window.
 pub struct ReviewApp {
     driver: Driver,
@@ -221,8 +227,12 @@ pub struct ReviewApp {
     first_hunk: Option<Duration>,
     /// Whether QA mode is answering a command, so the app quits only once it has answered.
     answering: bool,
-    /// Whether the next frame shows the opened review or the capture waiting for it.
-    publishing: bool,
+    /// The callback that switches the frame's input targets and starts the next draw.
+    next_frame: Option<NextFrame>,
+    /// Set only by a platform frame callback that requests a redraw.
+    platform_draw: bool,
+    /// The record painted during the preceding platform frame.
+    awaiting_frame: Option<review_ui::model::PresentedFrame>,
 }
 
 /// The view reads the model as its own state; it changes it only through
@@ -288,7 +298,9 @@ impl ReviewApp {
             starting: true,
             first_hunk: None,
             answering: false,
-            publishing: false,
+            next_frame: None,
+            platform_draw: false,
+            awaiting_frame: None,
         };
         // The compositor's close button closes as Ctrl+W does, once everything is saved.
         let view = cx.entity().downgrade();
@@ -340,19 +352,40 @@ impl ReviewApp {
         cx.notify();
     }
 
-    /// Shows the opened review or the capture that waits in the turn of the next frame, before
-    /// gpui draws it, so a key always acts on what the last frame showed: a key can make gpui
-    /// render to dispatch it without presenting that render, so neither shows from `render`.
+    /// Schedules preparation for a platform draw. Input dispatch can draw before this callback.
     fn publish_with_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.publishing || !self.publishes() {
+        if self.publishes() {
+            self.schedule_frame(window, cx, true);
+        }
+    }
+
+    fn schedule_frame(&mut self, window: &mut Window, cx: &mut Context<Self>, redraw: bool) {
+        let scheduled = self.next_frame.is_some();
+        if redraw || !scheduled {
+            self.next_frame = Some(if redraw {
+                NextFrame::Redraw
+            } else {
+                NextFrame::Confirm
+            });
+        }
+        if scheduled {
             return;
         }
-        self.publishing = true;
         let this = cx.entity();
         window.on_next_frame(move |window, cx| {
             this.update(cx, |this, cx| {
-                this.publishing = false;
-                this.update_model(window, cx, Model::publish);
+                let next = this.next_frame.take();
+                if let Some(frame) = this.awaiting_frame.take() {
+                    this.driver.present(frame);
+                }
+                if matches!(next, Some(NextFrame::Redraw)) || this.publishes() {
+                    let Updated { effects, .. } = this.driver.update(Model::publish);
+                    this.run(effects, window, cx);
+                    this.sync(window, cx);
+                    // The armed draw must happen on this platform tick.
+                    this.platform_draw = true;
+                    window.refresh();
+                }
             });
         });
     }
@@ -805,4 +838,151 @@ fn distribution(mut values: Vec<Duration>) -> String {
         over(Duration::from_micros(8_300)),
         over(Duration::from_micros(16_700)),
     )
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use std::time::{Duration, Instant};
+
+    use gpui::{AnyWindowHandle, Keystroke, TestAppContext, px, size};
+    use review_ui::config::Config;
+    use review_ui::front_end::FrontEnd;
+    use review_ui::launch::{self, Configured, Options};
+    use review_ui::model::{Action, Mode, Phase};
+
+    use super::{ReviewApp, Startup};
+
+    fn demo_window(
+        cx: &mut TestAppContext,
+        log: review_ui::worker::Sender<String>,
+    ) -> gpui::WindowHandle<ReviewApp> {
+        let config = Config::default();
+        cx.update(gpui_component::init);
+        let fonts = cx.read(|cx| crate::code_font(&config.font, cx));
+        let settings = launch::settings(
+            Configured {
+                config,
+                path: None,
+                problems: Vec::new(),
+            },
+            FrontEnd::Window,
+        )
+        .unwrap();
+        let demo_dir =
+            std::env::temp_dir().join(format!("review-gui-frame-{}", std::process::id()));
+        let options = Options {
+            target: None,
+            worktree: None,
+            repo: demo_dir.clone(),
+            data_dir: None,
+            demo: true,
+            demo_dir: Some(demo_dir),
+            demo_revision: None,
+            xdg_data_home: None,
+            config: None,
+            xdg_config_home: None,
+            home: None,
+        };
+        let startup = Startup {
+            process_started: Instant::now(),
+            bench_scroll: None,
+            exit_after_first_frame: false,
+            qa: false,
+        };
+
+        cx.open_window(size(px(1000.), px(140.)), |window, cx| {
+            ReviewApp::new(
+                Box::new(move || launch::open(&options, &|_| {}, FrontEnd::Window)),
+                fonts,
+                settings,
+                startup,
+                log,
+                window,
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn frame_boundary_resize_then_space_before_the_platform_frame(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        let frame = |cx: &TestAppContext| {
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.simulate_next_frame(cx);
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+            });
+        };
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let ready = |file: Option<&str>, cx: &TestAppContext| loop {
+            cx.run_until_parked();
+            frame(cx);
+            let loaded = cx.read(|cx| {
+                window.read(cx).is_ok_and(|app| {
+                    matches!(app.phase, Phase::Ready)
+                        && !app.rows.hunks.is_empty()
+                        && file.is_none_or(|file| app.shown_file() == Some(file))
+                })
+            });
+            if loaded {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the demo opens");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        ready(None, cx);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| model.show_file("src/engine.rs"));
+                })
+                .unwrap();
+        });
+        ready(Some("src/engine.rs"), cx);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| model.mode = Mode::Diff);
+                })
+                .unwrap();
+        });
+        frame(cx);
+        frame(cx);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.dispatch(Action::LastHunk);
+                        model.diff_scroll.stop();
+                        model.diff_scroll.jump(0.);
+                    });
+                })
+                .unwrap();
+        });
+        frame(cx);
+        frame(cx);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert_eq!(app.mode, Mode::Diff);
+                    assert!(app.hunk().is_some());
+                })
+                .unwrap();
+        });
+        cx.simulate_window_resize(handle, size(px(1000.), px(10_000.)));
+        cx.dispatch_keystroke(handle, Keystroke::parse("space").unwrap());
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert!(app.pending.is_empty(), "the enlarged view did not present");
+                })
+                .unwrap();
+        });
+    }
 }

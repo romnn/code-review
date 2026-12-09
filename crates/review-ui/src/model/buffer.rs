@@ -150,22 +150,6 @@ impl Model {
         self.rows.hunk_of(unit, None)
     }
 
-    /// `=`: the whole file at the selected hunk, or back to the diff at the hunk under the
-    /// cursor.
-    pub(super) fn toggle_buffer(&mut self) {
-        if self.mode == Mode::Buffer {
-            self.leave_buffer();
-        } else if self.mode == Mode::Diff
-            && !self.shows_data()
-            && !self.layout_pending_initial()
-            && self.hunk().is_none()
-        {
-            self.say_no_hunk();
-        } else {
-            self.enter_buffer();
-        }
-    }
-
     /// Opens the selected file as a buffer, with the cursor on the selected hunk; from a
     /// folder's diff, the selected hunk's file.
     pub(super) fn enter_buffer(&mut self) {
@@ -179,13 +163,23 @@ impl Model {
             }
             return;
         };
+        let selected = hunk.and_then(|hunk| self.rows.hunks.get(hunk)).cloned();
+        self.open_review_buffer(&path, selected.as_ref(), self.entry_head_line());
+    }
+
+    pub(super) fn open_review_buffer(
+        &mut self,
+        path: &str,
+        selected: Option<&crate::rows::Hunk>,
+        entry_line: Option<usize>,
+    ) {
         let Some(laid) = self.laid_out() else {
             return;
         };
         let Some(view) = laid.source() else {
             return;
         };
-        let units = view.units_of_file(&path);
+        let units = view.units_of_file(path);
         let Some(head) = units
             .first()
             .and_then(|&unit| view.file(unit).ok())
@@ -198,9 +192,8 @@ impl Model {
             self.set_status("This file is binary or not read yet.");
             return;
         };
-        let selected = hunk.and_then(|hunk| self.rows.hunks.get(hunk));
         // A data view's selected entry opens at its first line in the new version.
-        let start_row = self.entry_head_line().or_else(|| {
+        let start_row = entry_line.or_else(|| {
             selected.and_then(|hunk| match hunk.at() {
                 Some(start) => Some(start),
                 None => Some(view.unit(hunk.unit).ok()?.chunk()?.new.start),
@@ -216,7 +209,7 @@ impl Model {
         let markers = self.buffer_markers(&view, lines.lines.len(), opened_from);
         let buffer = Buffer {
             id: self.next_buffer_id(),
-            origin: Origin::Review(path),
+            origin: Origin::Review(path.to_owned()),
             syntax: self.blobs.side_syntax(&head),
             lines,
             markers: Arc::new(markers),
@@ -326,7 +319,11 @@ impl Model {
 
     /// Back to the diff, at the hunk the cursor is in or the last one before it.
     pub(super) fn leave_buffer(&mut self) {
-        self.pending_nav.cancel_buffer_restore();
+        let hunk = self.buffer_return_hunk();
+        self.leave_buffer_at(hunk.as_ref());
+    }
+
+    pub(super) fn buffer_return_hunk(&self) -> Option<crate::rows::Hunk> {
         let row = self.buffer.as_ref().map(|buffer| buffer.cursor.row);
         let hunk = self.buffer_hunk().or_else(|| {
             let row = row?;
@@ -338,9 +335,14 @@ impl Model {
                 .rev()
                 .find_map(|marker| self.hunk_of(marker.as_ref()?.unit()))
         });
+        hunk.and_then(|hunk| self.rows.hunks.get(hunk)).cloned()
+    }
+
+    pub(super) fn leave_buffer_at(&mut self, hunk: Option<&crate::rows::Hunk>) {
+        self.pending_nav.cancel_buffer_restore();
         self.find = None;
         self.enter_mode(Mode::Diff);
-        if let Some(hunk) = hunk {
+        if let Some(hunk) = hunk.and_then(|hunk| self.rows.hunk_like(hunk)) {
             self.select_hunk(hunk);
         } else {
             self.reveal_hunk();

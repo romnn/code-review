@@ -52,7 +52,9 @@ expect "overlay":null
 # The mark lands on exactly the hunk approved, and the view follows the latest selection.
 rapid key space
 rapid key escape
+frame
 rapid key j
+frame
 rapid key j
 state
 expect "mode":"Tree"
@@ -283,7 +285,8 @@ expect "previewing":true
 expect "row_height":30.0
 expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":178.0\}
 shot 09b-density-preview
-key k k
+key k
+key k
 state
 expect "geometry":\{"width":274.0,"text_size":15.0,"row_height":26.0,"list_top":100.0,"cursor_top":126.0\}
 key escape
@@ -960,7 +963,8 @@ wheel 21 900 500 lines
 state
 expect "viewer":\{"header":"page pairs 2–3 of 7 · fit width"
 key - -
-key } }
+key }
+key }
 state
 expect "viewer":\{"header":"page pairs 4–5 of 7 · 50%"
 expect \{"pair":3,"base":\{"label":"","rendered":false,"note":"No paired page"\},"head":\{"label":"Head 4/7 · added page","rendered":true

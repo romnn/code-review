@@ -196,10 +196,10 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
 /// shows.
 const TREE_ROW: &str = "tree-row";
 
-/// Receives the visible range from the same list that paints the diff's rows.
-struct DiffCoverage(Rc<FrameCell<Range<usize>>>);
+/// Receives the visible range from the list that paints the code.
+struct CodeCoverage(Rc<FrameCell<Range<usize>>>);
 
-impl UniformListDecoration for DiffCoverage {
+impl UniformListDecoration for CodeCoverage {
     fn compute(
         &self,
         visible: Range<usize>,
@@ -956,7 +956,7 @@ impl ReviewApp {
     /// The diff list of the selected file, with its scrollbars, or a loading or empty state.
     fn render_diff(
         &self,
-        coverage: DiffCoverage,
+        coverage: CodeCoverage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = self.palette();
@@ -1050,7 +1050,11 @@ impl ReviewApp {
 
     /// The buffer: the whole file with change markers in the gutter, the cursor line, find
     /// matches and the selection.
-    fn render_buffer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_buffer(
+        &self,
+        coverage: CodeCoverage,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.palette();
         let row_height = self.sizes().row_height();
         let (Some(lines), Some(buffer_header)) = (
@@ -1060,7 +1064,7 @@ impl ReviewApp {
             return div().into_any_element();
         };
         let header = self.render_buffer_header(buffer_header, &colors, cx);
-        let list = self.render_buffer_lines(lines, &colors);
+        let list = self.render_buffer_lines(lines, &colors, coverage);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -1096,6 +1100,7 @@ impl ReviewApp {
         &self,
         lines: BufferLines,
         colors: &Palette,
+        coverage: CodeCoverage,
     ) -> impl IntoElement + use<> {
         let colors = *colors;
         let row_height = self.sizes().row_height();
@@ -1198,6 +1203,7 @@ impl ReviewApp {
                 })
                 .collect()
         })
+        .with_decoration(coverage)
         .track_scroll(&self.lists.handles.buffer)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
@@ -1728,7 +1734,9 @@ impl ReviewApp {
     /// or painting revealed a wider line of code.
     fn relayout_check(
         &self,
-        painted: Rc<FrameCell<Range<usize>>>,
+        diff: Rc<FrameCell<Range<usize>>>,
+        buffer: Rc<FrameCell<Range<usize>>>,
+        platform_draw: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
@@ -1757,11 +1765,17 @@ impl ReviewApp {
             move |_, (), window, cx| {
                 let changed = widest.get() != before;
                 after_paint
-                    .update(cx, |this, _| {
-                        let rows = painted.take();
-                        let count = this.rows.screen.len();
-                        this.driver
-                            .did_draw_diff(rows.start.min(count)..rows.end.min(count));
+                    .update(cx, |this, cx| {
+                        if platform_draw {
+                            let diff = diff.take();
+                            let buffer = buffer.take();
+                            this.awaiting_frame =
+                                Some(this.frame_targets(&review_ui::model::FrameCoverage {
+                                    diff,
+                                    buffer,
+                                }));
+                        }
+                        this.schedule_frame(window, cx, !platform_draw);
                         this.relayout |= changed;
                     })
                     .ok();
@@ -1783,6 +1797,7 @@ impl Render for ReviewApp {
         if let Some(bench) = &mut self.bench {
             bench.render_started = Some(Instant::now());
         }
+        let platform_draw = std::mem::take(&mut self.platform_draw);
         self.painted.borrow_mut().clear();
         self.around.borrow_mut().clear();
         self.selected_regions.borrow_mut().clear();
@@ -1804,9 +1819,11 @@ impl Render for ReviewApp {
             )
         });
         self.images.retain(self.driver.model(), window);
-        let painted = Rc::new(FrameCell::default());
+        let diff = Rc::new(FrameCell::default());
+        let buffer = Rc::new(FrameCell::default());
         let right = if self.mode == Mode::Buffer && self.buffer.is_some() {
-            self.render_buffer(cx).into_any_element()
+            self.render_buffer(CodeCoverage(Rc::clone(&buffer)), cx)
+                .into_any_element()
         } else if self.viewing_pages() {
             v_flex()
                 .flex_1()
@@ -1822,7 +1839,7 @@ impl Render for ReviewApp {
                 .h_full()
                 .child(self.render_file_header(cx))
                 .children(self.render_comparison(window, cx))
-                .child(self.render_diff(DiffCoverage(Rc::clone(&painted)), cx))
+                .child(self.render_diff(CodeCoverage(Rc::clone(&diff)), cx))
                 .into_any_element()
         };
         let bars = self.render_bars(window, cx);
@@ -1919,7 +1936,7 @@ impl Render for ReviewApp {
                     .child(picker)
             }))
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(painted, cx))
+            .child(self.relayout_check(diff, buffer, platform_draw, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

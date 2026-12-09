@@ -613,12 +613,16 @@ fn handle_terminal_batch(
 /// Draws one frame inside synchronized output; the trace tells the frames that show the review
 /// from those drawn while it opens.
 #[tracing::instrument(skip_all, fields(opening = matches!(app.model().phase, Phase::Loading)))]
-fn draw(terminal: &mut Terminal<CrosstermBackend<Output>>, app: &mut App) -> io::Result<()> {
+pub(crate) fn draw<W: Write>(
+    terminal: &mut Terminal<CrosstermBackend<W>>,
+    app: &mut App,
+) -> io::Result<()> {
     app.set_cell(cell_size());
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    let rendered = app.render(terminal);
+    let frame = app.render_frame(terminal);
     execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-    rendered
+    app.present(frame?);
+    Ok(())
 }
 
 /// The size of the terminal's cells in pixels, as the system reports the window's size, which

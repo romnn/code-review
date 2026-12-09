@@ -9,6 +9,9 @@
   earlier version of `cr` refuses a checkout once this version has opened it, instead of opening
   an empty review: quit every running `cr` before upgrading, and upgrade every `cr` you run.
 
+- Review shortcuts use the selection and view from the last presented frame, including when
+  scroll, resize, or a switch to the file buffer or data view arrives in the same input batch.
+
 - PDF previews extract text and render pages faster, and the `cr` binary is smaller.
 
 - Search in a folder diff keeps review actions on the matched file through layout changes and

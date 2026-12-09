@@ -372,9 +372,9 @@ impl Driver {
         &self.model
     }
 
-    /// Reports which diff screen rows the front end painted after its frame layout.
-    pub fn did_draw_diff(&mut self, rows: std::ops::Range<usize>) {
-        self.model.did_draw_diff(rows);
+    /// Publishes the input targets that the front end has shown.
+    pub fn present(&mut self, frame: super::PresentedFrame) {
+        self.model.present(frame);
     }
 
     /// Changes the model with `change`, then runs its after-update step (which saves the

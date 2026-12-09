@@ -405,7 +405,7 @@ impl Model {
             open = std::mem::take(&mut picker.open_when_found);
         }
         if open {
-            self.picker_open();
+            self.open_picker_entry();
         } else {
             self.read_preview();
         }
@@ -464,17 +464,30 @@ impl Model {
     }
 
     pub(super) fn picker_step(&mut self, forward: bool) {
-        let Some(picker) = &mut self.picker else {
+        let Some(shown) = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.picker.as_ref())
+        else {
             return;
         };
+        let Some(picker) = self.picker.as_mut().filter(|picker| picker.id == shown.id) else {
+            return;
+        };
+        let Some((presented, current)) = shown.results.as_ref().zip(picker.results.as_ref()) else {
+            return;
+        };
+        if !Arc::ptr_eq(presented, current) {
+            return;
+        }
         let count = picker.entries().len();
         if count == 0 {
             return;
         }
         picker.selected = if forward {
-            (picker.selected + 1) % count
+            (shown.selected + 1) % count
         } else {
-            (picker.selected + count - 1) % count
+            (shown.selected + count - 1) % count
         };
         picker.scroll.request(Request::Nearest(picker.selected));
         self.read_preview();
@@ -516,7 +529,19 @@ impl Model {
             picker.open_when_found = true;
             return;
         }
-        self.open_picker_entry();
+        let entry = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.picker.as_ref())
+            .filter(|shown| {
+                self.picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.id == shown.id)
+            })
+            .and_then(|shown| shown.entry.clone());
+        if let Some(entry) = entry {
+            self.open_entry(entry);
+        }
     }
 
     /// Opens the selected entry. A changed file opens in the diff, at the hunk that holds a

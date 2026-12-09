@@ -26,11 +26,7 @@
 //! The keymap alone binds Copy: `main` unbinds the input's own copy key, so a copy in a text
 //! field copies what is selected in the field, or else the selection made with the mouse.
 //!
-//! The matcher sees the key contexts gpui's element tree has around the focus, mapped to
-//! review-ui's areas: the window's root element is [`Area::Window`], and the focused pane,
-//! overlay or bar inside it names its area; a text field's own `Input` context is not an area.
-//! The focus identity is gpui's focus handle, so keys waiting for a sequence are dropped when
-//! the focus moves, as gpui drops its own.
+//! The matcher uses the keyboard context and field identity from the presented frame.
 //!
 //! An action a key press resolves to goes to the model with whether gpui reports the key held
 //! down, which tells the model's guard on review keys a repeat from a press.
@@ -41,17 +37,17 @@ use gpui::{
     Context, Focusable as _, InputPreference, KeyDownEvent, KeystrokeEvent, Subscription, Task,
     Window,
 };
-use review_ui::keymap::{Area, Binding};
+use review_ui::keymap::Binding;
 use review_ui::keys::{
     KeyDown, Keystroke, Matcher, Modifiers, Outcome, Replay, Resolution, Target,
 };
-use review_ui::model::Action;
+use review_ui::model::{Action, KeyFocus};
 
 use super::ReviewApp;
 
 /// The matcher and what drives it from gpui.
 pub(super) struct Keys {
-    matcher: Matcher<Option<gpui::FocusHandle>>,
+    matcher: Matcher<KeyFocus>,
     /// The timer that replays keys waiting for a sequence, while they have a deadline.
     timer: Option<Task<()>>,
     /// Whether a keystroke is being sent through gpui again, which the matcher resolved
@@ -171,11 +167,12 @@ impl ReviewApp {
         if !self.text_focused(window, cx) {
             return false;
         }
-        let contexts = contexts(window);
+        let focus = self.presented_focus();
+        let contexts = focus.contexts();
         let target = Target {
             contexts: &contexts,
-            focus: window.focused(cx),
-            takes_text: true,
+            focus,
+            takes_text: focus.field().is_some(),
         };
         let key = KeyDown {
             keystroke: keystroke(pressed),
@@ -207,11 +204,12 @@ impl ReviewApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let contexts = contexts(window);
-        let takes_text = self.text_focused(window, cx);
+        let focus = self.presented_focus();
+        let contexts = focus.contexts();
+        let takes_text = focus.field().is_some() || self.text_focused(window, cx);
         let target = Target {
             contexts: &contexts,
-            focus: window.focused(cx),
+            focus,
             takes_text,
         };
         let Resolution { replays, outcome } =
@@ -242,11 +240,12 @@ impl ReviewApp {
 
     /// Replays the keys waiting for a sequence once their deadline passed.
     fn key_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let contexts = contexts(window);
-        let takes_text = self.text_focused(window, cx);
+        let focus = self.presented_focus();
+        let contexts = focus.contexts();
+        let takes_text = focus.field().is_some() || self.text_focused(window, cx);
         let target = Target {
             contexts: &contexts,
-            focus: window.focused(cx),
+            focus,
             takes_text,
         };
         let replays = self.keys.matcher.timeout(&target, Instant::now());
@@ -373,15 +372,6 @@ fn replay_steps(replays: Vec<Replay>, takes_text: bool) -> Vec<Step> {
             Some(action) => Some(Step::Dispatch(action)),
             None => takes_text.then(|| Step::Resend(gpui_keystroke(&keystroke))),
         })
-        .collect()
-}
-
-/// The areas of the key contexts around the focus, from the window's root element down.
-fn contexts(window: &Window) -> Vec<Area> {
-    window
-        .context_stack()
-        .iter()
-        .filter_map(|context| Area::from_context(&context.primary()?.key))
         .collect()
 }
 

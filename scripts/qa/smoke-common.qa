@@ -228,7 +228,8 @@ expect "hunk":1,"hunks"
 # A folded folder's files are skipped whole: around the folded src/, N and n go from the file
 # before it to the file after it.
 key tab
-key h h
+key h
+key h
 state
 expect "collapsed":\["src"\]
 key shift-n
@@ -267,7 +268,9 @@ expect "pill":"hunk 1/11"
 # A folder's diff marks the folder alone; its files keep their usual rows.
 expect \{"path":"src","kind":"Directory","change":null,"progress":"[A-Za-z]*","marked":true
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"[A-Za-z]*","marked":false
-key j j j
+key j
+key j
+key j
 state
 expect "hunk":3,"hunks":11
 expect "pill":"hunk 4/11"
@@ -287,7 +290,9 @@ expect "mode":"Diff"
 expect "selected":"src/compat.rs","shown":"src/compat.rs","folder":null
 # Search in the folder names the matching file as the target and opens it with =.
 key escape
-key k k k
+key k
+key k
+key k
 key tab
 key /
 key b a l a n c e
@@ -311,7 +316,8 @@ key 0
 # A folder of one file shows that file's diff under the file's header alone, without the
 # folder's header repeating its path.
 key escape
-key k k
+key k
+key k
 state
 expect "folder":"src/generated"
 expect "rows":\[\{"row":0,"source":0,"kind":"Spacer"
@@ -352,7 +358,10 @@ expect "hunk":1,"hunks"
 # approved file goes, and the diff follows the cursor.
 key tab
 key /
-key w e b /
+key w
+key e
+key b
+key /
 key enter
 key shift-o
 state

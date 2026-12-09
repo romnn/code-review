@@ -258,6 +258,54 @@ impl Action {
     }
 }
 
+impl Action {
+    /// These actions use the installed view for navigation. The presented place must still
+    /// exist in that view before they can use it.
+    fn needs_shown_place(self) -> bool {
+        matches!(
+            self,
+            Self::Activate
+                | Self::TreeDown
+                | Self::TreeUp
+                | Self::TreeCollapse
+                | Self::TreeExpand
+                | Self::FocusDiff
+                | Self::SwitchPane
+                | Self::CenterHunk
+                | Self::NextHunk
+                | Self::PreviousHunk
+                | Self::NextOpenHunk
+                | Self::PreviousOpenHunk
+                | Self::FirstHunk
+                | Self::LastHunk
+                | Self::ToggleFold
+                | Self::NextFile
+                | Self::PreviousFile
+                | Self::YankUnitId
+                | Self::CursorDown
+                | Self::CursorUp
+                | Self::NextWord
+                | Self::PreviousWord
+                | Self::BufferTop
+                | Self::BufferBottom
+                | Self::GoToDefinition
+                | Self::JumpBack
+                | Self::FindNext
+                | Self::FindPrevious
+                | Self::Dismiss
+                | Self::ToggleData
+                | Self::ToggleKeyOrder
+                | Self::ToggleChangedPixels
+                | Self::TogglePages
+                | Self::NextPage
+                | Self::PreviousPage
+                | Self::ViewPages
+                | Self::SettingsApply
+                | Self::TrustCheckout
+        )
+    }
+}
+
 impl Model {
     /// Does what `action` does where the keyboard is now, as a press of a key bound to it; an
     /// action the front end cannot honor (see [`crate::front_end::Capabilities::allows`]) does
@@ -275,6 +323,14 @@ impl Model {
     #[tracing::instrument(skip_all, fields(?action))]
     pub(super) fn perform(&mut self, action: Action) {
         if !self.settings.front_end.capabilities().allows(action) {
+            return;
+        }
+        if action.needs_shown_place()
+            && !self
+                .presented_frame
+                .as_ref()
+                .is_some_and(|frame| frame.same_place(self))
+        {
             return;
         }
         self.end_pages_glide();
@@ -362,7 +418,7 @@ impl Model {
             Action::SheetUp => self.effect(Effect::ScrollSheet(SheetStep::Lines(-1))),
             Action::SheetPageDown => self.effect(Effect::ScrollSheet(SheetStep::HalfPages(1))),
             Action::SheetPageUp => self.effect(Effect::ScrollSheet(SheetStep::HalfPages(-1))),
-            Action::Copy => self.copy(),
+            Action::Copy => self.copy_presented(),
             Action::ClearFilter => self.clear_filter(),
             Action::FindFiles => self.open_picker(Kind::Files),
             Action::SearchContent => self.open_picker(Kind::Content),

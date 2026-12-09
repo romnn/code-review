@@ -121,7 +121,7 @@ pub(super) struct Data {
     /// The job that reads a pair now.
     reading: Option<Running<DataPair>>,
     /// The selected entry.
-    entry: usize,
+    pub(super) entry: usize,
     /// The summaries of moves the reviewer expanded, by the display path of their file, for the
     /// session: one entry per file, for the pair it was last expanded in.
     expanded: HashMap<String, Expanded>,

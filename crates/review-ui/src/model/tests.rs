@@ -201,7 +201,10 @@ impl Host {
     }
 
     fn dispatch(&mut self, action: Action) {
-        self.try_update(|model| model.dispatch(action));
+        self.try_update(|model| {
+            present_at_scroll_offset(model);
+            model.dispatch(action);
+        });
     }
 
     /// Draws after the scroll settles, keeping the geometry of the previous frame.
@@ -248,6 +251,10 @@ impl Host {
     /// which shows the opened review or a capture that waits for one, whenever none is left,
     /// until none waits.
     fn settle(&mut self) {
+        self.settle_frames(Self::draw);
+    }
+
+    fn settle_frames(&mut self, draw: fn(&mut Self)) {
         loop {
             if let Some(job) = self.jobs.pop_front() {
                 let completion = job.run();
@@ -255,7 +262,7 @@ impl Host {
             } else if !self.timers.is_empty() {
                 self.fire(0);
             } else if self.model().publishes() {
-                self.draw();
+                draw(self);
             } else {
                 break;
             }
@@ -296,6 +303,11 @@ impl Host {
     /// Does what drawing a frame does to the model: shows the opened review or the capture that
     /// waits for it.
     fn draw(&mut self) {
+        self.prepare_frame();
+        self.try_update(present_at_scroll_offset);
+    }
+
+    fn prepare_frame(&mut self) {
         self.try_update(Model::publish);
     }
 }
@@ -313,6 +325,11 @@ fn loaded(review: Review) -> Loaded {
 /// Draws a frame at the test geometry and reports the screen rows it showed.
 fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) -> bool {
     let running = model.layout(geometry, now);
+    present_at_scroll_offset(model);
+    running
+}
+
+fn present_at_scroll_offset(model: &mut Model) {
     let offset = model.diff_scroll.offset();
     let height = model.grid().viewports.of(List::Diff).unwrap_or_default();
     let first = scroll::whole_rows(offset);
@@ -326,8 +343,12 @@ fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) -> bool {
     } else {
         0..0
     };
-    model.did_draw_diff(painted);
-    running
+    let buffer = scroll::whole_rows(model.buffer_scroll.offset());
+    let height = scroll::whole_rows(model.grid().viewports.of(List::Buffer).unwrap_or_default());
+    model.present(model.frame_targets(&super::FrameCoverage {
+        diff: painted,
+        buffer: buffer..buffer + height,
+    }));
 }
 
 /// The configuration's defaults, with no configuration file.
@@ -604,6 +625,7 @@ fn only_the_newest_picker_search_lands() {
 
     // Enter while a search runs waits for it; a newer query supersedes that search.
     host.update(|model| model.edit_field(Field::PickerQuery, "rows"));
+    host.review_frame();
     host.update(|model| model.submit_field(Field::PickerQuery));
     host.update(|model| model.edit_field(Field::PickerQuery, "engine"));
     let older = host.run_job();
@@ -691,6 +713,7 @@ fn the_picker_says_it_searches_only_once_a_search_lasts() {
     assert_eq!(first(&host).as_deref(), Some("src/engine.rs"));
 
     // Enter waits for the newest result, which opens its first entry the moment it lands.
+    host.review_frame();
     host.update(|model| model.submit_field(Field::PickerQuery));
     assert!(host.model().picker.is_some(), "Enter waits for the result");
     let found = host.run_job();
@@ -886,6 +909,7 @@ fn a_slow_open_of_an_unchanged_file_says_so() {
     host.update(|model| model.edit_field(Field::PickerQuery, "docs/v1.md"));
     host.settle();
     let before = status_line(&host);
+    host.review_frame();
     host.update(|model| model.submit_field(Field::PickerQuery));
     assert!(host.model().picker.is_none());
     assert_eq!(status_line(&host), before, "a quick open says nothing");
@@ -912,6 +936,7 @@ fn open_from_the_tree(host: &mut Host, path: &str) -> Completion {
     search(host);
     host.update(|model| model.edit_field(Field::PickerQuery, path));
     search(host);
+    host.review_frame();
     host.update(|model| model.submit_field(Field::PickerQuery));
     assert!(host.model().picker.is_none());
     let read = host.jobs.pop_back().expect("the file is read").run();
@@ -7366,6 +7391,7 @@ fn a_key_held_across_a_change_never_marks_it() {
     let (mut host, repo) = live_host(dir.path());
     edit_and_capture(&mut host, &repo, "uno", "two");
     host.dispatch(Action::FirstHunk);
+    host.review_frame();
     host.update(Model::hold);
     edit_and_capture(&mut host, &repo, "tres", "two");
     host.key(Action::ToggleApprove, true);
@@ -9825,6 +9851,7 @@ fn approving_what_is_committed_takes_a_fresh_press() {
     host.key(Action::ApproveCommitted, false);
     assert_eq!(host.model().saves_waiting(), 0);
     host.settle();
+    host.review_frame();
 
     host.key(Action::ApproveCommitted, true);
     let model = host.model();
@@ -11758,6 +11785,237 @@ fn folder_match_frame(host: &mut Host) {
     host.update(|model| layout_frame(model, short, Instant::now() + scroll::DURATION));
 }
 
+#[test]
+fn frame_boundary_wheel_then_open_uses_the_shown_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    let next = scroll::rows(host.model().hunk_rows[1].start);
+    let delta = next - host.model().diff_scroll.offset();
+    host.update(|model| model.wheel_list(List::Diff, Wheel::Precise(delta)));
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/a.rs");
+}
+
+#[test]
+fn frame_boundary_drag_then_mark_uses_the_shown_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host_with_context(dir.path(), 0);
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    let model = host.model();
+    assert!(
+        model.hunk_intersects(1, &model.presented_frame.as_ref().unwrap().coverage),
+        "the next hunk is already on screen"
+    );
+    let unit = model.rows.hunks[0].unit;
+    let next = scroll::rows(model.hunk_rows[1].start);
+    host.update(|model| model.drag_list_to(List::Diff, next));
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    host.key(Action::ToggleApprove, false);
+    assert_eq!(
+        host.model().pending,
+        HashMap::from([(unit, MarkVerdict::Accepted)])
+    );
+}
+
+#[test]
+fn frame_boundary_gap_then_open_uses_the_shown_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host_with_context(dir.path(), 0);
+    host.dispatch(Action::FirstHunk);
+    folder_match_frame(&mut host);
+    let gap = host
+        .model()
+        .rows
+        .rows
+        .iter()
+        .position(|row| row.kind() == rows::RowKind::Gap)
+        .unwrap();
+    host.update(|model| model.expand_gap(gap));
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/a.rs");
+}
+
+#[test]
+fn frame_boundary_search_then_open_uses_the_shown_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    host.key(Action::FirstHunk, false);
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+#[test]
+fn frame_boundary_cached_data_marks_the_shown_text_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = data_shown(data_review(dir.path()), "data.json");
+    host.dispatch(Action::ToggleData);
+    lay_out(&mut host);
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
+    let unit = host.model().hunk_units()[0];
+    host.key(Action::ToggleData, false);
+    assert!(host.model().shows_data());
+    host.key(Action::ToggleApprove, false);
+    assert_eq!(
+        host.model().pending,
+        HashMap::from([(unit, MarkVerdict::Accepted)])
+    );
+}
+
+#[test]
+fn frame_boundary_buffer_cannot_mark_an_offscreen_diff_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    find_folder_match(&mut host);
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    host.key(Action::ToggleApprove, false);
+    assert!(host.model().pending.is_empty());
+}
+
+#[test]
+fn frame_boundary_picker_enter_uses_the_shown_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    host.dispatch(Action::FindFiles);
+    host.settle();
+    host.dispatch(Action::PickerBrowse);
+    host.review_frame();
+    let shown = host
+        .model()
+        .picker
+        .as_ref()
+        .unwrap()
+        .entry()
+        .unwrap()
+        .path
+        .clone();
+    host.key(Action::PickerNext, false);
+    assert_ne!(
+        host.model().picker.as_ref().unwrap().entry().unwrap().path,
+        shown
+    );
+    host.key(Action::PickerOpen, false);
+    assert_eq!(host.model().diff_file(), Some(shown.as_str()));
+}
+
+#[test]
+fn frame_boundary_content_picker_queued_enter_keeps_the_old_key_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    host.dispatch(Action::SearchContent);
+    host.review_frame();
+    host.update(|model| model.edit_field(Field::PickerQuery, "SECOND"));
+    host.key(Action::PickerOpen, false);
+    host.settle_frames(Host::prepare_frame);
+    assert_eq!(host.model().diff_file(), Some("src/b.rs"));
+    assert!(
+        host.model().picker.is_none(),
+        "the queued Enter opened the match"
+    );
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(
+        host.model().mode,
+        Mode::Diff,
+        "the picker was the last frame"
+    );
+    host.review_frame();
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().mode, Mode::Buffer);
+}
+
+#[test]
+fn frame_boundary_revision_switch_cannot_open_an_unseen_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.settle();
+    host.review_frame();
+    let shown = host.model().snapshot.as_ref().unwrap().revision;
+    let newer = prepare(
+        &DemoPaths::under(dir.path()),
+        &fixture_dir(),
+        DemoRequest::UpTo(RevisionNumber::new(2).unwrap()),
+    )
+    .unwrap();
+    host.update(|model| model.take_history(newer.history().unwrap()));
+    host.key(Action::Refresh, false);
+    assert_ne!(host.model().snapshot.as_ref().unwrap().revision, shown);
+    host.settle_frames(Host::prepare_frame);
+    host.key(Action::ToggleBuffer, false);
+    assert!(host.model().buffer.is_none());
+}
+
+#[test]
+fn frame_boundary_committed_approval_keeps_the_presented_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = feature_host(dir.path(), "committed top", "2");
+    host.review_frame();
+    let snapshot = host.model().snapshot.clone().unwrap();
+    let old = host
+        .model()
+        .live
+        .as_ref()
+        .unwrap()
+        .subject()
+        .unwrap()
+        .clone();
+    std::fs::write(repo.join("a.rs"), two_hunks("committed top", "new bottom")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle_frames(Host::prepare_frame);
+    host.key(Action::ApproveCommitted, false);
+    let completed = run_until(&mut host, |outcome| matches!(outcome, Outcome::Marked(_)));
+    let Outcome::Marked(marked) = *completed.outcome else {
+        panic!("expected a completed mark")
+    };
+    assert!(matches!(marked.job.mark, state::Mark::Committed { subject, .. } if *subject == old));
+    assert!(
+        marked
+            .job
+            .history
+            .same_revision(&snapshot.history, snapshot.revision)
+    );
+}
+
+#[test]
+fn frame_boundary_capture_prepared_but_not_shown_keeps_the_mark_subject() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = live_host(dir.path());
+    edit_and_capture(&mut host, &repo, "shown", "two");
+    host.dispatch(Action::FirstHunk);
+    host.review_frame();
+    let unit = host.model().hunk_units()[0];
+    std::fs::write(repo.join("a.rs"), two_hunks("unseen", "two")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle_frames(Host::prepare_frame);
+    host.key(Action::ToggleApprove, false);
+    assert!(
+        host.model().pending.is_empty(),
+        "another snapshot is being prepared"
+    );
+    let completed = run_until(&mut host, |outcome| matches!(outcome, Outcome::Marked(_)));
+    let Outcome::Marked(marked) = *completed.outcome else {
+        panic!("expected a completed mark")
+    };
+    assert!(
+        matches!(marked.job.mark, state::Mark::Units { units, verdict: MarkVerdict::Accepted } if units == [unit])
+    );
+    let view = marked.job.history.view(marked.job.revision).unwrap();
+    assert!(
+        view.unit(unit)
+            .unwrap()
+            .chunk()
+            .unwrap()
+            .added
+            .contains("shown")
+    );
+}
+
 /// Searches through the diff's find field and checks that both the match and the neighbouring
 /// file's hunk show, above b.rs's changes.
 fn find_folder_match(host: &mut Host) {
@@ -11894,7 +12152,10 @@ fn a_fractional_terminal_offset_does_not_mark_the_row_below_the_paint() {
     host.update(|model| model.diff_scroll.jump(offset));
     host.review_frame();
     assert_eq!(host.model().diff_scroll.offset(), offset);
-    assert_eq!(host.model().drawn_diff.end, row);
+    assert_eq!(
+        host.model().presented_frame.as_ref().unwrap().coverage.end,
+        row
+    );
 
     host.key(Action::ToggleApprove, false);
     assert!(host.model().pending.is_empty());
@@ -11947,7 +12208,10 @@ fn a_folder_match_survives_layout_and_density() {
     host.update(|model| layout_frame(model, almost_closed, Instant::now() + scroll::DURATION));
     let model = host.model();
     assert_folder_match(model);
-    assert!(model.hunk_was_drawn(0), "the tail of a.rs is still visible");
+    assert!(
+        model.hunk_intersects(0, &model.presented_frame.as_ref().unwrap().coverage),
+        "the tail of a.rs is still visible"
+    );
     assert!(
         !scroll::shows(
             model.target().rows().unwrap(),
@@ -12008,7 +12272,10 @@ fn a_folder_match_steps_from_its_own_row() {
         folder_match_frame(&mut host);
         assert_eq!(host.model().hunk(), Some(hunk), "{action:?}");
         assert!(host.model().current_match().is_none());
-        assert!(host.model().hunk_was_drawn(hunk));
+        assert!(host.model().hunk_intersects(
+            hunk,
+            &host.model().presented_frame.as_ref().unwrap().coverage
+        ));
     }
 }
 
@@ -12035,7 +12302,10 @@ fn a_folder_match_follows_only_manual_scroll_and_escape_returns_to_it() {
     let sliver = scroll::rows(host.model().hunk_rows[0].end) - 0.5;
     host.update(|model| model.drag_list_to(List::Diff, sliver));
     folder_match_frame(&mut host);
-    assert!(host.model().hunk_was_drawn(0));
+    assert!(
+        host.model()
+            .hunk_intersects(0, &host.model().presented_frame.as_ref().unwrap().coverage)
+    );
     assert_eq!(hunk_file(host.model()), "src/b.rs");
     assert_eq!(host.model().hunk(), None);
     let change = scroll::rows(host.model().hunk_rows[1].start);
@@ -12128,9 +12398,14 @@ fn assert_folder_match_is_drawn(model: &Model) {
     let found = model.current_match().unwrap();
     let screen = model.rows.first_on_screen(found.row);
     assert!(
-        model.drawn_diff.contains(&screen),
+        model
+            .presented_frame
+            .as_ref()
+            .unwrap()
+            .coverage
+            .contains(&screen),
         "the match at {screen} must be present in {:?}",
-        model.drawn_diff
+        model.presented_frame.as_ref().unwrap().coverage
     );
 }
 
@@ -14366,6 +14641,7 @@ fn the_selected_change_is_kept_by_where_it_is() {
     );
     // The press that was saving is refused; the key still held never acts on the change now
     // selected.
+    host.review_frame();
     host.key(Action::ToggleApprove, true);
     assert!(host.model().saves.is_empty() && !host.model().saving);
     assert!(
@@ -14394,6 +14670,8 @@ fn held_repeats_across_an_approval_approve_only_the_first_change() {
         host.key(Action::ToggleApprove, true);
     }
     host.settle();
+    host.review_frame();
+    host.key(Action::ToggleApprove, true);
     let model = host.model();
     assert_eq!(run_lines(model), [41]);
     assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
@@ -14433,6 +14711,7 @@ fn space_j_space_before_a_save_approve_the_changes_each_sees() {
     host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert_eq!(selected(&host), Some(31));
+    host.review_frame();
     host.key(Action::NextHunk, false);
     assert_eq!(selected(&host), Some(51));
     host.review_frame();
@@ -14463,6 +14742,7 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     host.dispatch(Action::NextHunk);
     let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(41));
+    host.review_frame();
     host.update(Model::hold);
 
     // Twenty lines that change nothing reviewed come above the header.
@@ -14537,6 +14817,7 @@ fn repeats_after_a_reveal_approve_nothing() {
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::ToggleBuffer);
+    host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert_eq!(host.model().mode, Mode::Diff);
     host.key(Action::ToggleApprove, true);

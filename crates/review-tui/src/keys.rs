@@ -24,9 +24,7 @@
 //! as itself where the terminal supports it.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
-use review_ui::keymap::Area;
 use review_ui::keys::{KeyDown, Keystroke, Modifiers};
-use review_ui::model::{Field, Model};
 
 /// The matcher's key press of a terminal key event, or `None` for a release or a key the
 /// grammar has no name for.
@@ -150,57 +148,6 @@ pub fn key_event(keystroke: &Keystroke) -> Option<KeyEvent> {
         kind: KeyEventKind::Press,
         state: KeyEventState::NONE,
     })
-}
-
-/// What has the keyboard, which keys waiting for a sequence belong to: a mode, an overlay or
-/// a text field opened afresh, as review-gui's focus handles are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    /// The file tree.
-    Tree,
-    /// The diff.
-    Diff,
-    /// The file buffer.
-    Buffer,
-    /// An overlay, a picker's list or the settings list.
-    Overlay,
-    /// A text field taking typing, by its identity.
-    Field(Field, u64),
-}
-
-impl Focus {
-    /// What has the keyboard in `model`.
-    #[must_use]
-    pub fn of(model: &Model) -> Self {
-        if let Some(field) = model.typing_field()
-            && let Some(state) = model
-                .fields()
-                .into_iter()
-                .find(|state| state.field == field)
-        {
-            return Self::Field(field, state.id);
-        }
-        match model.area() {
-            Area::Tree => Self::Tree,
-            // Only review-gui opens the page viewer, over the diff.
-            Area::Diff | Area::Pages => Self::Diff,
-            Area::Buffer => Self::Buffer,
-            Area::Overlay
-            | Area::Picker
-            | Area::PickerList
-            | Area::SettingsList
-            | Area::SettingsSearch
-            | Area::Find
-            | Area::Window => Self::Overlay,
-        }
-    }
-}
-
-/// The key contexts around the focus, from the window down, as review-gui's element tree has
-/// them: the window's, then the area that has the keyboard.
-#[must_use]
-pub fn contexts(model: &Model) -> [Area; 2] {
-    [Area::Window, model.area()]
 }
 
 #[cfg(test)]

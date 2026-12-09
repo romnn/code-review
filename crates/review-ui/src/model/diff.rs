@@ -56,16 +56,6 @@ impl Model {
         }
     }
 
-    /// Whether the front end painted a row of this hunk in the last frame.
-    pub(super) fn hunk_was_drawn(&self, hunk: usize) -> bool {
-        self.hunk_rows.get(hunk).is_some_and(|rows| {
-            !rows.is_empty()
-                && !self.drawn_diff.is_empty()
-                && rows.start < self.drawn_diff.end
-                && rows.end > self.drawn_diff.start
-        })
-    }
-
     /// Scrolls the selected hunk into view where `[diff] hunk_position` puts it: its start a
     /// fifth down unless it already shows clear of the edges, so the code before it, the hunk
     /// and what follows show and a long hunk is read from its beginning; or in the middle,

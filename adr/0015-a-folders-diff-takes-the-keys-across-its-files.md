@@ -41,13 +41,13 @@ list, so the diff's keys can act on them as they act on one file's.
   is found by its unit and line in the rows the approval lays out again, since a file done folds
   to its path and drops its hunks. What is left to review comes from the review state: a file
   whose hunks the reviewer folded away still needs review, and the status line says so.
-- **The diff cursor owns the keys' place.** Reviewer navigation names a hunk, a line in a
+- **The diff cursor chooses the place to show.** Reviewer navigation names a hunk, a line in a
   file, or the file itself. A line in unchanged code resolves to the nearest hunk of that file,
   if one exists. The header names the cursor's file and shows its selected hunk's scope when
   there is one. The folder and its meter show while the tree has the keys.
-- **A diff mark requires the front end to have painted at least one row of the selected hunk.**
-  Installing or reprojecting rows clears that coverage. A mark key without coverage reveals the
-  hunk. Another press can mark it once a frame paints it, even if an earlier mark is still saving
+- **A diff mark requires the presented frame to show the selected hunk and at least one of its
+  rows.** A mark key on a selected hunk outside that frame's viewport reveals it. Another press
+  can mark it once presented, even if an earlier mark is still saving
   ([ADR 13](0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
 - **In a multi-file diff, `=` and Enter open the selected hunk's file.** The whole file opens
   at the hunk with `=`, or its own diff opens with Enter. With no hunk selected the keys say

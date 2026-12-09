@@ -399,11 +399,14 @@ impl Model {
     }
 
     pub(super) fn say_no_hunk(&mut self) {
-        let message = self.hunk_section().map_or_else(
+        self.set_status(self.no_hunk_message());
+    }
+
+    pub(super) fn no_hunk_message(&self) -> String {
+        self.hunk_section().map_or_else(
             || "No hunk is selected.".to_owned(),
             |section| format!("No hunk is selected in {}.", section.path),
-        );
-        self.set_status(message);
+        )
     }
 }
 

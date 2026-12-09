@@ -103,19 +103,26 @@ read no unit may show as reviewed.
   outstanding and `Comparing checkout…` while the capture runs, each within the room kept for
   the count. It shows with the frames drawn anyway and with a tick four times a second while
   the replay runs, never a frame per revision.
-- **The opened review and each capture show only in the turn that draws the next frame,** and so
-  do the pending view's analysis and the verified review, each keeping the selected file. The
-  opened review, or why it could not be opened, waits in the model, what a job brought for the
-  pending view in it, and a capture in the live view's one waiting slot, until then: review-tui
-  shows them as it lays out a frame, after handling the input that came since the last one, and
-  review-gui in gpui's next-frame callback, which runs right before gpui draws. So no key acts on
-  a review, its verification or a capture before a frame showed it: one handled before the
-  review's first frame acts on the empty panes, where nothing is to review, and one before the
-  verified review's on the pending view, where nothing is to mark. A key's own effects, such as
-  Space moving on to the next change, apply at once. The diff can take another mark once a frame
-  paints the selected hunk in the installed rows, even while the earlier save is still pending
-  ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)). The outcomes of the reviewer's
-  own actions, such as a completed save, also apply at once.
+- **A key takes its target from the last presented frame.** The model makes one record from
+  that frame's keyboard context, snapshot, selection and painted rows. Marks name the units or
+  change since review of that snapshot. Scroll, navigation, mode switches, and new revisions
+  prepare the next frame and leave the presented record alone. An off-screen diff hunk can be
+  revealed by Space and marked once its selection and a row show together
+  ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)). A save in flight does not
+  prevent marking a newly presented hunk. Enter in a picker while the query is still running
+  is the one queued navigation intent. It opens the first result once it shows.
+- **The front end publishes the record at its presentation boundary.** The terminal publishes
+  after flushing its output and ending the synchronized update. The desktop publishes the
+  previous platform draw at the next GPUI frame callback. A draw triggered by key dispatch
+  cannot replace that record. On a fullscreen transition where the compositor changes buffer
+  format, GPUI can drop a frame without submitting it, and that frame's targets count as shown
+  until the next frame replaces it.
+- **The opened review and each capture prepare their view in the turn that draws the next
+  frame.** The opened review, verification, pending analysis, and captures wait for that turn,
+  keeping the selected file. Input between preparing and presenting the frame still sees the
+  prior record. A key on empty panes or on the pending view has no mark target and is never
+  replayed on the verified review. Outcomes of the reviewer's own actions, such as a completed
+  save, update the view as soon as they land.
 - **The opened review shows whatever the reviewer is in the middle of,** since before it no
   rows showed that it could pull from under them; what the pending view waits for, and a
   capture, waits while marks are saved or an overlay, a picker, a drag or a search being typed
