@@ -608,8 +608,7 @@ fn a_mark_landing_after_moving_on_keeps_the_next_file_in_place() {
 }
 
 /// A picker's searches land only while they are its newest: an older one that ends last never
-/// replaces the newer one's entries, and Enter during a search opens what the newest search
-/// finds, never what an older one found.
+/// replaces the newer one's entries. Enter waits for its own query and a later edit cancels it.
 #[test]
 fn only_the_newest_picker_search_lands() {
     let dir = tempfile::tempdir().unwrap();
@@ -652,9 +651,11 @@ fn only_the_newest_picker_search_lands() {
     assert!(host.model().picker.is_some());
     host.present_current();
     assert!(
-        host.model().picker.is_none(),
-        "the newest result opens its first entry"
+        host.model().picker.is_some(),
+        "the edit cancelled the queued Enter"
     );
+    host.key(Action::PickerOpen, false);
+    assert!(host.model().picker.is_none());
     assert_eq!(host.model().selected.as_deref(), Some("src/engine.rs"));
     assert_eq!(host.model().mode, Mode::Diff);
 
@@ -12205,6 +12206,86 @@ fn frame_boundary_search_then_open_uses_the_shown_match() {
     host.key(Action::FirstHunk, false);
     host.key(Action::ToggleBuffer, false);
     assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+#[test]
+fn review_2_find_does_not_use_a_text_row_in_cached_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = data_shown(data_review(dir.path()), "data.json");
+    host.key(Action::ToggleData, false);
+    lay_out(&mut host);
+    host.review_frame();
+    host.key(Action::ToggleData, false);
+    assert!(host.model().shows_data());
+    host.key(Action::OpenFind, false);
+    assert!(host.model().search_of(Mode::Diff).is_none());
+    host.review_frame();
+    host.key(Action::OpenFind, false);
+    assert_eq!(
+        host.model().search_of(Mode::Diff).unwrap().origin,
+        host.model().search_spot()
+    );
+}
+
+#[test]
+fn review_2_pan_stays_in_the_presented_diff_after_opening_a_buffer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open_with(demo(dir.path()), marks_only());
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.review_frame();
+    host.key(Action::ToggleBuffer, false);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    host.key(Action::PanRight, false);
+    assert_eq!(host.model().buffer_text.offset(), 0.0);
+    assert_eq!(host.model().unified_text.offset(), 20.0);
+}
+
+#[test]
+fn review_2_picker_intent_expires_when_its_query_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_match_host(dir.path());
+    host.key(Action::FindFiles, false);
+    host.update(|model| model.edit_field(Field::PickerQuery, "a.rs"));
+    host.review_frame();
+    host.key(Action::PickerOpen, false);
+    host.update(|model| model.edit_field(Field::PickerQuery, "b.rs"));
+    host.settle_frames(Host::prepare_frame);
+    host.review_frame();
+    assert_eq!(
+        host.model().picker.as_ref().unwrap().entry().unwrap().path,
+        "src/b.rs"
+    );
+    host.key(Action::PickerOpen, false);
+    assert_eq!(host.model().shown_file(), Some("src/b.rs"));
+}
+
+#[test]
+fn review_2_tree_keys_keep_file_and_folder_identities_apart() {
+    for action in [Action::Activate, Action::FocusDiff] {
+        let dir = tempfile::tempdir().unwrap();
+        let review = review_of(
+            dir.path(),
+            &[("foo", "old file")],
+            &[("foo/child.rs", "new file")],
+        );
+        let mut host = Host::open(review);
+        let deleted = host
+            .model()
+            .visible_tree()
+            .iter()
+            .position(|&index| {
+                let node = &host.model().tree[index];
+                node.path == "foo" && node.kind == NodeKind::File
+            })
+            .unwrap();
+        host.update(|model| model.tree_move_to(deleted));
+        host.review_frame();
+        host.key(action, false);
+        assert_eq!(host.model().mode, Mode::Diff, "{action:?}");
+        assert_eq!(host.model().shown_file(), Some("foo"), "{action:?}");
+    }
 }
 
 #[test]

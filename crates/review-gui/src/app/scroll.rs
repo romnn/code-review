@@ -222,6 +222,14 @@ impl Lists {
         }
     }
 
+    pub(super) fn scrollbar_requested(&self) -> bool {
+        List::ALL
+            .into_iter()
+            .any(|list| self.bar(list).request.get().is_some())
+            || self.text_bar.request.get().is_some()
+            || self.buffer_text_bar.request.get().is_some()
+    }
+
     /// The gpui handle of `list`.
     pub fn handle(&self, list: List) -> &UniformListScrollHandle {
         let Handles {

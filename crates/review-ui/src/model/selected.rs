@@ -104,6 +104,8 @@ pub(super) struct InstalledView {
     pub(super) shown: u64,
     /// The units belonging to the installed file or folder, in tree/file order.
     pub(super) units: Vec<UnitId>,
+    /// Enter's move links or expansion for each hunk in the installed rows.
+    pub(super) activation: Arc<[super::presented::DiffActivation]>,
 }
 
 /// Extra follow-up action run once a newly selected file's rows install.
@@ -506,6 +508,7 @@ fn compute_layout(request: LayoutRequest, cancelled: &impl Fn() -> bool) -> Opti
             target: request.target,
             shown: request.shown,
             units: request.units,
+            activation: super::presented::DiffActivation::for_hunks(&layout, &ranges),
         },
         layout: Arc::new(layout),
         hunk_rows: ranges,

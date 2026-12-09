@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, ShownRun, UnitId};
 
 use super::guard::Aim;
@@ -10,7 +11,7 @@ use super::picker::Results;
 use super::preview::Opening;
 use super::{Field, Mode, Model, Overlay};
 use crate::keymap::Area;
-use crate::rows::{Fold, Hunk, Link};
+use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
@@ -73,7 +74,7 @@ pub struct PresentedFrame {
     pub(super) layout_generation: u64,
     pub(super) data_entry: Option<usize>,
     pub(super) setting: Option<(u64, super::settings::Choice)>,
-    pub(super) node: Option<String>,
+    pub(super) node: Option<(String, NodeKind)>,
     pub(super) tree_folder_open: bool,
     pub(super) hunk: Option<Hunk>,
     pub(super) diff_search: bool,
@@ -89,9 +90,11 @@ pub struct PresentedFrame {
     pub(super) coverage: Range<usize>,
 }
 
+#[derive(Clone, Debug, Default)]
 pub(super) enum DiffActivation {
+    #[default]
     Hunk,
-    Follow(Vec<Link>),
+    Follow(Arc<[Link]>),
     Expand(UnitId),
     Open(Opening),
 }
@@ -188,6 +191,18 @@ impl PresentedFrame {
         self.hunk.as_ref()
     }
 
+    pub(super) fn same_selection(&self, model: &Model) -> bool {
+        self.selection.is_some_and(|selection| {
+            Some(selection) == model.selection()
+                && self.focus.overlay == model.overlay
+                && match selection.pane {
+                    crate::text::Pane::Diff => self.layout_generation == model.layout_generation,
+                    crate::text::Pane::Source => self.accepts_buffer(model),
+                    _ => true,
+                }
+        })
+    }
+
     pub(super) fn accepts_buffer(&self, model: &Model) -> bool {
         self.shown == model.shown
             && self.mode == Mode::Buffer
@@ -202,6 +217,40 @@ impl PresentedFrame {
         self.shown == model.shown
             && self.file.as_deref() == model.diff_file()
             && self.folder.as_deref() == model.folder()
+    }
+}
+
+impl DiffActivation {
+    /// Resolves Enter's move or expansion once for each hunk when its rows are built.
+    pub(super) fn for_hunks(layout: &Layout, ranges: &[Range<usize>]) -> Arc<[Self]> {
+        ranges
+            .iter()
+            .map(|range| {
+                let mut links: Vec<Link> = Vec::new();
+                let mut expand = None;
+                let rows = layout
+                    .rows
+                    .get(layout.rows_on_screen(range.clone()))
+                    .unwrap_or_default();
+                for row in rows {
+                    if let Some(note) = row.note() {
+                        if let Some(link) = &note.link
+                            && !links.iter().any(|known| known.id == link.id)
+                        {
+                            links.push(link.clone());
+                        }
+                        if let Some(Fold::Expand(unit)) = note.fold {
+                            expand.get_or_insert(unit);
+                        }
+                    }
+                }
+                if links.is_empty() {
+                    expand.map_or(Self::Hunk, Self::Expand)
+                } else {
+                    Self::Follow(links.into())
+                }
+            })
+            .collect()
     }
 }
 
@@ -257,10 +306,10 @@ impl Model {
                 .settings_panel
                 .as_ref()
                 .map(|panel| (panel.id, panel.cursor.clone())),
-            node: self.tree_node().map(|node| node.path.clone()),
-            tree_folder_open: self.tree_node().is_some_and(|node| {
-                node.kind == review_core::tree::NodeKind::Directory && !self.folded(node)
-            }),
+            node: self.cursor_identity(),
+            tree_folder_open: self
+                .tree_node()
+                .is_some_and(|node| node.kind == NodeKind::Directory && !self.folded(node)),
             hunk: self
                 .hunk()
                 .and_then(|index| self.rows.hunks.get(index))
@@ -312,39 +361,20 @@ impl Model {
         if self.mode != Mode::Diff || self.shows_data() {
             return DiffActivation::Hunk;
         }
-        let Some(rows) = self.hunk().and_then(|hunk| self.hunk_rows.get(hunk)) else {
+        let Some(activation) = self
+            .hunk()
+            .and_then(|hunk| self.installed_view()?.activation.get(hunk))
+        else {
             return DiffActivation::Hunk;
         };
-        let mut links: Vec<Link> = Vec::new();
-        let mut expand = None;
-        for row in self
-            .rows
-            .rows
-            .get(self.rows.rows_on_screen(rows.clone()))
-            .unwrap_or_default()
-        {
-            if let Some(note) = row.note() {
-                if let Some(link) = &note.link
-                    && !links.iter().any(|known| known.id == link.id)
-                {
-                    links.push(link.clone());
-                }
-                if let Some(Fold::Expand(unit)) = note.fold {
-                    expand.get_or_insert(unit);
-                }
-            }
-        }
-        if !links.is_empty() {
-            DiffActivation::Follow(links)
-        } else if let Some(unit) = expand {
-            DiffActivation::Expand(unit)
-        } else if self.diff_file().is_none()
+        if matches!(activation, DiffActivation::Hunk)
+            && self.diff_file().is_none()
             && self.folder.is_some()
             && let Some(opening) = self.folder_opening(false)
         {
             DiffActivation::Open(opening)
         } else {
-            DiffActivation::Hunk
+            activation.clone()
         }
     }
 

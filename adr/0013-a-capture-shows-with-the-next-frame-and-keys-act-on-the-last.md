@@ -112,9 +112,11 @@ read no unit may show as reviewed.
   selection and a row show together ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)).
   A held review key carries the capture identity as well as its subject.
 - **Picker Enter is the one queued navigation intent.** Ctrl+G opens the content picker, and
-  Enter before the results for the current query are presented queues an open for its first
-  match. The intent runs when that query's result is presented, including when its search job
-  finished before Enter arrived. It changes navigation only.
+  Ctrl+P opens the file picker. Enter can queue the initial query before the picker's first
+  frame. Enter while typing queues the current query if its results have yet to show. The intent
+  names the picker and query and runs when that result is presented, including when the job
+  finished before Enter arrived. Closing the picker or changing its query cancels the intent.
+  It changes navigation only.
 - **The front end publishes the record at its presentation boundary.** The terminal publishes
   after flushing its output and ending the synchronized update. The desktop schedules a platform
   draw before GPUI can present changed targets. The callback forces that draw, and the following

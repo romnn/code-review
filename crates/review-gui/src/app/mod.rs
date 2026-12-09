@@ -315,6 +315,13 @@ impl ReviewApp {
             this.schedule_frame(window, cx, true);
         })
         .detach();
+        // The scrollbar widget notifies its view after writing a thumb or track request.
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+            if this.lists.scrollbar_requested() {
+                this.schedule_frame(window, cx, true);
+            }
+        })
+        .detach();
         app.schedule_frame(window, cx, true);
         if startup.qa {
             qa::start(window, cx);
@@ -1062,6 +1069,51 @@ mod frame_tests {
 
         let copied = cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("apple"));
+    }
+
+    #[gpui::test]
+    fn review_2_scrollbar_drag_wakes_a_platform_draw(cx: &mut TestAppContext) {
+        use gpui::point;
+        use gpui_component::scroll::ScrollbarHandle as _;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle = window.into();
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file("src/engine.rs");
+                        model.mode = Mode::Diff;
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("src/engine.rs"));
+        for _ in 0..6 {
+            frame(cx, handle);
+        }
+        begin_frame(cx, handle);
+
+        let before = cx.update(|cx| {
+            window
+                .update(cx, |app, _, cx| {
+                    assert!(app.next_frame.is_none(), "the window is settled");
+                    let bar = &app.lists.diff_bar;
+                    let before = app.diff_scroll.offset();
+                    bar.start_drag();
+                    bar.set_offset(point(px(0.), px(0.)));
+                    bar.end_drag();
+                    cx.notify();
+                    before
+                })
+                .unwrap()
+        });
+        assert!(before > 0.0, "the preview has scrolled");
+        frame(cx, handle);
+        assert!(cx.read(|cx| window.read(cx).unwrap().diff_scroll.offset()) < before);
     }
 
     #[gpui::test]

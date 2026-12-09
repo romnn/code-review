@@ -450,6 +450,14 @@ impl App {
             focus,
             takes_text: focus.field().is_some(),
         };
+        if is_plain(&key.keystroke, "enter")
+            && !self.matcher.continues(key, &target)
+            && self.update(Model::queue_initial_picker_enter) == Some(true)
+        {
+            let replays = self.matcher.flush(&target);
+            self.replay(replays);
+            return;
+        }
         // The field's editing keys come first, as a text input's own bindings do, after the
         // keys waiting for a sequence they do not go on with.
         if let Some(field) = typing
@@ -3668,6 +3676,22 @@ mod tests {
         });
         assert_eq!(copied.as_deref(), Some("src"));
         assert_eq!(app.model().picker.as_ref().unwrap().query, "");
+    }
+
+    #[test]
+    fn review_2_enter_after_opening_a_picker_in_the_same_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.model().mode, Mode::Tree);
+        settle(&mut app, &receiver, &mut terminal);
+        assert!(app.model().picker.is_none());
+        assert_eq!(app.model().mode, Mode::Diff);
     }
 
     #[test]

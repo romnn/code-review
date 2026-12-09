@@ -485,19 +485,28 @@ impl Model {
         }
     }
 
-    pub(super) fn tree_open(&mut self, path: &str, close: bool) {
-        if !self.tree_fold(path, Some(close)) {
-            self.open_diff_at(path);
+    pub(super) fn tree_open(&mut self, node: &(String, NodeKind), close: bool) {
+        let (path, kind) = node;
+        if *kind == NodeKind::Directory {
+            if self.visible_node_position(node).is_some() {
+                self.tree_fold(path, Some(close));
+            }
+        } else {
+            self.open_diff_at(node);
         }
     }
 
+    fn visible_node_position(&self, (path, kind): &(String, NodeKind)) -> Option<usize> {
+        self.visible_tree().iter().position(|&index| {
+            self.tree
+                .get(index)
+                .is_some_and(|node| node.path == *path && node.kind == *kind)
+        })
+    }
+
     /// Focuses the diff of the presented node.
-    pub(super) fn open_diff_at(&mut self, path: &str) {
-        let Some(position) = self
-            .visible_tree()
-            .iter()
-            .position(|&index| self.tree.get(index).is_some_and(|node| node.path == path))
-        else {
+    pub(super) fn open_diff_at(&mut self, node: &(String, NodeKind)) {
+        let Some(position) = self.visible_node_position(node) else {
             return;
         };
         self.tree_move_to(position);
@@ -511,13 +520,6 @@ impl Model {
                 self.focus_file_diff();
             }
             return;
-        }
-        if let Some(path) = self
-            .tree_node()
-            .filter(|node| node.kind == NodeKind::File)
-            .map(|node| node.path.clone())
-        {
-            self.show_file(&path);
         }
         if self.selected.is_some() {
             self.enter_mode(Mode::Diff);

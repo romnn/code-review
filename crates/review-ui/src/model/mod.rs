@@ -271,6 +271,8 @@ pub struct Find {
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,
+    /// The diff projection or buffer identity that gives the origin its coordinates.
+    origin_projection: u64,
     /// Whether the bar takes typing; after Enter, the matches stay for `n` and `N`.
     pub editing: bool,
 }

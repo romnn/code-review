@@ -170,8 +170,8 @@ pub struct Picker {
     /// Files whose text could not be read (binary or failing), so they are not read again.
     pub unreadable: HashSet<String>,
     reading: Option<String>,
-    /// Enter came while a search ran: the entry opens once the newest result lands.
-    open_when_found: bool,
+    /// The query Enter asked to open once its first result is presented.
+    open_when_found: Option<u64>,
 }
 
 /// What one search needs, moved to the background.
@@ -287,11 +287,11 @@ impl Model {
             texts: HashMap::new(),
             unreadable: HashSet::new(),
             reading: None,
-            open_when_found: false,
+            open_when_found: None,
         });
         self.set_overlay(Some(Overlay::Picker));
         self.drop_list_selection();
-        self.run_picker(Duration::ZERO);
+        self.start_picker_search(Duration::ZERO);
     }
 
     /// The shown revision's record.
@@ -356,6 +356,14 @@ impl Model {
         picker.cancel.store(true, Ordering::Relaxed);
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation = self.picker_runs;
+        picker.open_when_found = None;
+        self.start_picker_search(delay);
+    }
+
+    fn start_picker_search(&mut self, delay: Duration) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
         picker.searching = true;
         let generation = picker.generation;
         let query = Query {
@@ -413,7 +421,7 @@ impl Model {
             return false;
         };
         if !shown.searching
-            && std::mem::take(&mut picker.open_when_found)
+            && picker.open_when_found.take() == Some(shown.generation)
             && let Some(entry) = shown
                 .results
                 .as_ref()
@@ -535,6 +543,22 @@ impl Model {
         self.set_overlay(None);
     }
 
+    /// Consumes Enter immediately after opening a picker whose first frame is still pending.
+    /// This queues only the picker's initial query.
+    pub fn queue_initial_picker_enter(&mut self) -> bool {
+        let shown = self
+            .presented_frame
+            .as_ref()
+            .and_then(|frame| frame.picker.as_ref());
+        let Some(picker) = self.picker.as_mut().filter(|picker| {
+            shown.is_none_or(|shown| shown.id != picker.id) && picker.generation == picker.id
+        }) else {
+            return false;
+        };
+        picker.open_when_found = Some(picker.generation);
+        true
+    }
+
     /// Opens the presented entry, or queues an open for the query whose results are unseen.
     pub(super) fn picker_open(&mut self) {
         let Some(shown) = self
@@ -548,7 +572,7 @@ impl Model {
             return;
         };
         if shown.searching || picker.generation != shown.generation {
-            picker.open_when_found = true;
+            picker.open_when_found = Some(picker.generation);
             return;
         }
         let entry = shown

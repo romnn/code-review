@@ -112,7 +112,9 @@ impl Model {
 
     pub(super) fn center_presented_hunk(&mut self, frame: &super::PresentedFrame) {
         let rows = if let Some(entry) = frame.data_entry {
-            self.rows.entry_screen_rows(entry)
+            (frame.layout_generation == self.layout_generation)
+                .then(|| self.rows.entry_screen_rows(entry))
+                .flatten()
         } else {
             frame
                 .hunk()
@@ -349,22 +351,19 @@ impl Model {
             unit: hunk.unit,
             line: hunk.at(),
         };
-        let units = [hunk.unit];
+        let unit = hunk.unit;
         let Some(laid) = self.laid_out() else {
             return;
         };
         let Some(view) = laid.source() else {
             return;
         };
-        let folded = units.iter().all(|&unit| self.folds.is_folded(&view, unit));
-        for unit in units {
-            if folded {
-                self.folds.units.remove(&unit);
-                self.folds.opened.insert(unit);
-            } else {
-                self.folds.opened.remove(&unit);
-                self.folds.units.insert(unit);
-            }
+        if self.folds.is_folded(&view, unit) {
+            self.folds.units.remove(&unit);
+            self.folds.opened.insert(unit);
+        } else {
+            self.folds.opened.remove(&unit);
+            self.folds.units.insert(unit);
         }
         self.pending_nav.set_destination(Some(destination));
         self.request_layout();

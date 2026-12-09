@@ -281,6 +281,8 @@ impl Model {
         let frame = presented.as_deref();
         let capture = frame.filter(|frame| frame.shown == self.shown);
         let diff = capture.filter(|frame| frame.accepts_diff(self));
+        let diff_projection =
+            diff.filter(|frame| frame.layout_generation == self.layout_generation);
         let buffer = capture.filter(|frame| frame.accepts_buffer(self));
         let tree = capture.filter(|frame| frame.mode == Mode::Tree && self.mode == Mode::Tree);
         let picker = frame
@@ -308,9 +310,7 @@ impl Model {
             _ => false,
         };
         if drops_selection_first
-            && frame.is_some_and(|frame| {
-                frame.selection.is_some() && frame.selection == self.selection()
-            })
+            && frame.is_some_and(|frame| frame.same_selection(self))
             && self.dismiss_selection()
         {
             return;
@@ -321,9 +321,9 @@ impl Model {
             Action::TreeCollapse if tree.is_some() => self.tree_left(),
             Action::TreeExpand | Action::Activate
                 if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Tree)
-                    && let Some(path) = frame.node.as_deref() =>
+                    && let Some(node) = frame.node.as_ref() =>
             {
-                self.tree_open(path, action == Action::Activate && frame.tree_folder_open);
+                self.tree_open(node, action == Action::Activate && frame.tree_folder_open);
             }
             Action::Activate
                 if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Diff) =>
@@ -331,11 +331,11 @@ impl Model {
                 self.diff_activate(frame);
             }
             Action::FocusDiff | Action::SwitchPane
-                if let Some(path) = capture
+                if let Some(node) = capture
                     .filter(|frame| frame.mode == Mode::Tree)
-                    .and_then(|frame| frame.node.as_deref()) =>
+                    .and_then(|frame| frame.node.as_ref()) =>
             {
-                self.open_diff_at(path);
+                self.open_diff_at(node);
             }
             Action::SwitchPane | Action::FocusTree if let Some(frame) = frame => {
                 if frame.mode == Mode::Diff && frame.scroll_mode && diff.is_some() {
@@ -347,15 +347,15 @@ impl Model {
             Action::CloseAllFolds => self.tree_fold_all(true),
             Action::OpenAllFolds => self.tree_fold_all(false),
             Action::ToggleNeedsReview => self.toggle_needs_review(),
-            Action::LineDown if diff.is_some() => self.scroll_diff_lines(1.0),
-            Action::LineUp if diff.is_some() => self.scroll_diff_lines(-1.0),
+            Action::LineDown if diff_projection.is_some() => self.scroll_diff_lines(1.0),
+            Action::LineUp if diff_projection.is_some() => self.scroll_diff_lines(-1.0),
             Action::CenterHunk if let Some(frame) = diff => self.center_presented_hunk(frame),
             Action::NextHunk | Action::PreviousHunk
                 if let Some(frame) = capture.filter(|frame| frame.mode == Mode::Diff) =>
             {
                 let forward = action == Action::NextHunk;
                 if frame.scroll_mode {
-                    if diff.is_some() {
+                    if diff_projection.is_some() {
                         self.scroll_diff_lines(if forward { 1.0 } else { -1.0 });
                     }
                 } else if frame.data_entry.is_some() {
@@ -395,12 +395,16 @@ impl Model {
                     if buffer.is_some() {
                         self.half_page_buffer(forward);
                     }
-                } else if diff.is_some() {
+                } else if diff_projection.is_some() {
                     self.half_page(forward);
                 }
             }
-            Action::PanRight if diff.is_some() => self.pan(true),
-            Action::PanLeft if diff.is_some() => self.pan(false),
+            Action::PanRight | Action::PanLeft
+                if let Some(frame) = buffer
+                    .or_else(|| diff_projection.filter(|frame| frame.mode != Mode::Buffer)) =>
+            {
+                self.pan(frame.mode, action == Action::PanRight);
+            }
             Action::ToggleFold if let Some(frame) = capture => {
                 if let Some(hunk) = frame.hunk() {
                     self.toggle_fold(hunk);

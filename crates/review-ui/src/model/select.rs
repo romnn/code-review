@@ -498,10 +498,11 @@ impl Model {
             }
             Some(text) => {
                 self.copy_text(text);
-                if self.presented_frame.as_ref().is_some_and(|frame| {
-                    frame.layout_generation == self.layout_generation
-                        && frame.selection == self.selection()
-                }) {
+                if self
+                    .presented_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.same_selection(self))
+                {
                     self.selecting.copied = self.selecting.selection.map(|selection| Copied {
                         selection,
                         at: Instant::now(),
