@@ -109,7 +109,7 @@ toml_parser = "1.1"
 # only the formats review-ui names, the version gpui links.
 image = { version = "0.25.10", default-features = false }
 # Reads and renders changed PDFs in a WebAssembly sandbox.
-pdfium-wasm = { git = "https://github.com/romnn/pdfium-wasm", tag = "v0.1.0" }
+pdfium-wasm = { git = "https://github.com/romnn/pdfium-wasm", tag = "v0.2.0", default-features = false, features = ["runtime"] }
 # Display widths of code lines, which set how far the views scroll sideways, in the grapheme
 # clusters ratatui's buffer draws.
 unicode-segmentation = "1.13"
@@ -168,7 +168,6 @@ pulley-interpreter = { git = "https://github.com/bytecodealliance/wasmtime", tag
 pulley-macros = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 wasmtime = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 wasmtime-environ = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-cache = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 wasmtime-internal-component-util = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 wasmtime-internal-core = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 wasmtime-internal-cranelift = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
