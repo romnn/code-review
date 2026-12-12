@@ -526,6 +526,18 @@ impl Model {
             .filter(|installed| installed.shown == self.shown)
     }
 
+    /// The file whose diff `self.rows` holds for the current snapshot, or `None` while its
+    /// text or layout still loads and while a folder's diff shows, even one of a single file.
+    /// A re-layout that keeps the rows on screen meanwhile, such as for a new wrap width, keeps
+    /// naming the file.
+    #[must_use]
+    pub fn laid_out_file(&self) -> Option<&str> {
+        match &self.installed_view()?.target {
+            InstalledTarget::File(path) => Some(path),
+            InstalledTarget::Folder(_) => None,
+        }
+    }
+
     /// Whether the selected view is waiting for its initial asynchronous layout to install
     /// (so `self.rows` is blank and no review target is installed yet).
     pub(super) fn layout_pending_initial(&self) -> bool {
