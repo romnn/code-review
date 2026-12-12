@@ -261,7 +261,6 @@ impl ReviewApp {
             })
             .collect();
         if let Some(bench) = &mut self.bench {
-            bench.rendered_rows += rows.len();
             bench.built = bench.render_started.map(|started| started.elapsed());
         }
         rows
@@ -1766,8 +1765,10 @@ impl ReviewApp {
                 after_paint
                     .update(cx, |this, cx| {
                         if platform_draw {
+                            let diff = diff.take();
+                            this.note_bench_draw(diff.clone());
                             let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
-                                diff: diff.take(),
+                                diff,
                                 buffer: buffer.take(),
                                 picker: picker.take(),
                             });

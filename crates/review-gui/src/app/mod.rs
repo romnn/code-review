@@ -14,8 +14,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -32,6 +33,7 @@ use review_ui::model::{
     Settings, SheetStep, Updated, file_paths,
 };
 use review_ui::paint::PaletteCache;
+use review_ui::rows::Layout;
 use review_ui::text::{self, Pane};
 use review_ui::worker;
 
@@ -56,6 +58,9 @@ use scroll::Lists;
 
 /// How far the scroll benchmark moves per frame: thirty rows, a fast fling.
 const BENCH_ROWS_PER_FRAME: f64 = 30.0;
+
+/// How long the scroll benchmark waits for a file's diff to show from its top before it fails.
+const BENCH_LAYOUT_WAIT: Duration = Duration::from_secs(60);
 
 /// What the app does once its window is up, besides waiting for the reviewer.
 #[derive(Debug, Clone, Copy)]
@@ -82,16 +87,51 @@ pub enum BenchMode {
 /// A scroll benchmark in progress.
 struct Bench {
     mode: BenchMode,
-    started: Instant,
-    last: Instant,
-    intervals: Vec<Duration>,
+    /// The file being scrolled through, the ones after it in tree order, and how many there are.
+    path: String,
+    rest: std::vec::IntoIter<String>,
+    files: usize,
+    pass: Pass,
+    /// What the last platform draw painted, until the next frame callback takes it.
+    drawn: Option<Drawn>,
     render_started: Option<Instant>,
     built: Option<Duration>,
-    work: Vec<Duration>,
-    rendered_rows: usize,
-    /// Files scrolled through to their end, and their rows.
-    files: usize,
+    /// What the draws of the files scrolled through measured, and their rows.
+    measured: Measured,
     rows: usize,
+}
+
+/// Where the scroll benchmark is in its file.
+enum Pass {
+    /// Waiting since then for a draw of the file's own laid-out rows from the top.
+    Opening(Instant),
+    /// Scrolling through `layout`, every row before `covered` painted, the last counted draw
+    /// at `last`, with what this pass measured.
+    Scrolling {
+        layout: Arc<Layout>,
+        covered: usize,
+        last: Instant,
+        measured: Measured,
+    },
+}
+
+/// What the scroll benchmark's counted draws measured: the intervals between them, the time
+/// each took to build its rows, and the rows they painted.
+#[derive(Default)]
+struct Measured {
+    intervals: Vec<Duration>,
+    work: Vec<Duration>,
+    painted_rows: usize,
+}
+
+/// What a platform draw painted of the diff, for the scroll benchmark.
+struct Drawn {
+    rows: Range<usize>,
+    /// Whether the rows were the benchmark's file's own, and which layout they came from.
+    laid_out: bool,
+    layout: Arc<Layout>,
+    at: Instant,
+    built: Option<Duration>,
 }
 
 /// Input-to-frame latency samples.
@@ -705,92 +745,160 @@ impl ReviewApp {
 
     fn start_bench(&mut self, mode: BenchMode, window: &mut Window, cx: &mut Context<Self>) {
         // The bench walks every file of the review, from the first.
-        self.update_model(window, cx, |model| {
-            if let Some(first) = file_paths(&model.tree)
-                .first()
-                .map(|path| (*path).to_owned())
-            {
-                model.show_file(&first);
-            }
-        });
-        let now = Instant::now();
+        let paths: Vec<String> = file_paths(&self.tree)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let files = paths.len();
+        let mut rest = paths.into_iter();
+        let Some(path) = rest.next() else {
+            bench_failed("the review has no files to scroll through");
+        };
+        self.update_model(window, cx, |model| model.show_file(&path));
         self.bench = Some(Bench {
             mode,
-            started: now,
-            last: now,
-            intervals: Vec::new(),
+            path,
+            rest,
+            files,
+            pass: Pass::Opening(Instant::now()),
+            drawn: None,
             render_started: None,
             built: None,
-            work: Vec::new(),
-            rendered_rows: 0,
-            files: 0,
+            measured: Measured::default(),
             rows: 0,
         });
         cx.notify();
         cx.on_next_frame(window, ReviewApp::bench_frame);
     }
 
-    /// Records the interval since the last frame and scrolls further, or reports and quits at
-    /// the end of the list.
+    /// Notes what a platform draw painted of the diff while the scroll benchmark runs.
+    fn note_bench_draw(&mut self, rows: Range<usize>) {
+        let Some(bench) = &self.bench else {
+            return;
+        };
+        // Painted, unless another pane, such as the whole-file buffer, covers the diff.
+        let laid_out = self.laid_out_file() == Some(bench.path.as_str())
+            && (!rows.is_empty() || self.rows.screen.is_empty());
+        let layout = Arc::clone(&self.rows);
+        if let Some(bench) = &mut self.bench {
+            bench.drawn = Some(Drawn {
+                rows,
+                laid_out,
+                layout,
+                at: Instant::now(),
+                built: bench.built.take(),
+            });
+        }
+    }
+
+    /// Moves the scroll benchmark on from the last platform draw: counts the draw, scrolls
+    /// further, moves on to the next file at the end of one, or reports and quits after the
+    /// last.
+    ///
+    /// Only draws count, and a file only from the first draw of its own rows at the top, so
+    /// waiting for a layout is never timed. A file is done once its draws painted every one
+    /// of its rows. A gap fails the run; rows laid out again restart the file.
     fn bench_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let grid = self.grid();
-        let viewport = grid.viewports.diff.unwrap_or(0.0);
-        let max = scroll::rows(self.rows.screen.len()) - viewport;
+        let viewport = self.grid().viewports.diff.unwrap_or(0.0);
         let current = self.diff_scroll.offset();
         let animating = self.diff_scroll.animating();
-        let row_count = self.rows.screen.len();
-        let next = {
-            let paths = file_paths(&self.tree);
-            self.selected
-                .as_deref()
-                .and_then(|selected| paths.iter().position(|path| *path == selected))
-                .and_then(|position| paths.get(position + 1))
-                .map(|path| (*path).to_owned())
-        };
         let Some(bench) = &mut self.bench else {
             return;
         };
-        let now = Instant::now();
-        bench.intervals.push(now - bench.last);
-        bench.last = now;
-        if let Some(built) = bench.built.take() {
-            bench.work.push(built);
-        }
-        // Within half a pixel of the end.
-        let end = max - 0.5 / f64::from(grid.row_height);
-        if bench.intervals.len() > 1 && current >= end {
+        cx.on_next_frame(window, ReviewApp::bench_frame);
+        let drawn = bench.drawn.take();
+        let (total, covered) = match (&mut bench.pass, drawn) {
+            (Pass::Opening(since), drawn) => match drawn {
+                Some(drawn) if drawn.laid_out && drawn.rows.start == 0 => {
+                    let covered = drawn.rows.end;
+                    bench.pass = Pass::Scrolling {
+                        layout: Arc::clone(&drawn.layout),
+                        covered,
+                        last: drawn.at,
+                        measured: Measured::default(),
+                    };
+                    (drawn.layout.screen.len(), covered)
+                }
+                _ if since.elapsed() > BENCH_LAYOUT_WAIT => bench_failed(&format!(
+                    "{}'s diff did not show from its top within {BENCH_LAYOUT_WAIT:?}",
+                    bench.path
+                )),
+                Some(drawn) if drawn.laid_out => {
+                    // The diff opens at its first open hunk; the bench starts at its top.
+                    self.update_model(window, cx, |model| model.diff_scroll.jump(0.0));
+                    return;
+                }
+                _ => return,
+            },
+            (Pass::Scrolling { .. }, None) => return,
+            (
+                Pass::Scrolling {
+                    layout,
+                    covered,
+                    last,
+                    measured,
+                },
+                Some(drawn),
+            ) => {
+                if !drawn.laid_out || !Arc::ptr_eq(layout, &drawn.layout) {
+                    // The file laid out again, as when its highlights arrive: the pass starts
+                    // over on the new rows, dropping what it measured.
+                    bench.pass = Pass::Opening(Instant::now());
+                    self.update_model(window, cx, |model| model.diff_scroll.jump(0.0));
+                    return;
+                }
+                if drawn.rows.start > *covered {
+                    bench_failed(&format!(
+                        "the bench skipped rows {}..{} of {}",
+                        covered, drawn.rows.start, bench.path
+                    ));
+                }
+                measured.intervals.push(drawn.at - *last);
+                measured.work.extend(drawn.built);
+                let total = layout.screen.len();
+                // The list's slots past the last row paint nothing.
+                measured.painted_rows += drawn.rows.end.min(total) - drawn.rows.start;
+                *last = drawn.at;
+                *covered = (*covered).max(drawn.rows.end);
+                (total, *covered)
+            }
+        };
+        if covered >= total {
             // The end of one file: on to the next, so the bench covers the whole review.
-            bench.files += 1;
-            bench.rows += row_count;
-            if let Some(path) = next {
+            if let Pass::Scrolling { measured, .. } = &mut bench.pass {
+                bench.measured.intervals.append(&mut measured.intervals);
+                bench.measured.work.append(&mut measured.work);
+                bench.measured.painted_rows += measured.painted_rows;
+            }
+            bench.rows += total;
+            if let Some(next) = bench.rest.next() {
+                bench.path.clone_from(&next);
+                bench.pass = Pass::Opening(Instant::now());
                 self.update_model(window, cx, |model| {
                     model.diff_scroll.stop();
-                    model.show_file(&path);
-                    model.diff_scroll.jump(0.0);
+                    model.show_file(&next);
                 });
-                cx.on_next_frame(window, ReviewApp::bench_frame);
             } else {
                 println!("{}", bench_report(bench));
                 cx.quit();
             }
             return;
         }
+        // Never past the first row no draw painted, so every row shows.
+        let most = (scroll::rows(total) - viewport).min(scroll::rows(covered));
         let mode = bench.mode;
         self.update_model(window, cx, |model| match mode {
             BenchMode::Fling => {
                 model
                     .diff_scroll
-                    .jump((current + BENCH_ROWS_PER_FRAME).min(max));
+                    .jump((current + BENCH_ROWS_PER_FRAME).min(most));
             }
             BenchMode::Animated => {
                 if !animating {
-                    // No further than the end the bench stops at, never into the blank rows
-                    // past it.
-                    model.ease_diff_to((current + viewport - 2.0).min(max));
+                    model.ease_diff_to((current + viewport - 2.0).min(most));
                 }
             }
         });
-        cx.on_next_frame(window, ReviewApp::bench_frame);
     }
 
     /// Records the time from an input event to the end of the frame that shows its effect.
@@ -807,25 +915,39 @@ impl ReviewApp {
 
 /// Summarizes the scroll benchmark's frame intervals and per-frame work.
 fn bench_report(bench: &Bench) -> String {
-    let intervals: Vec<Duration> = bench.intervals.iter().skip(1).copied().collect();
+    let Measured {
+        intervals,
+        work,
+        painted_rows,
+    } = &bench.measured;
     formatdoc!(
         "
-            scrolled {} rows of {} files ({:?}) in {} frames over {:.1?} ({} rows rendered)
+            scrolled {} rows of {} files ({:?}) in {} frames over {:.1?} ({} rows painted)
             frame interval: {}
             render through row building: {}",
         bench.rows,
         bench.files,
         bench.mode,
         intervals.len(),
-        bench.last - bench.started,
-        bench.rendered_rows,
-        distribution(intervals),
-        distribution(bench.work.clone()),
+        intervals.iter().sum::<Duration>(),
+        painted_rows,
+        distribution(intervals.clone()),
+        distribution(work.clone()),
     )
+}
+
+/// Ends a scroll benchmark that cannot scroll through every row, without a timing.
+fn bench_failed(reason: &str) -> ! {
+    eprintln!("review-gui: the scroll benchmark failed: {reason}");
+    std::process::exit(1);
 }
 
 /// Describes the percentiles of `values` and how many exceed one and two 60 Hz frames.
 fn distribution(mut values: Vec<Duration>) -> String {
+    if values.is_empty() {
+        // Every file fit on its first, untimed, screen.
+        return "no samples".to_owned();
+    }
     values.sort_unstable();
     let percentile = |fraction: f64| -> Duration {
         let last = values.len().saturating_sub(1);

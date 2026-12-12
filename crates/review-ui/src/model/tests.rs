@@ -20987,6 +20987,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     host.update(|model| model.show_file("small.rs"));
     assert_ne!(host.model().rows.rows.len(), 0);
     assert_ne!(host.model().hunk_rows.len(), 0);
+    assert_eq!(host.model().laid_out_file(), Some("small.rs"));
 
     // Switching to the 1,600-line file clears stale rows and spawns a `Lane::Selected` layout job.
     host.update(|model| model.show_file("big.rs"));
@@ -20998,6 +20999,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
         host.model().hunk_rows.is_empty(),
         "stale action targets clear with rows"
     );
+    assert_eq!(host.model().laid_out_file(), None);
     assert!(host.model().busy());
     let palette = crate::paint::Palette::of(host.model());
     let room = crate::paint::Room {
@@ -21038,6 +21040,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(model.hunk_rows.len(), 3);
     assert_eq!(model.hunk_rows, super::hunk_rows(&model.rows));
     assert_ne!(model.rows.rows.len(), 0);
+    assert_eq!(model.laid_out_file(), Some("big.rs"));
 
     // Moving the tree cursor onto the 16-file folder also offloads to `Lane::Selected`.
     let many = folder_at(host.model(), "many");
@@ -21056,6 +21059,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert!(host.model().publishes());
     assert_eq!(host.model().rows.rows.len(), 0);
     host.draw();
+    assert_eq!(host.model().laid_out_file(), None, "a folder's diff is no file's");
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
