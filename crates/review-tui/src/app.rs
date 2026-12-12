@@ -968,13 +968,16 @@ impl App {
         let row = pointed.min(last_row);
         let spot = match pane {
             Pane::Diff => {
-                let end = model.diff_pos(row, column, Hit::End)?;
+                let line = model.rows.row_on_screen(row)?;
+                let end = model.diff_pos(&line, column, Hit::End)?;
                 match edge {
-                    Some(false) => Spot::at(model.diff_pos(row, column, Hit::Start)?),
+                    Some(false) => Spot::at(model.diff_pos(&line, column, Hit::Start)?),
                     Some(true) => Spot::at(end),
                     None => self
-                        .row_spot(panes, pane, column, row, position, |byte| {
-                            model.diff_pos(row, column, Hit::Byte(byte)).unwrap_or(end)
+                        .row_spot(panes, Some(&line), column, row, position, |byte| {
+                            model
+                                .diff_pos(&line, column, Hit::Byte(byte))
+                                .unwrap_or(end)
                         })
                         .unwrap_or(Spot::at(end)),
                 }
@@ -989,7 +992,7 @@ impl App {
                     Some(false) => Spot::at(pos(0)),
                     Some(true) => Spot::at(pos(len)),
                     None => self
-                        .row_spot(panes, pane, column, row, position, pos)
+                        .row_spot(panes, None, column, row, position, pos)
                         .unwrap_or(Spot::at(pos(len))),
                 }
             }
@@ -1062,7 +1065,7 @@ impl App {
     fn row_spot(
         &self,
         panes: &Panes,
-        pane: Pane,
+        diff: Option<&review_ui::rows::Row>,
         column: Column,
         row: usize,
         position: Position,
@@ -1070,15 +1073,15 @@ impl App {
     ) -> Option<Spot> {
         let model = self.model();
         let area = panes.list;
-        let (text, cells) = match pane {
-            Pane::Source => {
+        let (text, cells) = match diff {
+            None => {
                 let buffer = model.buffer.as_ref()?;
                 let code_at = area.x + MARKER + buffer_numbers(buffer.lines.lines.len());
                 (buffer.line(row), code_at..area.right())
             }
-            Pane::Diff => {
+            Some(line) => {
                 let (left, _) = halves(area.width);
-                let (lead, end) = match &model.rows.row_on_screen(row)?.body {
+                let (lead, end) = match &line.body {
                     Body::Code(_) => (area.x + FRAME, area.right()),
                     Body::Pair(_) => match column {
                         Column::Left => (area.x + FRAME, area.x + FRAME + left),
@@ -1090,19 +1093,16 @@ impl App {
                     },
                     // The text the tool's own row drew, from where it drew it.
                     Body::Note(_) => {
-                        let text_at = crate::draw::diff::note_text_at(model, row, area)?;
+                        let text_at = crate::draw::diff::note_text_at(model, line, area)?;
                         let at = position.x.checked_sub(text_at)?;
-                        let text = model.diff_shown(row, column)?;
+                        let text = model.diff_shown(line, column)?;
                         let glyphs = glyph_cells(text);
                         let glyph = |cell: usize| glyphs.get(cell)?.as_ref();
                         let at = Some(usize::from(at));
                         return Some(spot_in(glyph, glyphs.len(), text.len(), at, pos));
                     }
                 };
-                (model.diff_shown(row, column)?, lead + GUTTER + SIGN..end)
-            }
-            Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
-                return None;
+                (model.diff_shown(line, column)?, lead + GUTTER + SIGN..end)
             }
         };
         // The cells hold bytes of the text the frame drew there, which a change since, such as
@@ -2378,7 +2378,7 @@ mod tests {
                     .row_on_screen(first + usize::from(offset))?;
                 match &row.body {
                     Body::Code(cell) if cell.text.is_ascii() && cell.text.len() >= skip + 6 => {
-                        Some((offset, cell.text.clone()))
+                        Some((offset, cell.text.to_owned()))
                     }
                     _ => None,
                 }

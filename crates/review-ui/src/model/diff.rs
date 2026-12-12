@@ -452,16 +452,18 @@ impl Model {
         if let Some(hunk) = self.rows.hunk_of(link.unit, None) {
             self.select_hunk(hunk);
         }
-        let note = self.rows.rows.iter().position(|row| {
+        let note = self.rows.entries().find(|(_, row)| {
             row.unit == link.unit
                 && row
                     .note()
                     .and_then(|note| note.link.as_ref())
                     .is_some_and(|other| other.id == link.id)
         });
-        if let Some(row) = note
-            && let Some(target) =
-                self.stop_target(&self.rows.screen_rows(row), self.diff_scroll.target())
+        if let Some((range, _)) = note
+            && let Some(target) = self.stop_target(
+                &self.rows.screen_rows(range.start),
+                self.diff_scroll.target(),
+            )
         {
             self.ease_diff_to(target);
         }
@@ -472,7 +474,7 @@ impl Model {
         if !self.settings.mouse.navigate {
             return;
         }
-        let Some(Fold::Gap { file, at }) = self.rows.rows.get(row).and_then(|row| row.note()?.fold)
+        let Some(Fold::Gap { file, at }) = self.rows.row(row).and_then(|row| row.note()?.fold)
         else {
             return;
         };
@@ -619,7 +621,7 @@ impl Model {
             let key = self
                 .rows
                 .row_on_screen(super::present::Anchor::at(target).row)
-                .map(|row| super::present::RowKey::of(&self.rows, row));
+                .map(|row| super::present::RowKey::of(&self.rows, &row));
             self.pending_nav
                 .set_landing(super::selected::ViewLanding::KeepInPlace(Box::new(
                     super::selected::InPlaceLanding {
@@ -703,8 +705,7 @@ impl Model {
     #[must_use]
     pub(crate) fn is_gap(&self, row: usize) -> bool {
         self.rows
-            .rows
-            .get(row)
+            .row(row)
             .is_some_and(|row| row.kind() == RowKind::Gap)
     }
 
@@ -714,20 +715,16 @@ impl Model {
     ///
     /// Says so when no row contains `text`.
     pub fn select_hunk_containing(&mut self, text: &str) -> Result<(), String> {
-        let count = self.rows.rows.len();
-        let from = self
-            .rows
-            .screen
-            .get(self.cursor_start())
-            .map_or(0, |row| row.row);
+        let count = self.rows.row_count();
+        let from = self.rows.line_at(self.cursor_start()).unwrap_or(0);
         let (row, column) = (1..=count)
             .map(|step| (from + step) % count.max(1))
             .find_map(|index| {
-                let row = self.rows.rows.get(index)?;
+                let row = self.rows.row(index)?;
                 let column = COLUMNS
                     .into_iter()
                     .find(|&column| {
-                        cell_in(row, column).is_some_and(|cell| cell.text.contains(text))
+                        cell_in(&row, column).is_some_and(|cell| cell.text.contains(text))
                     })
                     .or_else(|| {
                         row.note()

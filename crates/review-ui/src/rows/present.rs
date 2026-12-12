@@ -14,7 +14,7 @@ use review_core::UnitId;
 
 use crate::config::{Density, DiffLayout, DiffView};
 
-use super::{Body, Cell, Layout, Note, Pair, Row, RowKind, Slot};
+use super::{Content, Entry, Layout, Note, RowKind, Slot, StoredCell, StoredPair};
 
 /// How the rows are laid out on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,7 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
     for (index, row) in layout.rows.iter_mut().enumerate() {
         row.source = index;
     }
+    layout.unified = starts(&layout.rows);
     let count = layout.rows.len();
     let mut projected: Vec<usize> = (0..count).collect();
     // Where the block that shows each unified row starts, so a unit that starts with the row
@@ -62,9 +63,16 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
         &mut [&mut projected, &mut landing],
         air(presentation.density),
     );
-    let at = |row: usize| projected.get(row).copied().unwrap_or(row);
+    layout.starts = starts(&layout.rows);
+    let position = |map: &[usize], index: usize| {
+        map.get(index)
+            .and_then(|&entry| layout.starts.get(entry))
+            .copied()
+            .unwrap_or(index)
+    };
+    let at = |index| position(&projected, index);
     for row in layout.unit_rows.values_mut() {
-        *row = landing.get(*row).copied().unwrap_or(*row);
+        *row = position(&landing, *row);
     }
     for section in &mut layout.files {
         section.header_row = at(section.header_row);
@@ -74,10 +82,22 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
             stop.row = at(stop.row);
         }
     }
-    measure(&mut layout);
     layout.projected = projected;
     layout.presentation = presentation;
+    measure(&mut layout);
     layout
+}
+
+/// The end of each entry starts the next one.
+fn starts(entries: &[Entry]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(entries.len() + 1);
+    let mut next = 0;
+    for entry in entries {
+        starts.push(next);
+        next += entry.len();
+    }
+    starts.push(next);
+    starts
 }
 
 /// Which side of a pair a unified row's line goes to.
@@ -96,11 +116,13 @@ struct Lane {
     nested: bool,
 }
 
-/// The lane a row pairs in, or `None` for a row that stays across the width: the tool's own
-/// rows.
+/// Notes and context ranges pass through pairing intact.
 /// A line with a place side by side goes to the side its place names, as a line a move kept
 /// does to each side, from each of its versions.
-fn lane_of(row: &Row) -> Option<Lane> {
+fn lane_of(row: &Entry) -> Option<Lane> {
+    if matches!(row.body, Content::Context(_)) {
+        return None;
+    }
     let (side, nested) = match row.kind() {
         RowKind::Removed => (Side::Removed, false),
         RowKind::Added => (Side::Added, false),
@@ -119,18 +141,18 @@ fn lane_of(row: &Row) -> Option<Lane> {
 }
 
 /// The place side by side of a row's line, where it has one.
-fn slot_of(row: &Row) -> Option<Slot> {
+fn slot_of(row: &Entry) -> Option<Slot> {
     match &row.body {
-        Body::Code(cell) => cell.slot,
-        Body::Pair(_) | Body::Note(_) => None,
+        Content::Code(cell) => cell.slot,
+        Content::Context(_) | Content::Pair(_) | Content::Note(_) => None,
     }
 }
 
 /// Takes the row's cell; only called on code rows.
-fn into_cell(row: Row) -> Option<Cell> {
+fn into_cell(row: Entry) -> Option<StoredCell> {
     match row.body {
-        Body::Code(cell) => Some(cell),
-        Body::Pair(_) | Body::Note(_) => None,
+        Content::Code(cell) => Some(cell),
+        Content::Context(_) | Content::Pair(_) | Content::Note(_) => None,
     }
 }
 
@@ -146,8 +168,8 @@ fn into_cell(row: Row) -> Option<Cell> {
 /// Anything between the runs, such as a move's row, ends the run.
 /// Each unified row's line is found where it shows, in `projected`, and lands, in `landing`,
 /// where the block that shows it starts.
-fn pair(rows: Vec<Row>, projected: &mut [usize], landing: &mut [usize]) -> Vec<Row> {
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+fn pair(rows: Vec<Entry>, projected: &mut [usize], landing: &mut [usize]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::with_capacity(rows.len());
     let mut rows = rows.into_iter().peekable();
     while let Some(row) = rows.next() {
         let Some(Lane { side, nested }) = lane_of(&row) else {
@@ -160,14 +182,14 @@ fn pair(rows: Vec<Row>, projected: &mut [usize], landing: &mut [usize]) -> Vec<R
             Side::Context => {
                 set(projected, row.source, out.len());
                 set(landing, row.source, out.len());
-                let Row {
+                let Entry {
                     file,
                     unit,
                     hunk,
                     source,
                     body,
                 } = row;
-                let Body::Code(cell) = body else {
+                let Content::Code(cell) = body else {
                     continue;
                 };
                 // Each side shows the line where it is in its own file. A nested line keeps
@@ -176,18 +198,18 @@ fn pair(rows: Vec<Row>, projected: &mut [usize], landing: &mut [usize]) -> Vec<R
                 let left = if nested {
                     cell.clone()
                 } else {
-                    Cell {
+                    StoredCell {
                         head: None,
                         ..cell.clone()
                     }
                 };
-                let right = Cell { base: None, ..cell };
-                out.push(Row {
+                let right = StoredCell { base: None, ..cell };
+                out.push(Entry {
                     file,
                     unit,
                     hunk,
                     source,
-                    body: Body::Pair(Box::new(Pair {
+                    body: Content::Pair(Box::new(StoredPair {
                         left: Some(left),
                         right: Some(right),
                     })),
@@ -195,7 +217,7 @@ fn pair(rows: Vec<Row>, projected: &mut [usize], landing: &mut [usize]) -> Vec<R
             }
             Side::Removed | Side::Added => {
                 let (file, unit, hunk) = (row.file, row.unit, row.hunk);
-                let next = |next: &Row, side: Side| {
+                let next = |next: &Entry, side: Side| {
                     lane_of(next) == Some(Lane { side, nested })
                         && next.unit == unit
                         && next.hunk == hunk
@@ -231,8 +253,8 @@ struct Run {
     file: usize,
     unit: UnitId,
     hunk: Option<usize>,
-    removed: Vec<Row>,
-    added: Vec<Row>,
+    removed: Vec<Entry>,
+    added: Vec<Entry>,
 }
 
 impl Run {
@@ -242,7 +264,7 @@ impl Run {
     /// Each line is found in `projected` at the row that shows it, and lands in `landing` at
     /// the run's first row, wherever its own row is, so a unit that starts with the run starts
     /// there.
-    fn push(self, out: &mut Vec<Row>, projected: &mut [usize], landing: &mut [usize]) {
+    fn push(self, out: &mut Vec<Entry>, projected: &mut [usize], landing: &mut [usize]) {
         let Self {
             file,
             unit,
@@ -254,7 +276,7 @@ impl Run {
         let mut removed = removed.into_iter().peekable();
         let mut added = added.into_iter().peekable();
         loop {
-            let row_of = |row: Option<&Row>| row.and_then(slot_of).map(|slot| slot.row);
+            let row_of = |row: Option<&Entry>| row.and_then(slot_of).map(|slot| slot.row);
             let (left_row, right_row) = (row_of(removed.peek()), row_of(added.peek()));
             let (left, right) = match (removed.peek().is_some(), added.peek().is_some()) {
                 (false, false) => break,
@@ -273,12 +295,12 @@ impl Run {
                 set(landing, row.source, first);
                 source = source.min(row.source);
             }
-            out.push(Row {
+            out.push(Entry {
                 file,
                 unit,
                 hunk,
                 source,
-                body: Body::Pair(Box::new(Pair {
+                body: Content::Pair(Box::new(StoredPair {
                     left: left.and_then(into_cell),
                     right: right.and_then(into_cell),
                 })),
@@ -315,7 +337,7 @@ enum Block {
 }
 
 /// The block `row` belongs to.
-fn block(row: &Row) -> Block {
+fn block(row: &Entry) -> Block {
     if row.kind().is_data_header() {
         return Block::Entry;
     }
@@ -342,7 +364,7 @@ fn air(density: Density) -> usize {
 }
 
 /// Whether `row` starts a block after `before`.
-fn starts_block(before: Block, here: Block, row: &Row) -> bool {
+fn starts_block(before: Block, here: Block, row: &Entry) -> bool {
     match (before, here) {
         // A file's first block sits right under its header, as the list's first sits at the
         // top; a gap and the next file still stand apart.
@@ -362,11 +384,11 @@ fn starts_block(before: Block, here: Block, row: &Row) -> bool {
 /// Never at the top, never between a file's header and its first block unless that is a gap,
 /// and never more than `air` rows where blocks meet, the blank row between files counted.
 /// Each of `follow`, which maps unified rows to rows of `rows`, follows the rows it names.
-fn space(rows: Vec<Row>, follow: &mut [&mut [usize]], air: usize) -> Vec<Row> {
+fn space(rows: Vec<Entry>, follow: &mut [&mut [usize]], air: usize) -> Vec<Entry> {
     if air == 0 {
         return rows;
     }
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len() + rows.len() * air / 4);
+    let mut out: Vec<Entry> = Vec::with_capacity(rows.len() + rows.len() * air / 4);
     // Where each row moved, so the earlier pass's targets can follow.
     let mut moved: Vec<usize> = Vec::with_capacity(rows.len());
     // The last block and the blank rows since then.
@@ -385,12 +407,12 @@ fn space(rows: Vec<Row>, follow: &mut [&mut [usize]], air: usize) -> Vec<Row> {
         } else {
             if last.is_some_and(|before| starts_block(before, here, &row)) {
                 for _ in blank..air {
-                    out.push(Row {
+                    out.push(Entry {
                         file: row.file,
                         unit: row.unit,
                         hunk: None,
                         source: row.source,
-                        body: Body::Note(Note::plain(RowKind::Spacer, String::new())),
+                        body: Content::Note(Note::plain(RowKind::Spacer, String::new())),
                     });
                 }
             }
@@ -413,19 +435,31 @@ fn space(rows: Vec<Row>, follow: &mut [&mut [usize]], air: usize) -> Vec<Row> {
 /// Finds the rows that set how far the list scrolls sideways: the widest full-width code row,
 /// the widest note, and the widest side of a pair.
 fn measure(layout: &mut Layout) {
-    let mut code: Option<(usize, usize)> = None;
+    let mut code: Option<usize> = None;
     let mut annotation: Option<(usize, usize)> = None;
     let mut half = 0;
-    let wider = |best: &mut Option<(usize, usize)>, index: usize, cells: usize| {
-        if best.is_none_or(|(_, widest)| cells > widest) {
-            *best = Some((index, cells));
-        }
-    };
-    for (index, row) in layout.rows.iter().enumerate() {
-        match &row.body {
-            Body::Code(cell) => wider(&mut code, index, cell.width()),
-            Body::Note(note) => wider(&mut annotation, index, note.width()),
-            Body::Pair(pair) => {
+    for (range, entry) in layout.stored() {
+        match &entry.body {
+            Content::Context(run) => {
+                let widest = run
+                    .text
+                    .widths(run.lines.clone(), usize::MAX)
+                    .map(|(_, cells)| cells)
+                    .max();
+                if layout.presentation.layout == DiffLayout::SideBySide {
+                    half = half.max(widest.unwrap_or_default());
+                } else {
+                    code = code.max(widest);
+                }
+            }
+            Content::Code(cell) => code = code.max(Some(cell.width())),
+            Content::Note(note) => {
+                let width = note.width();
+                if annotation.is_none_or(|(_, best)| width > best) {
+                    annotation = Some((range.start, width));
+                }
+            }
+            Content::Pair(pair) => {
                 for cell in [&pair.left, &pair.right].into_iter().flatten() {
                     half = half.max(cell.width());
                 }
@@ -453,13 +487,13 @@ mod tests {
     }
 
     /// A row of `unit` in `hunk` with one line of code.
-    fn code(source_kind: RowKind, text: &str, unit: UnitId, hunk: Option<usize>) -> Row {
-        Row {
+    fn code(source_kind: RowKind, text: &str, unit: UnitId, hunk: Option<usize>) -> Entry {
+        Entry {
             file: 0,
             unit,
             hunk,
             source: 0,
-            body: Body::Code(Cell {
+            body: Content::Code(StoredCell {
                 kind: source_kind,
                 text: text.to_owned(),
                 content_len: text.len(),
@@ -477,8 +511,8 @@ mod tests {
     }
 
     /// `row`, its line in row `at` side by side, on the side its kind names.
-    fn at(mut row: Row, at: usize) -> Row {
-        if let Body::Code(cell) = &mut row.body {
+    fn at(mut row: Entry, at: usize) -> Entry {
+        if let Content::Code(cell) = &mut row.body {
             cell.slot = Some(Slot {
                 row: at,
                 old: matches!(cell.kind, RowKind::Removed | RowKind::NestedOld),
@@ -487,17 +521,17 @@ mod tests {
         row
     }
 
-    fn note(kind: RowKind, text: &str, unit: UnitId, hunk: Option<usize>) -> Row {
-        Row {
+    fn note(kind: RowKind, text: &str, unit: UnitId, hunk: Option<usize>) -> Entry {
+        Entry {
             file: 0,
             unit,
             hunk,
             source: 0,
-            body: Body::Note(Note::plain(kind, text.to_owned())),
+            body: Content::Note(Note::plain(kind, text.to_owned())),
         }
     }
 
-    fn layout(rows: Vec<Row>) -> Layout {
+    fn layout(rows: Vec<Entry>) -> Layout {
         Layout {
             rows,
             ..Layout::default()
@@ -516,11 +550,11 @@ mod tests {
             .rows
             .iter()
             .filter_map(|row| match &row.body {
-                Body::Pair(pair) => Some((
+                Content::Pair(pair) => Some((
                     pair.left.as_ref().map(|cell| cell.text.clone()),
                     pair.right.as_ref().map(|cell| cell.text.clone()),
                 )),
-                Body::Code(_) | Body::Note(_) => None,
+                Content::Context(_) | Content::Code(_) | Content::Note(_) => None,
             })
             .unzip()
     }
@@ -576,7 +610,7 @@ mod tests {
     fn line_ending_markers_survive_pairing() {
         let unit = unit_id("u1-0");
         let mut removed = code(RowKind::Removed, "", unit, Some(0));
-        if let Body::Code(cell) = &mut removed.body {
+        if let Content::Code(cell) = &mut removed.body {
             cell.text = super::super::with_ending("end", review_core::LineEnding::Missing);
             cell.content_len = 3;
         }
@@ -585,15 +619,15 @@ mod tests {
             at(code(RowKind::Added, "end", unit, Some(0)), 0),
         ];
         let shown = present(layout(rows), SIDE_BY_SIDE);
-        let Body::Pair(pair) = &shown.rows[0].body else {
+        let Content::Pair(pair) = &shown.rows[0].body else {
             panic!("one pair: {:?}", shown.rows);
         };
         let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
             panic!("both sides: {pair:?}");
         };
         assert!(left.text.contains("no newline at end of file"));
-        assert_eq!(left.code(), "end");
-        assert_eq!(right.code(), "end");
+        assert_eq!(left.borrow().code(), "end");
+        assert_eq!(right.borrow().code(), "end");
     }
 
     /// Pairs never cross a unit, a hunk or a row between the runs, and a nested diff's lines
@@ -614,7 +648,7 @@ mod tests {
             at(code(RowKind::Added, "h", second, Some(1)), 1),
         ];
         let shown = present(layout(rows), SIDE_BY_SIDE);
-        let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
+        let kinds: Vec<RowKind> = shown.rows.iter().map(Entry::kind).collect();
         assert_eq!(
             kinds,
             [
@@ -673,7 +707,7 @@ mod tests {
         let mut kept_old = code(RowKind::NestedSame, "fn a() {", unit, Some(0));
         let mut kept_new = code(RowKind::NestedSame, "    fn a() {", unit, Some(0));
         for (row, old) in [(&mut kept_old, true), (&mut kept_new, false)] {
-            if let Body::Code(cell) = &mut row.body {
+            if let Content::Code(cell) = &mut row.body {
                 cell.slot = Some(Slot { row: 0, old });
             }
         }
@@ -685,7 +719,7 @@ mod tests {
     }
 
     /// The kinds of `rows` presented unified at `density`.
-    fn spaced(rows: Vec<Row>, density: Density) -> Vec<RowKind> {
+    fn spaced(rows: Vec<Entry>, density: Density) -> Vec<RowKind> {
         let presentation = Presentation {
             layout: DiffLayout::Unified,
             density,
@@ -694,7 +728,7 @@ mod tests {
         present(layout(rows), presentation)
             .rows
             .iter()
-            .map(Row::kind)
+            .map(Entry::kind)
             .collect()
     }
 
@@ -704,9 +738,9 @@ mod tests {
     }
 
     /// A folded hunk's header.
-    fn folded(unit: UnitId, hunk: usize) -> Row {
+    fn folded(unit: UnitId, hunk: usize) -> Entry {
         let mut row = note(RowKind::Header, "line 1", unit, Some(hunk));
-        if let Body::Note(note) = &mut row.body {
+        if let Content::Note(note) = &mut row.body {
             note.folded = true;
         }
         row
@@ -747,7 +781,7 @@ mod tests {
     fn every_gap_stands_apart() {
         let (unit, other) = (unit_id("u1-0"), unit_id("u1-1"));
         let gap = || note(RowKind::Gap, "9 unchanged lines", unit, None);
-        let cases: [(Vec<Row>, &[&[RowKind]]); 3] = [
+        let cases: [(Vec<Entry>, &[&[RowKind]]); 3] = [
             (
                 vec![
                     folded(unit, 0),
@@ -810,7 +844,7 @@ mod tests {
                 view: DiffView::Hunks,
             },
         );
-        let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
+        let kinds: Vec<RowKind> = shown.rows.iter().map(Entry::kind).collect();
         assert_eq!(
             kinds,
             apart(
@@ -968,7 +1002,7 @@ mod tests {
                     view: DiffView::Hunks,
                 },
             );
-            let kinds: Vec<RowKind> = shown.rows.iter().map(Row::kind).collect();
+            let kinds: Vec<RowKind> = shown.rows.iter().map(Entry::kind).collect();
             assert_eq!(kinds, file(air), "{density:?}");
             let headers: Vec<usize> = shown.files.iter().map(|file| file.header_row).collect();
             let at = |path: &str| {
@@ -1028,7 +1062,7 @@ mod tests {
             for rows in [&one_unit, &two_units] {
                 assert_eq!(
                     spaced(rows.clone(), density),
-                    rows.iter().map(Row::kind).collect::<Vec<_>>(),
+                    rows.iter().map(Entry::kind).collect::<Vec<_>>(),
                     "{density:?}"
                 );
             }
@@ -1042,7 +1076,7 @@ mod tests {
         let unit = unit_id("u1-0");
         let tagged = |text: &str| {
             let mut row = note(RowKind::Note, text, unit, None);
-            if let Body::Note(note) = &mut row.body {
+            if let Content::Note(note) = &mut row.body {
                 note.tag = Some("note · revision 1".to_owned());
             }
             row
@@ -1091,6 +1125,7 @@ mod tests {
     /// numbers; and hunks keep their rows contiguous from their header.
     #[test]
     fn demo_pairs_keep_every_line_and_its_evidence() {
+        use super::super::{Body, Cell, Row};
         let (_dir, review) = demo_review(2);
         let history = review.history().unwrap();
         let view = history.current_view().unwrap();
@@ -1104,6 +1139,8 @@ mod tests {
             "head-2",
         );
         let unified = build(&crate::rows::Source::Verified(view), &order, &folds);
+        let shown = present(unified.clone(), SIDE_BY_SIDE);
+        let unified = present(unified, Presentation::default());
         // An unchanged line shows on both halves; its left copy counts.
         let lines = |kinds: &[RowKind], rows: &[Row]| -> Vec<String> {
             rows.iter()
@@ -1121,10 +1158,9 @@ mod tests {
                     }
                 })
                 .filter(|cell| kinds.contains(&cell.kind))
-                .map(|cell| cell.text.clone())
+                .map(|cell| cell.text.to_owned())
                 .collect()
         };
-        let shown = present(unified.clone(), SIDE_BY_SIDE);
         for kinds in [
             &[RowKind::Removed][..],
             &[RowKind::Added][..],
@@ -1133,8 +1169,8 @@ mod tests {
             &[RowKind::NestedSame][..],
         ] {
             assert_eq!(
-                lines(kinds, &shown.rows),
-                lines(kinds, &unified.rows),
+                lines(kinds, &shown.all_rows()),
+                lines(kinds, &unified.all_rows()),
                 "{kinds:?} lines survive once, in order"
             );
         }
@@ -1144,16 +1180,16 @@ mod tests {
                 .map(|note| note.text.clone())
                 .collect()
         };
-        assert_eq!(notes(&shown.rows), notes(&unified.rows));
+        assert_eq!(notes(&shown.all_rows()), notes(&unified.all_rows()));
         assert!(
             shown
-                .rows
+                .all_rows()
                 .iter()
                 .any(|row| row.kind() == RowKind::Moved && row.text().contains("with edits")),
             "moves survive"
         );
         // An unchanged line shows its base line on the left and its head line on the right.
-        let shifted = shown.rows.iter().find_map(|row| match &row.body {
+        let shifted = shown.all_rows().iter().find_map(|row| match &row.body {
             Body::Pair(pair) => {
                 let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
                     return None;
@@ -1173,30 +1209,24 @@ mod tests {
         );
         // Each hunk's rows are contiguous from its unit's place, and a row's unit is its hunk's.
         for (hunk, super::super::Hunk { unit, .. }) in shown.hunks.iter().enumerate() {
-            let rows: Vec<usize> = (0..shown.rows.len())
-                .filter(|&index| shown.rows[index].hunk == Some(hunk))
+            let rows: Vec<usize> = (0..shown.row_count())
+                .filter(|&index| shown.row(index).unwrap().hunk == Some(hunk))
                 .collect();
             assert_eq!(shown.unit_rows[unit], rows[0]);
             for &index in &rows {
-                assert_eq!(shown.rows[index].unit, *unit);
+                assert_eq!(shown.row(index).unwrap().unit, *unit);
             }
         }
         // Back to unified, the projection is the identity.
         let again = present(unified.clone(), Presentation::default());
-        assert_eq!(again.rows.len(), unified.rows.len());
-        assert!(
-            again
-                .projected
-                .iter()
-                .enumerate()
-                .all(|(row, &at)| row == at)
-        );
+        assert_eq!(again.row_count(), unified.row_count());
+        assert!((0..again.row_count()).all(|row| again.projected_row(row) == Some(row)));
     }
 
     /// The rows of the nested block that follows the note at `note` in `rows`, with their
     /// pairs.
-    fn nested_block(rows: &[Row], note: usize) -> Vec<(&Row, &Pair)> {
-        let nested = |cell: &Cell| {
+    fn nested_block(rows: &[Entry], note: usize) -> Vec<(&Entry, &StoredPair)> {
+        let nested = |cell: &StoredCell| {
             matches!(
                 cell.kind,
                 RowKind::NestedOld | RowKind::NestedNew | RowKind::NestedSame
@@ -1205,10 +1235,12 @@ mod tests {
         rows.iter()
             .skip(note + 1)
             .map_while(|row| match &row.body {
-                Body::Pair(pair) if pair.left.iter().chain(&pair.right).all(nested) => {
+                Content::Pair(pair) if pair.left.iter().chain(&pair.right).all(nested) => {
                     Some((row, pair.as_ref()))
                 }
-                Body::Code(_) | Body::Pair(_) | Body::Note(_) => None,
+                Content::Code(_) | Content::Context(_) | Content::Pair(_) | Content::Note(_) => {
+                    None
+                }
             })
             .collect()
     }
@@ -1245,9 +1277,11 @@ mod tests {
             .rows
             .iter()
             .position(|row| {
-                row.kind() == RowKind::Moved
-                    && row.text().starts_with('↙')
-                    && row.text().contains(from)
+                row.note().is_some_and(|note| {
+                    note.kind == RowKind::Moved
+                        && note.text.starts_with('↙')
+                        && note.text.contains(from)
+                })
             })
             .unwrap();
         let moved = &shown.rows[note];
@@ -1271,7 +1305,7 @@ mod tests {
             }
             if let Some(left) = &pair.left {
                 let line = left.base.expect("the source side is numbered");
-                assert_eq!(left.code(), source[line], "left line {}", line + 1);
+                assert_eq!(left.borrow().code(), source[line], "left line {}", line + 1);
                 assert_eq!(left.head, None, "left line {} is no target line", line + 1);
                 assert_eq!(
                     left.source.as_ref().map(|source| source.line),
@@ -1285,7 +1319,7 @@ mod tests {
                 let head = right.head.as_ref().expect("the target side is numbered");
                 assert_eq!(head.path, target_path);
                 assert_eq!(
-                    right.code(),
+                    right.borrow().code(),
                     target[head.line],
                     "right line {}",
                     head.line + 1
@@ -1449,12 +1483,12 @@ mod tests {
             build(&crate::rows::Source::Verified(view), &order, &folds),
             SIDE_BY_SIDE,
         );
-        let pairs: Vec<&Pair> = shown
+        let pairs: Vec<&StoredPair> = shown
             .rows
             .iter()
             .filter_map(|row| match &row.body {
-                Body::Pair(pair) => Some(pair.as_ref()),
-                Body::Code(_) | Body::Note(_) => None,
+                Content::Pair(pair) => Some(pair.as_ref()),
+                Content::Context(_) | Content::Code(_) | Content::Note(_) => None,
             })
             .filter(|pair| {
                 pair.left
@@ -1462,7 +1496,7 @@ mod tests {
                     .is_some_and(|left| left.reviewed.is_some())
             })
             .collect();
-        let changed: Vec<(&Cell, &Cell)> = pairs
+        let changed: Vec<(&StoredCell, &StoredCell)> = pairs
             .iter()
             .filter_map(|pair| Some((pair.left.as_ref()?, pair.right.as_ref()?)))
             .filter(|(left, _)| left.kind == RowKind::Removed)

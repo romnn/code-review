@@ -97,26 +97,20 @@ impl ReviewApp {
         let pointed = scroll::whole(y / self.sizes().row_height());
         let row = pointed.min(last_row);
         // A pair's line is painted in its half; any other row across the whole width.
-        let painted_in = match self.rows.row_on_screen(row).map(|row| &row.body) {
-            Some(Body::Pair(_)) if pane == Pane::Diff => column,
+        let shown = (pane == Pane::Diff)
+            .then(|| self.rows.row_on_screen(row))
+            .flatten();
+        let painted_in = match shown.as_ref().map(|row| &row.body) {
+            Some(Body::Pair(_)) => column,
             _ => Column::Whole,
         };
         // The byte of the painted text under the pointer; the layout is of the shown text,
         // whose placeholders and tabs are longer than what they stand for. One of the diff's
         // own rows is laid out as the text around the lists is.
-        let note = match self.rows.screen.get(row) {
-            Some(piece)
-                if pane == Pane::Diff
-                    && self
-                        .rows
-                        .rows
-                        .get(piece.row)
-                        .is_some_and(|row| !row.is_code()) =>
-            {
-                Some(piece.row)
-            }
-            _ => None,
-        };
+        let note = shown
+            .as_ref()
+            .filter(|line| !line.is_code())
+            .map(|line| line.piece.row);
         let byte = match note {
             // Nothing before its text, as on a hunk header's glyph.
             Some(note) => self.around.borrow().get(&(pane, note)).and_then(|shown| {
@@ -144,7 +138,7 @@ impl ReviewApp {
                     None if above => Hit::Start,
                     None => Hit::End,
                 };
-                self.diff_pos(row, column, hit)?
+                self.diff_pos(&shown?, column, hit)?
             }
             Pane::Source => {
                 let len = self.copyable(pane, column, row).map_or(0, str::len);

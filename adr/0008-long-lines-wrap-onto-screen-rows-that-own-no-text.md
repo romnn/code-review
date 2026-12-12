@@ -18,9 +18,15 @@ own, a resize would change what they mean.
 - **`w` wraps long lines of code onto as many rows as they need,** in the diff and in either
   layout, and `w` again cuts them as before. `[diff] wrap` remembers it, and the settings list
   offers it. The whole file as a buffer does not wrap, and keeps `w` as a word motion.
-- **The rows stay what they were; screen rows are a projection of them.** `Layout::rows` keeps
-  every line whole, and `Layout::screen` lays them out on the rows the list scrolls, each a piece
-  of one row, one per row while lines do not wrap. Selections, find matches, copying and search
+- **Each logical row keeps its line whole.** A run of unchanged lines takes one entry backed
+  by the shared file text. It ends where the owner or the correspondence to base or reviewed
+  lines changes. Both layouts count every line in the run, including empty lines. Pairing and
+  spacing move the run as a whole. For drawing and hit testing the model returns the
+  line's borrowed text, the visible byte ranges and each side's line number in one lookup.
+  It adds the offset within the run to each side's first line number.
+- **Screen rows are a projection of logical rows.** Only lines that wrap need stored pieces.
+  Between them each logical row takes one screen row. The file text indexes the maximum width
+  of complete blocks of lines, so projecting a run skips blocks that fit. Selections and matches
   name rows and bytes of their whole lines. Scrolling, hunk ranges, the ruler and pointer
   navigation count screen rows. A front end hands the model a screen row and a byte of the
   piece it drew, and `Model::diff_pos` turns that into a place in the text.
@@ -58,8 +64,9 @@ own, a resize would change what they mean.
 - The window uses the widths of code it has drawn to extend its pan limit when glyph advances
   exceed the cell estimate. It keeps the widest full-width line and widest half as they scroll
   out of view, for the current rows and font. The estimate still covers rows it has yet to draw.
-- Every place that turns a scroll offset into a row goes through `Layout::row_on_screen` or
-  `Layout::first_on_screen`, and every place that scrolls to a row goes through `Layout::starts`.
+- `Layout::row_on_screen` resolves a scroll position to its line. `Layout::first_on_screen`
+  takes a logical row back to its first piece. The file's width index lets the model find
+  the widest visible line and skip blocks that fit without laying out their lines.
 - A piece is a byte of one cell's text, so it carries over to other rows only when the line
   found there is the very same line: the same text of the same line of the same file, on the
   same side (`same_start`); otherwise the line shows from its first piece. Rewrapping keeps it

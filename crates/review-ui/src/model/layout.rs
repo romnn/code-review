@@ -89,11 +89,7 @@ impl Model {
             } else {
                 self.geometry.drawn_code
             };
-            let widest_code = self
-                .rows
-                .widest_code
-                .filter(|_| !wrapped)
-                .map(|(_, cells)| cells);
+            let widest_code = self.rows.widest_code.filter(|_| !wrapped);
             let widest_half = if wrapped { 0 } else { self.rows.widest_half };
             let notes = self.rows.widest_annotation.map_or(0.0, |(_, cells)| {
                 self.geometry.annotation_overflow(&sizes, cells)
@@ -150,7 +146,7 @@ impl Model {
     #[must_use]
     pub fn list_rows(&self, list: List) -> usize {
         match list {
-            List::Diff => self.rows.screen.len(),
+            List::Diff => self.rows.screen_len(),
             List::Buffer => self
                 .buffer
                 .as_ref()
@@ -379,7 +375,7 @@ impl Model {
         let place = diff_anchor(&self.rows, self.diff_scroll.offset());
         // Motion aimed at the old screen rows stops.
         self.diff_scroll.stop();
-        if self.rows.rows.len() >= super::selected::ASYNC_LAYOUT_LINES {
+        if self.rows.row_count() >= super::selected::ASYNC_LAYOUT_LINES {
             self.pending_nav
                 .set_landing(super::selected::ViewLanding::FollowWrap { place });
             self.request_layout();

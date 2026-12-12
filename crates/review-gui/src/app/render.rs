@@ -248,12 +248,12 @@ impl ReviewApp {
                 let frame = code::frame(self, index);
                 let element = match &row.body {
                     Body::Code(cell) => self
-                        .code_row(index, row.file, cell, frame, &colors)
+                        .code_row(index, &row, cell, frame, &colors)
                         .h(px(row_height))
                         .into_any_element(),
-                    Body::Pair(pair) => self.pair_row(index, row.file, pair, frame, &colors),
+                    Body::Pair(pair) => self.pair_row(index, &row, pair, frame, &colors),
                     Body::Note(note) => self
-                        .annotation_row(index, row, note, frame, &colors, cx)
+                        .annotation_row(index, &row, note, frame, &colors, cx)
                         .h(px(row_height))
                         .into_any_element(),
                 };
@@ -272,7 +272,7 @@ impl ReviewApp {
     pub(super) fn code_cell(
         &self,
         index: usize,
-        file: usize,
+        line: &Row,
         cell: &Cell,
         column: Column,
         band: Option<review_ui::color::Hsla>,
@@ -283,7 +283,7 @@ impl ReviewApp {
             colors,
             At {
                 row: index,
-                file,
+                line,
                 column,
             },
             cell,
@@ -309,7 +309,7 @@ impl ReviewApp {
             layout: styled.layout().clone(),
             width_probe: self.rows.wrapped.is_none().then(|| {
                 let cells = match column {
-                    Column::Whole => self.rows.widest_code.map_or(0, |(_, cells)| cells),
+                    Column::Whole => self.rows.widest_code.unwrap_or_default(),
                     Column::Left | Column::Right => self.rows.widest_half,
                 };
                 self.code_widths
@@ -354,13 +354,13 @@ impl ReviewApp {
     fn code_row(
         &self,
         index: usize,
-        file: usize,
+        line: &Row,
         cell: &Cell,
         frame: Frame,
         colors: &Palette,
     ) -> Div {
         let (parts, layout) =
-            self.code_cell(index, file, cell, Column::Whole, frame.band(colors), colors);
+            self.code_cell(index, line, cell, Column::Whole, frame.band(colors), colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()
@@ -411,7 +411,7 @@ impl ReviewApp {
         let width = f32::from(self.lists.handles.diff.viewport_bounds().size.width);
         let pan = paint::annotation::note_pan(self, width, self.reach(&shown));
         // The row its text is selected and copied by.
-        let at = self.rows.screen.get(index).map_or(index, |piece| piece.row);
+        let at = row.piece.row;
         match shown {
             Annotation::Spacer => base,
             // A file's path, flush with the file header's path above the diff.
@@ -436,7 +436,7 @@ impl ReviewApp {
                 .hover(|row| row.bg(to_gpui(colors.band)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.update_model(window, cx, |model| {
-                        if let Some(row) = model.rows.screen.get(index).map(|piece| piece.row) {
+                        if let Some(row) = model.rows.rows_on_screen(index..index + 1).next() {
                             model.expand_gap(row);
                         }
                     });

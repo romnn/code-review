@@ -50,8 +50,8 @@ pub fn draw(
     let list = panes.list;
     let background = opaque(palette.background);
     painter.fill(list, background);
-    let first = first_row(model, List::Diff).min(model.rows.screen.len());
-    let end = (first + usize::from(list.height)).min(model.rows.screen.len());
+    let first = first_row(model, List::Diff).min(model.list_rows(List::Diff));
+    let end = (first + usize::from(list.height)).min(model.list_rows(List::Diff));
     let visible = if list.width > 0 {
         first..end
     } else {
@@ -69,15 +69,13 @@ pub fn draw(
             area: list,
             text_offset,
         };
-        let text = draw_row(painter, model, palette, row, at, background);
+        let text = draw_row(painter, model, palette, &row, at, background);
         // By row, from the first on screen: a wrapped line's screen rows are one row.
-        let Some(piece) = model.rows.screen.get(index) else {
-            continue;
-        };
+        let line = row.piece.row;
         if drawn.rows.is_empty() {
-            drawn.first = piece.row;
+            drawn.first = line;
         }
-        let slot = piece.row.saturating_sub(drawn.first);
+        let slot = line.saturating_sub(drawn.first);
         if drawn.rows.len() <= slot {
             drawn.rows.resize(slot + 1, DrawnRow::default());
         }
@@ -136,10 +134,8 @@ fn draw_row(
                 let (start, end) = selection.ordered();
                 selection.pane == Pane::Diff && start.row == end.row
             });
-            let shown_row = model.rows.screen.get(at.index).map(|piece| piece.row);
             if let Some(selection) = selected
-                && let Some(row) = shown_row
-                && let Some(bytes) = selection.range_in_row(row, text.len())
+                && let Some(bytes) = selection.range_in_row(row.piece.row, text.len())
             {
                 let cells = DisplayLine::new(&text).cells(bytes);
                 let from = x.saturating_add(u16::try_from(cells.start).unwrap_or(u16::MAX));
@@ -185,8 +181,7 @@ fn text_span(shown: &Annotation, area: Rect, pan: NotePan) -> Option<(u16, u16)>
 
 /// The first cell of the text that one of the tool's own rows, screen row `screen` of the
 /// diff, draws in the list `area`, where a press on it is resolved.
-pub fn note_text_at(model: &Model, screen: usize, area: Rect) -> Option<u16> {
-    let row = model.rows.row_on_screen(screen)?;
+pub fn note_text_at(model: &Model, row: &Row, area: Rect) -> Option<u16> {
     let note = row.note()?;
     let shown = annotation::annotation(model, &Palette::of(model), row, note);
     let pan = annotation::note_pan(model, model.geometry().diff_list, f32::from(reach(&shown)));
@@ -223,7 +218,7 @@ fn code_row(
         palette,
         At {
             row: at.index,
-            file: row.file,
+            line: row,
             column: Column::Whole,
         },
         cell,
@@ -399,7 +394,7 @@ fn pair_row(
             palette,
             At {
                 row: at.index,
-                file: row.file,
+                line: row,
                 column,
             },
             cell,
@@ -899,16 +894,15 @@ mod tests {
         let text = "abc漢XY";
         let cell = Cell {
             kind: review_ui::rows::RowKind::Added,
-            text: text.to_owned(),
+            text,
             content_len: text.len(),
-            highlights: std::iter::once(6..8).collect(),
-            deleted: Vec::new(),
+            highlights: std::slice::from_ref(&(6..8)),
+            deleted: &[],
             head: None,
             base: None,
             quiet: false,
             moved: false,
             reviewed: None,
-            slot: None,
             source: None,
         };
         let shown = 0..text.len();

@@ -147,14 +147,31 @@ impl RowKey {
         }
     }
 
-    /// Whether `row` shows the same line of code.
-    fn same_line(&self, row: &Row) -> bool {
+    /// The first source row in this entry that shows the same line of code.
+    fn same_line(&self, row: &Row, count: usize) -> Option<usize> {
         let line = self.line;
         let other = Line::of(row);
-        other.nested == line.nested
-            && ((line.head.is_some() && other.head == line.head)
-                || (line.base.is_some() && other.base == line.base)
-                || (line.reviewed.is_some() && other.reviewed == line.reviewed))
+        if other.nested != line.nested {
+            return None;
+        }
+        let offset = |wanted: Option<usize>, first: Option<usize>| wanted?.checked_sub(first?);
+        let reviewed =
+            line.reviewed
+                .zip(other.reviewed)
+                .and_then(|((unit, at), (other, first))| {
+                    (unit == other).then_some(())?;
+                    at.checked_sub(first)
+                });
+        [
+            offset(line.head, other.head),
+            offset(line.base, other.base),
+            reviewed,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|&offset| offset < count)
+        .min()
+        .map(|offset| row.source + offset)
     }
 
     /// The unit the row belongs to.
@@ -190,10 +207,9 @@ impl RowKey {
     #[must_use]
     pub(crate) fn find_line(&self, layout: &Layout) -> Option<usize> {
         layout
-            .rows
-            .iter()
-            .find(|row| row.unit == self.unit && self.same_line(row))
-            .map(|row| row.source)
+            .entries()
+            .filter(|(_, row)| row.unit == self.unit)
+            .find_map(|(range, row)| self.same_line(&row, range.len()))
             .or_else(|| self.line_in(layout, self.file_in(layout)))
     }
 
@@ -201,29 +217,28 @@ impl RowKey {
     fn line_in(&self, layout: &Layout, file: Option<usize>) -> Option<usize> {
         let file = file?;
         layout
-            .rows
-            .iter()
-            .find(|row| row.file == file && self.same_line(row))
-            .map(|row| row.source)
+            .entries()
+            .filter(|(_, row)| row.file == file)
+            .find_map(|(range, row)| self.same_line(&row, range.len()))
     }
 
     /// The unified row of `layout` that shows the same line, as [`Self::find_line`] finds it;
     /// or else the header of the same unit.
     #[must_use]
     pub(crate) fn find(&self, layout: &Layout) -> Option<usize> {
-        let rows = &layout.rows;
         // A file's header names its file; a single file's diff has none, so there the unit's
         // place stands for it, as below.
         if self.file_header
             && let Some(file) = self.file_in(layout)
-            && let Some(header) = rows
-                .iter()
-                .find(|row| row.kind() == RowKind::FileHeader && row.file == file)
+            && let Some((_, header)) = layout
+                .entries()
+                .find(|(_, row)| row.kind() == RowKind::FileHeader && row.file == file)
         {
             return Some(header.source);
         }
         self.find_line(layout).or_else(|| {
-            rows.get(*layout.unit_rows.get(&self.unit)?)
+            layout
+                .row(*layout.unit_rows.get(&self.unit)?)
                 .map(|row| row.source)
         })
     }
@@ -234,7 +249,7 @@ impl RowKey {
         layout
             .unit_rows
             .get(&self.unit)
-            .and_then(|&row| layout.rows.get(row))
+            .and_then(|&row| layout.row(row))
             .map(|row| row.file)
             .or_else(|| self.file_at_path(layout))
     }
@@ -314,15 +329,15 @@ pub(crate) fn opening(
 #[must_use]
 pub(crate) fn diff_anchor(layout: &Layout, offset: f64) -> DiffAnchor {
     let top = Anchor::at(offset);
-    let Some(piece) = layout.screen.get(top.row) else {
+    let Some(row) = layout.row_on_screen(top.row) else {
         return DiffAnchor::default();
     };
     DiffAnchor {
         top: Anchor {
-            row: layout.rows.get(piece.row).map_or(0, |row| row.source),
+            row: row.source,
             ..top
         },
-        start: piece.start(),
+        start: row.piece.start(),
     }
 }
 
@@ -339,14 +354,14 @@ pub(crate) fn same_start(
     new: &Layout,
     source: usize,
 ) -> Option<(usize, usize)> {
-    let piece = old.screen.get(screen)?;
+    let before = old.row_on_screen(screen)?;
+    let piece = &before.piece;
     let (side, byte) = piece.start()?;
-    let row = *new.projected.get(source)?;
+    let row = new.projected_row(source)?;
     if std::ptr::eq(old, new) {
         return (row == piece.row).then_some((side, byte));
     }
-    let before = old.rows.get(piece.row)?;
-    let after = new.rows.get(row)?;
+    let after = new.row(row)?;
     let text = before
         .sides()
         .get(side)
@@ -373,7 +388,7 @@ pub(crate) fn same_start(
 /// row that shows its byte, or else the row's first, as when the line no longer has that side.
 #[must_use]
 pub(crate) fn diff_offset(layout: &Layout, anchor: DiffAnchor) -> f64 {
-    let row = layout.projected.get(anchor.top.row).copied().unwrap_or(0);
+    let row = layout.projected_row(anchor.top.row).unwrap_or(0);
     let screen = match anchor.start {
         Some((side, byte)) => layout.screen_row_of(row, side, byte),
         None => layout.first_on_screen(row),
@@ -469,7 +484,7 @@ impl Model {
             // Every list back at its row, within the new extent. Rows laid out with other folds
             // are other rows, so the diff's line is found again by what it showed.
             let top = before.row_on_screen(diff.row);
-            let source = match top.map(|row| RowKey::of(&before, row)) {
+            let source = match top.as_ref().map(|row| RowKey::of(&before, row)) {
                 Some(key)
                     if self.folds.approved != approved
                         || self.policy() != policy
@@ -599,22 +614,21 @@ mod tests {
         let folded = lay_out(Approved::Folded);
 
         let unit = folded.hunks[1].unit;
-        let header = RowKey::of(&folded, &folded.rows[folded.unit_rows[&unit]]);
+        let header = RowKey::of(&folded, &folded.row(folded.unit_rows[&unit]).unwrap());
         assert_eq!(header.find(&shown), Some(shown.unit_rows[&unit]));
 
         // The unit is the engine's reflow, whose lines show once in their new layout.
-        let added = shown
-            .rows
-            .iter()
-            .find(|row| row.unit == unit && row.kind() == RowKind::Edited)
+        let (_, added) = shown
+            .entries()
+            .find(|(_, row)| row.unit == unit && row.kind() == RowKind::Edited)
             .unwrap();
         assert_eq!(
-            RowKey::of(&shown, added).find(&shown),
+            RowKey::of(&shown, &added).find(&shown),
             Some(added.source),
             "a line finds itself"
         );
         assert_eq!(
-            RowKey::of(&shown, added).find(&folded),
+            RowKey::of(&shown, &added).find(&folded),
             Some(folded.unit_rows[&unit]),
             "a folded line gives way to its unit's header"
         );

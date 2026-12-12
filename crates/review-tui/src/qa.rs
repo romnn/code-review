@@ -549,7 +549,7 @@ impl CellScreen<'_> {
 impl review_ui::qa::Screen for CellScreen<'_> {
     fn rows(&self) -> Range<usize> {
         let first = first_row(self.model, List::Diff);
-        let end = (first + usize::from(self.list().height)).min(self.model.rows.screen.len());
+        let end = (first + usize::from(self.list().height)).min(self.model.list_rows(List::Diff));
         first.min(end)..end
     }
 

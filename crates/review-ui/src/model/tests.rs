@@ -338,7 +338,7 @@ fn present_at_scroll_offset(model: &mut Model) {
         FrontEnd::Terminal => first + scroll::whole_rows(height),
         FrontEnd::Window => scroll::whole_rows((offset + height).ceil()),
     }
-    .min(model.rows.screen.len());
+    .min(model.rows.screen_len());
     let painted = if model.list_shown(List::Diff) {
         first.min(end)..end
     } else {
@@ -463,7 +463,11 @@ fn a_held_key_shows_each_file_at_once() {
         let path = path_at(host.model(), position);
         assert_eq!(host.model().selected.as_deref(), Some(path.as_str()));
         assert_eq!(host.model().rows.files[0].path, path);
-        assert_ne!(host.model().rows.rows.len(), 0, "the diff is built at once");
+        assert_ne!(
+            host.model().rows.row_count(),
+            0,
+            "the diff is built at once"
+        );
     }
     assert!(
         host.timers.is_empty(),
@@ -1928,7 +1932,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
         model.hunk_rows[hunk]
             .clone()
             .filter_map(|index| {
-                let row = &model.rows.rows[index];
+                let row = model.rows.row_on_screen(index).unwrap();
                 let cell = row.cells().next()?;
                 matches!(
                     cell.kind,
@@ -1937,7 +1941,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
                 .then(|| {
                     let at = At {
                         row: index,
-                        file: row.file,
+                        line: &row,
                         column: Column::Whole,
                     };
                     (
@@ -2052,13 +2056,13 @@ fn marked_words_show_on_marks_in_the_themes_colors() {
                 let palette = Palette::of(model);
                 let mut marked = 0;
                 for index in model.hunk_rows[2].clone() {
-                    let row = &model.rows.rows[index];
+                    let row = model.rows.row_on_screen(index).unwrap();
                     let Some(cell) = row.cells().next() else {
                         continue;
                     };
                     let at = At {
                         row: index,
-                        file: row.file,
+                        line: &row,
                         column: Column::Whole,
                     };
                     let painted = code_cell(model, &palette, at, cell);
@@ -2081,7 +2085,7 @@ fn marked_words_show_on_marks_in_the_themes_colors() {
                         let line = painted.background.unwrap_or(palette.background);
                         composite(editor, palette.mark(line, hue))
                     });
-                    for word in &cell.highlights {
+                    for word in cell.highlights {
                         for stretch in flat.iter().filter(|stretch| {
                             stretch.range.start < word.end && word.start < stretch.range.end
                         }) {
@@ -2134,7 +2138,8 @@ fn selection_and_flash_change_only_backgrounds() {
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
     let rows = host.model().hunk_rows[2].clone();
-    let (first, last) = (rows.start, rows.end - 1);
+    let lines = host.model().rows.rows_on_screen(rows.clone());
+    let (first, last) = (lines.start, lines.end - 1);
     let end = host
         .model()
         .copyable(Pane::Diff, Column::Whole, last)
@@ -2193,6 +2198,10 @@ fn same(one: crate::color::Hsla, other: crate::color::Hsla) -> bool {
     one.to_rgb().to_bytes() == other.to_rgb().to_bytes()
 }
 
+fn screen_rows(model: &Model) -> impl Iterator<Item = (usize, rows::Row<'_>)> {
+    (0..model.rows.screen_len()).map(|index| (index, model.rows.row_on_screen(index).unwrap()))
+}
+
 /// The code rows of `rows` as drawn, byte by byte: each character's color and what it stands
 /// on, opaque.
 fn painted_bytes(
@@ -2204,11 +2213,11 @@ fn painted_bytes(
     let palette = Palette::of(model);
     let editor = palette.background.to_rgb();
     rows.filter_map(|index| {
-        let row = &model.rows.rows[index];
+        let row = model.rows.row_on_screen(index).unwrap();
         let cell = row.cells().next()?;
         let at = At {
             row: index,
-            file: row.file,
+            line: &row,
             column: Column::Whole,
         };
         let painted = code_cell(model, &palette, at, cell);
@@ -2444,26 +2453,24 @@ fn painted_line(
 ) -> (crate::paint::code::CodeCell, Vec<std::ops::Range<usize>>) {
     use crate::paint::code::{At, code_cell};
     let side = usize::from(column == Column::Right);
-    let (index, row, cell) = model
-        .rows
-        .rows
-        .iter()
-        .enumerate()
+    screen_rows(model)
         .find_map(|(index, row)| {
             let cell = match column {
                 Column::Whole => row.cells().next(),
                 Column::Left | Column::Right => row.sides()[side],
             }?;
-            cell.text.starts_with(start).then_some((index, row, cell))
+            if !cell.text.starts_with(start) {
+                return None;
+            }
+            let at = At {
+                row: index,
+                line: &row,
+                column,
+            };
+            let painted = code_cell(model, &crate::paint::Palette::of(model), at, cell);
+            Some((painted, cell.highlights.to_vec()))
         })
-        .unwrap();
-    let at = At {
-        row: index,
-        file: row.file,
-        column,
-    };
-    let painted = code_cell(model, &crate::paint::Palette::of(model), at, cell);
-    (painted, cell.highlights.clone())
+        .unwrap()
 }
 
 /// What the text at byte `byte` of `line` is painted on, by its runs.
@@ -2605,16 +2612,12 @@ fn moved_code_shows_in_the_move_color() {
     let mut host = Host::open_with(demo(dir.path()), whole_file());
     let painted = |model: &Model| -> Vec<(rows::RowKind, bool, Option<crate::color::Hsla>, Piece)> {
         let palette = Palette::of(model);
-        model
-            .rows
-            .rows
-            .iter()
-            .enumerate()
+        screen_rows(model)
             .filter_map(|(index, row)| {
                 let cell = row.cells().next()?;
                 let at = At {
                     row: index,
-                    file: row.file,
+                    line: &row,
                     column: Column::Whole,
                 };
                 let painted = code_cell(model, &palette, at, cell);
@@ -2657,21 +2660,18 @@ fn moved_code_shows_in_the_move_color() {
     }
     // The edited line shows once among them, in the move's color, what it deleted shown
     // deleted on its mark and what it inserted marked.
-    let (index, cell) = model
-        .rows
-        .rows
-        .iter()
-        .enumerate()
-        .find_map(|(index, row)| {
-            let cell = row.cells().next()?;
-            (cell.moved && !cell.deleted.is_empty()).then_some((index, cell))
+    let (index, row) = screen_rows(model)
+        .find(|(_, row)| {
+            row.cells()
+                .any(|cell| cell.moved && !cell.deleted.is_empty())
         })
         .expect("a line the move edited shows once");
+    let cell = row.cells().next().unwrap();
     assert_eq!(cell.kind, rows::RowKind::NestedSame);
     assert_ne!(cell.highlights.len(), 0, "it inserted something");
     let at = At {
         row: index,
-        file: model.rows.rows[index].file,
+        line: &row,
         column: Column::Whole,
     };
     let painted = code_cell(model, &palette, at, cell);
@@ -2709,25 +2709,35 @@ fn enter_follows_each_move_of_a_hunk_in_turn() {
             format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
         })
         .collect();
+    let prefix = indoc! {"
+        // This unchanged line wraps before the two move notes.
+        // Both belong to the same hunk.
+
+        fn keep() {
+    "};
     let review = review_of(
         dir.path(),
         &[
-            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
+            ("a.rs", [prefix, &lines.concat(), "}\n"].concat()),
             ("b.rs", "fn b() {}\n".to_owned()),
             ("d.rs", "fn d() {}\n".to_owned()),
         ],
         &[
-            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
+            ("a.rs", [prefix, "}\n"].concat()),
             ("b.rs", ["fn b() {}\n", &lines[0..3].concat()].concat()),
             ("d.rs", ["fn d() {}\n", &lines[5..8].concat()].concat()),
         ],
     );
-    let mut host = Host::open(review);
+    let mut settings = whole_file();
+    settings.appearance.applied.wrap = true;
+    let mut host = Host::open_with(review, settings);
     let mut followed = Vec::new();
     for _ in 0..3 {
         host.update(|model| model.show_file("a.rs"));
         host.dispatch(Action::FocusDiff);
         lay_out(&mut host);
+        let first = host.model().hunk_rows[0].start;
+        assert!(host.model().rows.line_at(first).unwrap() < first);
         host.update(|model| model.select_hunk(0));
         host.dispatch(Action::Activate);
         followed.push(host.model().shown_file().unwrap_or_default().to_owned());
@@ -2826,7 +2836,7 @@ fn enter_brings_the_followed_move_into_view() {
     // The note of the move followed, the first block's, which arrives last.
     let row = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .position(|row| {
             row.note()
@@ -2880,7 +2890,7 @@ fn enter_brings_the_other_end_of_a_same_file_move_into_view() {
         let unit = model.rows.hunks[to].unit;
         let row = model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .position(|row| row.unit == unit && row.note().is_some_and(|note| note.link.is_some()))
             .expect("the move note at the selected end");
@@ -2910,7 +2920,7 @@ fn a_rust_reindent_in_place_is_no_move() {
     let model = host.model();
     let notes: Vec<String> = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter(|row| row.kind() == rows::RowKind::Moved)
         .map(|row| row.text().to_owned())
@@ -2920,7 +2930,7 @@ fn a_rust_reindent_in_place_is_no_move() {
     for text in ["reason: reason.into()", "still free"] {
         let shown: Vec<(rows::RowKind, bool)> = model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter_map(|row| row.cells().next())
             .filter(|cell| cell.text.contains(text))
@@ -2943,17 +2953,17 @@ fn a_python_reindent_shows_each_line_once() {
     assert!(
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .all(|row| row.kind() != rows::RowKind::Moved)
     );
     let shown: Vec<(rows::RowKind, Vec<std::ops::Range<usize>>)> = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter_map(|row| row.cells().next())
         .filter(|cell| cell.text.contains("return max(values) - min(values)"))
-        .map(|cell| (cell.kind, cell.highlights.clone()))
+        .map(|cell| (cell.kind, cell.highlights.to_vec()))
         .collect();
     assert_eq!(
         shown,
@@ -3130,8 +3140,8 @@ fn a_copy_flashes_what_it_copied() {
     host.present_current();
     host.dispatch(Action::Copy);
     assert_eq!(host.model().flash_ends(), None);
-    let (row, struck) = (0..host.model().rows.rows.len())
-        .find_map(|row| match &host.model().rows.rows[row].body {
+    let (row, struck) = (0..host.model().rows.row_count())
+        .find_map(|row| match &host.model().rows.row(row).unwrap().body {
             rows::Body::Code(cell) => Some((row, cell.deleted.first()?.clone())),
             rows::Body::Pair(_) | rows::Body::Note(_) => None,
         })
@@ -3314,10 +3324,13 @@ fn without_navigate_a_press_only_selects() {
     host.present_current();
     host.dispatch(Action::FirstHunk);
     let hunk = host.model().hunk().unwrap();
-    let other = (0..host.model().rows.rows.len())
+    let other = (0..host.model().rows.row_count())
         .rev()
         .find(|&other| {
-            host.model().rows.rows[other]
+            host.model()
+                .rows
+                .row(other)
+                .unwrap()
                 .hunk
                 .is_some_and(|found| found != hunk)
         })
@@ -3714,7 +3727,7 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
     assert_eq!(model.folder(), Some("native"));
     let row = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .position(|row| {
             row.kind() == rows::RowKind::FileHeader
@@ -3726,7 +3739,11 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
     let screen = model.rows.screen_rows(row).start;
     // On `bridge`, where a word would stop at the `/` and the `.`.
     let pos = model
-        .diff_pos(screen, Column::Whole, Hit::Byte("native/br".len()))
+        .diff_pos(
+            &model.rows.row_on_screen(screen).unwrap(),
+            Column::Whole,
+            Hit::Byte("native/br".len()),
+        )
         .unwrap();
     click_times(
         &mut host,
@@ -3747,7 +3764,7 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
     assert_eq!(host.copied.last().unwrap(), "native/");
 
     let model = host.model();
-    let code = (0..model.rows.rows.len())
+    let code = (0..model.rows.row_count())
         .find(|&row| {
             model
                 .copyable(Pane::Diff, Column::Whole, row)
@@ -3781,7 +3798,7 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     let model = host.model();
     let row = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .position(|row| row.kind() == rows::RowKind::Header)
         .expect("engine.rs has a hunk header");
@@ -3838,7 +3855,10 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     host.present_current();
     host.dispatch(Action::ToggleFold);
     lay_out(&mut host);
-    assert!(host.model().rows.rows[row].is_code(), "the hunk unfolded");
+    assert!(
+        host.model().rows.row(row).unwrap().is_code(),
+        "the hunk unfolded"
+    );
     assert!(
         host.model().selection().is_some(),
         "until the next frame, whose text drops it"
@@ -3884,13 +3904,19 @@ fn a_double_click_off_text_copies_nothing() {
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
     let model = host.model();
-    let note = (0..model.rows.screen.len())
+    let note = (0..model.rows.screen_len())
         .find(|&screen| {
             let row = model.rows.row_on_screen(screen).unwrap();
             matches!(&row.body, rows::Body::Note(note) if note.kind != rows::RowKind::Gap)
         })
         .expect("the diff has an annotation");
-    let pos = model.diff_pos(note, Column::Whole, Hit::End).unwrap();
+    let pos = model
+        .diff_pos(
+            &model.rows.row_on_screen(note).unwrap(),
+            Column::Whole,
+            Hit::End,
+        )
+        .unwrap();
     double_click(
         &mut host,
         TextPress {
@@ -4581,10 +4607,10 @@ fn without_select_a_press_only_navigates() {
     engine_line(&mut host);
     host.dispatch(Action::FirstHunk);
     let first = host.model().hunk().unwrap();
-    let (row, hunk) = (0..host.model().rows.rows.len())
+    let (row, hunk) = (0..host.model().rows.row_count())
         .rev()
         .find_map(|row| {
-            let hunk = host.model().rows.rows[row].hunk?;
+            let hunk = host.model().rows.row(row).unwrap().hunk?;
             (hunk != first).then_some((row, hunk))
         })
         .unwrap();
@@ -4628,10 +4654,11 @@ fn engine_line(host: &mut Host) -> (usize, String) {
     host.present_current();
     host.dispatch(Action::FocusDiff);
     let model = host.model();
-    (0..model.rows.rows.len())
+    (0..model.rows.row_count())
         .find_map(|row| {
             let code = model.copyable(Pane::Diff, Column::Whole, row)?;
-            (model.rows.rows[row].is_code() && code.len() > 4).then(|| (row, code.to_owned()))
+            (model.rows.row(row).unwrap().is_code() && code.len() > 4)
+                .then(|| (row, code.to_owned()))
         })
         .unwrap()
 }
@@ -4673,7 +4700,7 @@ fn the_pan_reaches_the_end_of_every_note() {
         model
             .rows
             .widest_code
-            .is_none_or(|(_, cells)| scroll::rows(cells) < CODE_ROOM)
+            .is_none_or(|cells| scroll::rows(cells) < CODE_ROOM)
     );
     assert!(model.diff_text().extent() >= overflow);
 
@@ -4698,7 +4725,7 @@ fn notes_move_with_the_code_until_their_end_shows() {
     let pans = |model: &Model| -> Vec<(usize, NotePan)> {
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter_map(|row| match &row.body {
                 rows::Body::Note(note) => {
@@ -4717,8 +4744,7 @@ fn notes_move_with_the_code_until_their_end_shows() {
     let unpanned = pans(host.model());
     assert!(unpanned.iter().all(|(_, pan)| pan.shift == 0.0));
     let (widest, _) = host.model().rows.widest_annotation.unwrap();
-    let Some(rows::Body::Note(note)) = host.model().rows.rows.get(widest).map(|row| &row.body)
-    else {
+    let Some(rows::Body::Note(note)) = host.model().rows.row(widest).map(|row| row.body) else {
         panic!("the widest annotation is a note");
     };
     assert!(
@@ -4803,7 +4829,7 @@ fn notes_move_by_what_they_draw() {
 
 /// The first row of `layout` whose line wraps, with its screen rows.
 fn wrapped_row(layout: &rows::Layout) -> (usize, std::ops::Range<usize>) {
-    (0..layout.rows.len())
+    (0..layout.row_count())
         .map(|row| (row, layout.screen_rows(row)))
         .find(|(_, screen)| screen.len() > 1)
         .unwrap()
@@ -4819,15 +4845,17 @@ fn long_lines_wrap_and_still_copy_as_lines() {
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
-    let rows = host.model().rows.rows.len();
+    let rows = host.model().rows.row_count();
     host.dispatch(Action::ToggleWrap);
     lay_out(&mut host);
     let model = host.model();
     assert!(model.look().wrap);
-    assert!(model.rows.screen.len() > rows, "long lines take more rows");
-    assert_eq!(model.rows.rows.len(), rows, "the rows stay");
-    for screen in 0..model.rows.screen.len() {
-        let shown = model.diff_shown(screen, Column::Whole).unwrap_or_default();
+    assert!(model.rows.screen_len() > rows, "long lines take more rows");
+    assert_eq!(model.rows.row_count(), rows, "the rows stay");
+    for screen in 0..model.rows.screen_len() {
+        let shown = model
+            .diff_shown(&model.rows.row_on_screen(screen).unwrap(), Column::Whole)
+            .unwrap_or_default();
         assert!(
             crate::paint::display::display_width(shown) <= 40,
             "{shown:?} fits its room"
@@ -4840,18 +4868,35 @@ fn long_lines_wrap_and_still_copy_as_lines() {
     assert_eq!(host.model().code_offset(), 0.0);
     let model = host.model();
     let (row, screen) = wrapped_row(&model.rows);
-    let rows::Body::Code(cell) = &model.rows.rows[row].body else {
+    let rows::Body::Code(cell) = &model.rows.row(row).unwrap().body else {
         panic!("a wrapped line across the width");
     };
     let code = cell.code().to_owned();
-    let second = model.rows.screen[screen.start + 1].shown[0]
+    let second = model
+        .rows
+        .row_on_screen(screen.start + 1)
+        .unwrap()
+        .piece
+        .shown[0]
         .clone()
         .unwrap();
-    let start = model.diff_pos(screen.start, Column::Whole, Hit::Byte(0));
-    let end = model.diff_pos(screen.start + 1, Column::Whole, Hit::End);
+    let start = model.diff_pos(
+        &model.rows.row_on_screen(screen.start).unwrap(),
+        Column::Whole,
+        Hit::Byte(0),
+    );
+    let end = model.diff_pos(
+        &model.rows.row_on_screen(screen.start + 1).unwrap(),
+        Column::Whole,
+        Hit::End,
+    );
     assert_eq!(start, Some(TextPos { row, col: 0 }));
     assert_eq!(
-        model.diff_pos(screen.start, Column::Whole, Hit::Byte(1000)),
+        model.diff_pos(
+            &model.rows.row_on_screen(screen.start).unwrap(),
+            Column::Whole,
+            Hit::Byte(1000)
+        ),
         Some(TextPos {
             row,
             col: second.start
@@ -4874,7 +4919,7 @@ fn long_lines_wrap_and_still_copy_as_lines() {
     host.dispatch(Action::ToggleWrap);
     lay_out(&mut host);
     let model = host.model();
-    assert_eq!(model.rows.screen.len(), rows);
+    assert_eq!(model.rows.screen_len(), rows);
     assert_eq!(model.rows.wrapped, None);
     assert!(
         model.unified_text.extent() > wrapped_extent,
@@ -4896,13 +4941,19 @@ fn a_look_change_keeps_the_wrapped_piece_at_the_top() {
     let (row, screen) = wrapped_row(&host.model().rows);
     host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
     // The byte of the line at the top, and whether the top shows it.
-    let byte = host.model().rows.screen[screen.start + 1].shown[0]
+    let byte = host
+        .model()
+        .rows
+        .row_on_screen(screen.start + 1)
+        .unwrap()
+        .piece
+        .shown[0]
         .clone()
         .unwrap()
         .start;
     let shows = |model: &Model| {
         let top = scroll::whole_rows(model.diff_scroll.offset());
-        let piece = &model.rows.screen[top];
+        let piece = &model.rows.row_on_screen(top).unwrap().piece;
         piece.row == row && piece.shown[0].clone().unwrap().contains(&byte)
     };
     host.dispatch(Action::ToggleDiffStyle);
@@ -4937,19 +4988,17 @@ fn a_finished_side_shows_no_change_bar() {
     let model = host.model();
     let palette = Palette::of(model);
     // A screen row with a line on its left whose piece ended on an earlier screen row.
-    let (screen, cell, file) = (0..model.rows.screen.len())
+    let (screen, line) = (0..model.rows.screen_len())
         .find_map(|screen| {
-            let piece = &model.rows.screen[screen];
-            let row = &model.rows.rows[piece.row];
-            let cell = row.sides()[0].filter(|_| piece.shown[0].is_none())?;
-            cell.kind
-                .ne(&rows::RowKind::Context)
-                .then_some((screen, cell, row.file))
+            let line = model.rows.row_on_screen(screen)?;
+            let cell = line.sides()[0].filter(|_| line.piece.shown[0].is_none())?;
+            (cell.kind != rows::RowKind::Context).then_some((screen, line))
         })
         .unwrap();
+    let cell = line.sides()[0].unwrap();
     let at = At {
         row: screen,
-        file,
+        line: &line,
         column: Column::Left,
     };
     let painted = code_cell(model, &palette, at, cell);
@@ -4979,14 +5028,14 @@ fn another_layout_shows_the_wrapped_line_from_its_start() {
     };
     host.update(|model| layout_frame(model, narrow, Instant::now()));
     let model = host.model();
-    let (row, screen) = (0..model.rows.rows.len())
+    let (row, screen) = (0..model.rows.row_count())
         .map(|row| (row, model.rows.screen_rows(row)))
         .find(|&(row, ref screen)| {
-            screen.len() > 1 && model.rows.rows[row].kind() == rows::RowKind::Added
+            screen.len() > 1 && model.rows.row(row).unwrap().kind() == rows::RowKind::Added
         })
         .unwrap();
-    let line = model.rows.rows[row].sides()[0]
-        .and_then(|cell| cell.head.clone())
+    let line = model.rows.row(row).unwrap().sides()[0]
+        .and_then(|cell| cell.head)
         .unwrap()
         .line;
     host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
@@ -4995,9 +5044,9 @@ fn another_layout_shows_the_wrapped_line_from_its_start() {
     let model = host.model();
     assert!(model.side_by_side());
     let top = scroll::whole_rows(model.diff_scroll.offset());
-    let piece = &model.rows.screen[top];
-    let head = model.rows.rows[piece.row].sides()[1]
-        .and_then(|cell| cell.head.clone())
+    let piece = &model.rows.row_on_screen(top).unwrap().piece;
+    let head = model.rows.row(piece.row).unwrap().sides()[1]
+        .and_then(|cell| cell.head)
         .map(|head| head.line);
     assert_eq!(head, Some(line), "the same line at the top");
     assert_eq!(
@@ -5027,14 +5076,14 @@ fn a_remembered_place_shows_the_wrapped_line_from_its_start() {
     };
     host.update(|model| layout_frame(model, short, Instant::now()));
     let model = host.model();
-    let (row, screen) = (0..model.rows.rows.len())
+    let (row, screen) = (0..model.rows.row_count())
         .map(|row| (row, model.rows.screen_rows(row)))
         .find(|&(row, ref screen)| {
-            screen.len() > 1 && model.rows.rows[row].kind() == rows::RowKind::Added
+            screen.len() > 1 && model.rows.row(row).unwrap().kind() == rows::RowKind::Added
         })
         .unwrap();
-    let line = model.rows.rows[row].sides()[0]
-        .and_then(|cell| cell.head.clone())
+    let line = model.rows.row(row).unwrap().sides()[0]
+        .and_then(|cell| cell.head)
         .unwrap()
         .line;
     host.update(|model| model.drag_list_to(List::Diff, scroll::rows(screen.start + 1)));
@@ -5045,9 +5094,9 @@ fn a_remembered_place_shows_the_wrapped_line_from_its_start() {
     host.update(|model| layout_frame(model, short, Instant::now()));
     let model = host.model();
     let top = scroll::whole_rows(model.diff_scroll.offset());
-    let piece = &model.rows.screen[top];
-    let head = model.rows.rows[piece.row].sides()[1]
-        .and_then(|cell| cell.head.clone())
+    let piece = &model.rows.row_on_screen(top).unwrap().piece;
+    let head = model.rows.row(piece.row).unwrap().sides()[1]
+        .and_then(|cell| cell.head)
         .map(|head| head.line);
     assert_eq!(head, Some(line), "the same line at the top");
     assert!(model.rows.starts_row(top), "from its start");
@@ -5065,36 +5114,46 @@ fn a_piece_carries_over_only_to_the_same_line() {
     host.update(|model| model.show_file("src/engine.rs"));
     host.dispatch(Action::ToggleWrap);
     lay_out(&mut host);
-    let old = host.model().rows.as_ref().clone();
-    let (row, screen) = wrapped_row(&old);
-    let second = screen.start + 1;
-    let source = old.rows[row].source;
-    let start = old.screen[second].start();
+    let files = host.model().rows.files.clone();
+    let make = |number| {
+        let mut cell = rows::plain_cell(rows::RowKind::Edited, "word ".repeat(20));
+        cell.base = number;
+        cell.head = number.map(|line| rows::HeadLine {
+            path: files[0].path.clone(),
+            line,
+        });
+        let mut layout =
+            rows::Layout::from_rows(vec![rows::code_row(0, files[0].units[0], None, cell)]);
+        layout.files.clone_from(&files);
+        rows::project(
+            &mut layout,
+            Some(rows::WrapRoom {
+                whole: 40,
+                half: 20,
+            }),
+        );
+        layout
+    };
+    let old = make(Some(0));
+    let second = 1;
+    let source = 0;
+    let start = old.row_on_screen(second).unwrap().piece.start();
+    assert!(start.is_some_and(|(_, byte)| byte > 0));
     assert_eq!(
         same_start(&old, second, &old, source),
         start,
         "the same line"
     );
+    assert_eq!(same_start(&old, second, &old.clone(), source), start);
 
-    let mut other_line = old.clone();
-    if let rows::Body::Code(cell) = &mut other_line.rows[row].body {
-        cell.head = cell.head.clone().map(|head| rows::HeadLine {
-            line: head.line + 1,
-            ..head
-        });
-        cell.base = cell.base.map(|base| base + 1);
-    }
+    let other_line = make(Some(1));
     assert_eq!(same_start(&old, second, &other_line, source), None);
 
     let mut other_file = old.clone();
-    other_file.files[old.rows[row].file].path = "src/other.rs".to_owned();
+    other_file.files[0].path = "src/other.rs".to_owned();
     assert_eq!(same_start(&old, second, &other_file, source), None);
 
-    let mut unnumbered = old.clone();
-    if let rows::Body::Code(cell) = &mut unnumbered.rows[row].body {
-        cell.head = None;
-        cell.base = None;
-    }
+    let unnumbered = make(None);
     assert_eq!(
         same_start(&unnumbered, second, &unnumbered, source),
         start,
@@ -5129,35 +5188,25 @@ fn a_press_on_a_line_ending_lands_at_the_code_end() {
     let text = "let crlf = 1;␍";
     let code = "let crlf = 1;".len();
     host.update(|model| {
-        let mut layout = rows::Layout {
-            rows: vec![rows::Row {
-                file: 0,
-                unit: "u1-0".parse().unwrap(),
-                hunk: None,
-                source: 0,
-                body: rows::Body::Code(rows::Cell {
-                    kind: rows::RowKind::Context,
-                    text: text.to_owned(),
-                    content_len: code,
-                    highlights: Vec::new(),
-                    deleted: Vec::new(),
-                    head: None,
-                    base: None,
-                    quiet: false,
-                    moved: false,
-                    reviewed: None,
-                    slot: None,
-                    source: None,
-                }),
-            }],
-            ..rows::Layout::default()
-        };
+        let mut cell = rows::plain_cell(rows::RowKind::Context, text.to_owned());
+        cell.content_len = code;
+        let mut layout =
+            rows::Layout::from_rows(vec![rows::code_row(0, "u1-0".parse().unwrap(), None, cell)]);
         rows::project(&mut layout, None);
         model.rows = Arc::new(layout);
     });
     let model = host.model();
-    assert_eq!(model.diff_shown(0, Column::Whole), Some(text));
-    let at = |byte| model.diff_pos(0, Column::Whole, Hit::Byte(byte));
+    assert_eq!(
+        model.diff_shown(&model.rows.row_on_screen(0).unwrap(), Column::Whole),
+        Some(text)
+    );
+    let at = |byte| {
+        model.diff_pos(
+            &model.rows.row_on_screen(0).unwrap(),
+            Column::Whole,
+            Hit::Byte(byte),
+        )
+    };
     assert_eq!(at(4), Some(TextPos { row: 0, col: 4 }));
     assert_eq!(at(code + 1), Some(TextPos { row: 0, col: code }));
 }
@@ -5179,14 +5228,14 @@ fn a_match_on_a_wrapped_piece_shows() {
     host.update(|model| layout_frame(model, narrow, Instant::now()));
     // The last piece of the last line that wraps, which is far down the file.
     let model = host.model();
-    let (row, screen) = (0..model.rows.rows.len())
+    let (row, screen) = (0..model.rows.row_count())
         .rev()
         .map(|row| (row, model.rows.screen_rows(row)))
         .find(|(_, screen)| screen.len() > 6)
         .unwrap();
     let last = screen.end - 1;
     let query = model
-        .diff_shown(last, Column::Whole)
+        .diff_shown(&model.rows.row_on_screen(last).unwrap(), Column::Whole)
         .unwrap()
         .trim()
         .to_owned();
@@ -5223,17 +5272,21 @@ fn a_tall_match_shows_whole() {
     host.update(|model| layout_frame(model, short, Instant::now()));
     // Seven screen rows of the last line without deleted text that wraps onto eight or more.
     let model = host.model();
-    let (row, screen) = (0..model.rows.rows.len())
+    let (row, screen) = (0..model.rows.row_count())
         .rev()
         .filter(|&row| {
-            matches!(&model.rows.rows[row].body,
+            matches!(&model.rows.row(row).unwrap().body,
                 rows::Body::Code(cell) if cell.deleted.is_empty())
         })
         .map(|row| (row, model.rows.screen_rows(row)))
         .find(|(_, screen)| screen.len() >= 8)
         .unwrap();
-    let piece = |index: usize| model.rows.screen[index].shown[0].clone().unwrap();
-    let rows::Body::Code(cell) = &model.rows.rows[row].body else {
+    let piece = |index: usize| {
+        model.rows.row_on_screen(index).unwrap().piece.shown[0]
+            .clone()
+            .unwrap()
+    };
+    let rows::Body::Code(cell) = &model.rows.row(row).unwrap().body else {
         panic!("a wrapped line across the width");
     };
     let query = cell.text[piece(screen.start + 1).start..piece(screen.start + 7).end].to_owned();
@@ -5280,7 +5333,7 @@ fn a_resize_rewraps_and_keeps_the_selection_and_the_place() {
     );
     let top = |model: &Model| {
         let screen = scroll::whole_rows(model.diff_scroll.offset());
-        let piece = &model.rows.screen[screen];
+        let piece = &model.rows.row_on_screen(screen).unwrap().piece;
         (piece.row, piece.shown[0].clone().unwrap())
     };
     let (_, before) = top(host.model());
@@ -5314,7 +5367,7 @@ fn the_pan_keys_move_code_half_its_room() {
     host.present_current();
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
-    let (_, widest) = host.model().rows.widest_code.unwrap();
+    let widest = host.model().rows.widest_code.unwrap();
     let extent = crate::frame::pan_extent(scroll::rows(widest), CODE_ROOM);
     // The fixed window's room of 40 cells takes the file's widest line well past its end.
     assert!(extent > CODE_ROOM, "{extent}");
@@ -5905,7 +5958,7 @@ fn a_proven_reflow_shows_its_new_lines_once() {
     let shown = |text: &str| -> Vec<(rows::RowKind, bool)> {
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter_map(|row| row.cells().next())
             .filter(|cell| cell.text.contains(text))
@@ -7098,7 +7151,7 @@ fn a_reverted_hunks_line_is_not_found_in_another_file() {
     let second = model.rows.hunks[1].unit;
     let (top, number) = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter(|row| row.unit == second && row.kind() == rows::RowKind::Context)
         .find_map(|row| Some((row.source, head(row)?)))
@@ -7117,7 +7170,7 @@ fn a_reverted_hunks_line_is_not_found_in_another_file() {
     assert!(
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .any(|row| row.unit == second && in_b(row)),
         "b.rs's first hunk takes the freed unit id"
@@ -7127,7 +7180,7 @@ fn a_reverted_hunks_line_is_not_found_in_another_file() {
         .row_on_screen(scroll::whole_rows(model.diff_scroll.offset()))
         .unwrap();
     assert!(
-        !(in_b(shown) && head(shown) == Some(number)),
+        !(in_b(&shown) && head(&shown) == Some(number)),
         "b.rs's line {number} is another line"
     );
 }
@@ -7248,10 +7301,10 @@ fn a_full_data_directory_says_so_once() {
 fn diff_text_shown(model: &Model) -> String {
     model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .flat_map(rows::Row::cells)
-        .map(|cell| cell.text.as_str())
+        .map(|cell| cell.text)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -8756,7 +8809,7 @@ fn hunks_step_on_into_the_next_file() {
     assert!(
         host.model()
             .rows
-            .rows
+            .all_rows()
             .iter()
             .all(|row| row.kind() != rows::RowKind::Header),
         "the whole file shows without hunk headers"
@@ -8904,7 +8957,10 @@ fn settle_scroll(host: &mut Host) {
 
 /// The lines the diff's top row shows: its head and its base line.
 fn top_line(model: &Model) -> (Option<usize>, Option<usize>) {
-    let row = &model.rows.rows[scroll::whole_rows(model.diff_scroll.offset())];
+    let row = &model
+        .rows
+        .row(scroll::whole_rows(model.diff_scroll.offset()))
+        .unwrap();
     let cell = row.cells().next().expect("the top row shows code");
     (cell.head.as_ref().map(|head| head.line), cell.base)
 }
@@ -9014,7 +9070,7 @@ fn the_selected_hunk_follows_the_view() {
         )
     };
     let mut moved = false;
-    for _ in 0..host.model().rows.rows.len() {
+    for _ in 0..host.model().rows.row_count() {
         host.dispatch(Action::LineDown);
         settle_scroll(&mut host);
         let model = host.model();
@@ -9071,16 +9127,16 @@ fn a_saved_approval_keeps_the_line_at_the_top() {
     let folded = |model: &Model| {
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .any(|row| row.hunk == Some(1) && row.note().is_some_and(|note| note.folded))
     };
     assert!(folded(host.model()), "the approved reflow folds at once");
-    let rows = host.model().rows.rows.len();
+    let rows = host.model().rows.row_count();
     // The save lands before the scroll to the next hunk arrives.
     let saved = host.run_job();
     host.complete(saved);
-    assert_eq!(host.model().rows.rows.len(), rows, "the save moves no row");
+    assert_eq!(host.model().rows.row_count(), rows, "the save moves no row");
     settle(&mut host);
     let model = host.model();
     assert!(folded(model));
@@ -9138,7 +9194,10 @@ fn switching_the_layout_keeps_the_place() {
     };
     // The head line the top row shows, on either side of a pair.
     let top_head = |model: &Model| {
-        let row = &model.rows.rows[scroll::whole_rows(model.diff_scroll.offset())];
+        let row = &model
+            .rows
+            .row(scroll::whole_rows(model.diff_scroll.offset()))
+            .unwrap();
         row.cells()
             .find_map(|cell| cell.head.as_ref().map(|head| head.line))
     };
@@ -9147,9 +9206,12 @@ fn switching_the_layout_keeps_the_place() {
     settle(&mut host);
     // A head line past the first hunk, which shows once unified, at the top.
     let past = host.model().hunk_rows[0].end;
-    let start = (past..host.model().rows.rows.len())
+    let start = (past..host.model().rows.row_count())
         .find(|&row| {
-            host.model().rows.rows[row]
+            host.model()
+                .rows
+                .row(row)
+                .unwrap()
                 .cells()
                 .any(|cell| cell.head.is_some())
         })
@@ -9216,16 +9278,22 @@ fn a_pair_below_an_inserted_line_keeps_its_place() {
     };
     // The code of each side of the top row.
     let top = |model: &Model| -> Vec<Option<String>> {
-        let row = &model.rows.rows[scroll::whole_rows(model.diff_scroll.offset())];
+        let row = &model
+            .rows
+            .row(scroll::whole_rows(model.diff_scroll.offset()))
+            .unwrap();
         row.sides()
             .iter()
             .map(|cell| cell.map(|cell| cell.code().trim().to_owned()))
             .collect()
     };
     let row_of = |model: &Model, text: &str| {
-        (0..model.rows.rows.len())
+        (0..model.rows.row_count())
             .find(|&row| {
-                model.rows.rows[row]
+                model
+                    .rows
+                    .row(row)
+                    .unwrap()
                     .cells()
                     .any(|cell| cell.base.is_some() && cell.code().contains(text))
             })
@@ -11850,7 +11918,7 @@ fn a_folder_under_the_cursor_shows_its_files_diffs() {
     assert_eq!(sections, expected);
     let headers = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter(|row| row.kind() == rows::RowKind::FileHeader)
         .count();
@@ -11904,22 +11972,22 @@ fn a_files_rows_are_the_same_under_its_folder() {
         let model = host.model();
         assert_eq!(model.rows.hunks.len(), 4, "folded hunks keep their stops");
         let header = model.hunk_start().unwrap();
-        assert!(model.rows.rows[header].note().unwrap().folded);
+        assert!(model.rows.row(header).unwrap().note().unwrap().folded);
         if view == DiffView::Hunks {
-            let rows = &model.rows.rows;
+            let rows = &model.rows.all_rows();
             let gap = rows
                 .iter()
                 .position(|row| row.kind() == RowKind::Gap)
                 .unwrap();
             let before = rows.len();
             host.update(|model| model.expand_gap(gap));
-            assert!(host.model().rows.rows.len() > before);
+            assert!(host.model().rows.row_count() > before);
         }
         let folder = Arc::clone(&host.model().rows);
         host.update(|model| model.show_file(path));
         host.settle();
         assert_eq!(host.model().shown_file(), Some(path));
-        assert_eq!(host.model().rows.rows, folder.rows, "{view:?}");
+        assert_eq!(host.model().rows.all_rows(), folder.all_rows(), "{view:?}");
     }
 }
 
@@ -12165,7 +12233,7 @@ fn frame_boundary_gap_then_open_uses_the_shown_hunk() {
     let gap = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .position(|row| row.kind() == rows::RowKind::Gap)
         .unwrap();
@@ -12468,7 +12536,7 @@ fn find_folder_match(host: &mut Host) {
     let model = host.model();
     let find = model.search_of(Mode::Diff).unwrap();
     let found = &find.matches[find.current.unwrap()];
-    let row = &model.rows.rows[found.row];
+    let row = &model.rows.row(found.row).unwrap();
     assert_eq!(model.rows.files[row.file].path, "src/b.rs");
     assert_eq!(row.hunk, None);
     let shows = |rows: &Range<usize>| {
@@ -12622,7 +12690,7 @@ fn a_folder_match_survives_layout_and_density() {
         if action == Action::ToggleLayout {
             let model = host.model();
             let found = model.current_match().unwrap();
-            assert_ne!(found.row, model.rows.rows[found.row].source);
+            assert_ne!(found.row, model.rows.row(found.row).unwrap().source);
         }
     }
     host.update(Model::open_settings);
@@ -12688,7 +12756,7 @@ fn a_head_match_survives_layout_but_the_hidden_base_match_does_not() {
 
 fn assert_folder_match(model: &Model) {
     let found = model.current_match().expect("the active match remains");
-    let row = &model.rows.rows[found.row];
+    let row = &model.rows.row(found.row).unwrap();
     assert_eq!(model.rows.files[row.file].path, "src/b.rs");
     assert_eq!(hunk_file(model), "src/b.rs");
     assert!(
@@ -12971,7 +13039,7 @@ fn clicking_folder_context_names_its_file() {
     let at = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .position(|row| row.file == 1 && row.kind() == rows::RowKind::Gap)
         .unwrap();
@@ -13016,7 +13084,8 @@ fn a_data_search_keeps_its_match_and_d_returns_to_text() {
     let matched = |model: &Model| {
         let found = model.current_match().expect("a data search result");
         let entry = model.rows.entry_at(found.row).unwrap();
-        let cell = super::cursor::cell_in(&model.rows.rows[found.row], found.column).unwrap();
+        let row = model.rows.row(found.row).unwrap();
+        let cell = super::cursor::cell_in(&row, found.column).unwrap();
         (entry, cell.own_code())
     };
     let before = matched(host.model());
@@ -13190,7 +13259,7 @@ fn space_in_a_folders_diff_approves_and_moves_on_across_files() {
     assert_eq!(model.hunk_units(), next);
     assert!(target_hunk_shows(model));
     let header = model.rows.files[0].header_row;
-    assert_eq!(model.rows.rows[header + 1].file, 1);
+    assert_eq!(model.rows.row(header + 1).unwrap().file, 1);
 }
 
 /// `=` and Enter in a folder's diff open the selected hunk's file: `=` as the whole file at the
@@ -13343,7 +13412,7 @@ fn a_hidden_files_line_is_not_found_in_the_file_left() {
     };
     let top_head = |model: &Model| {
         let top = scroll::whole_rows(model.diff_scroll.offset());
-        model.rows.row_on_screen(top).and_then(head)
+        model.rows.row_on_screen(top).as_ref().and_then(head)
     };
     let folder = folder_at(host.model(), "config");
     host.update(|model| model.tree_move_to(folder));
@@ -13354,7 +13423,7 @@ fn a_hidden_files_line_is_not_found_in_the_file_left() {
         ["config/rules.lua", "config/settings.json"]
     );
     // A line of the approved settings.json whose number rules.lua shows too.
-    let rows = &model.rows.rows;
+    let rows = &model.rows.all_rows();
     let (top, number) = rows
         .iter()
         .enumerate()
@@ -13700,7 +13769,7 @@ fn filters_that_leave_no_file_say_so() {
     let model = host.model();
     assert!(model.visible_tree().is_empty());
     assert_eq!(model.selected, None);
-    assert_eq!(model.rows.rows.len(), 0);
+    assert_eq!(model.rows.row_count(), 0);
     assert_eq!(
         card(model).map(|(title, _)| title).as_deref(),
         Some("No files match the filters")
@@ -13909,7 +13978,7 @@ fn an_opening_left_for_the_files_never_takes_the_keys_back() {
     select_shown(&mut host, 3);
     host.update(|model| model.blobs.texts.clear());
     host.dispatch(Action::ToggleBuffer);
-    assert!(host.model().rows.rows.is_empty(), "b.rs waits for its text");
+    assert!(host.model().rows.is_empty(), "b.rs waits for its text");
     host.dispatch(Action::FocusTree);
     host.settle();
     let model = host.model();
@@ -13940,7 +14009,7 @@ fn a_capture_keeps_the_folders_diff() {
     assert!(
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .any(|row| row.cells().any(|cell| cell.text.contains("uno"))),
         "the capture shows"
@@ -14036,7 +14105,7 @@ fn a_folders_file_opens_at_its_hunk_once_its_text_lands() {
         });
         let model = host.model();
         assert_eq!(model.shown_file(), Some("src/b.rs"));
-        assert!(model.rows.rows.is_empty(), "b.rs waits for its text");
+        assert!(model.rows.is_empty(), "b.rs waits for its text");
         host.dispatch(Action::ToggleWrap);
         host.settle();
         let model = host.model();
@@ -14227,14 +14296,19 @@ fn a_click_in_a_folders_diff_selects_the_change_clicked() {
         .find_map(|position| {
             host.update(|model| model.tree_move_to(position));
             let model = host.model();
-            model.rows.rows.iter().enumerate().find_map(|(index, row)| {
-                row.hunk?;
-                let later = row.file > 0;
-                let changed = row.cells().next().is_some_and(|cell| {
-                    matches!(cell.kind, rows::RowKind::Added | rows::RowKind::Removed)
-                });
-                (later && changed).then_some((index, row.unit))
-            })
+            model
+                .rows
+                .all_rows()
+                .iter()
+                .enumerate()
+                .find_map(|(index, row)| {
+                    row.hunk?;
+                    let later = row.file > 0;
+                    let changed = row.cells().next().is_some_and(|cell| {
+                        matches!(cell.kind, rows::RowKind::Added | rows::RowKind::Removed)
+                    });
+                    (later && changed).then_some((index, row.unit))
+                })
         })
         .expect("a folder's diff has a changed line of a later file");
     lay_out(&mut host);
@@ -14336,7 +14410,7 @@ fn a_few_unchanged_lines_between_changes_show_whole() {
     let model = host.model();
     let lines: Vec<usize> = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter(|row| row.kind() == rows::RowKind::Context)
         .filter_map(|row| row.cells().next()?.head.as_ref().map(|head| head.line))
@@ -14345,9 +14419,8 @@ fn a_few_unchanged_lines_between_changes_show_whole() {
         (3..11).all(|line| lines.contains(&line)),
         "the eight lines between the first changes show: {lines:?}"
     );
-    let gaps: Vec<&str> = model
-        .rows
-        .rows
+    let all = model.rows.all_rows();
+    let gaps: Vec<&str> = all
         .iter()
         .filter_map(|row| match &row.body {
             rows::Body::Note(note) if note.kind == rows::RowKind::Gap => Some(note.text.as_str()),
@@ -14378,7 +14451,7 @@ fn switching_the_view_keeps_the_code_in_place() {
     let gap = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .enumerate()
         .skip(5)
@@ -14393,8 +14466,7 @@ fn switching_the_view_keeps_the_code_in_place() {
             .map(|row| {
                 model
                     .rows
-                    .rows
-                    .get(row)?
+                    .row(row)?
                     .cells()
                     .next()?
                     .head
@@ -14429,7 +14501,7 @@ fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
     let lines = |model: &Model| -> Vec<Option<usize>> {
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .take(8)
             .map(|row| row.cells().next()?.head.as_ref().map(|head| head.line))
@@ -14462,7 +14534,7 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     let file_headers = |model: &Model| {
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter(|row| row.kind() == rows::RowKind::FileHeader)
             .count()
@@ -14574,7 +14646,7 @@ fn a_change_since_review_shows_on_top_of_the_accepted_change() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_changed(dir.path(), "a.rs");
 
-    let rows = &host.model().rows.rows;
+    let rows = &host.model().rows.all_rows();
     let changed: Vec<&rows::Row> = rows
         .iter()
         .filter(|row| {
@@ -14617,13 +14689,13 @@ fn a_change_since_review_shows_on_top_of_the_accepted_change() {
     let reviewed = rows
         .iter()
         .find_map(|row| match &row.body {
-            rows::Body::Code(cell) => cell.reviewed.clone(),
+            rows::Body::Code(cell) => cell.reviewed,
             rows::Body::Pair(_) | rows::Body::Note(_) => None,
         })
         .expect("the accepted lines know the head they were accepted in");
     let syntax = host.model().folds.syntax.get("a.rs").unwrap();
     assert!(
-        syntax.reviewed.contains_key(&reviewed.side),
+        syntax.reviewed.contains_key(reviewed.side),
         "the head it was accepted in is highlighted"
     );
 
@@ -14631,15 +14703,13 @@ fn a_change_since_review_shows_on_top_of_the_accepted_change() {
     let gap = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .rposition(|row| row.kind() == rows::RowKind::Gap)
         .unwrap();
     host.update(|model| model.expand_gap(gap));
-    let after: Vec<&str> = host
-        .model()
-        .rows
-        .rows
+    let all = host.model().rows.all_rows();
+    let after: Vec<&str> = all
         .iter()
         .skip_while(|row| row.kind() != rows::RowKind::Edited)
         .skip(1)
@@ -14668,7 +14738,7 @@ fn a_change_since_review_is_selected_at_the_change() {
     let model = host.model();
     let hunk: Vec<rows::RowKind> = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter(|row| row.hunk.is_some())
         .map(rows::Row::kind)
@@ -14676,13 +14746,17 @@ fn a_change_since_review_is_selected_at_the_change() {
     assert_eq!(hunk, [rows::RowKind::Edited]);
     let start = model.hunk_rows[model.hunk().unwrap()].start;
     assert_eq!(
-        model.rows.row_on_screen(start).map(rows::Row::kind),
+        model
+            .rows
+            .row_on_screen(start)
+            .as_ref()
+            .map(rows::Row::kind),
         Some(rows::RowKind::Edited)
     );
     assert!(
         !model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .any(|row| row.kind() == rows::RowKind::Gap),
         "the file view shows every line"
@@ -14703,7 +14777,7 @@ fn an_expanded_noise_file_changed_since_review_shows_each_line_once() {
     let lines: Vec<usize> = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .flat_map(rows::Row::cells)
         .filter_map(|cell| cell.head.as_ref().map(|head| head.line))
@@ -14758,8 +14832,8 @@ fn each_change_since_review_is_approved_on_its_own() {
     let approved = host
         .model()
         .rows
-        .rows
-        .iter()
+        .all_rows()
+        .into_iter()
         .find(|row| {
             row.cells()
                 .any(|cell| cell.head.as_ref().is_some_and(|head| head.line == 11))
@@ -15904,7 +15978,7 @@ fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
 fn row_texts(host: &Host) -> Vec<String> {
     host.model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .map(|row| match &row.body {
             rows::Body::Note(note) => match &note.tag {
@@ -16211,7 +16285,7 @@ fn a_folder_shows_page_rows_only_when_the_pdf_is_alone() {
     host.update(|model| model.tree_move_to(docs));
     host.settle();
     assert_eq!(host.model().folder(), Some("docs"));
-    assert_eq!(host.model().rows.rows, file_rows.rows);
+    assert_eq!(host.model().rows.all_rows(), file_rows.all_rows());
 }
 
 /// The window over `review` in a terminal that shows images, where `P` shows or hides a PDF's
@@ -16933,7 +17007,7 @@ fn a_late_analysis_shows_with_the_next_frame() {
     assert_eq!(model.selected.as_deref(), Some("b.rs"));
     // The analysis brought the text of a.rs, selected when it was asked for, so b.rs waits for
     // its own, with no card meanwhile.
-    assert!(model.rows.rows.is_empty(), "b.rs lays out without its text");
+    assert!(model.rows.is_empty(), "b.rs lays out without its text");
     assert_eq!(card(model), None);
     let read = run_until(&mut host, |outcome| {
         matches!(outcome, Outcome::TextsRead(_))
@@ -16950,7 +17024,7 @@ fn a_late_analysis_shows_with_the_next_frame() {
 
 /// Whether the diff shows line `line` of the head file.
 fn shows_line(model: &Model, line: usize) -> bool {
-    model.rows.rows.iter().any(|row| {
+    model.rows.all_rows().iter().any(|row| {
         row.cells()
             .any(|cell| cell.head.as_ref().is_some_and(|head| head.line == line))
     })
@@ -16990,7 +17064,7 @@ fn a_diff_lays_out_once_with_its_context() {
     // b.rs, whose text is still being read, shows nothing until it is, then the whole file.
     host.update(|model| model.show_file("b.rs"));
     let model = host.model();
-    assert!(model.rows.rows.is_empty(), "b.rs shows its changes alone");
+    assert!(model.rows.is_empty(), "b.rs shows its changes alone");
     assert_eq!(card(model), None);
     let read = run_until(&mut host, |outcome| {
         matches!(outcome, Outcome::TextsRead(_))
@@ -17016,7 +17090,7 @@ fn rows_that_waited_for_their_text_show_with_the_next_frame() {
         "the verified review shows"
     );
     host.update(|model| model.show_file("b.rs"));
-    assert!(host.model().rows.rows.is_empty(), "b.rs waits for its text");
+    assert!(host.model().rows.is_empty(), "b.rs waits for its text");
     host.dispatch(Action::ToggleOverview);
     assert_eq!(host.model().overlay, Some(Overlay::Overview));
     let events = std::fs::read(host.review.dir().events()).unwrap();
@@ -17029,7 +17103,7 @@ fn rows_that_waited_for_their_text_show_with_the_next_frame() {
     assert!(!host.model().publishes(), "the overview holds b.rs back");
     host.draw();
     assert!(
-        host.model().rows.rows.is_empty(),
+        host.model().rows.is_empty(),
         "b.rs laid out under the overview"
     );
 
@@ -17045,7 +17119,7 @@ fn rows_that_waited_for_their_text_show_with_the_next_frame() {
     );
 
     // Once a frame showed b.rs, Space marks it.
-    assert!(!host.model().rows.rows.is_empty(), "b.rs shows");
+    assert!(!host.model().rows.is_empty(), "b.rs shows");
     host.key(Action::ToggleApprove, false);
     host.settle();
     assert!(
@@ -17465,7 +17539,7 @@ fn a_verified_review_without_changes_clears_the_pending_rows() {
     assert!(model.checking().is_none(), "the verified review shows");
     assert!(model.tree.is_empty(), "nothing is left to review");
     assert_eq!(model.selected, None);
-    assert!(model.rows.hunks.is_empty() && model.rows.screen.is_empty());
+    assert!(model.rows.hunks.is_empty() && model.rows.screen_len() == 0);
     assert_eq!(model.mode, Mode::Tree);
 }
 
@@ -18008,7 +18082,7 @@ fn a_file_a_queued_read_claimed_shows_without_waiting_for_it() {
         }
     }
     host.draw();
-    assert!(!host.model().rows.rows.is_empty(), "the file shows");
+    assert!(!host.model().rows.is_empty(), "the file shows");
     assert!(host.model().blobs.texts.contains_key(&head));
     assert!(
         host.model().requested.claims().any(|claim| *claim == head),
@@ -18093,7 +18167,7 @@ fn a_move_past_an_oversized_file_reads_the_next_file_at_once() {
             .texts
             .contains_key(&head_of(host.model(), "f19.rs"))
     );
-    assert!(!host.model().rows.rows.is_empty(), "the next file shows");
+    assert!(!host.model().rows.is_empty(), "the next file shows");
     drop(verification);
 }
 
@@ -18698,7 +18772,7 @@ fn a_held_worker_holds_up_nothing_that_shows_nor_the_lookup() {
     show(&mut host, &mut waiting);
     let model = host.model();
     assert!(model.checking().is_some_and(|checking| checking.changes));
-    assert!(!model.rows.rows.is_empty(), "b.rs shows");
+    assert!(!model.rows.is_empty(), "b.rs shows");
     assert!(model.pulls.current().is_some(), "the pull request is found");
     assert_eq!(waiting.len(), 1, "the replay waits");
     let landed = start_on(&pool, waiting);
@@ -18776,11 +18850,21 @@ fn data_shown(review: Review, path: &str) -> Host {
     host
 }
 
+fn cells_in(model: &Model, rows: std::ops::Range<usize>) -> impl Iterator<Item = rows::Cell<'_>> {
+    rows.flat_map(|index| {
+        let row = model.rows.row(index).unwrap();
+        row.sides()
+            .map(Option::<&rows::Cell>::cloned)
+            .into_iter()
+            .flatten()
+    })
+}
+
 /// Each data view entry's header: its path and its tag.
 fn entry_headers(model: &Model) -> Vec<(String, String)> {
     model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter_map(rows::Row::note)
         .filter(|note| note.kind == rows::RowKind::DataPath)
@@ -18854,7 +18938,11 @@ fn a_one_file_folders_diff_keys_act_on_its_file() {
         }
         let (file_model, folder_model) = (file.model(), folder.model());
         assert_eq!(folder_model.folder(), Some("src"), "{action:?}");
-        assert_eq!(folder_model.rows.rows, file_model.rows.rows, "{action:?}");
+        assert_eq!(
+            folder_model.rows.all_rows(),
+            file_model.rows.all_rows(),
+            "{action:?}"
+        );
         assert_eq!(folder_model.mode, file_model.mode, "{action:?}");
         assert_eq!(folder_model.hunk(), file_model.hunk(), "{action:?}");
         assert_eq!(
@@ -18896,12 +18984,10 @@ fn the_data_view_lists_changes_by_path() {
             ("/order".to_owned(), "key order · L13 → L17".to_owned()),
         ]
     );
-    let kinds: Vec<rows::RowKind> = model.rows.rows.iter().map(rows::Row::kind).collect();
+    let rows = model.rows.all_rows();
+    let kinds: Vec<rows::RowKind> = rows.iter().map(rows::Row::kind).collect();
     let header = |path: &str| {
-        model
-            .rows
-            .rows
-            .iter()
+        rows.iter()
             .position(|row| row.note().is_some_and(|note| note.text == path))
             .unwrap()
     };
@@ -18911,21 +18997,21 @@ fn the_data_view_lists_changes_by_path() {
         [rows::RowKind::Removed, rows::RowKind::Added],
         "the long reword shows old above new"
     );
-    let rows::Body::Code(added) = &model.rows.rows[note + 2].body else {
+    let rows::Body::Code(added) = &rows[note + 2].body else {
         panic!("the new note");
     };
     assert!(added.code().starts_with(r#""The lexer"#));
     assert!(!added.highlights.is_empty(), "its changed words are marked");
     let entry = header("/entries/lexer");
     assert_eq!(
-        model.rows.rows[entry + 1].text(),
+        rows[entry + 1].text(),
         r#"{"title": "Lexer", "note": "New"}"#
     );
-    assert_eq!(model.rows.rows[entry + 1].kind(), rows::RowKind::Added);
+    assert_eq!(rows[entry + 1].kind(), rows::RowKind::Added);
     let order = header("/order");
-    assert_eq!(model.rows.rows[order + 1].text(), r#""a", "b" → "b", "a""#);
+    assert_eq!(rows[order + 1].text(), r#""a", "b" → "b", "a""#);
     assert!(model.rows.hunks.is_empty() && model.hunk_rows.is_empty());
-    assert!(model.rows.rows.iter().all(|row| row.hunk.is_none()));
+    assert!(rows.iter().all(|row| row.hunk.is_none()));
     assert!(!model.look().wrap, "long lines do not wrap");
     assert!(
         model.rows.screen_rows(note + 2).len() > 1,
@@ -18991,7 +19077,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     );
     let notes: Vec<String> = model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter_map(rows::Row::note)
         .map(|note| note.text.clone())
@@ -19076,10 +19162,7 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
-        model.rows.rows[rows]
-            .iter()
-            .flat_map(rows::Row::cells)
-            .any(|cell| cell.own_code().contains(r#""order": {"b": 2"#)),
+        cells_in(model, rows).any(|cell| cell.own_code().contains(r#""order": {"b": 2"#)),
         "the hunk shows the reordered keys"
     );
     assert_eq!(
@@ -19167,7 +19250,7 @@ fn a_json_file_the_engine_falls_back_on_shows_its_text_and_why() {
     assert!(
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .any(|row| row.text() == format!("No data view: {reason} · d hides this"))
     );
@@ -19406,11 +19489,7 @@ fn enter_jumps_to_the_toml_declaration() {
     let rows = model
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    let code: Vec<String> = model.rows.rows[rows]
-        .iter()
-        .flat_map(rows::Row::cells)
-        .map(rows::Cell::own_code)
-        .collect();
+    let code: Vec<String> = cells_in(model, rows).map(|cell| cell.own_code()).collect();
     assert!(
         code.iter().any(|line| line.contains(r#"thiserror = "2""#)),
         "{code:?}"
@@ -19551,11 +19630,7 @@ fn enter_jumps_to_the_yaml_declaration() {
     let rows = model
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    let code: Vec<String> = model.rows.rows[rows]
-        .iter()
-        .flat_map(rows::Row::cells)
-        .map(rows::Cell::own_code)
-        .collect();
+    let code: Vec<String> = cells_in(model, rows).map(|cell| cell.own_code()).collect();
     assert!(
         code.iter().any(|line| line.contains("image: nginx:1.28")),
         "{code:?}"
@@ -19716,10 +19791,8 @@ fn enter_on_first_entry(old: &str, new: &str) -> (Host, String) {
     let rows = model
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    let text = model.rows.rows[rows]
-        .iter()
-        .flat_map(rows::Row::cells)
-        .map(rows::Cell::own_code)
+    let text = cells_in(model, rows)
+        .map(|cell| cell.own_code())
         .collect::<Vec<_>>()
         .join("\n");
     (host, text)
@@ -19926,10 +19999,7 @@ fn enter_on_a_large_reorder_is_prompt() {
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
-        model.rows.rows[rows]
-            .iter()
-            .flat_map(rows::Row::cells)
-            .any(|cell| cell.own_code() == r#"  "k0": 0"#),
+        cells_in(model, rows).any(|cell| cell.own_code() == r#"  "k0": 0"#),
         "the hunk of the moved key"
     );
 }
@@ -19973,9 +20043,7 @@ fn enter_on_a_key_reorder_finds_the_keys_the_text_moves() {
     let rows = model
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    let kinds: Vec<_> = model.rows.rows[rows]
-        .iter()
-        .flat_map(rows::Row::cells)
+    let kinds: Vec<_> = cells_in(model, rows)
         .filter(|cell| cell.own_code().contains(r#""a": 1,"#))
         .map(|cell| cell.kind)
         .collect();
@@ -20013,10 +20081,7 @@ fn enter_past_many_changed_key_lines_is_prompt() {
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
-        model.rows.rows[rows]
-            .iter()
-            .flat_map(rows::Row::cells)
-            .any(|cell| cell.own_code() == r#"    "k0": 0"#),
+        cells_in(model, rows).any(|cell| cell.own_code() == r#"    "k0": 0"#),
         "the hunk of the moved key"
     );
 }
@@ -20159,7 +20224,11 @@ fn moved_entries_show_as_one_folded_summary() {
         ],
         "the plain entries"
     );
-    let notes: Vec<&rows::Note> = model.rows.rows.iter().filter_map(rows::Row::note).collect();
+    let notes: Vec<&rows::Note> = model
+        .rows
+        .entries()
+        .filter_map(|(_, row)| row.note())
+        .collect();
     let summary: Vec<&&rows::Note> = notes
         .iter()
         .filter(|note| note.kind == rows::RowKind::DataGroup)
@@ -20183,7 +20252,7 @@ fn moved_entries_show_as_one_folded_summary() {
     assert!(
         model
             .rows
-            .rows
+            .all_rows()
             .iter()
             .all(|row| !row.text().contains("second")),
         "no moved value shows"
@@ -20232,7 +20301,7 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     let moved: Vec<String> = host
         .model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter_map(rows::Row::note)
         .filter(|note| note.kind == rows::RowKind::DataMoved)
@@ -20265,7 +20334,7 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     assert!(
         host.model()
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter_map(rows::Row::note)
             .all(|note| note.kind != rows::RowKind::DataMoved),
@@ -20285,7 +20354,7 @@ fn enter_expands_and_folds_a_summary_of_moves() {
     assert!(
         host.model()
             .rows
-            .rows
+            .all_rows()
             .iter()
             .filter_map(rows::Row::note)
             .any(|note| note.kind == rows::RowKind::DataMoved),
@@ -20472,7 +20541,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert_eq!(
-        model.rows.rows[rows.start].text(),
+        model.rows.row(rows.start).unwrap().text(),
         "L10–11",
         "the hunk of the lines the entry went to"
     );
@@ -20501,10 +20570,8 @@ fn selected_hunk_text(model: &Model) -> String {
     let rows = model
         .rows
         .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    model.rows.rows[rows]
-        .iter()
-        .flat_map(rows::Row::cells)
-        .map(rows::Cell::own_code)
+    cells_in(model, rows)
+        .map(|cell| cell.own_code())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -20567,7 +20634,7 @@ fn enter_on_a_move_the_text_keeps_finds_its_containers() {
 fn shows_moves(model: &Model) -> bool {
     model
         .rows
-        .rows
+        .all_rows()
         .iter()
         .filter_map(rows::Row::note)
         .any(|note| note.kind == rows::RowKind::DataMoved)
@@ -20740,13 +20807,13 @@ fn strikethrough_is_off_until_turned_on() {
     lay_out(&mut host);
     let struck = |model: &Model| {
         let palette = Palette::of(model);
-        let words = model.rows.rows.iter().enumerate().any(|(index, row)| {
+        let words = screen_rows(model).any(|(index, row)| {
             row.cells()
                 .filter(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())
                 .any(|cell| {
                     let at = At {
                         row: index,
-                        file: row.file,
+                        line: &row,
                         column: Column::Whole,
                     };
                     code_cell(model, &palette, at, cell)
@@ -20764,7 +20831,7 @@ fn strikethrough_is_off_until_turned_on() {
     assert!(
         host.model()
             .rows
-            .rows
+            .all_rows()
             .iter()
             .flat_map(rows::Row::cells)
             .any(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty()),
@@ -20855,18 +20922,13 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
         });
         lay_out(&mut host);
         let model = host.model();
-        let (row, cell) = model
-            .rows
-            .rows
-            .iter()
-            .enumerate()
-            .find_map(|(index, row)| {
-                let cell = row
-                    .cells()
-                    .find(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())?;
-                Some((index, cell.clone()))
+        let (row, line) = screen_rows(model)
+            .find(|(_, row)| {
+                row.cells()
+                    .any(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())
             })
             .expect("the line shows once with its deleted word");
+        let cell = line.cells().next().unwrap();
         // What the line stands on: the editor under the hunk's band, as the front ends draw it.
         let palette = crate::paint::Palette::of(model);
         let editor = palette.background.to_rgb();
@@ -20875,10 +20937,10 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
             .map_or(editor, |band| crate::paint::composite(editor, band));
         let at = crate::paint::code::At {
             row,
-            file: model.rows.rows[row].file,
+            line: &line,
             column: Column::Whole,
         };
-        let painted = crate::paint::code::code_cell(model, &palette, at, &cell);
+        let painted = crate::paint::code::code_cell(model, &palette, at, cell);
         let deleted = cell.deleted[0].start;
         let mark = painted
             .layers
@@ -20985,14 +21047,14 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
 
     // Switch to the small file first (synchronous, immediate).
     host.update(|model| model.show_file("small.rs"));
-    assert_ne!(host.model().rows.rows.len(), 0);
+    assert_ne!(host.model().rows.row_count(), 0);
     assert_ne!(host.model().hunk_rows.len(), 0);
     assert_eq!(host.model().laid_out_file(), Some("small.rs"));
 
     // Switching to the 1,600-line file clears stale rows and spawns a `Lane::Selected` layout job.
     host.update(|model| model.show_file("big.rs"));
     assert!(
-        host.model().rows.rows.is_empty(),
+        host.model().rows.is_empty(),
         "stale rows clear while the large file lays out"
     );
     assert!(
@@ -21029,7 +21091,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
 
     // Before publication (`draw`), neither rows nor hunk targets install.
     assert!(host.model().publishes());
-    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
 
     // At publication, rows and hunk targets install atomically together.
@@ -21039,14 +21101,14 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(model.rows.hunks.len(), 3);
     assert_eq!(model.hunk_rows.len(), 3);
     assert_eq!(model.hunk_rows, super::hunk_rows(&model.rows));
-    assert_ne!(model.rows.rows.len(), 0);
+    assert_ne!(model.rows.row_count(), 0);
     assert_eq!(model.laid_out_file(), Some("big.rs"));
 
     // Moving the tree cursor onto the 16-file folder also offloads to `Lane::Selected`.
     let many = folder_at(host.model(), "many");
     host.update(|model| model.tree_move_to(many));
     assert_eq!(host.model().folder(), Some("many"));
-    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
     assert_eq!(
         crate::paint::header::file_header(host.model(), &palette, room, 1.0),
@@ -21057,7 +21119,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     let laid_out = run_until(&mut host, |outcome| matches!(outcome, Outcome::LaidOut(_)));
     host.complete(laid_out);
     assert!(host.model().publishes());
-    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().rows.row_count(), 0);
     host.draw();
     assert_eq!(host.model().laid_out_file(), None, "a folder's diff is no file's");
     assert_eq!(host.model().rows.files.len(), 16);
@@ -21174,7 +21236,7 @@ fn stale_layout_is_rejected_on_every_key_dimension_at_publication() {
     });
     host.draw();
     assert!(
-        host.model().rows.rows.is_empty() && host.model().hunk_rows.is_empty(),
+        host.model().rows.is_empty() && host.model().hunk_rows.is_empty(),
         "stale generation layout is rejected and never installed"
     );
     host.settle();
@@ -21257,7 +21319,7 @@ fn space_on_a_loading_folder_approves_nothing_and_says_why() {
     let many = folder_at(host.model(), "many");
     host.update(|model| model.tree_move_to(many));
     assert_eq!(host.model().folder(), Some("many"));
-    assert_eq!(host.model().rows.rows.len(), 0);
+    assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
 
     // Pressing Space before the folder layout lands approves nothing and explains why.
@@ -21812,7 +21874,7 @@ fn a_move_read_failure_leaves_the_diff_visible() {
 fn has_move_rows(host: &Host) -> bool {
     host.model()
         .rows
-        .rows
+        .all_rows()
         .iter()
         .any(|row| row.kind() == crate::rows::RowKind::Moved)
 }
@@ -21831,7 +21893,7 @@ fn an_offloaded_draft_layout_cannot_land_after_moves_publish() {
             _ => host.complete(completion),
         }
     }
-    assert_eq!(host.model().rows.rows, []);
+    assert_eq!(host.model().rows.all_rows(), []);
     assert!(bar(host.model()).contains("finding moves and copies…"));
 
     host.complete(moves.unwrap());
@@ -21840,7 +21902,7 @@ fn an_offloaded_draft_layout_cannot_land_after_moves_publish() {
     host.complete(layout.unwrap());
     host.draw();
     assert_eq!(
-        host.model().rows.rows,
+        host.model().rows.all_rows(),
         [],
         "the held draft rows were installed"
     );
@@ -21889,7 +21951,7 @@ fn startup_keeps_move_annotations_in_both_verification_orders() {
         assert!(
             host.model()
                 .rows
-                .rows
+                .all_rows()
                 .iter()
                 .any(|row| row.text().contains("lookup(key)"))
         );
@@ -21910,7 +21972,7 @@ fn startup_keeps_move_annotations_in_both_verification_orders() {
             assert!(
                 host.model()
                     .rows
-                    .rows
+                    .all_rows()
                     .iter()
                     .any(|row| row.text().contains("lookup(key)"))
             );

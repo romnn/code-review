@@ -30,7 +30,7 @@ use review_ui::frame::CodeWidths;
 use review_ui::paint::Palette;
 use review_ui::paint::annotation::NotePan;
 use review_ui::paint::code::{CLIP, Changes, ClipMark, Clips, Frame};
-use review_ui::rows::{Cell as RowCell, Layout, Pair};
+use review_ui::rows::{Cell as RowCell, Layout, Pair, Row};
 use review_ui::text::{Column, Pane};
 
 use super::measure::DIVIDER;
@@ -195,13 +195,13 @@ impl ReviewApp {
     pub(super) fn pair_row(
         &self,
         index: usize,
-        file: usize,
+        line: &Row,
         pair: &Pair,
         frame: Frame,
         colors: &Palette,
     ) -> AnyElement {
         let half =
-            |cell: Option<&RowCell>, column| self.half(index, file, cell, column, frame, colors);
+            |cell: Option<&RowCell>, column| self.half(index, line, cell, column, frame, colors);
         let left = half(pair.left.as_ref(), Column::Left);
         let right = half(pair.right.as_ref(), Column::Right);
         h_flex()
@@ -227,7 +227,7 @@ impl ReviewApp {
     fn half(
         &self,
         index: usize,
-        file: usize,
+        line: &Row,
         cell: Option<&RowCell>,
         column: Column,
         frame: Frame,
@@ -237,7 +237,7 @@ impl ReviewApp {
         let Some(cell) = cell else {
             return base.bg(pattern_slash(to_gpui(colors.hairline), 1.0, 6.0));
         };
-        let (parts, layout) = self.code_cell(index, file, cell, column, frame.band(colors), colors);
+        let (parts, layout) = self.code_cell(index, line, cell, column, frame.band(colors), colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()

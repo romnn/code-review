@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reviewing large files with small edits uses less memory and lays out the diff faster after
+  marks, folds and updates, in both unified and side-by-side layouts.
+
 ## v0.3.0
 
 - **Breaking:** a reboot or remount that renumbers the disk, or switching between the musl and

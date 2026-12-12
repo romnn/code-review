@@ -97,7 +97,7 @@ fn script_of(steps: &[(EditKind, &str, &str)]) -> MoveScript {
 /// The code rows and move notes of `layout`, spelled out.
 fn spelled(layout: &Layout) -> Vec<String> {
     layout
-        .rows
+        .all_rows()
         .iter()
         .filter_map(|row| match &row.body {
             Body::Code(cell) => Some(cell_text(cell)),
@@ -211,7 +211,7 @@ fn read_back_move(view: RevisionView<'_>, path: &str) {
     );
     let (mut old, mut new) = (String::new(), String::new());
     let (mut inserting, mut deleting) = (0, 0);
-    for row in &shown(view, path, DiffLayout::Unified).rows {
+    for row in &shown(view, path, DiffLayout::Unified).all_rows() {
         let Body::Code(cell) = &row.body else {
             continue;
         };
@@ -234,13 +234,13 @@ fn read_back_move(view: RevisionView<'_>, path: &str) {
                 // Each byte of the line's code but deleted text is the next byte of the line.
                 let mut at = content.start;
                 for (shown_at, letter) in cell.code().char_indices() {
-                    if in_any(&cell.deleted, shown_at) {
+                    if in_any(cell.deleted, shown_at) {
                         old.push(letter);
                         continue;
                     }
                     if !in_any(&new_layout, at) {
                         new.push(letter);
-                        if !in_any(&cell.highlights, shown_at) {
+                        if !in_any(cell.highlights, shown_at) {
                             old.push(letter);
                         }
                     }
@@ -555,7 +555,8 @@ fn a_moves_line_endings_show_on_its_rows() {
         let shown = shown(view, "b.rs", layout);
         // The move's lines in each column, in order.
         let mut columns: [Vec<&Cell>; 2] = [Vec::new(), Vec::new()];
-        for row in &shown.rows {
+        let rows = shown.all_rows();
+        for row in &rows {
             match &row.body {
                 Body::Code(cell) => columns[0].extend(Some(cell).filter(moved)),
                 Body::Pair(pair) => {

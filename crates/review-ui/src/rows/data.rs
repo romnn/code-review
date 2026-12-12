@@ -29,7 +29,7 @@ use review_core::structure::{
 use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
 use super::{
-    Cell, Folds, Layout, Note, OldLines, Pusher, RowKind, note_row, push_plain, with_ending,
+    Folds, Layout, Note, OldLines, Pusher, RowKind, StoredCell, note_row, push_plain, with_ending,
 };
 use crate::config::DiffLayout;
 
@@ -350,12 +350,11 @@ impl Layout {
         let next = data
             .stops
             .get(stop + 1)
-            .map_or(self.rows.len(), |next| next.row);
+            .map_or(self.row_count(), |next| next.row);
         let end = (start + 1..next)
             .rev()
             .find(|&row| {
-                self.rows
-                    .get(row)
+                self.row(row)
                     .is_some_and(|row| row.kind() != RowKind::Spacer)
             })
             .map_or(start + 1, |last| last + 1);
@@ -1241,7 +1240,7 @@ fn value_rows(pusher: &mut Pusher<'_>, text: &str, chunks: &[Chunk]) {
     let unchanged = |pusher: &mut Pusher<'_>, range: Range<usize>| {
         for line in lines.get(range).unwrap_or_default() {
             let split = split_line_ending(line);
-            pusher.add_cell(Cell {
+            pusher.add_cell(StoredCell {
                 content_len: split.content.len(),
                 ..pusher.cell(RowKind::Context, with_ending(split.content, split.ending))
             });
@@ -1262,7 +1261,7 @@ mod tests {
     use indoc::indoc;
     use review_core::structure::{diff_json, diff_toml, diff_yaml};
 
-    use super::super::{Body, Row};
+    use super::super::{Content, Entry};
     use super::*;
 
     /// The rows of the data view of `old` changed to `new`, unified.
@@ -1309,7 +1308,10 @@ mod tests {
                 once: true,
             },
         );
-        Ok(layout)
+        Ok(crate::rows::present(
+            layout,
+            crate::rows::Presentation::default(),
+        ))
     }
 
     /// Each row as its kind and its text.
@@ -1321,14 +1323,14 @@ mod tests {
             .collect()
     }
 
-    fn row_text(row: &Row) -> String {
+    fn row_text(row: &Entry) -> String {
         match &row.body {
-            Body::Code(cell) => cell.code().to_owned(),
-            Body::Note(note) => match &note.tag {
+            Content::Code(cell) => cell.borrow().code().to_owned(),
+            Content::Note(note) => match &note.tag {
                 Some(tag) => format!("{} [{tag}]", note.text),
                 None => note.text.clone(),
             },
-            Body::Pair(_) => String::new(),
+            Content::Context(_) | Content::Pair(_) => String::new(),
         }
     }
 
@@ -1373,9 +1375,9 @@ mod tests {
             }
         "#};
         let layout = rows_of(old, new)?;
-        let kinds: Vec<RowKind> = layout.rows.iter().map(Row::kind).collect();
+        let kinds: Vec<RowKind> = layout.rows.iter().map(Entry::kind).collect();
         assert_eq!(kinds, [RowKind::DataPath, RowKind::Removed, RowKind::Added]);
-        let Some(Body::Code(added)) = layout.rows.get(2).map(|row| &row.body) else {
+        let Some(Content::Code(added)) = layout.rows.get(2).map(|row| &row.body) else {
             panic!("an added line");
         };
         assert!(!added.highlights.is_empty(), "the changed words are marked");
@@ -1587,7 +1589,7 @@ mod tests {
         let group = layout
             .rows
             .iter()
-            .filter_map(Row::note)
+            .filter_map(Entry::note)
             .find(|note| note.kind == RowKind::DataGroup);
         assert_eq!(group.map(Note::hint), Some(Some("⏎ expands")));
         Ok(())
@@ -1626,7 +1628,7 @@ mod tests {
             Some(entries.len())
         );
         assert_eq!(
-            layout.entry_at(layout.rows.len() - 1),
+            layout.entry_at(layout.row_count() - 1),
             Some(entries.len() - 1)
         );
         Ok(())

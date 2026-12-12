@@ -96,7 +96,7 @@ impl CodeLine {
 /// The displayed columns of a row.
 pub(super) const COLUMNS: [Column; 3] = [Column::Whole, Column::Left, Column::Right];
 
-pub(super) fn cell_in(row: &crate::rows::Row, column: Column) -> Option<&Cell> {
+pub(super) fn cell_in<'a, 'b>(row: &'a Row<'b>, column: Column) -> Option<&'a Cell<'b>> {
     use crate::rows::Body;
     match (&row.body, column) {
         (Body::Code(cell), Column::Whole) => Some(cell),
@@ -112,7 +112,7 @@ fn file_rows(layout: &Layout, file: usize) -> Option<Range<usize>> {
     let end = layout
         .files
         .get(file + 1)
-        .map_or(layout.rows.len(), |next| next.header_row);
+        .map_or(layout.row_count(), |next| next.header_row);
     Some(start..end)
 }
 
@@ -186,12 +186,12 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
             let Some(row) = layout
                 .unit_rows
                 .get(&hunk.unit)
-                .and_then(|&row| layout.rows.get(row))
+                .and_then(|&row| layout.row(row))
             else {
                 return Target::default();
             };
             let file = row.file;
-            let index = exact_hunk(hunk, layout, hunks, row);
+            let index = exact_hunk(hunk, layout, hunks, &row);
             let Some((hunk, rows)) = index
                 .and_then(|index| Some((index, hunks.get(index)?)))
                 .filter(|(_, rows)| !rows.is_empty())
@@ -210,20 +210,30 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
                 file,
                 ..Target::default()
             };
-            let Some((file, mut section)) =
-                file.and_then(|file| Some((file, file_rows(layout, file)?)))
-            else {
+            let Some(file) = file else {
                 return target;
             };
-            let Some((index, row, column)) = section.find_map(|index| {
-                let row = layout.rows.get(index)?;
-                let column = COLUMNS.into_iter().find(|&column| {
-                    cell_in(row, column).is_some_and(|cell| {
-                        CodeLine::number(cell, line.side) == Some(line.line)
-                            && cell.own_code() == *text
-                    })
-                })?;
-                Some((index, row, column))
+            let Some((index, row, column)) = layout.entries().find_map(|(range, row)| {
+                if row.file != file {
+                    return None;
+                }
+                COLUMNS.into_iter().find_map(|column| {
+                    let cell = cell_in(&row, column)?;
+                    let first = CodeLine::number(cell, line.side)?;
+                    let offset = line.line.checked_sub(first)?;
+                    if offset >= range.len() {
+                        return None;
+                    }
+                    let index = range.start + offset;
+                    let actual = layout.row(index)?;
+                    let cell = cell_in(&actual, column)?;
+                    let same = if cell.deleted.is_empty() {
+                        cell.code() == text
+                    } else {
+                        cell.own_code() == *text
+                    };
+                    same.then_some((index, actual, column))
+                })
             }) else {
                 return target;
             };
@@ -290,13 +300,13 @@ impl Model {
 
     /// The place a click, a search or QA names in a displayed row.
     pub(super) fn place_of(&self, index: usize, column: Column, nth: Option<usize>) -> On {
-        let Some(row) = self.rows.rows.get(index) else {
+        let Some(row) = self.rows.row(index) else {
             return On::Nothing;
         };
         let Some(section) = self.rows.files.get(row.file) else {
             return On::Nothing;
         };
-        let cell = cell_in(row, column);
+        let cell = cell_in(&row, column);
         let line = || {
             let cell = cell?;
             let line = CodeLine::of(section.path.clone(), cell)?;
@@ -324,15 +334,7 @@ impl Model {
     /// The point from which the diff's search continues.
     pub(super) fn search_spot(&self) -> Spot {
         self.current_match().map_or_else(
-            || {
-                Spot::whole(
-                    self.rows
-                        .screen
-                        .get(self.cursor_start())
-                        .map_or(0, |row| row.row),
-                    0,
-                )
-            },
+            || Spot::whole(self.rows.line_at(self.cursor_start()).unwrap_or(0), 0),
             Match::start,
         )
     }
@@ -347,7 +349,7 @@ impl Model {
     fn reading_row(&self) -> usize {
         let height = self.grid().viewports.diff.unwrap_or(0.0);
         crate::scroll::whole_rows(self.diff_scroll.offset() + height * crate::scroll::READING_LINE)
-            .min(self.rows.screen.len().saturating_sub(1))
+            .min(self.rows.screen_len().saturating_sub(1))
     }
 
     /// Hands the cursor to the file at the reading line during a manual scroll.
@@ -422,7 +424,7 @@ mod tests {
             let layout = super::super::tests::folder_match_layout(dir.path(), presentation);
             let ranges = super::super::hunk_rows(&layout);
             assert!(layout.files.len() > 1);
-            for (index, row) in layout.rows.iter().enumerate() {
+            for (index, row) in layout.all_rows().iter().enumerate() {
                 for column in COLUMNS {
                     let Some(cell) = cell_in(row, column) else {
                         continue;
