@@ -230,20 +230,14 @@ impl DiffActivation {
             .map(|range| {
                 let mut links: Vec<Link> = Vec::new();
                 let mut expand = None;
-                let rows = layout
-                    .rows
-                    .get(layout.rows_on_screen(range.clone()))
-                    .unwrap_or_default();
-                for row in rows {
-                    if let Some(note) = row.note() {
-                        if let Some(link) = &note.link
-                            && !links.iter().any(|known| known.id == link.id)
-                        {
-                            links.push(link.clone());
-                        }
-                        if let Some(Fold::Expand(unit)) = note.fold {
-                            expand.get_or_insert(unit);
-                        }
+                for note in layout.notes_in(layout.rows_on_screen(range.clone())) {
+                    if let Some(link) = &note.link
+                        && !links.iter().any(|known| known.id == link.id)
+                    {
+                        links.push(link.clone());
+                    }
+                    if let Some(Fold::Expand(unit)) = note.fold {
+                        expand.get_or_insert(unit);
                     }
                 }
                 if links.is_empty() {

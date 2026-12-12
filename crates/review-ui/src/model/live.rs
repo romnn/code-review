@@ -1374,7 +1374,7 @@ impl Model {
             top: self
                 .rows
                 .row_on_screen(Anchor::at(offset).row)
-                .map(|row| RowKey::of(&self.rows, row)),
+                .map(|row| RowKey::of(&self.rows, &row)),
             anchor: diff_anchor(&self.rows, offset).top,
             buffer: review_buffer.map(|(path, cursor)| BufferRestore {
                 path: path.clone(),

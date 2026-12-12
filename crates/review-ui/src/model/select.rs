@@ -9,7 +9,7 @@ use super::picker::{Picker, Results};
 use super::settings::Choice;
 use super::{Effect, Mode, Model, Overlay, plural};
 use crate::frame::List;
-use crate::rows::{Body, Cell, Row};
+use crate::rows::{Body, Row};
 use crate::text::{self, Column, Line, Pane, SelectedText, Selection, TextPos, Value};
 
 /// How long a copy flashes what it copied, about as long as Neovim's highlight on yank.
@@ -138,32 +138,23 @@ pub fn list_of(pane: Pane) -> Option<List> {
     }
 }
 
-/// The text of a diff row that copying takes in `column`: a line's code without its marker,
-/// the side of a pair the column names, or a note's text; nothing for a side without a line.
-fn row_text(row: &Row, column: Column) -> Option<&str> {
-    match &row.body {
-        Body::Code(cell) => Some(cell.code()),
-        Body::Pair(pair) => match column {
-            Column::Left => pair.left.as_ref().map(Cell::code),
-            Column::Right => pair.right.as_ref().map(Cell::code),
-            Column::Whole => None,
-        },
-        Body::Note(note) => Some(&note.text),
-    }
-}
-
-/// The deleted text an edited line of `row` shows in `column`, which copying leaves out.
-fn deleted(row: &Row, column: Column) -> &[std::ops::Range<usize>] {
+/// The code copied from a diff row, including the ranges to skip on an edited line.
+/// A side without a line contributes nothing, even when the other side has text.
+fn line_of<'a>(row: &Row<'a>, column: Column) -> Option<Line<'a>> {
     let cell = match &row.body {
-        Body::Code(cell) => Some(cell),
+        Body::Code(cell) => cell,
         Body::Pair(pair) => match column {
-            Column::Left => pair.left.as_ref(),
-            Column::Right => pair.right.as_ref(),
-            Column::Whole => None,
+            Column::Left => pair.left.as_ref()?,
+            Column::Right => pair.right.as_ref()?,
+            Column::Whole => return None,
         },
-        Body::Note(_) => None,
+        Body::Note(_) => return None,
     };
-    cell.map_or(&[], |cell| &cell.deleted)
+    Some(Line {
+        text: cell.code(),
+        skipped: cell.deleted,
+        value: None,
+    })
 }
 
 /// Where on a screen row of the diff the pointer is, for [`Model::diff_pos`].
@@ -265,14 +256,14 @@ impl Model {
     pub fn copyable(&self, pane: Pane, column: Column, row: usize) -> Option<&str> {
         let drawn = |pane: Pane| Some(self.drawn_row(pane, row)?.text.as_str());
         match pane {
-            Pane::Diff => match self.rows.rows.get(row)? {
+            Pane::Diff => match self.rows.row(row)? {
                 // As the last frame drew it, which can differ from the note, as a hunk
                 // header's scopes do; before any frame, the note itself.
                 Row {
                     body: Body::Note(note),
                     ..
                 } => Some(drawn(pane).unwrap_or(&note.text)),
-                code => row_text(code, column),
+                code => Some(line_of(&code, column)?.text),
             },
             Pane::Source => self
                 .buffer
@@ -382,7 +373,7 @@ impl Model {
         let of_note = start.row == end.row
             && was.is_some_and(|rows| rows.iter().any(|row| !row.text.is_empty()));
         let of_code =
-            start.row != end.row || self.rows.rows.get(start.row).is_none_or(Row::is_code);
+            start.row != end.row || self.rows.row(start.row).is_none_or(|row| row.is_code());
         if pane == Pane::Diff && of_code && !of_note {
             return false;
         }
@@ -397,45 +388,33 @@ impl Model {
         self.drop_selection(|_| true)
     }
 
-    /// The text of `column` that screen row `screen` of the diff draws: a line's piece, its
-    /// line-ending marker included, a note's text, or nothing on a side without a line or past
-    /// where it ended.
+    /// The piece of code drawn in this column, or the note as the front end drew it.
     #[must_use]
-    pub fn diff_shown(&self, screen: usize, column: Column) -> Option<&str> {
-        let range = self.diff_shown_range(screen, column)?;
-        let piece = self.rows.screen.get(screen)?;
-        let row = self.rows.rows.get(piece.row)?;
-        let text = match &row.body {
-            Body::Note(_) => self.copyable(Pane::Diff, column, piece.row)?,
-            Body::Code(_) | Body::Pair(_) => {
-                let side = usize::from(column == Column::Right);
-                &row.sides().get(side).copied().flatten()?.text
-            }
-        };
-        text.get(range)
-    }
-
-    /// The bytes of its row's text in `column` that screen row `screen` of the diff draws.
-    fn diff_shown_range(&self, screen: usize, column: Column) -> Option<std::ops::Range<usize>> {
-        let piece = self.rows.screen.get(screen)?;
-        match &self.rows.rows.get(piece.row)?.body {
-            Body::Note(_) => Some(0..self.copyable(Pane::Diff, column, piece.row)?.len()),
-            Body::Code(_) | Body::Pair(_) => {
-                let side = usize::from(column == Column::Right);
-                piece.shown.get(side)?.clone()
-            }
+    pub fn diff_shown<'a>(&'a self, row: &Row<'a>, column: Column) -> Option<&'a str> {
+        if let Some(note) = row.note() {
+            return Some(
+                self.drawn_row(Pane::Diff, row.piece.row)
+                    .map_or(&note.text, |drawn| &drawn.text),
+            );
         }
+        let side = usize::from(column == Column::Right);
+        let range = row.piece.shown.get(side)?.clone()?;
+        row.sides().get(side).copied().flatten()?.text.get(range)
     }
 
-    /// Where `hit` on screen row `screen` of the diff is in its text in `column`: kept within
-    /// what the row draws, so a press past a wrapped piece's end lands at its end rather than
-    /// in the next one, and within the code copying takes.
+    /// The hit within this piece, kept within the code copying takes.
     #[must_use]
-    pub fn diff_pos(&self, screen: usize, column: Column, hit: Hit) -> Option<TextPos> {
-        let row = self.rows.screen.get(screen)?.row;
-        let len = self.copyable(Pane::Diff, column, row).map_or(0, str::len);
-        // A side whose line ended on an earlier screen row draws nothing: past its line's end.
-        let shown = self.diff_shown_range(screen, column).unwrap_or(len..len);
+    pub fn diff_pos(&self, line: &Row<'_>, column: Column, hit: Hit) -> Option<TextPos> {
+        let row = line.piece.row;
+        let (len, shown) = if line.note().is_some() {
+            let len = self.diff_shown(line, column)?.len();
+            (len, 0..len)
+        } else {
+            let len = line_of(line, column).map_or(0, |line| line.text.len());
+            let side = usize::from(column == Column::Right);
+            let shown = line.piece.shown.get(side)?.clone().unwrap_or(len..len);
+            (len, shown)
+        };
         let col = match hit {
             Hit::Byte(byte) => (shown.start + byte).min(shown.end),
             Hit::Start => shown.start,
@@ -459,33 +438,26 @@ impl Model {
         let (start, end) = selection.ordered();
         let multi = start.row != end.row;
         Some(selection.text(|row| {
-            if multi
-                && selection.pane == Pane::Diff
-                && self.rows.rows.get(row).is_some_and(|row| !row.is_code())
-            {
-                return None;
-            }
-            let text = self.copyable(selection.pane, selection.column, row)?;
-            let value = self
-                .drawn_row(selection.pane, row)
-                .and_then(|drawn| drawn.value.as_ref());
-            let skipped = match selection.pane {
-                Pane::Diff => self
-                    .rows
-                    .rows
-                    .get(row)
-                    .map_or(&[][..], |row| deleted(row, selection.column)),
-                Pane::Source
-                | Pane::Tree
-                | Pane::Files
-                | Pane::Header
-                | Pane::Bars
-                | Pane::Title
-                | Pane::Overlay => &[],
+            let drawn = self.drawn_row(selection.pane, row);
+            let value = drawn.and_then(|drawn| drawn.value.as_ref());
+            let text = if selection.pane == Pane::Diff {
+                let line = self.rows.row(row)?;
+                if line.is_code() {
+                    return Some(Line {
+                        value,
+                        ..line_of(&line, selection.column)?
+                    });
+                }
+                if multi {
+                    return None;
+                }
+                drawn.map_or(&line.note()?.text, |drawn| &drawn.text)
+            } else {
+                self.copyable(selection.pane, selection.column, row)?
             };
             Some(Line {
                 text,
-                skipped,
+                skipped: &[],
                 value,
             })
         }))
@@ -684,7 +656,7 @@ impl Model {
         // branch not split at `/`, and nothing past the end or on spaces; a triple click takes
         // the line.
         let code = match pane {
-            Pane::Diff => self.rows.rows.get(pos.row).is_some_and(Row::is_code),
+            Pane::Diff => self.rows.row(pos.row).is_some_and(|row| row.is_code()),
             Pane::Source => true,
             Pane::Tree | Pane::Files | Pane::Header | Pane::Bars | Pane::Title | Pane::Overlay => {
                 false
@@ -950,56 +922,54 @@ impl Model {
 mod tests {
     use indoc::indoc;
 
-    use crate::rows::{Pair, RowKind};
+    use crate::rows::{Cell, Pair, RowKind};
 
     use super::*;
 
-    fn cell(kind: RowKind, text: &str) -> Cell {
+    fn cell(kind: RowKind, text: &str) -> Cell<'_> {
         Cell {
             kind,
-            text: text.to_owned(),
+            text,
             content_len: text.len(),
-            highlights: Vec::new(),
-            deleted: Vec::new(),
+            highlights: &[],
+            deleted: &[],
             head: None,
             base: None,
             quiet: false,
             moved: false,
             reviewed: None,
-            slot: None,
             source: None,
         }
     }
 
-    fn pair(left: Option<Cell>, right: Option<Cell>) -> Row {
+    fn pair<'a>(left: Option<Cell<'a>>, right: Option<Cell<'a>>) -> Row<'a> {
         Row {
+            piece: crate::rows::ScreenRow {
+                row: 0,
+                shown: [None, None],
+            },
             file: 0,
             unit: "u1-0".parse().unwrap(),
             hunk: Some(0),
             source: 0,
-            body: Body::Pair(Box::new(Pair { left, right })),
+            body: Body::Pair(Pair { left, right }),
         }
-    }
-
-    /// The line of `row` in `column` as copying reads it.
-    fn line_of(row: &Row, column: Column) -> Option<Line<'_>> {
-        Some(Line {
-            text: row_text(row, column)?,
-            skipped: deleted(row, column),
-            value: None,
-        })
     }
 
     /// Copying an edited line takes its code, never the deleted text shown in it.
     #[test]
     fn copying_an_edited_line_leaves_out_its_deleted_text() {
         let row = Row {
+            piece: crate::rows::ScreenRow {
+                row: 0,
+                shown: [None, None],
+            },
             file: 0,
             unit: "u1-0".parse().unwrap(),
             hunk: Some(0),
             source: 0,
             body: Body::Code(Cell {
-                deleted: std::iter::once(4..6).collect(),
+                deleted: std::slice::from_ref(&(4..6)),
                 ..cell(RowKind::Edited, "min(3220)")
             }),
         };

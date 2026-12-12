@@ -108,6 +108,7 @@ impl Model {
         else {
             return;
         };
+        let layout = &self.rows;
         let matches = match target {
             Mode::Buffer => self.buffer.as_ref().map_or_else(Vec::new, |buffer| {
                 find::matches(
@@ -122,19 +123,34 @@ impl Model {
             }),
             // Only code is searched, each half of a side-by-side row apart; headers and notes
             // are not the file's text.
-            Mode::Diff => self
-                .rows
-                .rows
-                .iter()
-                .enumerate()
-                .flat_map(|(index, row)| {
-                    COLUMNS
-                        .into_iter()
-                        .filter_map(|column| Some((column, cell_in(row, column)?)))
-                        .flat_map(|(column, cell)| cell_matches(index, column, cell, &query))
-                        .collect::<Vec<_>>()
-                })
-                .collect(),
+            Mode::Diff => {
+                let mut matches = Vec::new();
+                let columns = match layout.presentation.layout {
+                    crate::config::DiffLayout::SideBySide => &[Column::Left, Column::Right][..],
+                    crate::config::DiffLayout::Unified => &[Column::Whole][..],
+                };
+                for (range, entry) in layout.stored() {
+                    if let Some(lines) = entry.context() {
+                        for (row, text) in range.zip(lines) {
+                            let hits = find::ranges(text, &query);
+                            for &column in columns {
+                                matches.extend(hits.iter().cloned().map(|range| Match {
+                                    row,
+                                    column,
+                                    range,
+                                }));
+                            }
+                        }
+                    } else if let Some(row) = entry.resolve(layout, range.start, 0) {
+                        for column in COLUMNS {
+                            if let Some(cell) = cell_in(&row, column) {
+                                matches.extend(cell_matches(range.start, column, cell, &query));
+                            }
+                        }
+                    }
+                }
+                matches
+            }
             Mode::Tree => Vec::new(),
         };
         if let Some(find) = &mut self.find {
@@ -155,8 +171,7 @@ impl Model {
         let after = next.entry_rows(entry)?;
         let same_rows = before.len() == after.len()
             && before.clone().zip(after.clone()).all(|(old, new)| {
-                self.rows.rows.get(old).map(|row| &row.body)
-                    == next.rows.get(new).map(|row| &row.body)
+                self.rows.row(old).map(|row| row.body) == next.row(new).map(|row| row.body)
             });
         if same_rows {
             return Some(Match {
@@ -165,7 +180,8 @@ impl Model {
             });
         }
 
-        let cell = cell_in(self.rows.rows.get(found.row)?, found.column)?;
+        let previous = self.rows.row(found.row)?;
+        let cell = cell_in(&previous, found.column)?;
         let code = cell.own_code();
         let occurrence = cell_matches(found.row, found.column, cell, &find.query)
             .iter()
@@ -175,8 +191,8 @@ impl Model {
                 .flat_map(|row| COLUMNS.into_iter().map(move |col| (row, col)))
                 .filter(|&(row, column)| {
                     layout
-                        .rows
-                        .get(row)
+                        .row(row)
+                        .as_ref()
                         .and_then(|row| cell_in(row, column))
                         .is_some_and(|cell| cell.own_code() == code)
                 });
@@ -185,7 +201,8 @@ impl Model {
         };
         unique_cell(&self.rows, before)?;
         let (row, column) = unique_cell(next, after)?;
-        let cell = cell_in(next.rows.get(row)?, column)?;
+        let shown = next.row(row)?;
+        let cell = cell_in(&shown, column)?;
         cell_matches(row, column, cell, &find.query)
             .into_iter()
             .nth(occurrence)
@@ -373,16 +390,15 @@ mod tests {
     fn find_skips_deleted_text() {
         let cell = Cell {
             kind: RowKind::Edited,
-            text: "min(3220)".to_owned(),
+            text: "min(3220)",
             content_len: 9,
-            highlights: vec![span(6, 8)],
-            deleted: vec![span(4, 6)],
+            highlights: &[span(6, 8)],
+            deleted: &[span(4, 6)],
             head: None,
             base: None,
             quiet: false,
             moved: false,
             reviewed: None,
-            slot: None,
             source: None,
         };
         let ranges = |query: &str| -> Vec<Range<usize>> {

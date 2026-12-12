@@ -485,7 +485,7 @@ pub fn diff_state(model: &Model, palette: &Palette) -> Option<StateCard> {
             title: Piece::new("Couldn't open this review", palette.text).weighted(Weight::Semibold),
             detail: Piece::new(err.clone(), palette.error),
         }),
-        Phase::Ready if model.rows.rows.is_empty() => empty_card(model, palette),
+        Phase::Ready if model.rows.is_empty() => empty_card(model, palette),
         Phase::Loading | Phase::Ready => None,
     }
 }

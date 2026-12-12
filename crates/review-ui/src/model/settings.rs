@@ -974,7 +974,7 @@ impl Model {
                 let code = rows.clone().any(|index| {
                     self.rows
                         .row_on_screen(index)
-                        .is_some_and(crate::rows::Row::is_code)
+                        .is_some_and(|row| row.is_code())
                 });
                 if code {
                     self.hunk_line_shown().is_some()
@@ -1015,12 +1015,12 @@ impl Model {
         let mut lines: Vec<(usize, LookedAt)> = (first..last)
             .filter_map(|index| {
                 let row = self.rows.row_on_screen(index)?;
-                (row.is_code() && keep(row)).then(|| {
+                (row.is_code() && keep(&row)).then(|| {
                     let at = crate::scroll::rows(index);
                     (
                         index,
                         LookedAt {
-                            key: super::present::RowKey::of(&self.rows, row),
+                            key: super::present::RowKey::of(&self.rows, &row),
                             on_screen: at - offset,
                             screen: index,
                         },

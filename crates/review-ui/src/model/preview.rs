@@ -193,7 +193,7 @@ impl Model {
             let key = self
                 .rows
                 .row_on_screen(top.row)
-                .map(|row| RowKey::of(&old, row));
+                .map(|row| RowKey::of(&old, &row));
             self.pending_nav
                 .set_landing_if_empty(ViewLanding::KeepFolderTop { old, top, key });
         }
@@ -222,7 +222,7 @@ impl Model {
         let target = self.rows.row_on_screen(row)?;
         let path = self.rows.files.get(target.file)?.path.clone();
         Some(Opening {
-            key: RowKey::of(&self.rows, target),
+            key: RowKey::of(&self.rows, &target),
             hunk: self.rows.hunks.get(hunk).cloned(),
             on_screen: scroll::rows(row) - self.diff_scroll.offset(),
             path,
@@ -233,7 +233,7 @@ impl Model {
     pub(super) fn open_file_from_preview(&mut self, opening: Opening) {
         // The preview ends here, so the file's own rows replace it.
         self.show_file(&opening.path);
-        if self.rows.rows.is_empty() {
+        if self.rows.is_empty() {
             self.pending_nav
                 .set_destination(Some(Destination::OpenFromFolder(opening)));
         } else {

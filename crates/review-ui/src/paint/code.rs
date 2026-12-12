@@ -14,7 +14,7 @@ use crate::find::Match;
 use crate::look::Look;
 use crate::model::buffer::Marker;
 use crate::model::{Mode, Model};
-use crate::rows::{Cell, FullText, RowKind};
+use crate::rows::{Cell, FullText, Row, RowKind};
 use crate::syntax::{SideSyntax, Span, Tone};
 use crate::text::{Column, Pane, Selection, TextPos};
 use crate::theme::Theme;
@@ -172,11 +172,11 @@ pub fn ruler(model: &Model, palette: &Palette) -> Vec<RulerMark> {
 
 /// Where a line of code is drawn: its screen row, its file section and its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct At {
-    /// The screen row, by index into [`crate::rows::Layout::screen`].
+pub struct At<'a> {
+    /// The screen row, counting wrapped pieces.
     pub row: usize,
-    /// The file section, by index into the layout's files.
-    pub file: usize,
+    /// The resolved line and its visible byte ranges.
+    pub line: &'a Row<'a>,
     /// The column: the whole width, or a half of a side-by-side row.
     pub column: Column,
 }
@@ -281,7 +281,7 @@ impl Changes {
                 })
                 .collect()
         };
-        let (words, deleted) = (within(&cell.highlights), within(&cell.deleted));
+        let (words, deleted) = (within(cell.highlights), within(cell.deleted));
         Self {
             word_mark: (!words.is_empty()).then(word_mark),
             deleted_mark: (!deleted.is_empty()).then(deleted_mark),
@@ -354,15 +354,11 @@ struct CellInk {
 /// with the line number and sign on its first piece only and a dim `↪` on each piece after.
 #[must_use]
 pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeCell {
-    let piece = model.rows.screen.get(at.row);
-    // Selections and find matches name the row, whichever of its screen rows draws.
-    let line = piece.map_or(at.row, |piece| piece.row);
+    let piece = &at.line.piece;
+    let line = piece.row;
     let side = usize::from(at.column == Column::Right);
-    let shown = match piece {
-        Some(piece) => piece.shown.get(side).cloned().flatten(),
-        None => Some(0..cell.text.len()),
-    };
-    let first = piece.is_none() || model.rows.starts_row(at.row);
+    let shown = piece.shown.get(side).cloned().flatten();
+    let first = shown.as_ref().is_some_and(|bytes| bytes.start == 0);
     let frame = frame(model, at.row);
     let approved =
         hunk_at(model, at.row).is_some_and(|hunk| hunk_tone(model, hunk) == HunkTone::Approved);
@@ -387,7 +383,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
     let syntax = if faded {
         Vec::new()
     } else {
-        syntax_layer(model, at.file, cell, &bounds)
+        syntax_layer(model, at.line.file, cell, &bounds)
     };
     let mut layers = vec![syntax];
     // Under the find matches and the selection, which tint behind the text and leave deleted
@@ -405,7 +401,7 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeC
         let current = find.current.and_then(|current| find.matches.get(current));
         layers.push(around_deleted(
             match_layer(&find.matches, current, line, at.column, &bounds, palette),
-            &cell.deleted,
+            cell.deleted,
         ));
     }
     let selection = layers.len();
@@ -484,7 +480,7 @@ fn selected_layer(
         .map(|range| {
             around_deleted(
                 selection_layer(layers, range, model.flashes(), palette),
-                &cell.deleted,
+                cell.deleted,
             )
         })
         .unwrap_or_default()
@@ -710,7 +706,7 @@ fn syntax_layer(model: &Model, file: usize, cell: &Cell, bounds: &Range<usize>) 
         (Some(head), ..) => syntax.head.as_ref().map(|side| side.line(head.line)),
         (None, Some(reviewed), _) => syntax
             .reviewed
-            .get(&reviewed.side)
+            .get(reviewed.side)
             .map(|side| side.line(reviewed.line)),
         (None, None, _) if let Some(source) = &cell.source => syntax
             .sources
@@ -804,13 +800,13 @@ fn marks_layer(
             strikethrough: look.strikethrough,
             ..Style::default()
         };
-        layer.extend(within_bounds(&cell.deleted, bounds).map(|range| Run {
+        layer.extend(within_bounds(cell.deleted, bounds).map(|range| Run {
             range: range.clone(),
             style: deleted,
         }));
     }
     if let Some(style) = mark {
-        layer.extend(within_bounds(&cell.highlights, bounds).map(|range| Run {
+        layer.extend(within_bounds(cell.highlights, bounds).map(|range| Run {
             range: range.clone(),
             style,
         }));

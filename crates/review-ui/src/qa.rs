@@ -193,7 +193,7 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
             "target_file",
             json!(model.hunk_section().map(|section| &section.path)),
         ),
-        ("row_count", json!(model.rows.screen.len())),
+        ("row_count", json!(model.rows.screen_len())),
     ];
     answer.extend(entries.map(|(key, value)| (key.to_owned(), value)));
 }
@@ -276,9 +276,9 @@ fn live(model: &Model) -> Value {
 fn diff_rows(model: &Model, screen: &dyn Screen, range: Range<usize>) -> Vec<Value> {
     range
         .filter_map(|index| {
-            let line = model.rows.screen.get(index)?.row;
-            let row = model.rows.rows.get(line)?;
-            let shown = |column| model.diff_shown(index, column);
+            let row = model.rows.row_on_screen(index)?;
+            let line = row.piece.row;
+            let shown = |column| model.diff_shown(&row, column);
             // Where a row's code is in each file: one line across the width, or both sides.
             let code = match &row.body {
                 Body::Code(cell) => json!({
@@ -378,7 +378,7 @@ fn find(model: &Model) -> Value {
                 if find.target == Mode::Buffer {
                     model.buffer.as_ref().map(crate::model::buffer::Buffer::title)
                 } else {
-                    model.rows.rows.get(found.row).and_then(|row| model.rows.files.get(row.file))
+                    model.rows.row(found.row).and_then(|row| model.rows.files.get(row.file))
                         .map(|section| section.path.as_str())
                 }
             }),

@@ -26,7 +26,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use indoc::formatdoc;
-use review_ui::frame::Grid;
+use review_ui::frame::{Grid, List};
 use review_ui::keymap::Area;
 use review_ui::model::{
     Action, Completion, Driver, Effect, Field, FieldState, Model, Opener, Overlay, Phase, Quitting,
@@ -127,9 +127,11 @@ struct Measured {
 /// What a platform draw painted of the diff, for the scroll benchmark.
 struct Drawn {
     rows: Range<usize>,
-    /// Whether the rows were the benchmark's file's own, and which layout they came from.
+    /// Whether the rows were the benchmark's file's own, which layout they came from, and its
+    /// screen rows.
     laid_out: bool,
     layout: Arc<Layout>,
+    total: usize,
     at: Instant,
     built: Option<Duration>,
 }
@@ -676,7 +678,7 @@ impl ReviewApp {
                 "first hunk visible after {:.1?}: {} files, {} rows",
                 process_started.elapsed(),
                 self.tree.len(),
-                self.rows.screen.len()
+                self.list_rows(List::Diff)
             );
             cx.quit();
         }
@@ -777,14 +779,16 @@ impl ReviewApp {
             return;
         };
         // Painted, unless another pane, such as the whole-file buffer, covers the diff.
-        let laid_out = self.laid_out_file() == Some(bench.path.as_str())
-            && (!rows.is_empty() || self.rows.screen.is_empty());
+        let total = self.list_rows(List::Diff);
+        let laid_out =
+            self.laid_out_file() == Some(bench.path.as_str()) && (!rows.is_empty() || total == 0);
         let layout = Arc::clone(&self.rows);
         if let Some(bench) = &mut self.bench {
             bench.drawn = Some(Drawn {
                 rows,
                 laid_out,
                 layout,
+                total,
                 at: Instant::now(),
                 built: bench.built.take(),
             });
@@ -817,7 +821,7 @@ impl ReviewApp {
                         last: drawn.at,
                         measured: Measured::default(),
                     };
-                    (drawn.layout.screen.len(), covered)
+                    (drawn.total, covered)
                 }
                 _ if since.elapsed() > BENCH_LAYOUT_WAIT => bench_failed(&format!(
                     "{}'s diff did not show from its top within {BENCH_LAYOUT_WAIT:?}",
@@ -855,7 +859,7 @@ impl ReviewApp {
                 }
                 measured.intervals.push(drawn.at - *last);
                 measured.work.extend(drawn.built);
-                let total = layout.screen.len();
+                let total = drawn.total;
                 // The list's slots past the last row paint nothing.
                 measured.painted_rows += drawn.rows.end.min(total) - drawn.rows.start;
                 *last = drawn.at;

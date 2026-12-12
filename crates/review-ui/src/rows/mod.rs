@@ -25,6 +25,7 @@ use review_core::{
     UnitState, Verdict, split_line_ending,
 };
 
+mod context;
 mod data;
 mod moves;
 mod once;
@@ -32,6 +33,7 @@ mod pairs;
 mod present;
 #[cfg(test)]
 mod readability;
+mod view;
 mod words;
 mod wrap;
 
@@ -40,6 +42,7 @@ pub use data::{
     TEXT_ONLY, TextOnly, data_entries,
 };
 pub use present::{Presentation, present};
+pub use view::{Body, Cell, Pair, Row};
 pub use wrap::{ScreenRow, WrapRoom, project};
 
 /// What rows are laid out from: a revision of the review's history, or, before the review is
@@ -175,46 +178,28 @@ pub enum Fold {
 }
 
 /// A line of the head file, where go-to-definition can start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadLine {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadLine<P = String> {
     /// The repository-relative path in the head snapshot.
-    pub path: String,
+    pub path: P,
     /// The zero-based line.
     pub line: usize,
 }
 
 /// A line of code: one row of the unified layout, or one side of a [`Pair`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cell {
-    /// What the line is: removed, added, unchanged, or a line of a nested diff.
+pub(crate) struct StoredCell {
     pub kind: RowKind,
-    /// The line, without a diff sign, with a line-ending marker after the code.
     pub text: String,
-    /// The length of the code in `text`, before any line-ending marker.
     pub content_len: usize,
-    /// Byte ranges of `text` that a token diff marks as really changed; on an edited line, the
-    /// tokens it inserted.
     pub highlights: Vec<Range<usize>>,
-    /// On an edited line, the byte ranges of `text` that hold deleted text, which is no line's
-    /// code: copying leaves it out, and the line's own bytes follow it.
     pub deleted: Vec<Range<usize>>,
-    /// For a line of the head file, where it is.
     pub head: Option<HeadLine>,
-    /// For a line of the base file, its zero-based line there: a removed line, or the base side
-    /// of an unchanged line.
     pub base: Option<usize>,
-    /// For a line of a formatting-only change, whether to draw it without emphasis.
     pub quiet: bool,
-    /// Whether the line is moved code: a moved line at either end of a move, or a line a move
-    /// with edits keeps, which draw in the move's color rather than as removed or added.
     pub moved: bool,
-    /// For a line of a change as it was reviewed, where it is in the head reviewed then, for
-    /// its syntax: it has no line of the current files.
     pub reviewed: Option<ReviewedLine>,
-    /// For a line of a stretch shown in two versions, where it stands side by side.
-    pub slot: Option<Slot>,
-    /// For a line of a move's source that has no head line, where it is in the base file it
-    /// leaves, which may be another file than the row's, for its syntax.
+    slot: Option<Slot>,
     pub source: Option<SourceLine>,
 }
 
@@ -230,7 +215,7 @@ pub struct SourceLine {
 /// Where a line of a stretch shown in two versions stands side by side, as its edit script
 /// pairs its lines by how alike they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Slot {
+struct Slot {
     /// Its row among the lines of its hunk side by side: an old and a new line of one stretch
     /// with the same row face each other, a line whose row no other takes faces padding, and
     /// the rows grow down each side.
@@ -241,56 +226,19 @@ pub struct Slot {
 }
 
 /// A line of a head file as it was reviewed at an earlier revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewedLine {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewedLine<S = crate::state::SideKey> {
     /// The unit that was reviewed, on a recorded revision, so its ID never names another.
     pub unit: UnitId,
     /// That head file.
-    pub side: crate::state::SideKey,
+    pub side: S,
     /// The zero-based line there.
     pub line: usize,
 }
 
-impl Cell {
-    /// The code without its line-ending marker, which copying takes.
-    #[must_use]
-    pub fn code(&self) -> &str {
-        self.text.get(..self.content_len).unwrap_or(&self.text)
-    }
-
-    /// How many cells of the monospace grid the line takes.
-    #[must_use]
-    pub fn width(&self) -> usize {
+impl StoredCell {
+    fn width(&self) -> usize {
         display_width(&self.text)
-    }
-
-    /// The line's own code, without the deleted text an edited line shows.
-    #[must_use]
-    pub fn own_code(&self) -> String {
-        let code = self.code();
-        let mut own = String::with_capacity(code.len());
-        let mut at = 0;
-        for range in &self.deleted {
-            own.push_str(code.get(at..range.start).unwrap_or_default());
-            at = range.end;
-        }
-        own.push_str(code.get(at..).unwrap_or_default());
-        own
-    }
-
-    /// Where byte `at` of the line's own code lies in `text`, past the deleted text spliced in
-    /// before it: at a splice, a `start` lies after the deleted text and an end before it.
-    #[must_use]
-    pub fn shown_at(&self, at: usize, start: bool) -> usize {
-        let mut moved = 0;
-        for range in &self.deleted {
-            // Where the deleted text stands in the line's own code.
-            let stands = range.start - moved;
-            if stands < at || (start && stands == at) {
-                moved += range.len();
-            }
-        }
-        at + moved
     }
 }
 
@@ -384,98 +332,66 @@ impl Note {
 /// A side without a line is padding, never a blank line: a real empty line is a cell with empty
 /// text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pair {
-    /// The removed or unchanged line of the base.
-    pub left: Option<Cell>,
-    /// The added or unchanged line of the head.
-    pub right: Option<Cell>,
+struct StoredPair {
+    pub left: Option<StoredCell>,
+    pub right: Option<StoredCell>,
 }
 
 /// What a row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Body {
+enum Content {
+    /// A range whose lines advance together on each side.
+    Context(context::Run),
     /// A line of code across the whole width.
-    Code(Cell),
+    Code(StoredCell),
     /// Two lines of code side by side, apart from the row, so a row of one line takes no room
     /// for two.
-    Pair(Box<Pair>),
+    Pair(Box<StoredPair>),
     /// One of the tool's own lines, across the whole width.
     Note(Note),
 }
 
-/// One display row.
+/// A row or a whole context range with the same owners.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    /// The file section the row belongs to, by index into [`Layout::files`].
+pub(crate) struct Entry {
     pub file: usize,
-    /// The unit the row belongs to; for a file header, the file's first unit.
     pub unit: UnitId,
-    /// The display hunk the row belongs to, by index into [`Layout::hunks`]: set only for a
-    /// unit's header and body, never for file headers, gaps, notes or unchanged context, so a
-    /// hunk command can never reach a hunk through a row that is not part of it.
     pub hunk: Option<usize>,
-    /// The first row of the unified layout this row shows, which stays the same whatever the
-    /// presentation; see [`Layout::projected`].
-    pub source: usize,
-    /// What the row shows.
-    pub body: Body,
+    /// Index of the first unified entry this one shows.
+    source: usize,
+    body: Content,
 }
 
-impl Row {
+impl Entry {
     /// What the row shows, which decides its color: its cell's kind, [`RowKind::Pair`], or its
     /// note's kind.
     #[must_use]
     pub fn kind(&self) -> RowKind {
         match &self.body {
-            Body::Code(cell) => cell.kind,
-            Body::Pair(_) => RowKind::Pair,
-            Body::Note(note) => note.kind,
+            Content::Context(_) => RowKind::Context,
+            Content::Code(cell) => cell.kind,
+            Content::Pair(_) => RowKind::Pair,
+            Content::Note(note) => note.kind,
         }
-    }
-
-    /// Whether the row shows code, which copying and selecting take.
-    #[must_use]
-    pub fn is_code(&self) -> bool {
-        matches!(self.body, Body::Code(_) | Body::Pair(_))
     }
 
     /// The row's note, when it is one of the tool's own lines.
     #[must_use]
     pub fn note(&self) -> Option<&Note> {
         match &self.body {
-            Body::Note(note) => Some(note),
-            Body::Code(_) | Body::Pair(_) => None,
+            Content::Note(note) => Some(note),
+            Content::Context(_) | Content::Code(_) | Content::Pair(_) => None,
         }
-    }
-
-    /// The row's lines of code: one across the width, or each side of a pair that has one.
-    pub fn cells(&self) -> impl Iterator<Item = &Cell> {
-        let (first, second) = match &self.body {
-            Body::Code(cell) => (Some(cell), None),
-            Body::Pair(pair) => (pair.left.as_ref(), pair.right.as_ref()),
-            Body::Note(_) => (None, None),
-        };
-        first.into_iter().chain(second)
     }
 
     /// The row's lines of code by side, as [`ScreenRow::shown`] names them: the line across
     /// the width or a pair's left line, then a pair's right line.
     #[must_use]
-    pub fn sides(&self) -> [Option<&Cell>; 2] {
+    pub fn sides(&self) -> [Option<&StoredCell>; 2] {
         match &self.body {
-            Body::Code(cell) => [Some(cell), None],
-            Body::Pair(pair) => [pair.left.as_ref(), pair.right.as_ref()],
-            Body::Note(_) => [None, None],
-        }
-    }
-
-    /// The row as a unified code row's or a note's text; a pair has none of its own.
-    #[must_use]
-    pub fn text(&self) -> &str {
-        match &self.body {
-            Body::Code(cell) => &cell.text,
-            Body::Note(note) => &note.text,
-            Body::Pair(_) => "",
+            Content::Code(cell) => [Some(cell), None],
+            Content::Pair(pair) => [pair.left.as_ref(), pair.right.as_ref()],
+            Content::Note(_) | Content::Context(_) => [None, None],
         }
     }
 }
@@ -568,20 +484,7 @@ pub struct FullText {
     pub lines: Vec<String>,
     /// The index of the longest line, which sets the width a list of the lines scrolls to.
     pub longest: usize,
-}
-
-impl FullText {
-    /// `text` split into lines.
-    #[must_use]
-    pub fn new(text: &str) -> Self {
-        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let longest = lines
-            .iter()
-            .enumerate()
-            .max_by_key(|(_, line)| display_width(line))
-            .map_or(0, |(index, _)| index);
-        Self { lines, longest }
-    }
+    widths: Vec<Vec<usize>>,
 }
 
 /// The cells a tab takes.
@@ -748,38 +651,36 @@ impl Hunk {
 /// The rows of one or more steps.
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
-    /// The rows in display order.
-    pub rows: Vec<Row>,
+    /// One entry per unchanged run, and one per other row.
+    rows: Vec<Entry>,
+    /// Logical starts of the entries in display order, followed by the end.
+    starts: Vec<usize>,
+    /// Logical starts in unified order, before pairing and spacing.
+    unified: Vec<usize>,
     /// The display hunks, in row order.
     pub hunks: Vec<Hunk>,
     /// The header row of each unit: the first row of its first hunk.
     pub unit_rows: HashMap<UnitId, usize>,
     /// The file sections in display order.
     pub files: Vec<FileSection>,
-    /// The full-width code row and the annotation row that take the most cells.
+    /// The widest full-width code line, in cells.
     ///
     /// Code and annotations render at different font sizes and indents, so the view compares
     /// the two in pixels and measures the wider one to set how far it scrolls sideways.
-    pub widest_code: Option<(usize, usize)>,
-    /// The annotation row that takes the most cells, as (row, cells) like
-    /// [`Self::widest_code`].
+    pub widest_code: Option<usize>,
+    /// The annotation row that takes the most cells, as (row, cells).
     pub widest_annotation: Option<(usize, usize)>,
     /// The most cells a side of a pair takes, which sets how far the side-by-side halves scroll.
     pub widest_half: usize,
     /// How the rows are presented.
     pub presentation: Presentation,
-    /// For each row of the unified layout, by [`Row::source`], the row that shows it now; a
-    /// place kept by source row comes back to the same line whatever the presentation.
-    pub projected: Vec<usize>,
+    /// Which displayed entry shows each unified entry.
+    projected: Vec<usize>,
     /// What each display hunk's header says, by index into [`Self::hunks`], whether or not
     /// the hunk has a header row: the file view shows the selected hunk's in the file header.
     pub hunk_notes: Vec<Note>,
-    /// The rows on screen, which the list scrolls, as [`project`] lays them out: one for each
-    /// row, or more for a line that wraps. Everything else here counts rows, not screen rows.
-    pub screen: Vec<ScreenRow>,
-    /// For each row, its first screen row, then the count of screen rows: row `r` shows on
-    /// `starts[r]..starts[r + 1]`.
-    pub starts: Vec<usize>,
+    /// Only lines taking more than one screen row need a record.
+    wraps: Vec<wrap::Wrapped>,
     /// The room long lines wrapped at, `None` while they do not wrap.
     pub wrapped: Option<WrapRoom>,
     /// While a data file shows its changes by path, where its entries are; `None` for rows of
@@ -788,6 +689,21 @@ pub struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
+    pub(crate) fn from_rows(rows: Vec<Entry>) -> Self {
+        present(
+            Self {
+                rows,
+                ..Self::default()
+            },
+            Presentation::default(),
+        )
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// The hunk that is exactly `hunk`, the same unit and the same change, or else where the
     /// reviewer was: [`Self::hunk_of`] its unit at its change's line.
     ///
@@ -820,62 +736,6 @@ impl Layout {
             last = Some(index);
         }
         last
-    }
-
-    /// The row screen row `screen` shows a piece of.
-    #[must_use]
-    pub fn row_on_screen(&self, screen: usize) -> Option<&Row> {
-        self.rows.get(self.screen.get(screen)?.row)
-    }
-
-    /// The screen rows row `row` shows on; none past the last row.
-    #[must_use]
-    pub fn screen_rows(&self, row: usize) -> Range<usize> {
-        match (self.starts.get(row), self.starts.get(row + 1)) {
-            (Some(&start), Some(&end)) => start..end,
-            _ => self.screen.len()..self.screen.len(),
-        }
-    }
-
-    /// The rows screen rows `screen` show pieces of.
-    #[must_use]
-    pub fn rows_on_screen(&self, screen: Range<usize>) -> Range<usize> {
-        let row = |index: usize| self.screen.get(index).map(|piece| piece.row);
-        match (row(screen.start), screen.end.checked_sub(1).and_then(row)) {
-            (Some(start), Some(last)) => start..last + 1,
-            _ => 0..0,
-        }
-    }
-
-    /// The first screen row of row `row`, the end of the screen past the last row.
-    #[must_use]
-    pub fn first_on_screen(&self, row: usize) -> usize {
-        self.screen_rows(row).start
-    }
-
-    /// Whether screen row `screen` shows the first piece of its row, where the line number and
-    /// sign show.
-    #[must_use]
-    pub fn starts_row(&self, screen: usize) -> bool {
-        self.screen
-            .get(screen)
-            .is_some_and(|piece| self.first_on_screen(piece.row) == screen)
-    }
-
-    /// The screen row of row `row` that shows byte `byte` of its line on `side` (0 across the
-    /// width or on the left, 1 on the right): the last piece starting at or before it.
-    #[must_use]
-    pub fn screen_row_of(&self, row: usize, side: usize, byte: usize) -> usize {
-        let rows = self.screen_rows(row);
-        let start = rows.start;
-        rows.rev()
-            .find(|&screen| {
-                self.screen
-                    .get(screen)
-                    .and_then(|piece| piece.shown.get(side)?.as_ref())
-                    .is_some_and(|shown| shown.start <= byte)
-            })
-            .unwrap_or(start)
     }
 }
 
@@ -949,7 +809,7 @@ pub(crate) fn build_until(
             file_index,
             &group,
             file_units.get(&path).map_or(&[][..], Vec::as_slice),
-            folds.texts.get(&path).map(Arc::as_ref),
+            folds.texts.get(&path),
             folds.context,
             folds,
             &notes,
@@ -1049,30 +909,30 @@ fn file_section(view: &Source<'_>, group: &[UnitId], folds: &Folds) -> FileSecti
 }
 
 /// A row showing `note`; its source is set when the rows are presented.
-fn note_row(file: usize, unit: UnitId, hunk: Option<usize>, note: Note) -> Row {
-    Row {
+fn note_row(file: usize, unit: UnitId, hunk: Option<usize>, note: Note) -> Entry {
+    Entry {
         file,
         unit,
         hunk,
         source: 0,
-        body: Body::Note(note),
+        body: Content::Note(note),
     }
 }
 
 /// A row showing `cell` across the width.
-fn code_row(file: usize, unit: UnitId, hunk: Option<usize>, cell: Cell) -> Row {
-    Row {
+pub(crate) fn code_row(file: usize, unit: UnitId, hunk: Option<usize>, cell: StoredCell) -> Entry {
+    Entry {
         file,
         unit,
         hunk,
         source: 0,
-        body: Body::Code(cell),
+        body: Content::Code(cell),
     }
 }
 
 /// A line of code `kind` with no position, highlights or line-ending marker yet.
-fn plain_cell(kind: RowKind, text: String) -> Cell {
-    Cell {
+pub(crate) fn plain_cell(kind: RowKind, text: String) -> StoredCell {
+    StoredCell {
         kind,
         content_len: text.len(),
         text,
@@ -1115,8 +975,8 @@ struct Pusher<'a> {
 
 impl Pusher<'_> {
     /// A line of the current unit's code, to adjust before adding it.
-    fn cell(&self, kind: RowKind, text: String) -> Cell {
-        Cell {
+    fn cell(&self, kind: RowKind, text: String) -> StoredCell {
+        StoredCell {
             quiet: self.quiet,
             moved: self.moved,
             ..plain_cell(kind, text)
@@ -1124,7 +984,7 @@ impl Pusher<'_> {
     }
 
     /// Adds a line of code of the current unit's hunk.
-    fn add_cell(&mut self, cell: Cell) {
+    fn add_cell(&mut self, cell: StoredCell) {
         self.layout
             .rows
             .push(code_row(self.file, self.unit, self.hunk, cell));
@@ -1233,7 +1093,7 @@ impl Pusher<'_> {
                 path: head.path.clone(),
                 line: head.line + index,
             });
-            self.add_cell(Cell {
+            self.add_cell(StoredCell {
                 content_len: split.content.len(),
                 highlights: line_highlights,
                 head: position,
@@ -1272,7 +1132,7 @@ impl Pusher<'_> {
                 } => {
                     let split = split_line_ending(old_lines.get(line).copied().unwrap_or_default());
                     let at = chunk.old.start + line;
-                    Cell {
+                    StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
                         base: matches!(old, OldLines::Base).then_some(at),
@@ -1293,7 +1153,7 @@ impl Pusher<'_> {
                     paired,
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
-                    Cell {
+                    StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
                         head: head(line),
@@ -1309,7 +1169,7 @@ impl Pusher<'_> {
                     ..
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
-                    Cell {
+                    StoredCell {
                         content_len: text.len(),
                         highlights: inserted,
                         deleted,
@@ -1362,7 +1222,7 @@ impl Pusher<'_> {
     fn reformatted(&mut self, chunk: &Chunk, head_path: Option<&str>) {
         for (line, text) in chunk.added.split_inclusive('\n').enumerate() {
             let split = split_line_ending(text);
-            let cell = Cell {
+            let cell = StoredCell {
                 content_len: split.content.len(),
                 head: head_path.map(|path| HeadLine {
                     path: path.to_owned(),
@@ -1417,7 +1277,7 @@ impl Pusher<'_> {
                         RowKind::NestedOld
                     };
                     // Its colors are those of the line it is in the file it leaves.
-                    Cell {
+                    StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
                         base: ends.base(Some(line)),
@@ -1437,7 +1297,7 @@ impl Pusher<'_> {
                     } else {
                         RowKind::NestedNew
                     };
-                    Cell {
+                    StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
                         head: ends.head(line),
@@ -1451,7 +1311,7 @@ impl Pusher<'_> {
                     text,
                     inserted,
                     deleted,
-                } => Cell {
+                } => StoredCell {
                     content_len: text.len(),
                     highlights: inserted,
                     deleted,
@@ -1463,7 +1323,7 @@ impl Pusher<'_> {
                     )
                 },
             };
-            self.add_cell(Cell {
+            self.add_cell(StoredCell {
                 moved: true,
                 ..cell
             });
@@ -2122,7 +1982,7 @@ fn section_rows(
     file: usize,
     group: &[UnitId],
     all_units: &[UnitId],
-    text: Option<&FullText>,
+    text: Option<&Arc<FullText>>,
     context: usize,
     folds: &Folds,
     notes: &[review_core::ResolvedNote],
@@ -2191,7 +2051,7 @@ fn section_rows(
     reviewed.sort_by_key(|span| span.head.start);
     // Changes of this file in other steps are never shown as unchanged context.
     let in_group: HashSet<UnitId> = group.iter().copied().collect();
-    let others: Vec<(usize, usize, UnitId)> = all_units
+    let mut others: Vec<(usize, usize, UnitId)> = all_units
         .iter()
         .copied()
         .filter(|unit| !in_group.contains(unit))
@@ -2204,10 +2064,10 @@ fn section_rows(
             ))
         })
         .collect();
+    others.sort_by_key(|&(start, ..)| start);
     let lines = text.lines.len();
     let mut emitter = Context {
         file,
-        path: path.clone(),
         text,
         others: &others,
         bases: BaseLines::of(view, all_units),
@@ -2539,8 +2399,7 @@ impl BaseLines {
 /// Emits unchanged head lines of one file section.
 struct Context<'a> {
     file: usize,
-    path: String,
-    text: &'a FullText,
+    text: &'a Arc<FullText>,
     others: &'a [(usize, usize, UnitId)],
     bases: BaseLines,
     /// Head lines a unit changed that are the same as when it was reviewed, which have no base
@@ -2552,31 +2411,39 @@ impl Context<'_> {
     /// Pushes head lines `range` as context rows owned by `owner`, replacing lines that another
     /// step changes with one note each.
     fn lines(&mut self, layout: &mut Layout, owner: UnitId, range: Range<usize>) {
-        let hunk = None;
         let mut index = range.start;
-        while index < range.end.min(self.text.lines.len()) {
-            if let Some(&(_, end, unit)) = self
+        let end = range.end.min(self.text.lines.len());
+        while index < end {
+            let other = self
                 .others
-                .iter()
-                .find(|&&(start, end, _)| start <= index && index < end)
+                .get(self.others.partition_point(|&(_, stop, _)| stop <= index));
+            if let Some(&(start, stop, unit)) = other
+                && start <= index
             {
                 layout.rows.push(note_row(
                     self.file,
                     owner,
-                    hunk,
+                    None,
                     Note::plain(
                         RowKind::Info,
                         format!("⋯ lines changed by {unit}, in another step"),
                     ),
                 ));
-                index = end;
+                index = stop;
                 continue;
             }
-            let content = self.text.lines.get(index).cloned().unwrap_or_default();
-            let span = self
+            let next = self
                 .reviewed
-                .get(self.reviewed.partition_point(|span| span.head.end <= index))
-                .filter(|span| span.head.contains(&index));
+                .get(self.reviewed.partition_point(|span| span.head.end <= index));
+            let span = next.filter(|span| span.head.contains(&index));
+            let mut until = other.map_or(end, |&(start, ..)| start.min(end));
+            if let Some(next) = next {
+                until = until.min(if span.is_some() {
+                    next.head.end
+                } else {
+                    next.head.start
+                });
+            }
             let reviewed = span.and_then(|span| {
                 let first = span.first.as_ref()?;
                 Some(ReviewedLine {
@@ -2584,17 +2451,19 @@ impl Context<'_> {
                     ..first.clone()
                 })
             });
-            let cell = Cell {
-                head: Some(HeadLine {
-                    path: self.path.clone(),
-                    line: index,
+            layout.rows.push(Entry {
+                file: self.file,
+                unit: owner,
+                hunk: None,
+                source: 0,
+                body: Content::Context(context::Run {
+                    text: Arc::clone(self.text),
+                    lines: index..until,
+                    base: span.is_none().then(|| self.bases.base_of(index)),
+                    reviewed,
                 }),
-                base: span.is_none().then(|| self.bases.base_of(index)),
-                reviewed,
-                ..plain_cell(RowKind::Context, content)
-            };
-            layout.rows.push(code_row(self.file, owner, hunk, cell));
-            index += 1;
+            });
+            index = until;
         }
     }
 
@@ -2802,9 +2671,15 @@ mod tests {
     fn rows_form_file_sections() {
         let (_dir, layout) = demo_layout(&Folds::default());
         let first = layout.files.first().unwrap();
-        assert_eq!(layout.rows[first.header_row].kind(), RowKind::FileHeader);
+        assert_eq!(
+            layout.row(first.header_row).unwrap().kind(),
+            RowKind::FileHeader
+        );
         for section in layout.files.iter().skip(1) {
-            assert_eq!(layout.rows[section.header_row - 1].kind(), RowKind::Spacer);
+            assert_eq!(
+                layout.row(section.header_row - 1).unwrap().kind(),
+                RowKind::Spacer
+            );
         }
         assert!(
             layout
@@ -2824,11 +2699,19 @@ mod tests {
     #[test]
     fn code_and_annotations_have_their_own_widest_row() {
         let (_dir, layout) = demo_layout(&Folds::default());
-        let (code, code_cells) = layout.widest_code.unwrap();
+        let code_cells = layout.widest_code.unwrap();
         let (note, note_cells) = layout.widest_annotation.unwrap();
-        assert!(layout.rows[code].is_code());
-        assert!(!layout.rows[note].is_code());
-        for row in &layout.rows {
+        assert_eq!(
+            layout
+                .all_rows()
+                .iter()
+                .flat_map(Row::cells)
+                .map(Cell::width)
+                .max(),
+            Some(code_cells)
+        );
+        assert!(!layout.row(note).unwrap().is_code());
+        for row in &layout.all_rows() {
             let cells = match &row.body {
                 Body::Code(cell) => cell.width(),
                 Body::Note(note) => note.width(),
@@ -2872,7 +2755,7 @@ mod tests {
     fn file_units_show_their_entries_in_full() {
         let (_dir, layout) = demo_layout(&Folds::default());
         let info: Vec<&str> = layout
-            .rows
+            .all_rows()
             .iter()
             .filter(|row| row.kind() == RowKind::Info)
             .map(Row::text)
@@ -2889,8 +2772,8 @@ mod tests {
     #[test]
     fn moves_show_as_linked_rows_with_their_edits() {
         let (_dir, layout) = demo_layout(&Folds::default());
-        let moved: Vec<&Row> = layout
-            .rows
+        let all = layout.all_rows();
+        let moved: Vec<&Row> = all
             .iter()
             .filter(|row| row.kind() == RowKind::Moved && row.text().contains("with edits"))
             .collect();
@@ -2918,7 +2801,7 @@ mod tests {
         // The edited line shows once where the code arrived, what it inserted marked and what
         // it deleted shown deleted.
         let edits = |layout: &Layout| {
-            layout.rows.iter().any(|row| {
+            layout.all_rows().iter().any(|row| {
                 row.unit == target.unit
                     && row.cells().any(|cell| {
                         cell.kind == RowKind::NestedSame
@@ -2942,7 +2825,8 @@ mod tests {
             layout
                 .rows
                 .iter()
-                .flat_map(Row::cells)
+                .flat_map(Entry::sides)
+                .flatten()
                 .all(|cell| cell.slot.is_none()),
             "unified rows have no place side by side"
         );
@@ -2969,7 +2853,7 @@ mod tests {
             ..Folds::default()
         };
         let (_dir, layout) = demo_layout(&folds);
-        for row in &layout.rows {
+        for row in &layout.all_rows() {
             let owned = matches!(
                 row.kind(),
                 RowKind::FileHeader
@@ -2993,8 +2877,8 @@ mod tests {
         // Each hunk's rows start where its unit's place is: its header, when it has one, or
         // else its first changed line.
         for (hunk, Hunk { unit, .. }) in layout.hunks.iter().enumerate() {
-            let rows: Vec<usize> = (0..layout.rows.len())
-                .filter(|&index| layout.rows[index].hunk == Some(hunk))
+            let rows: Vec<usize> = (0..layout.row_count())
+                .filter(|&index| layout.row(index).unwrap().hunk == Some(hunk))
                 .collect();
             assert_eq!(layout.unit_rows[unit], rows[0]);
         }
@@ -3019,7 +2903,8 @@ mod tests {
             .iter()
             .position(|section| section.path == "src/engine.rs")
             .unwrap();
-        let rows: Vec<&Row> = layout.rows.iter().filter(|row| row.file == index).collect();
+        let all = layout.all_rows();
+        let rows: Vec<&Row> = all.iter().filter(|row| row.file == index).collect();
         let context: Vec<usize> = rows
             .iter()
             .filter(|row| row.kind() == RowKind::Context)
@@ -3046,7 +2931,7 @@ mod tests {
         wider.gaps.insert(("src/engine.rs".to_owned(), at), 20);
         let (_dir, expanded) = demo_layout(&wider);
         let shown = expanded
-            .rows
+            .all_rows()
             .iter()
             .filter(|row| row.file == index && row.kind() == RowKind::Context)
             .count();
@@ -3074,7 +2959,8 @@ mod tests {
             .iter()
             .position(|section| section.path == "src/engine.rs")
             .unwrap();
-        let rows: Vec<&Row> = layout.rows.iter().filter(|row| row.file == index).collect();
+        let all = layout.all_rows();
+        let rows: Vec<&Row> = all.iter().filter(|row| row.file == index).collect();
         assert!(
             rows.iter()
                 .all(|row| !matches!(row.kind(), RowKind::Gap | RowKind::Header)),
@@ -3097,12 +2983,12 @@ mod tests {
             if !rows.iter().any(|row| row.unit == *unit) {
                 continue;
             }
-            let owned: Vec<usize> = (0..layout.rows.len())
-                .filter(|&row| layout.rows[row].hunk == Some(hunk))
+            let owned: Vec<usize> = (0..layout.row_count())
+                .filter(|&row| layout.row(row).unwrap().hunk == Some(hunk))
                 .collect();
             let first = owned[0];
             assert_eq!(layout.unit_rows[unit], first);
-            assert!(layout.rows[first].is_code() || layout.rows[first].note().is_some());
+            assert!(all[first].is_code() || all[first].note().is_some());
             assert_eq!(owned.len(), owned.last().unwrap() - first + 1, "contiguous");
             assert_eq!(layout.hunk_notes[hunk].kind, RowKind::Header);
         }
@@ -3147,12 +3033,17 @@ mod tests {
         let (_dir, layout) = view_file(Folds::default());
         assert!(
             layout
-                .rows
+                .all_rows()
                 .iter()
                 .any(|row| matches!(row.kind(), RowKind::Added | RowKind::Removed)),
             "approved code shows"
         );
-        assert!(layout.rows.iter().all(|row| row.kind() != RowKind::Header));
+        assert!(
+            layout
+                .all_rows()
+                .iter()
+                .all(|row| row.kind() != RowKind::Header)
+        );
 
         let folded = layout.hunks[0].unit;
         let (_dir, layout) = view_file(Folds {
@@ -3160,9 +3051,9 @@ mod tests {
             ..Folds::default()
         });
         let row = layout.unit_rows[&folded];
-        assert_eq!(layout.rows[row].kind(), RowKind::Header);
-        assert_eq!(layout.rows[row].hunk, Some(0));
-        assert!(layout.rows[row].note().unwrap().folded);
+        assert_eq!(layout.row(row).unwrap().kind(), RowKind::Header);
+        assert_eq!(layout.row(row).unwrap().hunk, Some(0));
+        assert!(layout.row(row).unwrap().note().unwrap().folded);
     }
 
     /// The demo's `src/engine.rs` with its text, every hunk approved, laid out with `folds`
@@ -3197,7 +3088,7 @@ mod tests {
     }
 
     fn kinds(layout: &Layout) -> Vec<RowKind> {
-        let mut kinds: Vec<RowKind> = layout.rows.iter().map(Row::kind).collect();
+        let mut kinds: Vec<RowKind> = layout.all_rows().iter().map(Row::kind).collect();
         // The empty row a single file's diff starts with, where a folder's diff names it.
         if kinds.first() == Some(&RowKind::Spacer) {
             kinds.remove(0);
@@ -3213,9 +3104,9 @@ mod tests {
             single_file: true,
             ..Folds::default()
         });
-        assert_eq!(layout.rows.first().map(Row::kind), Some(RowKind::Spacer));
+        assert_eq!(layout.row(0).as_ref().map(Row::kind), Some(RowKind::Spacer));
         assert_eq!(
-            layout.rows.get(1).map(Row::kind),
+            layout.row(1).as_ref().map(Row::kind),
             Some(RowKind::Header),
             "its first hunk follows"
         );
@@ -3234,14 +3125,14 @@ mod tests {
         // After the empty row the diff starts with, only the folded headers.
         assert!(
             layout
-                .rows
+                .all_rows()
                 .iter()
                 .skip(1)
                 .all(|row| row.note().is_some_and(|note| note.folded))
         );
         for (hunk, Hunk { unit, .. }) in layout.hunks.iter().enumerate() {
             assert_eq!(layout.unit_rows[unit], hunk + 1);
-            assert_eq!(layout.rows[hunk + 1].hunk, Some(hunk));
+            assert_eq!(layout.row(hunk + 1).unwrap().hunk, Some(hunk));
         }
     }
 
@@ -3273,13 +3164,12 @@ mod tests {
             [RowKind::Spacer, RowKind::Gap, RowKind::Spacer]
         );
         let header = layout.unit_rows[&middle[0]];
-        assert!(!layout.rows[header].note().unwrap().folded);
-        assert_eq!(layout.rows[header + 1].kind(), RowKind::Context);
-        let last = layout.rows.last().unwrap();
+        assert!(!layout.row(header).unwrap().note().unwrap().folded);
+        assert_eq!(layout.row(header + 1).unwrap().kind(), RowKind::Context);
+        let last = layout.row(layout.row_count() - 1).unwrap();
         assert!(last.note().unwrap().folded);
-        let before_last: Vec<RowKind> = layout.rows[layout.rows.len() - 4..layout.rows.len() - 1]
-            .iter()
-            .map(Row::kind)
+        let before_last: Vec<RowKind> = (layout.row_count() - 4..layout.row_count() - 1)
+            .map(|index| layout.row(index).unwrap().kind())
             .collect();
         assert_eq!(
             before_last,
@@ -3287,7 +3177,7 @@ mod tests {
         );
         // Lines keep their base numbers whatever folds around them.
         let unfolded = layout
-            .rows
+            .all_rows()
             .iter()
             .filter(|row| row.kind() == RowKind::Context)
             .filter_map(|row| row.cells().next())
@@ -3316,7 +3206,7 @@ mod tests {
             shown
                 .rows
                 .iter()
-                .filter_map(Row::note)
+                .filter_map(Entry::note)
                 .all(|note| !note.folded)
         );
 
@@ -3332,6 +3222,6 @@ mod tests {
             header, 1,
             "no context leads to a folded first hunk, after the empty row"
         );
-        assert!(refolded.rows[header].note().unwrap().folded);
+        assert!(refolded.row(header).unwrap().note().unwrap().folded);
     }
 }

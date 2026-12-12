@@ -1167,7 +1167,7 @@ impl Model {
     /// Applies [`ViewLanding::Transition`] after rows install.
     fn apply_transition_landing(&mut self, before: &Layout, diff: Anchor, remapped: bool) {
         let top = before.row_on_screen(diff.row);
-        let source = match top.map(|row| RowKey::of(before, row)) {
+        let source = match top.as_ref().map(|row| RowKey::of(before, row)) {
             Some(key) if remapped => key.find(&self.rows).or(top.map(|row| row.source)),
             _ => top.map(|row| row.source),
         };

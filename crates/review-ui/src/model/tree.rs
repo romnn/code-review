@@ -332,7 +332,7 @@ impl Model {
             let key = self
                 .rows
                 .row_on_screen(super::present::Anchor::at(offset).row)
-                .map(|row| super::present::RowKey::of(&self.rows, row));
+                .map(|row| super::present::RowKey::of(&self.rows, &row));
             self.places.insert(
                 path,
                 Place {

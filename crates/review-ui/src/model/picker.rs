@@ -616,12 +616,16 @@ impl Model {
             })
         });
         // The screen row that shows the hit's column of that line, on the side it shows on.
-        let screen = self.rows.rows.iter().enumerate().find_map(|(index, row)| {
+        let screen = self.rows.entries().find_map(|(range, row)| {
             row.sides()
                 .into_iter()
                 .enumerate()
                 .find_map(|(side, cell)| {
-                    cell?.head.as_ref().filter(|head| head.line == line)?;
+                    let offset = line.checked_sub(cell?.head.as_ref()?.line)?;
+                    if offset >= range.len() {
+                        return None;
+                    }
+                    let index = range.start + offset;
                     let byte = cell?.shown_at(column, true);
                     Some(self.rows.screen_row_of(index, side, byte))
                 })

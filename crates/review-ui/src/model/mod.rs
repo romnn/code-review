@@ -1269,7 +1269,7 @@ impl Model {
     #[must_use]
     pub(crate) fn hunk_start(&self) -> Option<usize> {
         let screen = self.hunk_rows.get(self.hunk()?)?.start;
-        self.rows.screen.get(screen).map(|piece| piece.row)
+        self.rows.line_at(screen)
     }
 
     /// The file section of the diff cursor's place.
@@ -1534,7 +1534,7 @@ impl Model {
     fn texts_read(&mut self, read: TextsRead) {
         // The selected file, blank while its text was read, lays out with the next frame, so
         // no key acts on rows no frame showed.
-        let waited = self.rows.rows.is_empty()
+        let waited = self.rows.is_empty()
             && self
                 .selected_head()
                 .is_some_and(|head| !self.blobs.holds(&head) && read.asked.contains(&head));
@@ -1950,13 +1950,13 @@ fn is_regular(side: &review_core::analysis::EntrySide) -> bool {
 /// contiguous.
 fn hunk_rows(layout: &Layout) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = vec![0..0; layout.hunks.len()];
-    for index in 0..layout.screen.len() {
-        let hunk = layout.row_on_screen(index).and_then(|row| row.hunk);
+    for (rows, row) in layout.stored() {
+        let hunk = row.hunk;
         if let Some(range) = hunk.and_then(|hunk| ranges.get_mut(hunk)) {
             if range.start == range.end {
-                *range = index..index + 1;
+                *range = layout.screen_rows(rows.start);
             } else {
-                range.end = index + 1;
+                range.end = layout.first_on_screen(rows.end);
             }
         }
     }
