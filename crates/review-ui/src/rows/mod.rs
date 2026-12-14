@@ -1610,7 +1610,7 @@ fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
                 format!("changes other lines since revision {since} · shown whole")
             }
             Some(SinceReviewed::Whole(Reopened::Uncertain)) => {
-                format!("changed since revision {since} · shown whole")
+                format!("no sure match to revision {since} · shown whole")
             }
             Some(SinceReviewed::Whole(Reopened::Flagged)) => {
                 format!("changed since flagged in revision {since} · shown whole")

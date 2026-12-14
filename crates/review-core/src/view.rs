@@ -1244,13 +1244,17 @@ impl<'h> RevisionView<'h> {
             }
             _ => None,
         };
+        // An untrusted match names its cause before a moved target, which is often only the
+        // reason the match had to be proven.
         let reopened = if verdict == Verdict::Flagged {
             Some(Reopened::Flagged)
+        } else if !self.trusted_chain(id, reviewed) {
+            Some(Reopened::Uncertain)
         } else if !same_entry(reviewed_file.old.as_ref(), current_file.old.as_ref()) {
             Some(Reopened::TargetMoved)
         } else if before.old != after.old {
             Some(Reopened::OtherBaseLines)
-        } else if reviewed_head.is_none() || !self.trusted_chain(id, reviewed) {
+        } else if reviewed_head.is_none() {
             Some(Reopened::Uncertain)
         } else if reviewed_text == after.added {
             Some(Reopened::SameCode)

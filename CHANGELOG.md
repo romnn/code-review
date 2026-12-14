@@ -4,6 +4,8 @@
 
 - An approved insertion or deletion beside another change of the same hunk, and that change, no
   longer reopen when a commit or a rebase changes their file elsewhere.
+- A hunk reopened because its match to the reviewed change is uncertain now says so, as "no sure
+  match to revision N", instead of saying that the target branch moved or that it changed.
 - Reviewing large files with small edits uses less memory and lays out the diff faster after
   marks, folds and updates, in both unified and side-by-side layouts.
 
