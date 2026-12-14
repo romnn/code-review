@@ -111,7 +111,8 @@ pub(super) struct InstalledView {
 /// Extra follow-up action run once a newly selected file's rows install.
 #[derive(Debug)]
 pub(super) enum Destination {
-    /// Open a new text view at the remembered place or the first open hunk.
+    /// Open a new text view at the remembered place where [`Model::keeps_place`] keeps it,
+    /// else at its first hunk that needs the reviewer.
     OpenFile(Option<super::cursor::On>),
     /// Reveal the cursor after the viewport is reprojected.
     Reveal,
@@ -1210,6 +1211,13 @@ impl Model {
         }
     }
 
+    /// Whether a file shown again keeps its place at hunk `at`: while that hunk still needs the
+    /// reviewer, or where nothing in the file does. Else its first hunk that needs them comes
+    /// first, as after changes to a file approved before.
+    pub(super) fn keeps_place(&self, at: Option<usize>) -> bool {
+        at.is_some_and(|at| self.hunk_open(at)) || self.open_hunk_after(None).is_none()
+    }
+
     fn apply_destination(&mut self, destination: Destination) {
         use super::cursor::On;
         match destination {
@@ -1217,11 +1225,13 @@ impl Model {
                 if self.shows_data() {
                     return;
                 }
-                if let Some(place) = place {
+                let at = match &place {
+                    Some(On::Hunk(hunk)) => self.rows.hunk_like(hunk),
+                    _ => None,
+                };
+                if let Some(place) = place.filter(|_| self.keeps_place(at)) {
                     let on = match place {
-                        On::Hunk(hunk) => self
-                            .rows
-                            .hunk_like(&hunk)
+                        On::Hunk(_) => at
                             .and_then(|at| self.rows.hunks.get(at))
                             .cloned()
                             .map_or(On::Nothing, On::Hunk),

@@ -1845,8 +1845,8 @@ fn folder_saves_never_overtake_each_other() {
 
 /// Quitting saves where the reviewer was, and the review opens there again, at the same file
 /// and hunk; moving around saves nothing. A saved file the revision does not have opens the
-/// review as the first time, and a saved unit the file does not have opens the file at its
-/// first hunk that needs the reviewer.
+/// review as the first time, and a saved unit the file does not have, or one approved since,
+/// opens the file at its first hunk that needs the reviewer.
 #[test]
 fn the_review_opens_where_the_reviewer_quit() {
     let dir = tempfile::tempdir().unwrap();
@@ -1909,6 +1909,14 @@ fn the_review_opens_where_the_reviewer_quit() {
         2,
         "at its first hunk that needs the reviewer"
     );
+
+    // A saved hunk approved since opens the file there too.
+    save(crate::folders::Place {
+        path: "src/engine.rs".to_owned(),
+        unit: Some("u1-0247".to_owned()),
+    });
+    let host = Host::open(reopen());
+    assert_eq!(host.model().hunk().unwrap(), 2, "past its approved hunk");
 }
 
 /// Approved code loses its diff colors, its signs aside, its removed lines fading as code that
@@ -9374,7 +9382,14 @@ fn the_view_keeps_the_place() {
     settle(&mut host);
     assert_eq!(top_line(host.model()), line, "the whole file keeps it too");
 
-    // Left in one view, the engine comes back at its line in the other, either way.
+    // Left in one view at a hunk that still needs review, the engine comes back at its line in
+    // the other, either way.
+    let open = host.model().first_review_hunk().unwrap();
+    host.update(|model| model.select_hunk_at_once(open));
+    let start = host.model().hunk_rows[open].start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(start)));
+    settle(&mut host);
+    let line = top_line(host.model());
     for _ in 0..2 {
         host.update(|model| model.show_file("src/format.rs"));
         host.dispatch(Action::ToggleView);
@@ -9383,6 +9398,86 @@ fn the_view_keeps_the_place() {
         settle(&mut host);
         assert_eq!(top_line(host.model()), line);
     }
+}
+
+/// A file left at a hunk already approved comes back at its first hunk that needs review, as
+/// after changes to a file approved before, while one left at a hunk that still needs review
+/// comes back there; with nothing left to review it comes back where it was left.
+#[test]
+fn a_file_comes_back_at_what_needs_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let server = "server.go";
+    let back = |host: &mut Host| {
+        host.update(|model| model.show_file("src/format.rs"));
+        host.settle();
+        host.update(|model| model.show_file(server));
+        host.settle();
+        host.model().hunk()
+    };
+    host.update(|model| model.show_file(server));
+    host.settle();
+    // Its first hunk approved, the next two still to review.
+    let approved = 0;
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    assert_eq!(host.model().mode, Mode::Diff);
+    host.update(|model| model.select_hunk_at_once(approved));
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    assert!(!host.model().hunk_open(approved));
+    let first = host.model().open_hunk_after(None).unwrap();
+    let later = host.model().open_hunk_after(Some(first)).unwrap();
+    host.update(|model| model.select_hunk_at_once(approved));
+    assert_eq!(back(&mut host), Some(first), "from an approved hunk, the first to review");
+    host.update(|model| model.select_hunk_at_once(later));
+    assert_eq!(back(&mut host), Some(later), "a hunk still to review is kept");
+    // With every hunk approved, the place decides.
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    for _ in 0..host.model().rows.hunks.len() {
+        let Some(open) = host.model().open_hunk_after(None) else {
+            break;
+        };
+        host.update(|model| model.select_hunk_at_once(open));
+        host.dispatch(Action::ToggleApprove);
+        host.settle();
+        host.present_current();
+    }
+    assert_eq!(host.model().open_hunk_after(None), None);
+    host.update(|model| model.select_hunk_at_once(approved));
+    assert_eq!(back(&mut host), Some(approved), "nothing to review: where it was left");
+}
+
+/// A folder's diff opens at its first hunk that needs review, as a file's does, rather than
+/// at its top: here past the hunk approved before the reviewer left it.
+#[test]
+fn a_folders_diff_opens_at_what_needs_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let open_src = |host: &mut Host| {
+        let src = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(src));
+        host.settle();
+        host.present_current();
+    };
+    open_src(&mut host);
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    let first = host.model().first_review_hunk().unwrap();
+    host.update(|model| model.select_hunk_at_once(first));
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.update(|model| model.show_file("server.go"));
+    host.settle();
+    open_src(&mut host);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src"));
+    let hunk = model.hunk().expect("a hunk to review is selected");
+    assert!(model.hunk_open(hunk));
+    assert_eq!(Some(hunk), model.first_review_hunk());
 }
 
 /// With `[diff] hunk_position = "center"`, every hunk the keys go to lands in the middle of the
@@ -14016,7 +14111,8 @@ fn a_capture_keeps_the_folders_diff() {
     );
 }
 
-/// `R` switching to a newer revision keeps the folder's diff the reviewer is in, from its top.
+/// `R` switching to a newer revision keeps the folder's diff the reviewer is in, at its first
+/// hunk that needs the reviewer.
 #[test]
 fn a_revision_switch_keeps_the_folders_diff() {
     let dir = tempfile::tempdir().unwrap();
@@ -14048,7 +14144,8 @@ fn a_revision_switch_keeps_the_folders_diff() {
     assert_eq!(model.folder(), Some("src"));
     assert_eq!(model.tree_node().unwrap().path, "src");
     assert_eq!(sections(model), files_under(model, "src"));
-    assert_eq!(model.hunk(), None);
+    assert!(model.hunk().is_some());
+    assert_eq!(model.hunk(), model.first_review_hunk());
     assert!(model.current_match().is_none());
     assert!(model.scrolled_from.is_none());
     host.present_current();
