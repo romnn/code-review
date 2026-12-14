@@ -9559,6 +9559,48 @@ fn tab_keeps_the_hunk_a_folders_diff_opened_at() {
     assert_eq!(host.model().hunk(), Some(hunk));
 }
 
+/// Tab into a file that came back mid-review partway down a tall hunk keeps the view it came
+/// back at while that hunk shows, rather than going to the hunk's start.
+#[test]
+fn tab_keeps_the_view_a_file_came_back_at() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let tall = (0..80).fold(String::from("fn a() {}\n"), |mut text, at| {
+        writeln!(text, "let x{at} = {at};").unwrap();
+        text
+    });
+    let review = crate::testing::review_of(
+        dir.path(),
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[("a.rs", tall), ("b.rs", "fn b() { b(); }\n".to_owned())],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(30)));
+    host.present_current();
+    assert_eq!(host.model().hunk(), Some(0));
+
+    host.dispatch(Action::FocusTree);
+    host.update(|model| model.show_file("b.rs"));
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.present_current();
+    let offset = host.model().diff_scroll.target();
+    assert!(offset > 0.0, "the file came back partway down its hunk");
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert_eq!(host.model().hunk(), Some(0));
+    assert!((host.model().diff_scroll.target() - offset).abs() < f64::EPSILON);
+}
+
 /// With `[diff] hunk_position = "center"`, every hunk the keys go to lands in the middle of the
 /// diff, and `z z` centers the selected hunk once in either position.
 #[test]
@@ -19552,6 +19594,34 @@ fn d_back_keeps_a_place_on_an_approved_hunk() {
     lay_out(&mut host);
     assert!(!host.model().shows_data());
     assert_eq!(host.model().hunk(), Some(hunk));
+}
+
+/// `d` back keeps the text's search match too, so `n` goes on from it.
+#[test]
+fn d_back_keeps_the_search_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    folder_search(&mut host, "title");
+    host.present_current();
+    host.dispatch(Action::FindNext);
+    host.present_current();
+    let current = host.model().search_of(Mode::Diff).unwrap().current;
+    assert!(current.is_some_and(|current| current > 0), "a later match");
+
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.present_current();
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().search_of(Mode::Diff).unwrap().current, current);
 }
 
 /// A JSON file the comparison cannot read exactly, here for a comment, shows its text under

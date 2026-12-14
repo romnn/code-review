@@ -555,7 +555,8 @@ impl Model {
             && let Some(hunk) = self.first_review_hunk()
         {
             self.select_hunk(hunk);
-        } else {
+        } else if !self.cursor_shows() {
+            // A selected hunk that shows keeps the view the file came back at.
             self.reveal_cursor();
         }
     }
