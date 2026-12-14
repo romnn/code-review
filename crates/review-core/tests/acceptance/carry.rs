@@ -1014,6 +1014,75 @@ fn split_chunk_reopens() -> eyre::Result<()> {
     Ok(())
 }
 
+/// An insertion beside another unit of its hunk keeps its mark, and so does the neighbor, when
+/// the file changes elsewhere: touching the insertion's gap makes no split.
+#[test]
+fn units_beside_an_insertion_keep_their_marks_when_the_file_changes() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let base = indoc! {"
+        fn build(input: Input) -> Option<Update> {
+            let db_status = status(input);
+            Some(Update {
+                submission_id,
+                field_id: input.field_id,
+                status: db_status,
+            })
+        }
+
+        fn tail() {
+            let other = 2;
+        }
+    "};
+    repo.write("src/lib.rs", base)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let wrapped = base.replace(
+        indoc! {"
+                Some(Update {
+                    submission_id,
+                    field_id: input.field_id,
+                    status: db_status,
+                })
+            }
+        "},
+        indoc! {"
+                Some(Wrapped {
+                    update: Update {
+                        submission_id,
+                        field_id: input.field_id,
+                        status: db_status,
+                    },
+                    source,
+                })
+            }
+        "},
+    );
+    repo.write("src/lib.rs", &wrapped)?;
+    repo.commit("wrap")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    let units = summaries(&review.history()?, first)?;
+    assert_that!(units.len(), eq(3));
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write(
+        "src/lib.rs",
+        &wrapped.replace("let other = 2;", "let other = 3;"),
+    )?;
+    repo.commit("edit tail")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(4));
+    assert!(
+        units
+            .iter()
+            .filter(|unit| !unit.added.contains("other = 3"))
+            .all(|unit| is_reviewed(unit.state)),
+        "{units:#?}"
+    );
+    Ok(())
+}
+
 /// A note on an unchanged unit follows it to the next revision.
 #[test]
 fn notes_follow_their_unit() -> eyre::Result<()> {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An approved insertion or deletion beside another change of the same hunk, and that change, no
+  longer reopen when a commit or a rebase changes their file elsewhere.
 - Reviewing large files with small edits uses less memory and lays out the diff faster after
   marks, folds and updates, in both unified and side-by-side layouts.
 

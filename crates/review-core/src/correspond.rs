@@ -48,8 +48,9 @@ use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
 ///
-/// Version 5 carries uniquely anchored text changes across edits to their base files.
-pub const CORRESPONDENCE_FORMAT: u32 = 5;
+/// Version 5 carries uniquely anchored text changes across edits to their base files, and
+/// version 6 no longer takes a chunk that only touches an insertion point for a candidate.
+pub const CORRESPONDENCE_FORMAT: u32 = 6;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -250,7 +251,7 @@ fn links_with(
     let base_map = path_map(git, older.base, newer.base, &mut texts, renames)?;
     let pairs = file_pairs(older, newer, &head_map, &base_map);
 
-    let mut edges = CandidateEdges::new(allow_fast_path);
+    let mut edges = CandidateEdges::new(rules, allow_fast_path);
     let mut pair_maps = Vec::with_capacity(pairs.len());
     for (pair_index, pair) in pairs.iter().enumerate() {
         let maps = edges.collect_pair(older, newer, pair, pair_index, git.blobs(), &mut texts)?;
@@ -321,14 +322,16 @@ struct CandidateEdges {
     edges: BTreeMap<Edge, usize>,
     /// Edges between units of files that are the same on both revisions, with equal evidence.
     identical: BTreeSet<Edge>,
+    rules: Rules,
     allow_fast_path: bool,
 }
 
 impl CandidateEdges {
-    fn new(allow_fast_path: bool) -> Self {
+    fn new(rules: Rules, allow_fast_path: bool) -> Self {
         Self {
             edges: BTreeMap::new(),
             identical: BTreeSet::new(),
+            rules,
             allow_fast_path,
         }
     }
@@ -386,7 +389,7 @@ impl CandidateEdges {
                 newer_file.old.as_ref(),
             )?,
         };
-        let found = chunk_edges(older, older_file, newer, newer_file, &maps)
+        let found = chunk_edges(older, older_file, newer, newer_file, &maps, self.rules)
             .into_iter()
             .chain(file_unit_edges(older, older_file, newer, newer_file));
         for edge in found {
@@ -653,10 +656,16 @@ fn probes(map: &LineMap, range: LineRange) -> Vec<Probe> {
         .collect()
 }
 
-fn hits(probe: &Probe, range: LineRange) -> bool {
+/// Whether a probe lands in a chunk's footprint.
+///
+/// A gap lands in a chunk only strictly inside its lines: a neighbor of the same hunk ends or
+/// starts at the gap of an insertion or deletion beside it, and touching it proves no overlap.
+/// The versions before the archive took a touching chunk for a candidate too.
+fn hits(probe: &Probe, range: LineRange, rules: Rules) -> bool {
     match *probe {
         Probe::Line(line) => range.range().contains(&line),
         Probe::Gap(gap) if range.len == 0 => gap == range.start,
+        Probe::Gap(gap) if rules == Rules::Current => range.start < gap && gap < range.end(),
         Probe::Gap(gap) => range.start <= gap && gap <= range.end(),
     }
 }
@@ -683,6 +692,7 @@ fn chunk_edges(
     newer: Diff<'_>,
     newer_file: &FileChange,
     maps: &SideMaps,
+    rules: Rules,
 ) -> BTreeSet<Edge> {
     let newer_chunks: Vec<ChunkRef<'_>> = chunk_units(newer, newer_file).collect();
     let mut edges = BTreeSet::new();
@@ -705,7 +715,7 @@ fn chunk_edges(
                     }
                 });
                 for newer_ref in newer_chunks.get(first..).unwrap_or_default().iter().take(2) {
-                    if hits(&probe, position(newer_ref.chunk)) {
+                    if hits(&probe, position(newer_ref.chunk), rules) {
                         edges.insert(Edge {
                             older: older_ref.unit,
                             newer: newer_ref.unit,
@@ -1334,7 +1344,7 @@ mod tests {
             &PathMap::identity(),
             &PathMap::identity(),
         );
-        let mut edges = CandidateEdges::new(true);
+        let mut edges = CandidateEdges::new(Rules::Current, true);
         for (index, pair) in pairs.iter().enumerate() {
             edges.collect_pair(
                 analysis.diff(),

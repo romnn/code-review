@@ -717,7 +717,9 @@ branch when one exists. Otherwise it is the last revision recorded.
    on both revisions, or its surrounding context lines match too.
 3. **Candidates**: a unit of the newer revision corresponds to a unit of the older one when the
    older unit's position maps onto it, on the head side for added lines and on the base side for
-   removed lines. A deletion-only chunk maps through its insertion point.
+   removed lines. A deletion-only chunk maps through its insertion point. An insertion point
+   lands in a chunk only strictly inside its lines: the neighbors of an insertion or deletion
+   in the same hunk end or start at its insertion point, and touching one proves no overlap.
 4. **Identical files**: a file whose base entry and head entry (path, mode and object ID) are the
    same on both revisions has the same diff on both, so each of its units corresponds, unchanged,
    to the unit with equal evidence. This keeps even indistinguishable repeated edits reviewed when
