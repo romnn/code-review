@@ -105,6 +105,22 @@ pub struct Geometry {
     pub buffer_list: f32,
     /// Each list's height.
     pub heights: Heights,
+    /// The diff's file header, which takes the rows its text needs above the diff.
+    pub header: HeaderGeometry,
+}
+
+/// The diff's file header as the front end laid it out, for the model to work out how many rows
+/// it takes and what that leaves the diff.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HeaderGeometry {
+    /// The room of its text.
+    pub room: crate::paint::Room,
+    /// The gap inside its meter, between the bar and the counts.
+    pub meter_gap: f32,
+    /// The height of one of its rows.
+    pub row: f32,
+    /// How many rows it was laid out with, 0 before its first layout.
+    pub rows: usize,
 }
 
 /// The widest code drawn so far, in the front end's units, without gutters or offsets.

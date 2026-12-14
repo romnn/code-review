@@ -642,7 +642,7 @@ impl ReviewApp {
         review_ui::panes::comparison_height(
             wanted,
             height,
-            sizes.comparison_room(height, self.client_decorated),
+            sizes.comparison_room(height, self.client_decorated, self.header_rows()),
             sizes.bar(),
             sizes.comparison_rows(),
         )
@@ -654,7 +654,7 @@ impl ReviewApp {
         let height = f32::from(window.viewport_size().height);
         let sizes = self.sizes();
         let (least, most) = review_ui::panes::comparison_bounds(
-            sizes.comparison_room(height, self.client_decorated),
+            sizes.comparison_room(height, self.client_decorated, self.header_rows()),
             sizes.bar(),
             sizes.comparison_rows(),
         );

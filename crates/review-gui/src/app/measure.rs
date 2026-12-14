@@ -169,15 +169,16 @@ impl Sizes {
     }
 
     /// The room the comparison above the diff and the diff share in a window `window` pixels
-    /// high, with the title bar when `title_bar`: what the pane header, the bottom bars and the
-    /// find bar leave.
-    pub fn comparison_room(&self, window: f32, title_bar: bool) -> f32 {
+    /// high, with the title bar when `title_bar`: what the pane header's `header_rows` rows,
+    /// the bottom bars and the find bar leave.
+    pub fn comparison_room(&self, window: f32, title_bar: bool, header_rows: usize) -> f32 {
         let title = if title_bar {
             super::chrome::HEIGHT
         } else {
             0.0
         };
-        window - title - self.list_chrome() - self.bar()
+        let rows = u16::try_from(header_rows + 1).map_or(f32::MAX, f32::from);
+        window - title - 2.0 * self.strip() - self.bar() * rows
     }
 
     /// The least the diff keeps under the comparison: [`COMPARISON_DIFF_ROWS`] rows.
@@ -288,6 +289,7 @@ pub fn measure(handles: &Handles, laid_out: f32, diff_width: f32) -> Geometry {
             picker: laid_out_height(&handles.picker),
             settings: laid_out_height(&handles.settings),
         },
+        header: frame::HeaderGeometry::default(),
     }
 }
 
@@ -367,7 +369,7 @@ mod tests {
     fn a_short_window_keeps_rows_under_the_comparison() {
         let height = |code_size: f32| {
             let sizes = Sizes::new(&at(code_size), 0.6);
-            let room = sizes.comparison_room(400.0, true);
+            let room = sizes.comparison_room(400.0, true, 1);
             let height = review_ui::panes::comparison_height(
                 Some(1000.0),
                 400.0,

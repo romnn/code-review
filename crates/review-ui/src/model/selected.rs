@@ -997,6 +997,7 @@ impl Model {
         self.folds.single_file = folds.single_file;
         self.folds.pending = folds.pending;
         self.selected_layout.installed = Some(built.view);
+        self.measure_header();
 
         self.install_selected_layout(data_match.as_ref());
     }

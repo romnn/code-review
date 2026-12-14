@@ -116,6 +116,13 @@ fn file_rows(layout: &Layout, file: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+impl Model {
+    /// The display hunks of the `file`th file section, by index into the rows' hunks.
+    pub(crate) fn file_hunk_range(&self, file: usize) -> Range<usize> {
+        file_hunks(&self.rows, &self.hunk_rows, file).unwrap_or_default()
+    }
+}
+
 fn file_hunks(layout: &Layout, hunks: &[Range<usize>], file: usize) -> Option<Range<usize>> {
     let rows = file_rows(layout, file)?;
     let start = layout.first_on_screen(rows.start);

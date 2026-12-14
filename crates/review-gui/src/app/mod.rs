@@ -251,6 +251,9 @@ pub struct ReviewApp {
     /// Whether gpui laid the last frame out in other viewports than the layout phase expected,
     /// so the next frame lays out again.
     relayout: bool,
+    /// The rows the last frame drew the diff's file header in, which the geometry it measures
+    /// reports.
+    header_drawn: Cell<usize>,
     /// How wide the settings panel drew last, for QA mode's `state`.
     settings_width: Cell<f32>,
     /// The palette of the look on screen, kept between frames.
@@ -328,6 +331,7 @@ impl ReviewApp {
             lists_code_size,
             laid_out: None,
             relayout: false,
+            header_drawn: Cell::new(0),
             settings_width: Cell::new(0.0),
             palettes: RefCell::default(),
             bench: None,

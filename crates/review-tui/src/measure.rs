@@ -8,7 +8,7 @@
 //! every code size.
 
 use ratatui::layout::Rect;
-use review_ui::frame::{Chrome, CodeWidths, Geometry, Heights, Sizes};
+use review_ui::frame::{Chrome, CodeWidths, Geometry, HeaderGeometry, Heights, Sizes};
 use review_ui::model::{Mode, Model};
 use review_ui::paint::settings;
 use review_ui::panes;
@@ -161,6 +161,7 @@ impl Panes {
             model.sidebar_shown(),
             model.typing(),
         );
+        panes.grow_header(u16::try_from(model.header_rows()).unwrap_or(u16::MAX));
         panes.picker = model.picker.as_ref().map(|picker| {
             PickerPanes::lay_out(area, picker.kind == review_ui::model::picker::Kind::Content)
         });
@@ -231,6 +232,19 @@ impl Panes {
             settings: None,
             overlay: None,
         }
+    }
+}
+
+impl Panes {
+    /// Gives the file header `rows` rows, the list under it the rest.
+    fn grow_header(&mut self, rows: u16) {
+        let rows = rows.min(self.main.height);
+        self.header.height = rows;
+        self.list = Rect {
+            y: self.header.bottom(),
+            height: self.main.height.saturating_sub(rows),
+            ..self.main
+        };
     }
 }
 
@@ -438,6 +452,7 @@ fn in_width(width: u16, code_size: f32, heights: Heights) -> Geometry {
         drawn_code: CodeWidths::default(),
         buffer_list: f32::from(width),
         heights,
+        header: HeaderGeometry::default(),
     }
 }
 
@@ -469,7 +484,15 @@ pub fn geometry(panes: &Panes, model: &Model) -> Geometry {
     heights.settings = panes
         .settings
         .map(|settings| f32::from(settings.list.height));
-    in_width(panes.main.width, model.code_size, heights)
+    Geometry {
+        header: HeaderGeometry {
+            room: crate::draw::diff::header_room(panes.main.width),
+            meter_gap: 1.0,
+            row: 1.0,
+            rows: usize::from(panes.header.height),
+        },
+        ..in_width(panes.main.width, model.code_size, heights)
+    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope,
 use review_ui::paint::code::{self, At, ClipMark, CodeCell, Frame};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
-use review_ui::paint::{Ink, Palette, Room};
+use review_ui::paint::{Ink, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
 use review_ui::text::{Column, Pane, Value};
 use review_ui::theme;
@@ -683,8 +683,20 @@ fn hunk_header(
     });
 }
 
+/// The room of the file header of a diff pane `width` cells wide, which the panes size it in
+/// and it is drawn in.
+#[must_use]
+pub fn header_room(width: u16) -> Room {
+    Room {
+        budget: f32::from(width.saturating_sub(2)),
+        cell: 1.0,
+        gap: f32::from(HEADER_GAP),
+    }
+}
+
 /// The selected file's header: its change kind, its path with the directory cut first, its
-/// details, then its line counts and its progress meter at the right edge when they fit.
+/// details, then its line counts and its progress meter at the right edge when they fit, and
+/// under the path the rows of context that do not fit beside it, as many as `area` holds.
 /// Returns where the path shows.
 pub fn file_header(
     painter: &mut Painter<'_>,
@@ -699,12 +711,9 @@ pub fn file_header(
     let file = header::file_header(
         model,
         palette,
-        Room {
-            budget: f32::from(budget),
-            cell: 1.0,
-            gap: f32::from(HEADER_GAP),
-        },
+        header_room(area.width),
         1.0,
+        usize::from(area.height),
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;
@@ -726,6 +735,7 @@ pub fn file_header(
         lines,
         counts,
         meter,
+        below,
     } = file;
     let right = x + budget;
     // The right edge: the file's length, the counts, then the meter.
@@ -790,7 +800,30 @@ pub fn file_header(
             Brush::piece(&details, surface),
         );
     }
+    below_path(painter, &below, path_at..right, area, surface);
     Some(ValueCells { y, cells, whole })
+}
+
+/// Draws the header's rows of context under its path, in `cells`, which start where the path
+/// does, as many as `area` holds under its first row.
+fn below_path(
+    painter: &mut Painter<'_>,
+    below: &[Vec<Piece>],
+    cells: Range<u16>,
+    area: Rect,
+    surface: Rgba,
+) {
+    for (row, y) in below.iter().zip(area.y + 1..area.bottom()) {
+        let mut at = cells.start;
+        for piece in row {
+            if at >= cells.end {
+                break;
+            }
+            let room = cells.end - at;
+            let shown = ellipsize_end(&piece.text, room);
+            at += painter.text(at, y, room, &shown, Brush::piece(piece, surface)) + HEADER_GAP;
+        }
+    }
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

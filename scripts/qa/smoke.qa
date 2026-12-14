@@ -844,9 +844,9 @@ state
 expect "mode":"Tree","area":"Tree"
 
 # In a narrow window, a double click on a tree name cut in its middle copies the name whole,
-# and one on the header's path copies the full path, though the header shows only its end; a
-# drag over part of the path, across the join of its folder and its name, copies the part
-# shown, with no space at the join, and one over all of it the full path.
+# and one on the header's path copies the full path, whole there and shortened in a narrower
+# window; a drag over part of the path, across the join of its folder and its name, copies the
+# part shown, with no space at the join, and one over all of it the full path.
 # A double click on a change's letter copies the name beside it, and one on a folder's arrow
 # copies the folder's name as it folds it.
 launch --demo
@@ -861,14 +861,24 @@ shot 20-narrow-path
 click 250 50 2
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
-drag 247 50 444 50
+drag 369 50 560 50
 key ctrl-c
 clipboard
 expect ^"lates/deployment\.yaml"$
-drag 214 50 444 50
+drag 214 50 560 50
 key ctrl-c
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
+resize 440x500
+shot 20a-narrower-path
+click 200 50 2
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 262 50 420 50
+key ctrl-c
+clipboard
+expect ^"s/deployment\.yaml"$
+resize 700x500
 click 68 118 2
 clipboard
 expect ^"deployment\.yaml"$

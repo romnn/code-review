@@ -1220,14 +1220,25 @@ impl App {
         if self.model().shows_images() != shows {
             self.update(|model| model.show_images(shows));
         }
-        let mut panes = Panes::new(area, self.model());
         let comparison = self.comparison();
-        if comparison.is_some() {
-            images::lay_out(&mut panes);
-        }
-        let geometry = measure::geometry(&panes, self.model());
+        let panes_of = |model: &review_ui::model::Model| {
+            let mut panes = Panes::new(area, model);
+            if comparison.is_some() {
+                images::lay_out(&mut panes);
+            }
+            panes
+        };
+        let mut panes = panes_of(self.model());
         let now = Instant::now();
+        let geometry = measure::geometry(&panes, self.model());
         self.update(|model| model.layout(geometry, now));
+        // The layout can give the header other rows, as after a resize; the frame lays out
+        // again in the panes that leaves, so the model works from what it draws.
+        if usize::from(panes.header.height) != self.model().header_rows() {
+            panes = panes_of(self.model());
+            let geometry = measure::geometry(&panes, self.model());
+            self.update(|model| model.layout(geometry, now));
+        }
         self.images
             .follow(comparison.as_ref(), &panes, &self.sender);
         self.drop_images(false);
@@ -2980,9 +2991,14 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         assert!(app.model().tree_collapsed.contains("docs"));
 
-        // The header, too narrow for the path whole
+        // The header, whose path shows whole where it fits and shortens its folders on a screen
+        // too narrow for it
         app.update(|model| model.show_file(path));
         settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(find_cell(&terminal, panes.header.y, path).1, panes.header.y);
+        terminal.backend_mut().resize(48, 20);
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
         let shown = "crates/r/s/model/select.rs";
         let (x, y) = find_cell(&terminal, panes.header.y, shown);
         assert_eq!(y, panes.header.y);

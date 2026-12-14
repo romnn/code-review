@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The file header shows the whole path whenever its row can hold it, moving the selected hunk's
+  scopes, label and the file's details to rows under the path where they do not fit beside it,
+  instead of shortening the path to make room for them.
 - An approved insertion or deletion beside another change of the same hunk, and that change, no
   longer reopen when a commit or a rebase changes their file elsewhere.
 - A hunk reopened because its match to the reviewed change is uncertain now says so, as "no sure

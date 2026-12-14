@@ -214,15 +214,15 @@ shot 17-clipped
 # A drag takes the characters of the cells it starts and ends on, whichever way it goes, up to
 # the last one shown before the clip marker; the copy between puts other text on the clipboard,
 # so the second copy is a copy of its own.
-drag 34 25 97 25
+drag 34 26 97 26
 key y
 clipboard
 expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
-drag 42 25 45 25
+drag 42 26 45 26
 key y
 clipboard
 expect ^"\*sel"$
-drag 97 25 34 25
+drag 97 26 34 26
 key y
 clipboard
 expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
@@ -301,9 +301,11 @@ state
 expect "text_offset":10\.0
 shot 11a-side-by-side-panned
 resize 90x50
+# The narrow pane gives engine.rs's header two rows under the path for its widest hunk's scopes
+# and label, so the diff starts on the fourth row.
 state
 expect "layout":"side-by-side","effective_layout":"unified"
-expect "viewport":\[23,1,67,47\]
+expect "viewport":\[23,3,67,45\]
 expect "selection":null
 shot 11c-narrow
 resize 160x50
@@ -675,10 +677,10 @@ clipboard
 expect ^"native/bridge\.cpp"$
 
 # On a narrow screen, a double click on a tree name cut in its middle copies the name whole,
-# and one on the header's path copies the full path, though the header shows only its end; a
-# drag over part of the path copies the part shown, and one over all of it the full path.
-# A double click on a change's letter copies the name beside it, and one on a folder's arrow
-# copies the folder's name as it folds it.
+# and one on the header's path copies the full path, whole there and shortened on a narrower
+# screen; a drag over part of the path copies the part shown, and one over all of it the full
+# path. A double click on a change's letter copies the name beside it, and one on a folder's
+# arrow copies the folder's name as it folds it.
 launch --demo
 resize 80x20
 file deploy/chart/templates/deployment.yaml
@@ -689,14 +691,24 @@ expect ^"deployment\.yaml"$
 click 29 0 2
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
-drag 35 0 49 0
+drag 48 0 62 0
 key ctrl-c
 clipboard
 expect ^"deployment\.yaml"$
-drag 25 0 49 0
+drag 25 0 62 0
 key ctrl-c
 clipboard
 expect ^"deploy/chart/templates/deployment\.yaml"$
+resize 46x20
+shot 33a-narrower-path
+click 20 0 2
+clipboard
+expect ^"deploy/chart/templates/deployment\.yaml"$
+drag 30 0 44 0
+key ctrl-c
+clipboard
+expect ^"deployment\.yaml"$
+resize 80x20
 click 7 4 2
 clipboard
 expect ^"deployment\.yaml"$

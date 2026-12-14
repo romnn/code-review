@@ -1458,9 +1458,13 @@ it, muted, so it never reads as code.
   selection, a file's remembered place, a view switch and a capture that moves its unit keep
   it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes and label
   after the path (`src/engine.rs › impl Ledger › fn apply_batch`), what its header would say.
-  Short of room, the header keeps the file name and the innermost scope longest: the file's
-  length goes first, and only beside the whole scope; then the path's middle folders shorten;
-  then the outer scopes give way to `… ›`, outermost first; then the line counts and the meter.
+  The path is how the reviewer knows which file they are in, since the tree may show it
+  folded and shortened, so the header shows it whole first: the file's length, the line counts,
+  then the meter make way for it, and only a path too long for its row alone shortens its middle
+  folders. Scopes, label and details that do not fit beside the path take up to two rows under
+  it, the scopes first, the outer ones giving way to `… ›` on their row, and the header keeps as
+  many rows as the displayed diff's widest hunk or file needs, so it never changes height as the
+  selection moves.
   A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
   and so does a change without lines, such as a mode change. `hunks` is the view described
   under the visual grammar below: each hunk under its header with a few unchanged lines around
@@ -1505,7 +1509,7 @@ it, muted, so it never reads as code.
   default, in the configuration file only) a chain of three or more folders shortens its middle
   ones to their first letter, as fish's prompt does, keeping its first and last whole
   (`airtype-oauth/s/p/europace`), and the file header shortens its path's folders the same way
-  when it runs short of room. A name too wide for its row is cut in its middle, so a file's
+  when even its own row cannot hold it. A name too wide for its row is cut in its middle, so a file's
   extension and a chain's deepest folder still show. Names are
   colored by review state, as lazygit colors staged and unstaged files: a done file or folder
   is green, its `✓` too, a flagged one red, one changed since reviewed orange, and one that
@@ -1817,7 +1821,8 @@ it, muted, so it never reads as code.
   their text plus a grid step, and counts are padded to their widest, so nothing overlaps, clips
   or wraps at any font size from 9 to 40 px (zoom and `--font-size` clamp to that range). Where
   room runs out, long text truncates with an ellipsis (paths from their start) and whole
-  lower-priority parts make way: the file header drops its line counts, then its meter. Only the
+  lower-priority parts make way: the file header drops its file length, line counts, then its
+  meter for its path, and moves its scopes under it. Only the
   title bar and its buttons keep the platform's fixed size, so previewing a font size never moves
   the settings panel. The files pane is as wide as its tree's widest row needs, every folder
   open so folding and filtering never move it, at least 24 text cells and at most a quarter of

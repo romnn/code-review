@@ -58,7 +58,47 @@ impl Model {
     /// laid out came out as the layout phase expected.
     #[must_use]
     pub fn grid_in(&self, geometry: &Geometry) -> Grid {
-        geometry.grid(&self.scale, &self.metrics())
+        let mut grid = geometry.grid(&self.scale, &self.metrics());
+        // The header the next frame draws can take other rows than the one `geometry` laid
+        // out, as when another file's rows install; the diff gets what it leaves.
+        let header = geometry.header;
+        if header.rows > 0 && header.rows != self.header_rows {
+            let shift = (scroll::float(header.rows) - scroll::float(self.header_rows)) * header.row
+                / grid.row_height;
+            grid.viewports.diff = grid
+                .viewports
+                .diff
+                .map(|rows| (rows + f64::from(shift)).max(0.0));
+        }
+        grid
+    }
+
+    /// How many rows the diff's file header takes: one in the buffer, which has its own
+    /// header.
+    #[must_use]
+    pub fn header_rows(&self) -> usize {
+        if self.mode == Mode::Buffer && self.buffer.is_some() {
+            1
+        } else {
+            self.header_rows
+        }
+    }
+
+    /// Works out the rows the diff's file header takes for the rows installed, in the room of
+    /// the last geometry: what its text needs, while the diff keeps half the pane.
+    pub(super) fn measure_header(&mut self) {
+        let Geometry {
+            header, heights, ..
+        } = self.geometry;
+        let needed = crate::paint::header::file_header_rows(self, header.room, header.meter_gap);
+        // The pane is the diff and the header as last laid out; before that, nothing caps it.
+        let half = heights
+            .diff
+            .map(|diff| (diff + scroll::float(header.rows) * header.row) / 2.0);
+        self.header_rows = (1..=needed)
+            .rev()
+            .find(|&rows| half.is_none_or(|half| scroll::float(rows) * header.row <= half))
+            .unwrap_or(1);
     }
 
     /// The layout phase of a frame the front end laid out in `geometry`, at `now`; see the
@@ -70,13 +110,15 @@ impl Model {
     pub fn layout(&mut self, geometry: Geometry, now: Instant) -> bool {
         let buffer_room = self.buffer_room();
         self.geometry = geometry;
-        let grid = self.grid();
+        self.measure_header();
         // A resize, the sidebar or the screen mode can make the diff too narrow for side by
         // side, or wide enough again.
-        let presentation_changed = self.presentation_in(&grid) != self.presented;
+        let presentation_changed = self.presentation_in(&self.grid()) != self.presented;
         if presentation_changed {
             self.transition(|_| {});
+            self.measure_header();
         }
+        let grid = self.grid();
         self.follow_wrap();
         // How far the code can move follows the rows the diff shows, the tool's own among them,
         // and the buffer's lines.
