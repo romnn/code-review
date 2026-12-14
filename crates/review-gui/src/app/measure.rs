@@ -12,6 +12,7 @@ use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _};
 use review_ui::frame::{self, Chrome, Geometry, Heights, Metrics, Scale};
 use review_ui::look;
 use review_ui::model::PaneLayout;
+use review_ui::paint::header::FILE_HEADER_ROWS;
 
 use super::ReviewApp;
 use super::render::{GRID, LINE, bar_height, strip_height};
@@ -162,14 +163,19 @@ impl Sizes {
         strip_height(self.ui_size())
     }
 
-    /// The height of the bars above and below the diff and the buffer that follow the code
-    /// size: the pane header and the two bottom bars.
-    fn list_chrome(&self) -> f32 {
+    /// The height of the bars above and below the diff that follow the code size: the file
+    /// header's rows and the two bottom bars.
+    fn diff_chrome(&self) -> f32 {
+        self.bar() * f32::from(FILE_HEADER_ROWS) + 2.0 * self.strip()
+    }
+
+    /// The same for the buffer, whose header takes one bar.
+    fn buffer_chrome(&self) -> f32 {
         self.bar() + 2.0 * self.strip()
     }
 
     /// The room the comparison above the diff and the diff share in a window `window` pixels
-    /// high, with the title bar when `title_bar`: what the pane header, the bottom bars and the
+    /// high, with the title bar when `title_bar`: what the file header, the bottom bars and the
     /// find bar leave.
     pub fn comparison_room(&self, window: f32, title_bar: bool) -> f32 {
         let title = if title_bar {
@@ -177,7 +183,7 @@ impl Sizes {
         } else {
             0.0
         };
-        window - title - self.list_chrome() - self.bar()
+        window - title - self.diff_chrome() - self.bar()
     }
 
     /// The least the diff keeps under the comparison: [`COMPARISON_DIFF_ROWS`] rows.
@@ -259,7 +265,8 @@ pub fn scale(advance: f32) -> Scale {
             note_spacing: ANNOTATION_SPACING,
             page_context: PAGE_CONTEXT,
             chrome: Chrome {
-                code: sizes.list_chrome(),
+                diff: sizes.diff_chrome(),
+                buffer: sizes.buffer_chrome(),
                 tree: sizes.tree_chrome(),
                 picker: sizes.picker_chrome(),
                 settings: sizes.settings_chrome(),
@@ -348,7 +355,7 @@ mod tests {
             },
             ..Geometry::default()
         };
-        let grown = before.list_chrome() - after.list_chrome();
+        let grown = before.diff_chrome() - after.diff_chrome();
         assert!(grown < 0.0, "larger text, taller bars");
         let predicted = geometry.grid(&scale, &at(after.code_size)).viewports;
         assert_eq!(
@@ -360,17 +367,17 @@ mod tests {
         assert_eq!(same.diff, Some(876.0 / 28.0));
     }
 
-    /// In a window 400 pixels high the largest comparison still leaves the diff three rows
+    /// In a window 440 pixels high the largest comparison still leaves the diff three rows
     /// under it, the find bar open too, and a large font in the same window keeps both the
     /// comparison and the diff.
     #[test]
     fn a_short_window_keeps_rows_under_the_comparison() {
         let height = |code_size: f32| {
             let sizes = Sizes::new(&at(code_size), 0.6);
-            let room = sizes.comparison_room(400.0, true);
+            let room = sizes.comparison_room(440.0, true);
             let height = review_ui::panes::comparison_height(
                 Some(1000.0),
-                400.0,
+                440.0,
                 room,
                 sizes.bar(),
                 sizes.comparison_rows(),

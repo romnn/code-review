@@ -18,9 +18,10 @@ use crate::state;
 /// The cells of a progress meter's bar.
 pub const METER_BAR_CELLS: f32 = 5.0;
 
-/// The most cells of a file header's path that count against its room; past that, the path
-/// truncates before the meter and counts make way.
-const PATH_CELLS: f32 = 16.0;
+/// The rows of the diff's file header: the path on the first, with the file's length, line
+/// counts and meter at the right, and what the selected hunk is in on the second. It never
+/// takes more or fewer, so the diff under it keeps its place as files and hunks come and go.
+pub const FILE_HEADER_ROWS: u16 = 2;
 
 /// A reviewed/total meter: a short bar and the counts, padded to the width of `total/total` so
 /// it never shifts as numbers change.
@@ -86,8 +87,9 @@ pub fn meter_width(total: usize, cell: f32, gap: f32) -> f32 {
     (cell * METER_BAR_CELLS).round() + gap + float(counts) * cell
 }
 
-/// The selected file's header: its change kind, path and details, and its line counts and
-/// progress where they fit.
+/// The selected file's header: on its first row its change kind, path, line counts and
+/// progress where they fit, and on its second the selected hunk's scopes and the file's
+/// details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileHeader {
     /// The change kind's letter, in bold and colored by kind.
@@ -100,12 +102,14 @@ pub struct FileHeader {
     /// shows shortened; a front end hands it over with the row, so a double click on the path
     /// copies it.
     pub path: String,
-    /// In the file view, which has no hunk headers, the scopes around the selected hunk and
-    /// what kind of change it is, after ` › `, as the buffer's header names the scopes around
-    /// its cursor; it truncates from its start, so the innermost scope stays.
+    /// On the second row, the scopes around the selected hunk, as the buffer's header names the
+    /// scopes around its cursor, the outer ones making way to `… ›` where they do not fit,
+    /// and what kind of change it is after ` · `; it truncates from its start, so the
+    /// innermost scope and the kind stay.
     pub scope: Option<Piece>,
-    /// A rename, entry changes, what kind of change it is where the scope's tag does not say
-    /// it, and why side by side shows unified, joined with ` · `.
+    /// On the second row after the scopes, a rename, entry changes, what kind of change it is
+    /// where the scope's tag does not say it, and why side by side shows unified, joined with
+    /// ` · `.
     pub details: Piece,
     /// The file's length, such as `142 lines`, before the line counts, when it fits.
     pub lines: Option<Piece>,
@@ -132,9 +136,10 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
 /// The selected file's header, with the parts that fit `room`, or `None` with no file
 /// selected; [`no_file`] says so in [`Palette::faint`].
 ///
-/// When the room is narrow, the file's length makes way first, then the line counts, then the
-/// meter; the path keeps some room and truncates from its start.
-/// `meter_gap` is the gap inside the meter, between its bar and its counts.
+/// The path comes first: when the room is narrow, the file's length makes way, then the line
+/// counts, then the meter, then the change kind, and only a path too long for its row alone
+/// shortens its folders and truncates. `meter_gap` is the gap inside the meter, between its
+/// bar and its counts.
 #[must_use]
 pub fn file_header(
     model: &Model,
@@ -149,112 +154,269 @@ pub fn file_header(
     if model.rows.files.is_empty() {
         return None;
     }
-    let section = match model.folder() {
+    let (shown, context) = match model.folder() {
         Some(folder) if model.rows.files.len() != 1 => {
             match model.hunk_section().filter(|_| model.mode == Mode::Diff) {
-                Some(section) => section,
-                None => return Some(folder_header(model, palette, folder, room, meter_gap)),
+                Some(section) => (Shown::File(section), hunk_context(model)),
+                None => (Shown::Folder(folder), Context::default()),
             }
         }
-        _ => model.rows.files.first()?,
+        _ => (Shown::File(model.rows.files.first()?), hunk_context(model)),
     };
-    let (dir, name) = split_path(&section.path);
-    let change = section.change.as_ref();
-    // The meter counts units, so neither approving one change of a unit nor folding a unit
-    // changes what it counts.
-    let units = &section.units;
-    let approved = approved_units(model, units);
-    let Room { budget, cell, gap } = room;
-    let text = |text: &str| float(display_width(text)) * cell;
-    let added = format!("+{}", section.added);
-    let removed = format!("−{}", section.removed);
-    let (mut scopes, tag) = hunk_scope(model);
-    let scope_text = |scopes: &[String], dropped: bool| {
-        let mut parts: Vec<String> = Vec::new();
-        if dropped {
-            parts.push("…".to_owned());
-        }
-        parts.extend(scopes.iter().cloned());
-        let mut said = if parts.is_empty() {
-            String::new()
-        } else {
-            format!(" › {}", parts.join(" › "))
-        };
-        if let Some(tag) = &tag {
-            said.push_str(if said.is_empty() { " › " } else { " · " });
-            said.push_str(tag);
-        }
-        said
+    let said = said(model, shown);
+    let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
+    let scope = scope_row(context, row.under, room);
+    let details = said.details(context.tag).collect::<Vec<_>>().join(LABEL);
+    let path = match shown {
+        Shown::File(section) => section.path.clone(),
+        Shown::Folder(_) => format!("{}{}", said.dir, said.name),
     };
-    // The innermost scope keeps its room before the file's length, the line counts and the
-    // meter, which make way for it.
-    let innermost = scope_text(
-        scopes.last().map_or(&[][..], std::slice::from_ref),
-        scopes.len() > 1,
-    );
-    let lead = change.map_or(0.0, |_| cell + gap)
-        + text(&section.path).min(cell * PATH_CELLS)
-        + text(&innermost);
-    let meter_room = meter_room(units.len(), room, meter_gap);
-    let counts_room = gap + text(&added) + gap + text(&removed);
-    let show_meter = lead + meter_room <= budget;
-    let show_counts = show_meter && lead + meter_room + counts_room <= budget;
-    let lines = section.lines.map(|lines| match lines {
-        1 => "1 line".to_owned(),
-        lines => format!("{lines} lines"),
-    });
-    // The file's length shows only beside the whole scope.
-    let whole = lead - text(&innermost) + text(&scope_text(&scopes, false));
-    let lines = lines.filter(|lines| {
-        show_counts && whole + meter_room + counts_room + gap + text(lines) <= budget
-    });
-    // The path and the scope fit what the right side leaves: the directory's middle folders
-    // shorten first, then the outer scopes make way, the innermost last; what still does not
-    // fit, the front end truncates.
-    let right = if show_meter { meter_room } else { 0.0 }
-        + if show_counts { counts_room } else { 0.0 }
-        + lines.as_ref().map_or(0.0, |lines| gap + text(lines));
-    let left = budget - right - change.map_or(0.0, |_| cell + gap);
-    let mut dir = dir.to_owned();
-    let mut dropped = false;
-    let needs = |dir: &str, scopes: &[String], dropped: bool| {
-        text(dir) + text(name) + text(&scope_text(scopes, dropped))
-    };
-    if model.settings.shorten_chains && needs(&dir, &scopes, dropped) > left {
-        dir = super::shorten_middle(&dir);
-    }
-    while scopes.len() > 1 && needs(&dir, &scopes, dropped) > left {
-        scopes.remove(0);
-        dropped = true;
-    }
-    let scope = scope_text(&scopes, dropped);
-    // In a file all of one kind, such as reformatted only, the selected hunk's tag names the
-    // file's kind too, so the details leave out what the tag already says.
-    let tagged: Vec<&str> = tag.iter().flat_map(|tag| tag.split(" · ")).collect();
-    let mut details = file_details(model, section);
-    details.retain(|detail| !tagged.contains(&detail.as_str()));
+    let Said {
+        change,
+        name,
+        lines,
+        counts: [added, removed],
+        approved,
+        units,
+        ..
+    } = said;
     Some(FileHeader {
-        kind: change.map(|change| {
-            Piece::new(
-                change.kind.letter().to_string(),
-                palette.tone(change.tone()),
-            )
-            .weighted(Weight::Bold)
+        kind: change.filter(|_| row.kind).map(|(letter, tone)| {
+            Piece::new(letter.to_string(), palette.tone(tone)).weighted(Weight::Bold)
         }),
-        dir: Piece::new(dir, palette.dim),
+        dir: Piece::new(row.dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
-        path: section.path.clone(),
+        path,
         scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
-        details: Piece::new(details.join(" · "), palette.faint),
-        lines: lines.map(|lines| Piece::new(lines, palette.faint)),
-        counts: show_counts.then(|| {
+        details: Piece::new(details, palette.faint),
+        lines: lines
+            .filter(|_| row.lines)
+            .map(|lines| Piece::new(lines, palette.faint)),
+        counts: row.counts.then(|| {
             [
                 Piece::new(added, palette.added_sign),
                 Piece::new(removed, palette.removed_sign),
             ]
         }),
-        meter: show_meter.then(|| header_meter(model, palette, approved, units.len())),
+        meter: row.meter.then(|| header_meter(model, palette, approved, units)),
     })
+}
+
+/// Between scopes.
+const SCOPE: &str = " › ";
+
+/// Between the scopes and the tag, and between details.
+const LABEL: &str = " · ";
+
+/// What a file header shows: a file or a folder.
+#[derive(Clone, Copy)]
+enum Shown<'a> {
+    File(&'a FileSection),
+    Folder(&'a str),
+}
+
+/// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
+/// says them, and its tag.
+#[derive(Debug, Clone, Copy, Default)]
+struct Context<'a> {
+    scopes: &'a str,
+    tag: Option<&'a str>,
+}
+
+impl<'a> Context<'a> {
+    fn of(note: &'a crate::rows::Note) -> Self {
+        Self {
+            scopes: note.scope.as_deref().unwrap_or_default(),
+            tag: note.tag.as_deref(),
+        }
+    }
+
+    fn scopes(self) -> impl Iterator<Item = &'a str> {
+        self.scopes.split(SCOPE).filter(|scope| !scope.is_empty())
+    }
+}
+
+/// The selected hunk's context, in either view: a hunk has a header row of its own only while
+/// folded or tagged.
+fn hunk_context(model: &Model) -> Context<'_> {
+    model
+        .hunk()
+        .and_then(|hunk| model.rows.hunk_notes.get(hunk))
+        .map(Context::of)
+        .unwrap_or_default()
+}
+
+/// What a header says of a file or a folder, before the selected hunk's context.
+struct Said {
+    change: Option<(char, review_core::FileTone)>,
+    dir: String,
+    name: String,
+    /// The details, apart.
+    details: Vec<String>,
+    lines: Option<String>,
+    counts: [String; 2],
+    /// How many of the units it covers are approved, and how many it covers, for its meter.
+    approved: usize,
+    units: usize,
+}
+
+impl Said {
+    /// The details beside a hunk tagged `tag`: in a file all of one kind, such as reformatted
+    /// only, the tag names the file's kind too, so the details leave out what it says.
+    fn details<'s>(&'s self, tag: Option<&'s str>) -> impl Iterator<Item = &'s str> {
+        self.details
+            .iter()
+            .map(String::as_str)
+            .filter(move |detail| {
+                !tag.is_some_and(|tag| tag.split(LABEL).any(|named| named == *detail))
+            })
+    }
+}
+
+/// What a header says of `shown`.
+fn said(model: &Model, shown: Shown<'_>) -> Said {
+    let counts = |added: usize, removed: usize| [format!("+{added}"), format!("−{removed}")];
+    let (approved, units) = approval(model, shown);
+    match shown {
+        Shown::File(section) => {
+            let (dir, name) = split_path(&section.path);
+            let lines = section.lines.map(|lines| match lines {
+                1 => "1 line".to_owned(),
+                lines => format!("{lines} lines"),
+            });
+            let counts = counts(section.added, section.removed);
+            Said {
+                change: section
+                    .change
+                    .as_ref()
+                    .map(|change| (change.kind.letter(), change.tone())),
+                dir: dir.to_owned(),
+                name: name.to_owned(),
+                details: file_details(model, section),
+                lines,
+                counts,
+                approved,
+                units,
+            }
+        }
+        Shown::Folder(folder) => {
+            let (dir, name) = split_path(folder.trim_end_matches('/'));
+            let sections = &model.rows.files;
+            let sum = |count: fn(&FileSection) -> usize| sections.iter().map(count).sum::<usize>();
+            let counts = counts(sum(|section| section.added), sum(|section| section.removed));
+            Said {
+                change: None,
+                dir: dir.to_owned(),
+                name: format!("{name}/"),
+                details: vec![crate::model::plural(sections.len(), "file")],
+                lines: None,
+                counts,
+                approved,
+                units,
+            }
+        }
+    }
+}
+
+/// How many of the units `shown` covers are approved, and how many it covers.
+fn approval(model: &Model, shown: Shown<'_>) -> (usize, usize) {
+    match shown {
+        Shown::File(section) => (approved_units(model, &section.units), section.units.len()),
+        Shown::Folder(_) => {
+            let units: Vec<_> = model
+                .rows
+                .files
+                .iter()
+                .flat_map(|section| section.units.iter().copied())
+                .collect();
+            (approved_units(model, &units), units.len())
+        }
+    }
+}
+
+/// The path's row of a header: what shows there with the path, and the room around it.
+struct PathRow {
+    /// Whether the change kind shows before the path.
+    kind: bool,
+    /// The path's directory, its middle folders shortened where the path is too long for the
+    /// row.
+    dir: String,
+    /// Whether the file's length shows.
+    lines: bool,
+    /// Whether the counts show.
+    counts: bool,
+    /// Whether the meter shows.
+    meter: bool,
+    /// The width of the second row, which starts where the path does.
+    under: f32,
+}
+
+/// Lays out the path's row of `said` in `room`, with `meter_gap` inside the meter: the file's
+/// length makes way for the path first, then the counts, then the meter; then the kind, where
+/// the path fits without it.
+fn path_row(said: &Said, room: Room, meter_gap: f32, shorten: bool) -> PathRow {
+    let Room { budget, cell, gap } = room;
+    let text = |text: &str| float(display_width(text)) * cell;
+    let kind_room = if said.change.is_some() {
+        cell + gap
+    } else {
+        0.0
+    };
+    let path = text(&said.dir) + text(&said.name);
+    // Each part at the right with the gap before it.
+    let [added, removed] = &said.counts;
+    let length = said.lines.as_deref().map_or(0.0, |lines| gap + text(lines));
+    let counts = gap + text(added) + gap + text(removed);
+    let meter = meter_room(said.units, room, meter_gap);
+    let fits = |right: f32| kind_room + path + right <= budget;
+    let lines = said.lines.is_some() && fits(length + counts + meter);
+    let (counts_shown, meter_shown) = (fits(counts + meter), fits(meter));
+    let width = |shown: bool, width: f32| if shown { width } else { 0.0 };
+    let right = width(lines, length) + width(counts_shown, counts) + width(meter_shown, meter);
+    let kind =
+        said.change.is_some() && (kind_room + path + right <= budget || path + right > budget);
+    let kind_room = if kind { kind_room } else { 0.0 };
+    let left = budget - right - kind_room;
+    let dir = if shorten && path > left {
+        super::shorten_middle(&said.dir)
+    } else {
+        said.dir.clone()
+    };
+    PathRow {
+        kind,
+        dir,
+        lines,
+        counts: counts_shown,
+        meter: meter_shown,
+        under: budget - kind_room,
+    }
+}
+
+/// The selected hunk's scopes and tag as the second row says them in `width`: the outer scopes
+/// make way to `… ›`, outermost first, while the rest and the tag do not fit, and `… ›` too
+/// where they fit only without it; empty with neither.
+fn scope_row(context: Context<'_>, width: f32, room: Room) -> String {
+    let scopes: Vec<&str> = context.scopes().collect();
+    let said = |dropped: usize, prefixed: bool| {
+        let joined = prefixed
+            .then_some("…")
+            .into_iter()
+            .chain(scopes.iter().skip(dropped).copied())
+            .collect::<Vec<_>>()
+            .join(SCOPE);
+        match context.tag {
+            Some(tag) if joined.is_empty() => tag.to_owned(),
+            Some(tag) => format!("{joined}{LABEL}{tag}"),
+            None => joined,
+        }
+    };
+    let fits = |said: &str| float(display_width(said)) * room.cell <= width;
+    let mut dropped = 0;
+    while dropped + 1 < scopes.len() && !fits(&said(dropped, dropped > 0)) {
+        dropped += 1;
+    }
+    let prefixed = dropped > 0 && (fits(&said(dropped, true)) || !fits(&said(dropped, false)));
+    said(dropped, prefixed)
 }
 
 /// The meter of a header over `units` units, `approved` of them approved, or its place while
@@ -270,91 +432,6 @@ fn header_meter(model: &Model, palette: &Palette, approved: usize, units: usize)
 /// The room the meter of `units` takes, its place while the review state is checked included.
 fn meter_room(units: usize, room: Room, meter_gap: f32) -> f32 {
     room.gap + meter_width(units, room.cell, meter_gap)
-}
-
-/// The header of a folder's diff of several files: the folder's path, how many files it shows,
-/// and the line counts and the meter over all of their units, where they fit.
-fn folder_header(
-    model: &Model,
-    palette: &Palette,
-    folder: &str,
-    room: Room,
-    meter_gap: f32,
-) -> FileHeader {
-    let (dir, name) = split_path(folder.trim_end_matches('/'));
-    let name = format!("{name}/");
-    let sections = &model.rows.files;
-    let units: Vec<_> = sections
-        .iter()
-        .flat_map(|section| section.units.iter().copied())
-        .collect();
-    let approved = model
-        .view()
-        .map(|view| {
-            state::badges(&view, &units, &model.pending)
-                .into_iter()
-                .filter(|&badge| state::is_approved(badge))
-                .count()
-        })
-        .unwrap_or(0);
-    let added = format!(
-        "+{}",
-        sections.iter().map(|section| section.added).sum::<usize>()
-    );
-    let removed = format!(
-        "−{}",
-        sections
-            .iter()
-            .map(|section| section.removed)
-            .sum::<usize>()
-    );
-    let Room { budget, cell, gap } = room;
-    let text = |text: &str| float(display_width(text)) * cell;
-    let lead = text(folder).min(cell * PATH_CELLS);
-    let meter_room = meter_room(units.len(), room, meter_gap);
-    let counts_room = gap + text(&added) + gap + text(&removed);
-    let show_meter = lead + meter_room <= budget;
-    let show_counts = show_meter && lead + meter_room + counts_room <= budget;
-    let path = format!("{dir}{name}");
-    let mut dir = dir.to_owned();
-    let right =
-        if show_meter { meter_room } else { 0.0 } + if show_counts { counts_room } else { 0.0 };
-    if model.settings.shorten_chains && text(&dir) + text(&name) > budget - right {
-        dir = super::shorten_middle(&dir);
-    }
-    FileHeader {
-        kind: None,
-        dir: Piece::new(dir, palette.dim),
-        name: Piece::new(name, palette.text).weighted(Weight::Bold),
-        path,
-        scope: None,
-        details: Piece::new(crate::model::plural(sections.len(), "file"), palette.faint),
-        lines: None,
-        counts: show_counts.then(|| {
-            [
-                Piece::new(added, palette.added_sign),
-                Piece::new(removed, palette.removed_sign),
-            ]
-        }),
-        meter: show_meter.then(|| header_meter(model, palette, approved, units.len())),
-    }
-}
-
-/// The selected hunk's scopes, outermost first, and label for the file header, in either view:
-/// a hunk has a header row of its own only while folded or tagged.
-fn hunk_scope(model: &Model) -> (Vec<String>, Option<String>) {
-    let Some(note) = model
-        .hunk()
-        .and_then(|hunk| model.rows.hunk_notes.get(hunk))
-    else {
-        return (Vec::new(), None);
-    };
-    let scopes = note
-        .scope
-        .as_deref()
-        .map(|scope| scope.split(" › ").map(str::to_owned).collect())
-        .unwrap_or_default();
-    (scopes, note.tag.clone())
 }
 
 /// What the file header says with no file selected: that no file is, once the review shows;
@@ -566,5 +643,91 @@ mod tests {
     fn meters_keep_their_width() {
         assert_eq!(meter_width(12, 10.0, 8.0), 50.0 + 8.0 + 50.0);
         assert_eq!(meter_width(12, 1.0, 1.0), 5.0 + 1.0 + 5.0);
+    }
+
+    /// A header of a 30-cell path with a kind and `details`, and at its right, in cells of one
+    /// and with gaps of one, a 9-cell length, 9 cells of counts and a 10-cell meter, gaps
+    /// included.
+    fn said(details: &[&str]) -> Said {
+        Said {
+            change: Some(('M', review_core::FileTone::Modified)),
+            dir: "packages/runtime/src/".to_owned(),
+            name: "fields.rs".to_owned(),
+            details: details.iter().map(|&detail| detail.to_owned()).collect(),
+            lines: Some("56 lines".to_owned()),
+            counts: ["+11".to_owned(), "-999".to_owned()],
+            approved: 0,
+            units: 5,
+        }
+    }
+
+
+    fn room(budget: f32) -> Room {
+        Room {
+            budget,
+            cell: 1.0,
+            gap: 1.0,
+        }
+    }
+
+    /// The parts at the right make way for the path in order, the file's length, the counts,
+    /// then the meter; then the kind, and only a path too long for its row alone shortens.
+    #[test]
+    fn the_path_keeps_its_row_before_anything_else() {
+        let said = said(&[]);
+        let shown = |budget: f32| {
+            let row = path_row(&said, room(budget), 1.0, true);
+            (row.lines, row.counts, row.meter, row.kind, row.dir)
+        };
+        let whole = || "packages/runtime/src/".to_owned();
+        // The kind takes 2 cells, the path 30.
+        assert_eq!(shown(60.0), (true, true, true, true, whole()));
+        assert_eq!(shown(59.0), (false, true, true, true, whole()));
+        assert_eq!(shown(51.0), (false, true, true, true, whole()));
+        assert_eq!(shown(50.0), (false, false, true, true, whole()));
+        assert_eq!(shown(42.0), (false, false, true, true, whole()));
+        assert_eq!(shown(41.0), (false, false, false, true, whole()));
+        assert_eq!(shown(32.0), (false, false, false, true, whole()));
+        assert_eq!(shown(31.0), (false, false, false, false, whole()));
+        assert_eq!(shown(30.0), (false, false, false, false, whole()));
+        let short = (false, false, false, true, "packages/r/src/".to_owned());
+        assert_eq!(shown(29.0), short);
+    }
+
+    /// The second row names the selected hunk's scopes and tag: the outer scopes make way to
+    /// `… ›` where they do not fit with the rest, and `… ›` too where the innermost fits only
+    /// without it.
+    #[test]
+    fn the_second_row_keeps_the_innermost_scope_and_the_tag() {
+        let context = |scopes, tag| Context { scopes, tag };
+        let row = |context, width: f32| scope_row(context, width, room(0.0));
+        let scoped = context("impl Search › fn wider_search", None);
+        assert_eq!(row(scoped, 29.0), "impl Search › fn wider_search");
+        assert_eq!(row(scoped, 28.0), "… › fn wider_search");
+        assert_eq!(row(scoped, 18.0), "fn wider_search");
+        let tagged = context("impl Search › fn wider_search", Some("auto-approved"));
+        assert_eq!(
+            row(tagged, 45.0),
+            "impl Search › fn wider_search · auto-approved"
+        );
+        assert_eq!(row(tagged, 44.0), "… › fn wider_search · auto-approved");
+        assert_eq!(row(context("", Some("changed")), 1.0), "changed");
+        assert_eq!(row(Context::default(), 10.0), "");
+    }
+
+    /// The path counts the cells it shows in: a wide character takes two.
+    #[test]
+    fn a_wide_path_counts_its_cells() {
+        let said = Said {
+            dir: "文書/".to_owned(),
+            name: "設計.md".to_owned(),
+            ..said(&[])
+        };
+        let kind = |budget: f32| path_row(&said, room(budget), 1.0, true).kind;
+        assert!(
+            kind(44.0),
+            "the kind, the 12-cell path and the 28 at the right fit 44 cells"
+        );
+        assert!(!kind(13.0), "13 cells hold the path without the kind");
     }
 }

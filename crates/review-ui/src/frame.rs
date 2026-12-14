@@ -170,8 +170,10 @@ pub struct Sizes {
 /// The height of the bars above and below each list, in the front end's units.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Chrome {
-    /// Around the diff and around the buffer.
-    pub code: f32,
+    /// Around the diff.
+    pub diff: f32,
+    /// Around the buffer.
+    pub buffer: f32,
     /// Around the file tree.
     pub tree: f32,
     /// Around the picker's entries.
@@ -290,8 +292,8 @@ impl Geometry {
             settings,
         } = self.heights;
         Viewports {
-            diff: code_rows(diff, |chrome| chrome.code),
-            buffer: code_rows(buffer, |chrome| chrome.code),
+            diff: code_rows(diff, |chrome| chrome.diff),
+            buffer: code_rows(buffer, |chrome| chrome.buffer),
             tree: tree.map(|height| {
                 // Added and taken apart, in the order the tree's place was always kept in.
                 let height = if same {

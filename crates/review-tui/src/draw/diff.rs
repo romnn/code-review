@@ -683,9 +683,9 @@ fn hunk_header(
     });
 }
 
-/// The selected file's header: its change kind, its path with the directory cut first, its
-/// details, then its line counts and its progress meter at the right edge when they fit.
-/// Returns where the path shows.
+/// The selected file's header: its change kind, its path with the directory cut first, then
+/// its line counts and its progress meter at the right edge when they fit, and under the path
+/// the selected hunk's scopes and the details. Returns where the path shows.
 pub fn file_header(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -772,25 +772,25 @@ pub fn file_header(
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
     let cells = path_at..at;
-    if let Some(scope) = &scope
-        && at < left_end
-    {
-        let room = left_end - at;
-        let shown = ellipsize_start(&scope.text, room);
-        at += painter.text(at, y, room, &shown, Brush::piece(scope, surface));
+    // The second row, under the path: the scopes, then the details.
+    let y = y + 1;
+    if y < area.bottom() {
+        let mut at = path_at;
+        if let Some(scope) = &scope {
+            let room = right.saturating_sub(at);
+            let shown = ellipsize_start(&scope.text, room);
+            at += painter.text(at, y, room, &shown, Brush::piece(scope, surface)) + HEADER_GAP;
+        }
+        if !details.text.is_empty() && at < right {
+            let shown = ellipsize_end(&details.text, right - at);
+            painter.text(at, y, right - at, &shown, Brush::piece(&details, surface));
+        }
     }
-    let details_at = at + HEADER_GAP;
-    if !details.text.is_empty() && details_at < left_end {
-        let shown = ellipsize_end(&details.text, left_end - details_at);
-        painter.text(
-            details_at,
-            y,
-            left_end - details_at,
-            &shown,
-            Brush::piece(&details, surface),
-        );
-    }
-    Some(ValueCells { y, cells, whole })
+    Some(ValueCells {
+        y: area.y,
+        cells,
+        whole,
+    })
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

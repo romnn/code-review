@@ -278,7 +278,14 @@ impl App {
         log: Log,
     ) -> Self {
         // The first frame shows the review opening, without the files pane.
-        let opening = Panes::lay_out(area, settings.layout.sidebar, 0, false, false);
+        let opening = Panes::lay_out(
+            area,
+            settings.layout.sidebar,
+            0,
+            false,
+            false,
+            review_ui::paint::header::FILE_HEADER_ROWS,
+        );
         let geometry = measure::opening(&opening, settings.code_size);
         let model = Model::new(settings, Scale::fixed(measure::sizes()), geometry);
         let matcher = Matcher::new(&model.settings.keymap);
@@ -2980,9 +2987,14 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         assert!(app.model().tree_collapsed.contains("docs"));
 
-        // The header, too narrow for the path whole
+        // The header, whose path shows whole where it fits and shortens its folders on a screen
+        // too narrow for it
         app.update(|model| model.show_file(path));
         settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(find_cell(&terminal, panes.header.y, path).1, panes.header.y);
+        terminal.backend_mut().resize(48, 20);
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
         let shown = "crates/r/s/model/select.rs";
         let (x, y) = find_cell(&terminal, panes.header.y, shown);
         assert_eq!(y, panes.header.y);

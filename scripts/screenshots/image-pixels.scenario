@@ -1,8 +1,10 @@
 wait "feature/reconcile"
 key ctrl+p
+wait "59 files"
 type "chart.png"
 settle
 key enter
+wait "PNG"
 key +
 wait "o tints them"
 key o

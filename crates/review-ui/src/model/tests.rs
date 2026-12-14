@@ -13172,7 +13172,7 @@ fn tab_on_a_folder_focuses_its_diff() {
     };
     assert_eq!(
         header(model),
-        ("src/a.rs".to_owned(), Some(" › fn a".to_owned()))
+        ("src/a.rs".to_owned(), Some("fn a".to_owned()))
     );
 
     host.dispatch(Action::NextHunk);

@@ -887,68 +887,95 @@ impl ReviewApp {
             )
     }
 
-    /// The selected file's header: its change kind, path and details, and its progress.
+    /// The selected file's header: on its first row its change kind, path and progress, and
+    /// on its second the selected hunk's scopes and the file's details, under the path, with a
+    /// changed PDF's `View pages` button at its end, so the button never takes the path's room.
     fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let cell = self.sizes().ui_cell();
         let gap = GRID * 3.0;
+        // The diff pane's width within its padding.
         let room = Room {
             budget: self.diff_width - GRID * 6.0,
             cell,
             gap,
         };
-        let piece = |piece| self.around_piece(Pane::Header, 0, piece);
+        let bar = self.sizes().bar();
+        let piece = |row, piece| self.around_piece(Pane::Header, row, piece);
         let path = |piece, whole| self.value_piece(Pane::Header, 0, piece, Some(whole));
-        let line = h_flex()
-            .h(px(self.sizes().bar()))
+        let row = |index| {
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .px(px(GRID * 3.0))
+                .gap(px(gap))
+                .whitespace_nowrap()
+                .child(self.around_row(Pane::Header, index))
+        };
+        // The rows share the header's height, its bottom border included, as bars do.
+        let header = v_flex()
             .flex_none()
-            .px(px(GRID * 3.0))
+            .h(px(bar * f32::from(header::FILE_HEADER_ROWS)))
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
-            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx))
-            .child(self.around_row(Pane::Header, 0));
+            .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
         let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
-            return line.child(piece(Piece::new(header::no_file(self), colors.faint)));
+            return header
+                .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))))
+                .child(row(1));
         };
-        line.gap(px(gap))
-            .whitespace_nowrap()
-            .bg(to_gpui(colors.surface))
-            .children(file.kind.map(piece))
+        let first = row(0)
+            .children(file.kind.as_ref().map(|kind| piece(0, kind.clone())))
             .child(
                 h_flex()
+                    .flex_1()
                     .min_w_0()
                     .child(
+                        // Cut from its start, it keeps against the name.
                         path(ink::shown_text(file.dir), &file.path)
                             .min_w_0()
                             .overflow_hidden()
-                            .text_ellipsis_start(),
+                            .text_ellipsis_start()
+                            .text_right(),
                     )
                     .child(
                         path(ink::shown_text(file.name), &file.path)
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),
-                    )
-                    .children(file.scope.map(|scope| {
-                        piece(ink::shown_text(scope))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis_start()
-                    })),
+                    ),
             )
-            .child(piece(file.details).flex_1().min_w_0().truncate())
-            // A changed PDF's pages open in the viewer from here, as `P` opens them.
-            .children(
-                (self.shows_pdf() && !self.viewing_pages())
-                    .then(|| super::pages::view_pages_button("View pages", &colors, cx)),
-            )
-            .children(file.lines.map(piece))
+            .children(file.lines.map(|lines| piece(0, lines)))
             .when_some(file.counts, |line, [added, removed]| {
-                line.child(piece(added)).child(piece(removed))
+                line.child(piece(0, added)).child(piece(0, removed))
             })
             .when_some(file.meter, |line, meter| {
-                line.child(progress_meter(meter, cell, piece))
-            })
+                line.child(progress_meter(meter, cell, |part| piece(0, part)))
+            });
+        // The second row starts where the path does.
+        let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
+        let second = row(1)
+            .pl(px(GRID * 3.0 + indent))
+            .children(file.scope.map(|scope| {
+                piece(1, ink::shown_text(scope))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis_start()
+            }))
+            .children(
+                (!file.details.text.is_empty())
+                    .then(|| piece(1, file.details).flex_1().min_w_0().truncate()),
+            )
+            // A changed PDF's pages open in the viewer from here, as `P` opens them.
+            .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
+                super::pages::view_pages_button("View pages", &colors, cx)
+                    .ml_auto()
+                    .flex_none()
+            }));
+        header
+            .bg(to_gpui(colors.surface))
+            .child(first)
+            .child(second)
     }
 
     /// The diff list of the selected file, with its scrollbars, or a loading or empty state.
