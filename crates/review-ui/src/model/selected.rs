@@ -111,8 +111,8 @@ pub(super) struct InstalledView {
 /// Extra follow-up action run once a newly selected file's rows install.
 #[derive(Debug)]
 pub(super) enum Destination {
-    /// Open a file the reviewer comes to at the place they left it where
-    /// [`Model::keeps_place`] keeps it, else at its first hunk that needs them.
+    /// Open a file the reviewer comes to at the place they left it, while they left it in a
+    /// hunk that still needs them or nothing in it does, else at its first hunk that does.
     OpenFile(Option<super::Place>),
     /// Show a file's text again at the place it was left, as `d` back from its data view does.
     ReturnToText(Option<super::Place>),
@@ -1213,23 +1213,30 @@ impl Model {
         }
     }
 
-    /// Whether a file the reviewer comes back to keeps its place at hunk `at`, which
-    /// `was_open` says needed them when they left it: while it did and still does, as when
-    /// they glanced at another file mid-review, or where nothing in the file does. Else its
-    /// first hunk that needs them comes first, as after changes to a file approved before.
-    pub(super) fn keeps_place(&self, at: Option<usize>, was_open: bool) -> bool {
-        self.open_hunk_after(None).is_none() || was_open && at.is_some_and(|at| self.hunk_open(at))
-    }
-
-    /// Lands a text view laid out anew at `place`, where the reviewer left it, unless
-    /// `review_first` and [`Self::keeps_place`] put its first hunk that needs them first.
+    /// Lands a text view laid out anew at `place`, where the reviewer left it. With
+    /// `review_first`, as when they come to the file, its first hunk that needs them comes
+    /// first unless they left it in a hunk that still does, as when they glanced at another
+    /// file mid-review, or nothing in it does.
     fn open_text(&mut self, place: Option<super::Place>, review_first: bool) {
+        use super::Left;
         use super::cursor::On;
         if self.shows_data() {
             return;
         }
-        let kept = place.is_some_and(|place| {
-            let on = match place.on {
+        let nothing_open = self.open_hunk_after(None).is_none();
+        let kept = place.and_then(|place| match place.on {
+            _ if !review_first || nothing_open => Some(place.on.cursor()),
+            Left::Reviewing { hunk, line } => self
+                .rows
+                .hunks
+                .iter()
+                .position(|shown| *shown == hunk)
+                .filter(|&at| self.hunk_open(at))
+                .map(|_| line.unwrap_or(On::Hunk(hunk))),
+            Left::Elsewhere(_) => None,
+        });
+        if let Some(on) = kept {
+            let on = match on {
                 On::Hunk(hunk) => self
                     .rows
                     .hunk_like(&hunk)
@@ -1239,9 +1246,7 @@ impl Model {
                 other => other,
             };
             self.go_to(on);
-            !review_first || self.keeps_place(self.hunk(), place.open)
-        });
-        if !kept {
+        } else {
             if let Some(hunk) = self
                 .first_review_hunk()
                 .and_then(|hunk| self.rows.hunks.get(hunk))

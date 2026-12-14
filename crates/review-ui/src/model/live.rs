@@ -1433,21 +1433,7 @@ impl Model {
         {
             self.places.remove(&path);
         }
-        // Places kept for other files name units of the old snapshot; each follows its unit to
-        // the new one, or forgets it when the unit is gone.
-        let follow =
-            |unit: review_core::UnitId| moved.any(unit.index()).map(|index| view.id(index));
-        for place in self.places.values_mut() {
-            place.on = match &place.on {
-                super::cursor::On::Hunk(hunk) => carried(hunk, old, view, moved)
-                    .map_or(super::cursor::On::Nothing, super::cursor::On::Hunk),
-                on => carry_cursor(on, old, view, moved),
-            };
-            place.key = place
-                .key
-                .take()
-                .and_then(|key| follow(key.unit()).map(|unit| key.with_unit(unit)));
-        }
+        self.carry_places(old, view, moved);
 
         self.cursor.on = carry_cursor(&self.cursor.on, old, view, moved);
         self.scrolled_from = self
@@ -1504,6 +1490,42 @@ impl Model {
             )));
         self.pending_nav.set_buffer_restore(restore);
         self.request_layout();
+    }
+
+    /// Carries the places kept for other files, which name units of the old snapshot, to the
+    /// new one: each follows its unit, or forgets it when the unit is gone.
+    fn carry_places(
+        &mut self,
+        old: Option<&RevisionView<'_>>,
+        view: &RevisionView<'_>,
+        moved: &Moved,
+    ) {
+        let follow =
+            |unit: review_core::UnitId| moved.any(unit.index()).map(|index| view.id(index));
+        let carry = |on: &super::cursor::On| match on {
+            super::cursor::On::Hunk(hunk) => carried(hunk, old, view, moved)
+                .map_or(super::cursor::On::Nothing, super::cursor::On::Hunk),
+            on => carry_cursor(on, old, view, moved),
+        };
+        for place in self.places.values_mut() {
+            place.on = match &place.on {
+                super::Left::Reviewing { hunk, line } => {
+                    match carried_unchanged(hunk, old, view, moved) {
+                        Some(hunk) => super::Left::Reviewing {
+                            hunk,
+                            line: line.as_ref().map(carry),
+                        },
+                        // No longer surely the hunk the reviewer left: a place to read on from.
+                        None => super::Left::Elsewhere(carry(&place.on.cursor())),
+                    }
+                }
+                super::Left::Elsewhere(on) => super::Left::Elsewhere(carry(on)),
+            };
+            place.key = place
+                .key
+                .take()
+                .and_then(|key| follow(key.unit()).map(|unit| key.with_unit(unit)));
+        }
     }
 
     /// Puts the tree cursor on the visible node of `kind` at `path`, when there is one.
@@ -1892,6 +1914,22 @@ fn carried(
             ..change.clone()
         })
     });
+    Some(crate::rows::Hunk { unit, change })
+}
+
+/// `hunk` of the snapshot `old` as the snapshot `new` has it when its unit, and its change,
+/// are linked unchanged, so that it is surely the same review target.
+fn carried_unchanged(
+    hunk: &crate::rows::Hunk,
+    old: Option<&RevisionView<'_>>,
+    new: &RevisionView<'_>,
+    moved: &Moved,
+) -> Option<crate::rows::Hunk> {
+    let unit = new.id(moved.unchanged(hunk.unit.index())?);
+    let change = match &hunk.change {
+        Some(change) => Some(carried_change(change, old, new, moved)?),
+        None => None,
+    };
     Some(crate::rows::Hunk { unit, change })
 }
 

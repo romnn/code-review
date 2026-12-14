@@ -7,7 +7,8 @@ use std::sync::Arc;
 use review_core::UnitId;
 use review_core::tree::{NodeKind, TreeNode};
 
-use super::{Mode, Model, Place};
+use super::cursor::On;
+use super::{Left, Mode, Model, Place};
 use crate::frame::{List, Request};
 use crate::scroll;
 use crate::state::{self, Progress};
@@ -316,7 +317,8 @@ impl Model {
         };
         let place = self.places.get(path).cloned();
         self.pending_nav.reset();
-        self.pending_nav.set_destination(Some(destination(place.clone())));
+        self.pending_nav
+            .set_destination(Some(destination(place.clone())));
         self.pending_nav
             .set_landing(super::selected::ViewLanding::ShowFile { place });
         self.request_layout();
@@ -334,11 +336,31 @@ impl Model {
                 .rows
                 .row_on_screen(super::present::Anchor::at(offset).row)
                 .map(|row| super::present::RowKey::of(&self.rows, &row));
+            let on = self.cursor.on.clone();
+            // The hunk the cursor is in, not merely near, while it needs the reviewer.
+            let at = match on {
+                On::Hunk(_) => self.hunk(),
+                On::Line { .. } => self
+                    .target()
+                    .rows()
+                    .and_then(|rows| self.rows.row_on_screen(rows.start))
+                    .and_then(|row| row.hunk),
+                On::File(_) | On::Nothing => None,
+            };
+            let on = match at
+                .filter(|&at| self.hunk_open(at))
+                .and_then(|at| self.rows.hunks.get(at))
+            {
+                Some(hunk) => Left::Reviewing {
+                    hunk: hunk.clone(),
+                    line: matches!(on, On::Line { .. }).then_some(on),
+                },
+                None => Left::Elsewhere(on),
+            };
             self.places.insert(
                 path,
                 Place {
-                    on: self.cursor.on.clone(),
-                    open: self.hunk().is_some_and(|hunk| self.hunk_open(hunk)),
+                    on,
                     top,
                     key,
                     view: self.presented.view,
