@@ -222,9 +222,6 @@ impl UniformListDecoration for RowCoverage {
     }
 }
 
-/// The label of the file header's button that opens a changed PDF's pages.
-const VIEW_PAGES: &str = "View pages";
-
 impl ReviewApp {
     /// The palette of the look on screen, resolved again only when the look changes.
     pub(super) fn palette(&self) -> Palette {
@@ -890,34 +887,19 @@ impl ReviewApp {
             )
     }
 
-    /// Whether the file header offers a changed PDF's pages in the viewer, as `P` opens them.
-    fn offers_pages(&self) -> bool {
-        self.shows_pdf() && !self.viewing_pages()
-    }
-
-    /// The room of the file header's text: the diff pane's width within its padding, less
-    /// the `View pages` button's while it shows.
-    fn header_room(&self) -> Room {
-        let cell = self.sizes().ui_cell();
-        let gap = GRID * 3.0;
-        let button = if self.offers_pages() {
-            cell * review_ui::scroll::float(VIEW_PAGES.len()) + GRID * 4.0 + gap
-        } else {
-            0.0
-        };
-        Room {
-            budget: self.diff_width - GRID * 6.0 - button,
-            cell,
-            gap,
-        }
-    }
-
     /// The selected file's header: on its first row its change kind, path and progress, and
-    /// on its second the selected hunk's scopes and the file's details, under the path.
+    /// on its second the selected hunk's scopes and the file's details, under the path, with a
+    /// changed PDF's `View pages` button at its end, so the button never takes the path's room.
     fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
-        let room = self.header_room();
-        let Room { cell, gap, .. } = room;
+        let cell = self.sizes().ui_cell();
+        let gap = GRID * 3.0;
+        // The diff pane's width within its padding.
+        let room = Room {
+            budget: self.diff_width - GRID * 6.0,
+            cell,
+            gap,
+        };
         let bar = self.sizes().bar();
         let piece = |row, piece| self.around_piece(Pane::Header, row, piece);
         let path = |piece, whole| self.value_piece(Pane::Header, 0, piece, Some(whole));
@@ -963,10 +945,6 @@ impl ReviewApp {
                             .truncate(),
                     ),
             )
-            .children(
-                self.offers_pages()
-                    .then(|| super::pages::view_pages_button(VIEW_PAGES, &colors, cx)),
-            )
             .children(file.lines.map(|lines| piece(0, lines)))
             .when_some(file.counts, |line, [added, removed]| {
                 line.child(piece(0, added)).child(piece(0, removed))
@@ -987,7 +965,14 @@ impl ReviewApp {
             .children(
                 (!file.details.text.is_empty())
                     .then(|| piece(1, file.details).flex_1().min_w_0().truncate()),
-            );
+            )
+            // A changed PDF's pages open in the viewer from here, as `P` opens them.
+            .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
+                div()
+                    .ml_auto()
+                    .flex_none()
+                    .child(super::pages::view_pages_button("View pages", &colors, cx))
+            }));
         header
             .bg(to_gpui(colors.surface))
             .child(first)

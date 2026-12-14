@@ -154,16 +154,20 @@ impl Panes {
     #[must_use]
     pub fn new(area: Rect, model: &Model) -> Self {
         let fit = crate::draw::fit_cells(model.tree_cells());
+        // A buffer's header is one row, the diff's two.
+        let header = if model.mode == Mode::Buffer && model.buffer.is_some() {
+            1
+        } else {
+            header::FILE_HEADER_ROWS
+        };
         let mut panes = Self::lay_out(
             area,
             model.layout.sidebar,
             fit,
             model.sidebar_shown(),
             model.typing(),
+            header,
         );
-        if model.mode != Mode::Buffer || model.buffer.is_none() {
-            panes.grow_header(header::FILE_HEADER_ROWS);
-        }
         panes.picker = model.picker.as_ref().map(|picker| {
             PickerPanes::lay_out(area, picker.kind == review_ui::model::picker::Kind::Content)
         });
@@ -175,7 +179,8 @@ impl Panes {
     }
 
     /// The panes on a screen `area` large with the files pane `width` wide when `sidebar`
-    /// shows, `fit` cells when it fits its tree, and the `/` bar when `find` shows.
+    /// shows, `fit` cells when it fits its tree, the `/` bar when `find` shows, and a header
+    /// `header` rows tall over the list.
     #[must_use]
     pub fn lay_out(
         area: Rect,
@@ -183,6 +188,7 @@ impl Panes {
         fit: u16,
         sidebar: bool,
         find: bool,
+        header: u16,
     ) -> Self {
         let bottom = area.bottom();
         let hints = row(area, bottom.saturating_sub(1));
@@ -211,7 +217,7 @@ impl Panes {
             (None, None, top)
         };
         let header = Rect {
-            height: main.height.min(1),
+            height: main.height.min(header),
             ..main
         };
         let list = Rect {
@@ -234,19 +240,6 @@ impl Panes {
             settings: None,
             overlay: None,
         }
-    }
-}
-
-impl Panes {
-    /// Gives the file header `rows` rows, the list under it the rest.
-    fn grow_header(&mut self, rows: u16) {
-        let rows = rows.min(self.main.height);
-        self.header.height = rows;
-        self.list = Rect {
-            y: self.header.bottom(),
-            height: self.main.height.saturating_sub(rows),
-            ..self.main
-        };
     }
 }
 
@@ -492,22 +485,26 @@ pub fn geometry(panes: &Panes, model: &Model) -> Geometry {
 mod tests {
     use super::*;
 
+    /// The rows of the diff's file header.
+    const ROWS: u16 = header::FILE_HEADER_ROWS;
+
     /// A 160×50 terminal: the files pane, its divider and the diff share the rows above the
     /// two bars, and the `/` bar takes a row above them while it shows.
     #[test]
     fn panes_share_the_screen() {
         let area = Rect::new(0, 0, 160, 50);
-        let panes = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 0, true, false);
+        let panes = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 0, true, false, ROWS);
         let sidebar = panes.sidebar.unwrap();
         assert_eq!(sidebar.area, Rect::new(0, 0, 32, 48));
         assert_eq!(sidebar.tree, Rect::new(0, 4, 32, 44));
         assert_eq!(panes.divider, Some(Rect::new(32, 0, 1, 48)));
         assert_eq!(panes.main, Rect::new(33, 0, 127, 48));
-        assert_eq!(panes.list, Rect::new(33, 1, 127, 47));
+        assert_eq!(panes.header, Rect::new(33, 0, 127, 2));
+        assert_eq!(panes.list, Rect::new(33, 2, 127, 46));
         assert_eq!(panes.status, Rect::new(0, 48, 160, 1));
         assert_eq!(panes.hints, Rect::new(0, 49, 160, 1));
 
-        let finding = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 0, false, true);
+        let finding = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 0, false, true, ROWS);
         assert_eq!(finding.sidebar, None);
         assert_eq!(finding.find, Some(Rect::new(0, 47, 160, 1)));
         assert_eq!(finding.main, Rect::new(0, 0, 160, 47));
@@ -519,13 +516,13 @@ mod tests {
     fn a_fitted_files_pane_takes_its_tree_s_width() {
         let area = Rect::new(0, 0, 160, 50);
         let fitted = panes::SidebarWidth::Fit;
-        let panes = Panes::lay_out(area, fitted, 37, true, false);
+        let panes = Panes::lay_out(area, fitted, 37, true, false, ROWS);
         assert_eq!(panes.sidebar.unwrap().area.width, 37);
         assert_eq!(panes.main, Rect::new(38, 0, 122, 48));
-        let set = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 37, true, false);
+        let set = Panes::lay_out(area, panes::SidebarWidth::Set(32.0), 37, true, false, ROWS);
         assert_eq!(set.sidebar.unwrap().area.width, 32);
         // A tree wider than a quarter of the screen gets the quarter.
-        let wide = Panes::lay_out(area, fitted, 60, true, false);
+        let wide = Panes::lay_out(area, fitted, 60, true, false, ROWS);
         assert_eq!(wide.sidebar.unwrap().area.width, 40);
     }
 
@@ -538,6 +535,7 @@ mod tests {
             0,
             true,
             true,
+            ROWS,
         );
         assert_eq!(panes.list.height, 0);
         assert_eq!(panes.hints.height, 1);

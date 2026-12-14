@@ -163,21 +163,21 @@ pub fn file_header(
         }
         _ => (Shown::File(model.rows.files.first()?), hunk_context(model)),
     };
-    let said = said(model, shown, room, meter_gap);
-    let row = path_row(&said, room, model.settings.shorten_chains);
+    let said = said(model, shown);
+    let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
     let scope = scope_row(context, row.under, room);
     let details = said.details(context.tag).collect::<Vec<_>>().join(LABEL);
-    let (approved, units) = approval(model, shown);
     let path = match shown {
         Shown::File(section) => section.path.clone(),
         Shown::Folder(_) => format!("{}{}", said.dir, said.name),
     };
-    let [show_lines, show_counts, show_meter] = row.shown;
     let Said {
         change,
         name,
         lines,
         counts: [added, removed],
+        approved,
+        units,
         ..
     } = said;
     Some(FileHeader {
@@ -190,15 +190,15 @@ pub fn file_header(
         scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
         details: Piece::new(details, palette.faint),
         lines: lines
-            .filter(|_| show_lines)
+            .filter(|_| row.lines)
             .map(|lines| Piece::new(lines, palette.faint)),
-        counts: show_counts.then(|| {
+        counts: row.counts.then(|| {
             [
                 Piece::new(added, palette.added_sign),
                 Piece::new(removed, palette.removed_sign),
             ]
         }),
-        meter: show_meter.then(|| header_meter(model, palette, approved, units)),
+        meter: row.meter.then(|| header_meter(model, palette, approved, units)),
     })
 }
 
@@ -255,9 +255,9 @@ struct Said {
     details: Vec<String>,
     lines: Option<String>,
     counts: [String; 2],
-    /// The widths of the file's length, the counts and the meter, each with the gap before it,
-    /// none for one absent.
-    tail: [f32; 3],
+    /// How many of the units it covers are approved, and how many it covers, for its meter.
+    approved: usize,
+    units: usize,
 }
 
 impl Said {
@@ -273,17 +273,10 @@ impl Said {
     }
 }
 
-/// What a header says of `shown`, measured in `room`.
-fn said(model: &Model, shown: Shown<'_>, room: Room, meter_gap: f32) -> Said {
-    let text = |text: &str| float(display_width(text)) * room.cell;
+/// What a header says of `shown`.
+fn said(model: &Model, shown: Shown<'_>) -> Said {
     let counts = |added: usize, removed: usize| [format!("+{added}"), format!("−{removed}")];
-    let tail = |lines: Option<&String>, [added, removed]: &[String; 2], units: usize| {
-        [
-            lines.map_or(0.0, |lines| room.gap + text(lines)),
-            room.gap + text(added) + room.gap + text(removed),
-            meter_room(units, room, meter_gap),
-        ]
-    };
+    let (approved, units) = approval(model, shown);
     match shown {
         Shown::File(section) => {
             let (dir, name) = split_path(&section.path);
@@ -300,9 +293,10 @@ fn said(model: &Model, shown: Shown<'_>, room: Room, meter_gap: f32) -> Said {
                 dir: dir.to_owned(),
                 name: name.to_owned(),
                 details: file_details(model, section),
-                tail: tail(lines.as_ref(), &counts, section.units.len()),
                 lines,
                 counts,
+                approved,
+                units,
             }
         }
         Shown::Folder(folder) => {
@@ -310,15 +304,15 @@ fn said(model: &Model, shown: Shown<'_>, room: Room, meter_gap: f32) -> Said {
             let sections = &model.rows.files;
             let sum = |count: fn(&FileSection) -> usize| sections.iter().map(count).sum::<usize>();
             let counts = counts(sum(|section| section.added), sum(|section| section.removed));
-            let units = sum(|section| section.units.len());
             Said {
                 change: None,
                 dir: dir.to_owned(),
                 name: format!("{name}/"),
                 details: vec![crate::model::plural(sections.len(), "file")],
-                tail: tail(None, &counts, units),
                 lines: None,
                 counts,
+                approved,
+                units,
             }
         }
     }
@@ -347,15 +341,20 @@ struct PathRow {
     /// The path's directory, its middle folders shortened where the path is too long for the
     /// row.
     dir: String,
-    /// Whether the file's length, the counts and the meter show.
-    shown: [bool; 3],
+    /// Whether the file's length shows.
+    lines: bool,
+    /// Whether the counts show.
+    counts: bool,
+    /// Whether the meter shows.
+    meter: bool,
     /// The width of the second row, which starts where the path does.
     under: f32,
 }
 
-/// Lays out the path's row of `said` in `room`: the file's length makes way for the path
-/// first, then the counts, then the meter; then the kind, where the path fits without it.
-fn path_row(said: &Said, room: Room, shorten: bool) -> PathRow {
+/// Lays out the path's row of `said` in `room`, with `meter_gap` inside the meter: the file's
+/// length makes way for the path first, then the counts, then the meter; then the kind, where
+/// the path fits without it.
+fn path_row(said: &Said, room: Room, meter_gap: f32, shorten: bool) -> PathRow {
     let Room { budget, cell, gap } = room;
     let text = |text: &str| float(display_width(text)) * cell;
     let kind_room = if said.change.is_some() {
@@ -364,23 +363,16 @@ fn path_row(said: &Said, room: Room, shorten: bool) -> PathRow {
         0.0
     };
     let path = text(&said.dir) + text(&said.name);
-    let tail = |shown: &[bool; 3]| {
-        shown
-            .iter()
-            .zip(said.tail)
-            .filter_map(|(&shown, width)| shown.then_some(width))
-            .sum::<f32>()
-    };
-    let mut shown = said.tail.map(|width| width > 0.0);
-    for part in 0..shown.len() {
-        if kind_room + path + tail(&shown) <= budget {
-            break;
-        }
-        if let Some(part) = shown.get_mut(part) {
-            *part = false;
-        }
-    }
-    let right = tail(&shown);
+    // Each part at the right with the gap before it.
+    let [added, removed] = &said.counts;
+    let length = said.lines.as_deref().map_or(0.0, |lines| gap + text(lines));
+    let counts = gap + text(added) + gap + text(removed);
+    let meter = meter_room(said.units, room, meter_gap);
+    let fits = |right: f32| kind_room + path + right <= budget;
+    let lines = said.lines.is_some() && fits(length + counts + meter);
+    let (counts_shown, meter_shown) = (fits(counts + meter), fits(meter));
+    let width = |shown: bool, width: f32| if shown { width } else { 0.0 };
+    let right = width(lines, length) + width(counts_shown, counts) + width(meter_shown, meter);
     let kind =
         said.change.is_some() && (kind_room + path + right <= budget || path + right > budget);
     let kind_room = if kind { kind_room } else { 0.0 };
@@ -393,7 +385,9 @@ fn path_row(said: &Said, room: Room, shorten: bool) -> PathRow {
     PathRow {
         kind,
         dir,
-        shown,
+        lines,
+        counts: counts_shown,
+        meter: meter_shown,
         under: budget - kind_room,
     }
 }
@@ -651,19 +645,22 @@ mod tests {
         assert_eq!(meter_width(12, 1.0, 1.0), 5.0 + 1.0 + 5.0);
     }
 
-    /// A header of a 30-cell path with a kind and `details`, and at its right a 9-cell length,
-    /// 9 cells of counts and a 10-cell meter, gaps included.
+    /// A header of a 30-cell path with a kind and `details`, and at its right, in cells of one
+    /// and with gaps of one, a 9-cell length, 9 cells of counts and a 10-cell meter, gaps
+    /// included.
     fn said(details: &[&str]) -> Said {
         Said {
             change: Some(('M', review_core::FileTone::Modified)),
             dir: "packages/runtime/src/".to_owned(),
             name: "fields.rs".to_owned(),
             details: details.iter().map(|&detail| detail.to_owned()).collect(),
-            lines: None,
-            counts: [String::new(), String::new()],
-            tail: [9.0, 9.0, 10.0],
+            lines: Some("56 lines".to_owned()),
+            counts: ["+11".to_owned(), "-999".to_owned()],
+            approved: 0,
+            units: 5,
         }
     }
+
 
     fn room(budget: f32) -> Room {
         Room {
@@ -679,9 +676,8 @@ mod tests {
     fn the_path_keeps_its_row_before_anything_else() {
         let said = said(&[]);
         let shown = |budget: f32| {
-            let row = path_row(&said, room(budget), true);
-            let [lines, counts, meter] = row.shown;
-            (lines, counts, meter, row.kind, row.dir)
+            let row = path_row(&said, room(budget), 1.0, true);
+            (row.lines, row.counts, row.meter, row.kind, row.dir)
         };
         let whole = || "packages/runtime/src/".to_owned();
         // The kind takes 2 cells, the path 30.
@@ -727,7 +723,7 @@ mod tests {
             name: "設計.md".to_owned(),
             ..said(&[])
         };
-        let kind = |budget: f32| path_row(&said, room(budget), true).kind;
+        let kind = |budget: f32| path_row(&said, room(budget), 1.0, true).kind;
         assert!(
             kind(44.0),
             "the kind, the 12-cell path and the 28 at the right fit 44 cells"

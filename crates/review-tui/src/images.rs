@@ -503,7 +503,8 @@ mod tests {
     /// A `width` × 50 terminal's panes without the files, with a comparison laid out.
     fn panes(width: u16) -> Panes {
         let fit = review_ui::panes::SidebarWidth::Fit;
-        let mut panes = Panes::lay_out(Rect::new(0, 0, width, 50), fit, 0, false, false);
+        let rows = review_ui::paint::header::FILE_HEADER_ROWS;
+        let mut panes = Panes::lay_out(Rect::new(0, 0, width, 50), fit, 0, false, false, rows);
         lay_out(&mut panes);
         panes
     }
@@ -540,21 +541,21 @@ mod tests {
     }
 
     /// The comparison takes its share of the top of the list, whatever its images: labels,
-    /// the versions side by side, and the line under them; 640 × 400 pixels fit 61 × 19 cells
-    /// of a half's 80 × 19, in the middle of it.
+    /// the versions side by side, and the line under them; 640 × 400 pixels fit 58 × 18 cells
+    /// of a half's 80 × 18, in the middle of it.
     #[test]
     fn the_comparison_takes_its_share() {
         let raster = raster();
         let panes = panes(161);
         let placed = panes.comparison.expect("the comparison fits");
-        assert_eq!(placed.area, Rect::new(0, 1, 161, 21));
-        assert_eq!(placed.base, Rect::new(0, 2, 80, 19));
-        assert_eq!(placed.head, Rect::new(81, 2, 80, 19));
+        assert_eq!(placed.area, Rect::new(0, 2, 161, 20));
+        assert_eq!(placed.base, Rect::new(0, 3, 80, 18));
+        assert_eq!(placed.head, Rect::new(81, 3, 80, 18));
         assert_eq!(placed.status, Rect::new(0, 21, 161, 1));
         assert_eq!(panes.list, Rect::new(0, 22, 161, 26));
         assert_eq!(
             placement(&raster, placed.base, CELL),
-            Rect::new(9, 2, 61, 19)
+            Rect::new(11, 3, 58, 18)
         );
     }
 
