@@ -508,7 +508,7 @@ fn progress_line(
             fraction,
             fill,
             auto: (float(auto) / float(total.max(1))).min(fraction),
-            auto_fill: fill.alpha(0.45),
+            auto_fill: palette.auto_approved(fill),
             track: palette.hairline,
         }),
         counts: Piece::new(
