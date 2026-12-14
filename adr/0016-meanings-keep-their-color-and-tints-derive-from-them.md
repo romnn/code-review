@@ -50,6 +50,9 @@ rewrote syntax colors under the selection, and still left text unreadable under 
   - a changed word's mark is `[kind]`'s deleted red or added green 1 step beyond the line it
     stands on, and an inserted token on a line changed in place, a hunk's or a move's, 1 step
     beyond an added line;
+  - the part of a progress bar approved automatically is the bar's fill 2.5 steps toward the
+    background, the one fill made quieter rather than stronger, so the bar still reads full
+    and the share stays apart from the fill, also in 256 colors;
   - the selection is the accent 4 steps from the editor's background, beyond the line
     backgrounds, so selected code stands out from them as from unchanged code, and the copy's
     flash the accent a step further; a mark or find match under either is it a step nearer

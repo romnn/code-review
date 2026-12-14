@@ -8,6 +8,8 @@
   match to revision N", instead of saying that the target branch moved or that it changed.
 - Approved items of a Markdown list, such as entries the branch added to an index, keep their
   marks after a rebase onto a target that added entries of its own at the same place.
+- The files pane's hunks bar reads full at 100% when some hunks were approved automatically:
+  their share is a quieter tone of the bar's fill rather than one close to its empty track.
 - Reviewing large files with small edits uses less memory and lays out the diff faster after
   marks, folds and updates, in both unified and side-by-side layouts.
 

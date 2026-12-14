@@ -600,7 +600,8 @@ This keeps the overriding safety rule:
   not proven equivalent`) are never approved automatically.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, the status line counts them (`13 of 27 hunks reviewed ·
-  6 auto-approved`) and the hunks bar fills their share in a quieter color.
+  6 auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
+  complete bar still reads full.
 
 ### Move detection
 

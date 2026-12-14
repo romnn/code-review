@@ -59,6 +59,10 @@ const SELECTION_STEPS: f32 = 4.0;
 /// beyond the selection, so it shows as more than the selection.
 const FLASH_STEPS: f32 = 5.0;
 
+/// How many [`STEP`]s quieter than its fill a progress bar draws the part approved
+/// automatically.
+const AUTO_APPROVED_STEPS: f32 = 2.5;
+
 /// The most steps [`readable`] takes a color: the whole way from black to white.
 const READABLE_STEPS: usize = 20;
 
@@ -705,6 +709,14 @@ impl Palette {
         stepped(self.light, base, from, steps)
     }
 
+    /// The part of a progress bar filled with `fill` that was approved automatically: the fill
+    /// a few steps toward the background, so it keeps the fill's hue and the bar still reads
+    /// full, yet stands apart from what the reviewer approved.
+    #[must_use]
+    pub fn auto_approved(&self, fill: Hsla) -> Hsla {
+        self.step(fill, fill, -AUTO_APPROVED_STEPS)
+    }
+
     /// `color` drawn on the opaque `behind` in 24-bit color, as [`readable`] makes it read
     /// against this palette's editor background.
     #[must_use]
@@ -1307,6 +1319,34 @@ mod tests {
                     && contrast(entry, band) >= floor - 0.005
             })
             .collect()
+    }
+
+    /// In every built-in theme, in 24-bit color and in xterm's 256, the part of a progress bar
+    /// approved automatically stands apart from the track, so a complete bar reads full, and
+    /// from the fill, so it shows how much was approved automatically.
+    #[test]
+    fn the_part_approved_automatically_reads_filled_and_apart() {
+        let (themes, _) = theme::all(None);
+        let mut failures = Vec::new();
+        for theme in &themes {
+            for palette in [
+                Palette::new(theme, None, None, Background::Bold),
+                Palette::indexed(theme, None, None, Background::Bold),
+            ] {
+                for fill in [palette.accepted, palette.accent] {
+                    let auto = shown(&palette, palette.auto_approved(fill));
+                    let track = contrast(auto, shown(&palette, palette.hairline));
+                    let apart = contrast(auto, shown(&palette, fill));
+                    if track < 1.25 || apart < 1.1 {
+                        failures.push(format!(
+                            "{} indexed {}: {track:.2} from the track, {apart:.2} from the fill",
+                            theme.name, palette.indexed
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// In every built-in theme, in 24-bit color and in xterm's 256, text on each of a hunk's

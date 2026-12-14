@@ -508,7 +508,7 @@ fn progress_line(
             fraction,
             fill,
             auto: (float(auto) / float(total.max(1))).min(fraction),
-            auto_fill: fill.alpha(0.45),
+            auto_fill: palette.auto_approved(fill),
             track: palette.hairline,
         }),
         counts: Piece::new(
@@ -563,6 +563,42 @@ mod tests {
             tree_cells(&[node("a", 0), node("漢字.rs", 1), node("b.rs", 0)], false),
             2 + 2 + 7
         );
+    }
+
+    /// The hunks bar draws its share approved automatically in the palette's quieter tone of
+    /// its fill, complete or not, in every built-in theme and in both color modes.
+    #[test]
+    fn the_hunks_bar_draws_its_automatic_share_in_the_quieter_tone() {
+        let (themes, _) = crate::theme::all(None);
+        let parts = ProgressParts {
+            label: true,
+            bar: true,
+            percent: true,
+        };
+        for theme in &themes {
+            for palette in [
+                Palette::new(theme, None, None, crate::config::Background::Bold),
+                Palette::indexed(theme, None, None, crate::config::Background::Bold),
+            ] {
+                for done in [1, 2] {
+                    let line = ProgressCounts {
+                        label: "hunks",
+                        done,
+                        auto: 1,
+                        total: 2,
+                    };
+                    let bar = progress_line(&line, 3, parts, &palette)
+                        .bar
+                        .expect("the bar shows with room for every part");
+                    assert_eq!(
+                        bar.auto_fill,
+                        palette.auto_approved(bar.fill),
+                        "{}",
+                        theme.name
+                    );
+                }
+            }
+        }
     }
 
     /// A narrowing files pane drops the bar first, then the percent, then the label; the
