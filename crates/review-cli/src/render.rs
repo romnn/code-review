@@ -395,7 +395,7 @@ fn render_unit(
                 let why = match reopened {
                     Reopened::TargetMoved => "the target branch moved since it was reviewed",
                     Reopened::OtherBaseLines => "it changes other lines than when it was reviewed",
-                    Reopened::Uncertain => "changed since it was reviewed",
+                    Reopened::Uncertain => "it no longer surely matches the reviewed change",
                     Reopened::SameCode => "the same as reviewed, but reopened in between",
                     Reopened::Flagged => "changed since it was flagged",
                 };

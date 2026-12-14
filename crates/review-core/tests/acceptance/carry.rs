@@ -528,6 +528,137 @@ fn changed_base_line_far_above_keeps_review() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Upstream moves the unique comments around an approved edit to an identical function below
+/// it, and the rebased edit follows them. The diff follows the comments, but they identify no
+/// place, since they moved: the edit in the other function stays open, its match shown as
+/// uncertain although the target branch moved too.
+#[test]
+fn an_edit_that_followed_moved_comments_stays_open() -> eyre::Result<()> {
+    let body = |call: &str| {
+        formatdoc! {"
+                a();
+                b();
+                c();
+                {call}
+                d();
+                e();
+                h();
+        "}
+    };
+    let fenced = |call: &str| {
+        let body = body(call);
+        formatdoc! {"
+                // begin setup
+            {body}    // end setup
+        "}
+    };
+    let file = |f: &str, g: &str| {
+        formatdoc! {"
+            fn f() {{
+            {f}}}
+            fn g() {{
+            {g}}}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    repo.write("src/lib.rs", &file(&fenced("old();"), &body("old();")))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/lib.rs", &file(&fenced("new();"), &body("old();")))?;
+    repo.commit("edit the call in f")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write("src/lib.rs", &file(&body("old();"), &fenced("old();")))?;
+    repo.commit("upstream moves the comments to g")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/lib.rs", &file(&body("old();"), &fenced("new();")))?;
+    repo.commit("rebased: the edit is in g now")?;
+    let second = refresh(&review)?;
+    let history = review.history()?;
+    let units = summaries(&history, second)?;
+    assert_that!(units.len(), eq(1));
+    let unit = find(&units, "new();")?;
+    assert!(
+        matches!(unit.state, UnitState::ChangedSinceReviewed { .. }),
+        "{units:#?}"
+    );
+    assert!(matches!(
+        history.view(second)?.since_reviewed(unit.id)?,
+        Some(SinceReviewed::Whole(Reopened::Uncertain))
+    ));
+    Ok(())
+}
+
+/// Upstream copies a function's commented body into a new function and leaves the original
+/// without its comments, and a clean merge puts the branch's edit into the copy. The comments
+/// are still unique and in order, but they travelled with the body, so the edit in the copy
+/// stays open.
+#[test]
+fn an_edit_merged_into_an_upstream_copy_stays_open() -> eyre::Result<()> {
+    let body = |call: &str| {
+        formatdoc! {"
+                a();
+                b();
+                c();
+                {call}
+                d();
+                e();
+                h();
+        "}
+    };
+    let commented = |call: &str| {
+        let body = body(call);
+        formatdoc! {"
+                // begin setup
+            {body}    // end setup
+        "}
+    };
+    let only_f = |f: &str| {
+        formatdoc! {"
+            fn f() {{
+            {f}}}
+        "}
+    };
+    let f_and_g = |f: &str, g: &str| {
+        formatdoc! {"
+            fn f() {{
+            {f}}}
+            fn g() {{
+            {g}}}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    repo.write("src/lib.rs", &only_f(&commented("old();")))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/lib.rs", &only_f(&commented("new();")))?;
+    repo.commit("edit f")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(
+        "src/lib.rs",
+        &f_and_g(&body("old();"), &commented("old();")),
+    )?;
+    repo.commit("upstream copies the commented body into g")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "src/lib.rs",
+        &f_and_g(&body("old();"), &commented("new();")),
+    )?;
+    repo.commit("the merge put the edit into g")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(1));
+    assert!(!is_reviewed(find(&units, "new();")?.state), "{units:#?}");
+    Ok(())
+}
+
 /// A branch and its new base prepend entries to the same changelog array.
 #[test]
 fn changelog_insertion_keeps_review_after_base_prepends_entries() -> eyre::Result<()> {
