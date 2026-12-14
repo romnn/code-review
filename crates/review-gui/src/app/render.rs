@@ -968,10 +968,9 @@ impl ReviewApp {
             )
             // A changed PDF's pages open in the viewer from here, as `P` opens them.
             .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
-                div()
+                super::pages::view_pages_button("View pages", &colors, cx)
                     .ml_auto()
                     .flex_none()
-                    .child(super::pages::view_pages_button("View pages", &colors, cx))
             }));
         header
             .bg(to_gpui(colors.surface))
