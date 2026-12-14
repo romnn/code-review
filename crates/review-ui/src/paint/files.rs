@@ -565,6 +565,42 @@ mod tests {
         );
     }
 
+    /// The hunks bar draws its share approved automatically in the palette's quieter tone of
+    /// its fill, complete or not, in every built-in theme and in both color modes.
+    #[test]
+    fn the_hunks_bar_draws_its_automatic_share_in_the_quieter_tone() {
+        let (themes, _) = crate::theme::all(None);
+        let parts = ProgressParts {
+            label: true,
+            bar: true,
+            percent: true,
+        };
+        for theme in &themes {
+            for palette in [
+                Palette::new(theme, None, None, crate::config::Background::Bold),
+                Palette::indexed(theme, None, None, crate::config::Background::Bold),
+            ] {
+                for done in [1, 2] {
+                    let line = ProgressCounts {
+                        label: "hunks",
+                        done,
+                        auto: 1,
+                        total: 2,
+                    };
+                    let bar = progress_line(&line, 3, parts, &palette)
+                        .bar
+                        .expect("the bar shows with room for every part");
+                    assert_eq!(
+                        bar.auto_fill,
+                        palette.auto_approved(bar.fill),
+                        "{}",
+                        theme.name
+                    );
+                }
+            }
+        }
+    }
+
     /// A narrowing files pane drops the bar first, then the percent, then the label; the
     /// counts always show.
     #[test]

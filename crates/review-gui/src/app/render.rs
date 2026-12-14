@@ -30,7 +30,7 @@ use review_ui::paint::code::{self, At, BufferLines, Frame};
 use review_ui::paint::display::display_width;
 use review_ui::paint::files::{self, ProgressLine};
 use review_ui::paint::header::{self, METER_BAR_CELLS, Meter, StateCard};
-use review_ui::paint::{self, Palette, Piece, Room};
+use review_ui::paint::{self, Bar, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Note, Row};
 use review_ui::text::{Column, Pane, SelectedText};
 
@@ -1602,15 +1602,33 @@ pub fn progress_meter(meter: Meter, cell: f32, piece: impl FnOnce(Piece) -> Div)
             div()
                 .w(px((cell * METER_BAR_CELLS).round()))
                 .h(px(GRID))
-                .bg(to_gpui(bar.track))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(bar.fraction))
-                        .bg(to_gpui(bar.fill)),
-                ),
+                .child(bar_parts(&bar)),
         )
         .child(piece(counts))
+}
+
+/// A bar's track with its filled shares: the reviewer's, then the share approved
+/// automatically, and while it is short of done a pixel of track at its end, which the shares
+/// shrink to make room for, so a bar at 99% never snaps to full.
+fn bar_parts(bar: &Bar) -> Div {
+    h_flex()
+        .size_full()
+        .bg(to_gpui(bar.track))
+        .child(
+            div()
+                .h_full()
+                .w(relative(bar.fraction - bar.auto))
+                .bg(to_gpui(bar.fill)),
+        )
+        .child(
+            div()
+                .h_full()
+                .w(relative(bar.auto))
+                .bg(to_gpui(bar.auto_fill)),
+        )
+        .when(bar.fraction < 1.0, |parts| {
+            parts.child(div().flex_none().w(px(1.0)))
+        })
 }
 
 /// One labeled progress line of the files pane, with only the parts that fit, each as `piece`
@@ -1630,26 +1648,7 @@ fn progress_line(line: ProgressLine, piece: impl Fn(Piece) -> Div) -> Div {
         .whitespace_nowrap()
         .gap(px(GRID * 2.0))
         .children(label.map(|label| piece(label).flex_none()))
-        .children(bar.map(|bar| {
-            // The share marked by the reviewer, then the share approved automatically.
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(GRID))
-                .bg(to_gpui(bar.track))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(bar.fraction - bar.auto))
-                        .bg(to_gpui(bar.fill)),
-                )
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(bar.auto))
-                        .bg(to_gpui(bar.auto_fill)),
-                )
-        }))
+        .children(bar.map(|bar| div().flex_1().min_w_0().h(px(GRID)).child(bar_parts(&bar))))
         .child(
             piece(counts)
                 .flex_none()
