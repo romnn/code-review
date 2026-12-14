@@ -713,6 +713,210 @@ fn changelog_insertion_keeps_review_after_base_prepends_entries() -> eyre::Resul
     Ok(())
 }
 
+/// A Markdown index the branch and its new base both append items to.
+fn index(numbers: &[u32]) -> String {
+    let header = indoc! {"
+        # Records
+
+        Each record has its own file.
+
+    "};
+    format!("{header}{}", items(numbers))
+}
+
+/// The index's list items linking these records.
+fn items(numbers: &[u32]) -> String {
+    numbers
+        .iter()
+        .map(|number| format!("- [ADR-{number:04}]({number:04}-a-decision.md)\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+/// A rebase keeps the marks of whole list items the branch appended where its new base
+/// appended its own, as for elements of a JSON array.
+#[test]
+fn markdown_items_keep_review_after_base_appends_items() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    repo.write(path, &index(&[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &index(&[1, 2, 5, 6]))?;
+    repo.commit("PR appends two records")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &index(&[1, 2, 3, 4]))?;
+    repo.commit("upstream appends two records")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &index(&[1, 2, 3, 4, 5, 6]))?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(1));
+    assert!(is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
+/// Upstream renames the heading above the list while appending its own items, so the list now
+/// stands under another heading: the branch's items reopen although the list still maps.
+#[test]
+fn markdown_items_under_a_renamed_heading_reopen() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    let renamed = |text: String| text.replace("# Records", "# Superseded records");
+    repo.write(path, &index(&[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &index(&[1, 2, 5, 6]))?;
+    repo.commit("PR appends two records")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &renamed(index(&[1, 2, 3, 4])))?;
+    repo.commit("upstream renames the heading and appends two records")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &renamed(index(&[1, 2, 3, 4, 5, 6])))?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert!(!is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
+/// An item whose link names its target by a reference elsewhere reopens, since upstream may
+/// have changed what the reference points to.
+#[test]
+fn markdown_items_with_reference_links_reopen() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    let referenced = "- [ADR-0005][latest]\n";
+    repo.write(path, &index(&[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{}{referenced}", index(&[1, 2])))?;
+    repo.commit("PR appends a referenced record")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &index(&[1, 2, 3, 4]))?;
+    repo.commit("upstream appends two records")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{}{referenced}", index(&[1, 2, 3, 4])))?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert!(!is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
+/// A list under a Setext heading, which stands beside the list's section rather than
+/// enclosing it: upstream renames the heading while appending items, so the branch's items
+/// reopen.
+#[test]
+fn markdown_items_under_a_renamed_setext_heading_reopen() -> eyre::Result<()> {
+    let document = |title: &str, numbers: &[u32]| {
+        let items = items(numbers);
+        formatdoc! {"
+            # Records
+
+            {title}
+            ===========
+
+            {items}"}
+    };
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    repo.write(path, &document("Manual only", &[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &document("Manual only", &[1, 2, 5]))?;
+    repo.commit("PR appends a record")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &document("Unattended", &[1, 2, 3]))?;
+    repo.commit("upstream renames the heading and appends a record")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &document("Unattended", &[1, 2, 3, 5]))?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert!(!is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
+/// An item showing an image by reference reopens, since upstream may have retargeted the
+/// reference.
+#[test]
+fn markdown_items_with_reference_images_reopen() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    let pictured = "- ADR-0005 ![diagram][current]\n";
+    repo.write(path, &index(&[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{}{pictured}", index(&[1, 2])))?;
+    repo.commit("PR appends a pictured record")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.switch("main")?;
+    repo.write(path, &index(&[1, 2, 3, 4]))?;
+    repo.commit("upstream appends two records")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &format!("{}{pictured}", index(&[1, 2, 3, 4])))?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert!(!is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
+/// Items that upstream separated from the list by a heading belong to another list: their
+/// marks do not carry.
+#[test]
+fn markdown_items_under_an_upstream_heading_reopen() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let path = "docs/README.md";
+    repo.write(path, &index(&[1, 2]))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, &index(&[1, 2, 5, 6]))?;
+    repo.commit("PR appends two records")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    let superseded = indoc! {"
+
+        ## Superseded
+
+        - [ADR-0003](0003-a-decision.md)
+    "};
+    repo.switch("main")?;
+    repo.write(path, &format!("{}{superseded}", index(&[1, 2])))?;
+    repo.commit("upstream starts another list")?;
+    repo.branch_at("feature", "main")?;
+    let rebased = format!("{}{superseded}{}", index(&[1, 2]), items(&[5, 6]));
+    repo.write(path, &rebased)?;
+    repo.commit("rebased under the new heading")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert!(!is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
+    Ok(())
+}
+
 /// A repeated block introduced upstream can make the position of an identical edit ambiguous.
 #[test]
 fn duplicated_base_context_reopens() -> eyre::Result<()> {

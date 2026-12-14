@@ -353,6 +353,11 @@ impl LineMap {
         Some(start..end)
     }
 
+    /// Whether `older` is the end of the first version and `newer` the end of the second.
+    pub(crate) fn both_end(&self, older: usize, newer: usize) -> bool {
+        older == self.forward.len() && newer == self.after_len
+    }
+
     /// Whether a line in this range maps and occurs exactly once in each file.
     pub(crate) fn has_unique_line(&self, range: &Range<usize>) -> bool {
         self.unique
@@ -362,9 +367,19 @@ impl LineMap {
 
     /// Whether these ranges map exactly with a unique line to anchor the match.
     pub(crate) fn anchored(&self, before: Range<usize>, after: Range<usize>) -> bool {
+        let cut = before.start..before.end.min(self.forward.len());
+        self.has_unique_line(&cut) && self.maps_exactly(before, after)
+    }
+
+    /// Whether the lines of `before` map exactly onto those of `after`, each range cut at its
+    /// file's end, so two ranges past both ends agree.
+    pub(crate) fn maps_exactly(&self, before: Range<usize>, after: Range<usize>) -> bool {
         let before = before.start..before.end.min(self.forward.len());
         let after = after.start..after.end.min(self.after_len);
-        self.has_unique_line(&before) && self.range_exact(&before) == Some(after)
+        if before.is_empty() {
+            return after.is_empty();
+        }
+        self.range_exact(&before) == Some(after)
     }
 
     /// Whether the lines between the nearest unique neighbors of a gap all map consecutively.

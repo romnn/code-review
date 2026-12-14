@@ -6,6 +6,8 @@
   longer reopen when a commit or a rebase changes their file elsewhere.
 - A hunk reopened because its match to the reviewed change is uncertain now says so, as "no sure
   match to revision N", instead of saying that the target branch moved or that it changed.
+- Approved items of a Markdown list, such as entries the branch added to an index, keep their
+  marks after a rebase onto a target that added entries of its own at the same place.
 - Reviewing large files with small edits uses less memory and lays out the diff faster after
   marks, folds and updates, in both unified and side-by-side layouts.
 

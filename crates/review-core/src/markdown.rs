@@ -53,6 +53,96 @@ pub(crate) fn canonical(source: &str, tree: &Tree) -> Option<Vec<u8>> {
     Some(output)
 }
 
+/// Where a list that an insertion appends items to starts, and the rows of the headings it
+/// stands under, outermost first.
+pub(crate) struct AppendedItems {
+    pub list: tree_sitter::Point,
+    pub headings: Vec<usize>,
+}
+
+/// The unordered list the bytes `inserted` of `source` append whole items to, each holding
+/// nothing but its marker and paragraphs, whose links name their targets inline; the list
+/// starts before them.
+///
+/// No nested list, code, HTML, image or reference comes along, whose meaning lies elsewhere. A
+/// document with a Setext heading proves nothing, since such a heading stands beside the
+/// section it names rather than enclosing it.
+pub(crate) fn appended_items(source: &str, inserted: Range<usize>) -> Option<AppendedItems> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_md::LANGUAGE.into()).ok()?;
+    let tree = parser.parse(source, None)?;
+    let root = tree.root_node();
+    if root.has_error() || nodes(root).any(|node| node.kind() == "setext_heading") {
+        return None;
+    }
+    let mut item = root.named_descendant_for_byte_range(inserted.start, inserted.start)?;
+    while item.kind() != "list_item" || item.start_byte() != inserted.start {
+        item = item.parent()?;
+    }
+    let list = item.parent().filter(|list| list.kind() == "list")?;
+    if list.start_byte() >= inserted.start {
+        return None;
+    }
+    let mut inline = Parser::new();
+    inline
+        .set_language(&tree_sitter_md::INLINE_LANGUAGE.into())
+        .ok()?;
+    let mut at = Some(item);
+    while let Some(node) = at.filter(|node| node.start_byte() < inserted.end) {
+        if node.kind() != "list_item"
+            || node.end_byte() > inserted.end
+            || !plain_item(source, node, &mut inline)
+        {
+            return None;
+        }
+        if node.end_byte() == inserted.end {
+            let mut headings: Vec<usize> = std::iter::successors(list.parent(), Node::parent)
+                .filter(|node| node.kind() == "section")
+                .filter_map(|section| section.named_child(0))
+                .filter(|heading| heading.kind() == "atx_heading")
+                .map(|heading| heading.start_position().row)
+                .collect();
+            headings.reverse();
+            return Some(AppendedItems {
+                list: list.start_position(),
+                headings,
+            });
+        }
+        at = node.next_named_sibling();
+    }
+    None
+}
+
+/// Whether a list item is a plain bullet: an unordered marker and paragraphs of prose and
+/// inline links.
+fn plain_item(source: &str, item: Node<'_>, inline: &mut Parser) -> bool {
+    let mut cursor = item.walk();
+    let children: Vec<_> = item.named_children(&mut cursor).collect();
+    children.into_iter().all(|child| match child.kind() {
+        "list_marker_minus" | "list_marker_plus" | "list_marker_star" | "block_continuation" => {
+            true
+        }
+        "paragraph" => source
+            .get(child.byte_range())
+            .and_then(|paragraph| inline.parse(paragraph, None))
+            .is_some_and(|tree| {
+                let root = tree.root_node();
+                !root.has_error()
+                    && !nodes(root).any(|node| {
+                        matches!(
+                            node.kind(),
+                            "image"
+                                | "html_tag"
+                                | "full_reference_link"
+                                | "collapsed_reference_link"
+                                | "shortcut_link"
+                        )
+                    })
+            }),
+        _ => false,
+    })
+}
+
 fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let mut pending = vec![root];
     std::iter::from_fn(move || {

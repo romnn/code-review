@@ -108,6 +108,10 @@ the work has landed.
   An insertion also needs the base lines between its closest unique anchors to map without gaps.
   At a shared gap a complete JSON array element can carry at an anchored edge of the upstream
   insertion when its parent array maps and the element includes a unique line in each head.
+  So can whole items appended to an unordered Markdown list, such as an index both sides add
+  entries to, when the list and the headings it stands under map; only plain items with inline
+  links and no image or HTML qualify, since an ordered list renumbers and a reference can point
+  elsewhere, and only under ATX headings, since a Setext heading does not enclose its section.
   An arbitrary insertion can change meaning at the edge, such as an attribute that would now
   attach to an upstream declaration.
   Whole-file units still use the full base entry as evidence.

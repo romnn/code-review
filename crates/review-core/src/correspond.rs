@@ -43,14 +43,16 @@ use crate::analysis::{
 use crate::error::Error;
 use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
+use crate::markdown;
 use crate::syntax::Language;
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
 ///
-/// Version 5 carries uniquely anchored text changes across edits to their base files, and
-/// version 6 no longer takes a chunk that only touches an insertion point for a candidate.
-pub const CORRESPONDENCE_FORMAT: u32 = 6;
+/// Version 5 carries uniquely anchored text changes across edits to their base files, version
+/// 6 no longer takes a chunk that only touches an insertion point for a candidate, and version
+/// 7 carries Markdown list items appended where upstream appended items too.
+pub const CORRESPONDENCE_FORMAT: u32 = 7;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -1003,11 +1005,12 @@ fn classify(
             } else {
                 HeadSide::PathAndMode
             };
-            if older_chunk.context != newer_chunk.context
-                || !stable_head(older_file, newer_file, head_side)
-            {
+            if !stable_head(older_file, newer_file, head_side) {
                 return LinkKind::Untrusted;
             }
+            // The context must stay the same, but for list items inserted where upstream inserted
+            // too: their proof checks the side away from upstream's lines instead.
+            let same_context = older_chunk.context == newer_chunk.context;
             let head_exact = exact(
                 maps.head.as_ref(),
                 older_file.new.is_some(),
@@ -1023,19 +1026,21 @@ fn classify(
                 return LinkKind::Untrusted;
             }
             let base_exact = if base_unchanged {
-                exact(
-                    maps.base.as_ref(),
-                    older_file.old.is_some(),
-                    newer_file.old.is_some(),
-                    older_chunk.old,
-                    newer_chunk.old,
-                )
+                same_context
+                    && exact(
+                        maps.base.as_ref(),
+                        older_file.old.is_some(),
+                        newer_file.old.is_some(),
+                        older_chunk.old,
+                        newer_chunk.old,
+                    )
             } else {
                 rules == Rules::Current
                     && same_base_path_and_mode(older_file, newer_file)
                     && replayed_base(
                         older_chunk,
                         newer_chunk,
+                        same_context,
                         older_file,
                         newer_file,
                         maps,
@@ -1069,6 +1074,7 @@ fn same_base_path_and_mode(older: &FileChange, newer: &FileChange) -> bool {
 fn replayed_base(
     older: &Chunk,
     newer: &Chunk,
+    same_context: bool,
     older_file: &FileChange,
     newer_file: &FileChange,
     maps: &SideMaps,
@@ -1081,57 +1087,105 @@ fn replayed_base(
     let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
     if exact(Some(base), true, true, older.old, newer.old) {
         let context = |range: LineRange| before(range.start).start..after(range.end()).end;
-        return base.anchored(context(older.old), context(newer.old))
+        return same_context
+            && base.anchored(context(older.old), context(newer.old))
             && (older.old.len != 0 || base.anchored_gap(older.old.start));
     }
 
-    // At a shared gap, only a complete array element can carry.
-    // An attribute may instead attach to an upstream item that starts with the same lines.
+    // At a shared gap, only complete elements of a JSON array or items of a Markdown list
+    // carry, at the edge of upstream's lines whose other side stays: anchored, or the file's
+    // edge. An attribute may instead attach to an upstream item that starts with the same
+    // lines.
     let (Some(span), Some(head)) = (base.gap_span(older.old.start), &maps.head) else {
         return false;
     };
+    let (gap, new_gap) = (older.old.start, newer.old.start);
+    let (head_start, new_head_start) = (older.new.start, newer.new.start);
+    let (head_end, new_head_end) = (older.new.end(), newer.new.end());
+    let left = span.start == new_gap
+        && base.anchored(before(gap), before(new_gap))
+        && head.maps_exactly(before(head_start), before(new_head_start));
+    // At the end of the file, the lines before the old end must lead into upstream's lines.
+    let right = span.end == new_gap
+        && (base.anchored(after(gap), after(new_gap))
+            || base.both_end(gap, new_gap) && base.anchored(before(gap), before(span.start)))
+        && head.maps_exactly(after(head_end), after(new_head_end));
     older.old.len == 0
         && newer.old.len == 0
         && head.has_unique_line(&older.new.range())
-        && ((span.start == newer.old.start
-            && base.anchored(before(older.old.start), before(newer.old.start)))
-            || (span.end == newer.old.start
-                && base.anchored(after(older.old.start), after(newer.old.start))))
-        && same_json_array(older, newer, older_file, newer_file, head, texts)
+        && (left || right)
+        && same_container(
+            older,
+            newer,
+            same_context,
+            older_file,
+            newer_file,
+            head,
+            texts,
+        )
 }
 
-fn same_json_array(
+/// Whether both insertions are complete elements of one container that starts on a line the
+/// head map carries from one to the other: a JSON array, whose context must stay the same, or a
+/// Markdown list under headings the head map carries too.
+fn same_container(
     older: &Chunk,
     newer: &Chunk,
+    same_context: bool,
     older_file: &FileChange,
     newer_file: &FileChange,
     head: &LineMap,
     texts: &Texts,
 ) -> bool {
-    if older_file.language != Some(Language::Json) || newer_file.language != Some(Language::Json) {
+    let text = |file: &FileChange| texts.cache.get(&file.new.as_ref()?.oid)?.as_deref();
+    let (Some(older_text), Some(newer_text)) = (text(older_file), text(newer_file)) else {
         return false;
-    }
-    let array = |chunk: &Chunk, file: &FileChange| {
-        let entry = file.new.as_ref()?;
-        json_array_of_insertion(texts.cache.get(&entry.oid)?.as_deref()?, chunk)
     };
-    match (array(older, older_file), array(newer, newer_file)) {
-        (Some(older), Some(newer)) => {
-            head.has_unique_line(&(older.row..older.row + 1))
-                && head.line(older.row) == Some(newer.row)
-                && older.column == newer.column
+    let carried = |older: tree_sitter::Point, newer: tree_sitter::Point| {
+        head.has_unique_line(&(older.row..older.row + 1))
+            && head.line(older.row) == Some(newer.row)
+            && older.column == newer.column
+    };
+    match (older_file.language, newer_file.language) {
+        (Some(Language::Json), Some(Language::Json)) => {
+            match (
+                json_array_of_insertion(older_text, older),
+                json_array_of_insertion(newer_text, newer),
+            ) {
+                (Some(older), Some(newer)) => same_context && carried(older, newer),
+                _ => false,
+            }
+        }
+        (Some(Language::Markdown), Some(Language::Markdown)) => {
+            let list = |text: &str, chunk: &Chunk| {
+                let start = line_start(text, chunk.new.start);
+                markdown::appended_items(text, start..start + chunk.added.len())
+            };
+            match (list(older_text, older), list(newer_text, newer)) {
+                (Some(older), Some(newer)) => {
+                    carried(older.list, newer.list)
+                        && older.headings.len() == newer.headings.len()
+                        && older
+                            .headings
+                            .iter()
+                            .zip(&newer.headings)
+                            .all(|(older, newer)| head.line(*older) == Some(*newer))
+                }
+                _ => false,
+            }
         }
         _ => false,
     }
 }
 
+/// The byte where line `line` of `text` starts.
+fn line_start(text: &str, line: usize) -> usize {
+    text.split_inclusive('\n').take(line).map(str::len).sum()
+}
+
 /// Finds the array of an insertion that consists of one full value followed by its comma.
 fn json_array_of_insertion(text: &str, chunk: &Chunk) -> Option<tree_sitter::Point> {
-    let first_line = text
-        .split_inclusive('\n')
-        .take(chunk.new.start)
-        .map(str::len)
-        .sum::<usize>();
+    let first_line = line_start(text, chunk.new.start);
     let inserted = chunk.added.trim_start();
     let value = inserted.trim_end().strip_suffix(',')?.trim_end();
     let start = first_line + chunk.added.len() - inserted.len();
