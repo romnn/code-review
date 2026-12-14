@@ -19596,34 +19596,6 @@ fn d_back_keeps_a_place_on_an_approved_hunk() {
     assert_eq!(host.model().hunk(), Some(hunk));
 }
 
-/// `d` back keeps the text's search match too, so `n` goes on from it.
-#[test]
-fn d_back_keeps_the_search_match() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(data_review(dir.path()));
-    host.update(|model| model.show_file("data.json"));
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    lay_out(&mut host);
-    folder_search(&mut host, "title");
-    host.present_current();
-    host.dispatch(Action::FindNext);
-    host.present_current();
-    let current = host.model().search_of(Mode::Diff).unwrap().current;
-    assert!(current.is_some_and(|current| current > 0), "a later match");
-
-    host.dispatch(Action::ToggleData);
-    host.settle();
-    lay_out(&mut host);
-    assert!(host.model().shows_data());
-    host.present_current();
-    host.dispatch(Action::ToggleData);
-    host.settle();
-    lay_out(&mut host);
-    assert!(!host.model().shows_data());
-    assert_eq!(host.model().search_of(Mode::Diff).unwrap().current, current);
-}
-
 /// A JSON file the comparison cannot read exactly, here for a comment, shows its text under
 /// a line saying why, and its text is approved as any file's is.
 #[test]

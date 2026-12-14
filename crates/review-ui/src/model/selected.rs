@@ -114,9 +114,8 @@ pub(super) enum Destination {
     /// Open a file the reviewer comes to at the place they left it, while they left it in a
     /// hunk that still needs them or nothing in it does, else at its first hunk that does.
     OpenFile(Option<super::Place>),
-    /// Show a file's text again with the cursor it had, which its data view leaves alone, as
-    /// `d` back does.
-    ReturnToText,
+    /// Show a file's text again at the place it was left, as `d` back from its data view does.
+    ReturnToText(Option<super::Place>),
     /// Reveal the cursor after the viewport is reprojected.
     Reveal,
     /// Select a hunk of a unit in the newly installed rows.
@@ -1214,17 +1213,18 @@ impl Model {
         }
     }
 
-    /// Lands a file the reviewer comes to at `place`, where they left it, while they left it in
-    /// a hunk that still needs them, as after a glance at another file mid-review, or nothing in
-    /// the file does; else at its first hunk that does.
-    fn open_text(&mut self, place: Option<super::Place>) {
+    /// Lands a text view laid out anew at `place`, where the reviewer left it. With
+    /// `review_first`, as when they come to the file, its first hunk that needs them comes
+    /// first unless they left it in a hunk that still does, as when they glanced at another
+    /// file mid-review, or nothing in it does.
+    fn open_text(&mut self, place: Option<super::Place>, review_first: bool) {
         use super::Left;
         use super::cursor::On;
         if self.shows_data() {
             return;
         }
         let kept = place.and_then(|place| match place.on {
-            _ if self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
+            _ if !review_first || self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
             // The exact hunk the reviewer left while it needed them, while it still does.
             Left::Reviewing(hunk) => self
                 .rows
@@ -1236,7 +1236,16 @@ impl Model {
             Left::Elsewhere(_) => None,
         });
         if let Some(on) = kept {
-            self.put_cursor_back(on);
+            let on = match on {
+                On::Hunk(hunk) => self
+                    .rows
+                    .hunk_like(&hunk)
+                    .and_then(|at| self.rows.hunks.get(at))
+                    .cloned()
+                    .map_or(On::Nothing, On::Hunk),
+                other => other,
+            };
+            self.go_to(on);
         } else {
             if let Some(hunk) = self
                 .first_review_hunk()
@@ -1251,30 +1260,11 @@ impl Model {
         }
     }
 
-    /// Puts the cursor back at `on` in rows laid out anew, a hunk at the hunk like it.
-    fn put_cursor_back(&mut self, on: super::cursor::On) {
-        use super::cursor::On;
-        let on = match on {
-            On::Hunk(hunk) => self
-                .rows
-                .hunk_like(&hunk)
-                .and_then(|at| self.rows.hunks.get(at))
-                .cloned()
-                .map_or(On::Nothing, On::Hunk),
-            other => other,
-        };
-        self.go_to(on);
-    }
-
     fn apply_destination(&mut self, destination: Destination) {
         use super::cursor::On;
         match destination {
-            Destination::OpenFile(place) => self.open_text(place),
-            Destination::ReturnToText => {
-                if !self.shows_data() {
-                    self.put_cursor_back(self.cursor.on.clone());
-                }
-            }
+            Destination::OpenFile(place) => self.open_text(place, true),
+            Destination::ReturnToText(place) => self.open_text(place, false),
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {
                 if self.mode == Mode::Diff
