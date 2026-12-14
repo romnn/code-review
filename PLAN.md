@@ -737,7 +737,11 @@ branch when one exists. Otherwise it is the last revision recorded.
      For an insertion, the nearest unique base anchors must bound an uninterrupted line map.
      A complete JSON array element at a shared insertion point may instead map to either edge
      if that edge's context and the parent array map with unique anchors and the element has
-     a unique line in the heads.
+     a unique line in the heads. So may whole items of an unordered Markdown list, plain
+     paragraphs whose links name their targets inline, with no image or HTML, where the context
+     may differ on the side of upstream's lines: the other side stays, anchored or at the file's
+     end, the list started before the items, and it and the headings it stands under map; a
+     document with a Setext heading, which does not enclose its section, proves nothing.
      For both cases in which the base entry changed, the head path and mode must also agree.
 
    It is **changed** when the change differs. An equal change whose position or surroundings are
