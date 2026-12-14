@@ -354,12 +354,20 @@ state
 expect "overlay":null
 key escape
 
-# A file's place is kept by row, not pixels: scrolled in one density, back up from its end, it
-# shows the same line at the top after the settings below change the density.
+# A file's place is kept by row, not pixels: scrolled in one density, back up from its end, on
+# a hunk that needs review, it shows the same line at the top after the settings below change
+# the density.
 file src/engine.rs
+key u
+key 0
+scroll 5000
 scroll -672
 state
 expect "rows":\[\{"row":27,"source":23,
+expect "hunk":2,"hunks":3,"hunk_units":\["u1-0249"\],"hunk_badges":\["Unreviewed"\]
+key escape
+state
+expect "mode":"Tree"
 file src/compat.rs
 
 # Zed's look, a setting at a time, each found by search and applied with Enter: One Dark, the

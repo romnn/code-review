@@ -156,12 +156,12 @@ impl Model {
         self.unified_text.reset();
         self.pending_nav.reset();
         self.pending_nav.set_landing(ViewLanding::ShowFolder);
-        let on = self
+        let place = self
             .diff_file()
             .and_then(|path| self.places.get(path))
-            .map(|place| place.on.clone());
+            .cloned();
         self.pending_nav
-            .set_destination(Some(Destination::OpenFile(on)));
+            .set_destination(Some(Destination::OpenFile(place)));
         self.request_layout();
         self.pump_highlights();
     }

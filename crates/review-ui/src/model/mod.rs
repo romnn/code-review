@@ -245,6 +245,8 @@ pub enum Phase {
 #[derive(Debug, Clone, Default)]
 struct Place {
     on: cursor::On,
+    /// Whether the hunk `on` is in needed the reviewer when they left it.
+    open: bool,
     top: present::Anchor,
     /// What the top row showed, to find it again in rows laid out in another view or layout.
     key: Option<present::RowKey>,

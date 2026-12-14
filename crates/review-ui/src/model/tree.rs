@@ -252,7 +252,7 @@ impl Model {
             self.wheel_momentum.stop();
             self.selected = Some(path.to_owned());
             self.drop_list_selection();
-            self.show_selected();
+            self.show_selected(super::selected::Destination::OpenFile);
             // The selected file's highlights start at once, cancelling the previous file's.
             self.pump_highlights();
         }
@@ -305,17 +305,18 @@ impl Model {
         });
     }
 
-    /// Builds the selected file's diff at the place the reviewer left it.
-    pub(super) fn show_selected(&mut self) {
+    /// Builds the selected file's diff at the place the reviewer left it, as `destination` lands
+    /// there.
+    pub(super) fn show_selected(
+        &mut self,
+        destination: fn(Option<Place>) -> super::selected::Destination,
+    ) {
         let Some(path) = self.diff_file() else {
             return;
         };
         let place = self.places.get(path).cloned();
         self.pending_nav.reset();
-        self.pending_nav
-            .set_destination(Some(super::selected::Destination::OpenFile(
-                place.as_ref().map(|place| place.on.clone()),
-            )));
+        self.pending_nav.set_destination(Some(destination(place.clone())));
         self.pending_nav
             .set_landing(super::selected::ViewLanding::ShowFile { place });
         self.request_layout();
@@ -337,6 +338,7 @@ impl Model {
                 path,
                 Place {
                     on: self.cursor.on.clone(),
+                    open: self.hunk().is_some_and(|hunk| self.hunk_open(hunk)),
                     top,
                     key,
                     view: self.presented.view,
@@ -515,7 +517,10 @@ impl Model {
         if self.folder.is_some() {
             self.enter_mode(Mode::Diff);
             if self.diff_file().is_none() {
-                self.follow_view();
+                // The hunk the folder's diff opened at stays while it shows.
+                if !self.cursor_shows() {
+                    self.follow_view();
+                }
             } else {
                 self.focus_file_diff();
             }

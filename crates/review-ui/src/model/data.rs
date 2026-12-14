@@ -505,7 +505,7 @@ impl Model {
         };
         if self.data.on.remove(&path) {
             if self.shows_data() {
-                self.show_selected();
+                self.show_selected(super::selected::Destination::ReturnToText);
             } else {
                 self.rebuild_in_place();
             }

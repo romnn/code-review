@@ -46,8 +46,8 @@ impl Model {
     }
 
     /// Shows the file of `place` at its hunk, when the shown revision still has that file
-    /// outside the folded folders, which stay folded, and the hunk still needs the reviewer or
-    /// nothing in the file does; else the file opens at its first hunk that needs them.
+    /// outside the folded folders, which stay folded, and [`Model::keeps_place`] keeps it; else
+    /// the file opens at its first hunk that needs the reviewer.
     fn restore_place(&mut self, place: &Place) {
         let shown = self.visible_tree().iter().any(|&index| {
             self.tree.get(index).is_some_and(|node| {
@@ -63,7 +63,9 @@ impl Model {
             .as_deref()
             .and_then(|unit| unit.parse().ok())
             .and_then(|unit| self.hunk_of(unit))
-            .filter(|&hunk| self.keeps_place(Some(hunk)))
+            // A unit the review still has is the one the reviewer quit on, so it needs them
+            // now as it did then.
+            .filter(|&hunk| self.keeps_place(Some(hunk), self.hunk_open(hunk)))
         {
             self.select_hunk_at_once(hunk);
         }
