@@ -1509,16 +1509,11 @@ impl Model {
         };
         for place in self.places.values_mut() {
             place.on = match &place.on {
-                super::Left::Reviewing { hunk, line } => {
-                    match carried_unchanged(hunk, old, view, moved) {
-                        Some(hunk) => super::Left::Reviewing {
-                            hunk,
-                            line: line.as_ref().map(carry),
-                        },
-                        // No longer surely the hunk the reviewer left: a place to read on from.
-                        None => super::Left::Elsewhere(carry(&place.on.cursor())),
-                    }
-                }
+                super::Left::Reviewing(hunk) => match carried_unchanged(hunk, old, view, moved) {
+                    Some(hunk) => super::Left::Reviewing(hunk),
+                    // No longer surely the hunk the reviewer left: a place to read on from.
+                    None => super::Left::Elsewhere(carry(&place.on.cursor())),
+                },
                 super::Left::Elsewhere(on) => super::Left::Elsewhere(carry(on)),
             };
             place.key = place

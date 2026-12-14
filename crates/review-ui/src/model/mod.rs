@@ -242,7 +242,7 @@ pub enum Phase {
 
 /// Where the reviewer was in a file, kept while other files show: the cursor, and the unified
 /// row at the top, which survives any change of layout, density or font.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Place {
     on: Left,
     top: present::Anchor,
@@ -258,29 +258,18 @@ struct Place {
 /// Where a file's cursor was left.
 #[derive(Debug, Clone)]
 enum Left {
-    /// In a hunk that needed the reviewer, at one of its lines or at the hunk. A capture carries
-    /// it only along an unchanged link, so it is always the hunk the reviewer left.
-    Reviewing {
-        hunk: crate::rows::Hunk,
-        line: Option<cursor::On>,
-    },
+    /// In a hunk that needed the reviewer. A capture carries it only along an unchanged link, so
+    /// it is always the hunk the reviewer left.
+    Reviewing(crate::rows::Hunk),
     /// Anywhere else.
     Elsewhere(cursor::On),
-}
-
-impl Default for Left {
-    fn default() -> Self {
-        Self::Elsewhere(cursor::On::Nothing)
-    }
 }
 
 impl Left {
     /// The cursor it puts back.
     fn cursor(&self) -> cursor::On {
         match self {
-            Self::Reviewing { hunk, line } => line
-                .clone()
-                .unwrap_or_else(|| cursor::On::Hunk(hunk.clone())),
+            Self::Reviewing(hunk) => cursor::On::Hunk(hunk.clone()),
             Self::Elsewhere(on) => on.clone(),
         }
     }

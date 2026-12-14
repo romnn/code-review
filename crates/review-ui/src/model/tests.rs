@@ -9900,32 +9900,30 @@ fn a_hunk_a_capture_changes_gives_way_to_the_first_to_review() {
     assert_eq!(host.model().hunk(), Some(0));
 }
 
-/// A line of a hunk to review, where a search leaves the cursor, comes back while a capture
-/// leaves that hunk as it was; once a capture takes the hunk away and the line stays as
-/// unchanged code nearer another hunk, the first hunk to review comes first.
+/// A line of a hunk to review, where a search leaves the cursor, brings the file back at that
+/// hunk while captures leave it as it was, the head side of the file changing elsewhere
+/// included; once a capture takes the hunk away and the line stays as unchanged code nearer
+/// another hunk, the first hunk to review comes first.
 #[test]
 fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
     let dir = tempfile::tempdir().unwrap();
     // The whole file, so that a line left behind shows as unchanged code.
     let (mut host, repo) = three_hunk_host(dir.path(), whole_file());
-    folder_search(&mut host, "removed_line");
-    assert!(matches!(
-        host.model().cursor.on,
-        super::cursor::On::Line { .. }
-    ));
-    assert_eq!(host.model().hunk(), Some(1));
-
-    // A capture of an edit elsewhere in the file keeps hunk B as it was.
-    capture_away(
-        &mut host,
-        &repo,
-        &three_hunks("one", "added_line(2);", "third"),
-    );
-    assert!(matches!(
-        host.model().cursor.on,
-        super::cursor::On::Line { .. }
-    ));
-    assert_eq!(host.model().hunk(), Some(1), "the line in B");
+    for line in ["removed_line", "added_line"] {
+        folder_search(&mut host, line);
+        assert!(matches!(
+            host.model().cursor.on,
+            super::cursor::On::Line { .. }
+        ));
+        assert_eq!(host.model().hunk(), Some(1));
+        // A capture of an edit to C keeps hunk B as it was.
+        capture_away(
+            &mut host,
+            &repo,
+            &three_hunks("one", "added_line(2);", &format!("{line}_c")),
+        );
+        assert_eq!(host.model().hunk(), Some(1), "B, the hunk the {line} is in");
+    }
 
     // B reverted: its old line is unchanged code now, nearest C.
     folder_search(&mut host, "removed_line");

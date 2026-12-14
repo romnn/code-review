@@ -336,9 +336,8 @@ impl Model {
                 .rows
                 .row_on_screen(super::present::Anchor::at(offset).row)
                 .map(|row| super::present::RowKey::of(&self.rows, &row));
-            let on = self.cursor.on.clone();
             // The hunk the cursor is in, not merely near, while it needs the reviewer.
-            let at = match on {
+            let at = match self.cursor.on {
                 On::Hunk(_) => self.hunk(),
                 On::Line { .. } => self
                     .target()
@@ -351,11 +350,8 @@ impl Model {
                 .filter(|&at| self.hunk_open(at))
                 .and_then(|at| self.rows.hunks.get(at))
             {
-                Some(hunk) => Left::Reviewing {
-                    hunk: hunk.clone(),
-                    line: matches!(on, On::Line { .. }).then_some(on),
-                },
-                None => Left::Elsewhere(on),
+                Some(hunk) => Left::Reviewing(hunk.clone()),
+                None => Left::Elsewhere(self.cursor.on.clone()),
             };
             self.places.insert(
                 path,

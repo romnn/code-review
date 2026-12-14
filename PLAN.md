@@ -1314,14 +1314,13 @@ it, muted, so it never reads as code.
     reviewer was too, the shown file and its selected hunk's first unit, with the folds, and
     the review opens there again; moving around writes nothing. A saved file the shown
     revision no longer has, or one in a folded folder, opens the review as before, and a unit
-    the file no longer has, or one approved since while others need the reviewer, opens the
-    file at its first hunk that needs the reviewer. The place
+    the file no longer has opens the file at its first hunk that needs the reviewer. The place
     only says where the review opens and never marks anything.
   - *Diff*: a file opens at its first hunk that needs the reviewer, that hunk at the reading
     line rather than the file's first line at the top. A file shown before comes back at the
-    hunk it was left at while that hunk still needs the reviewer, and otherwise, as after
-    changes to a file approved before, at its first hunk that does; only a file with nothing
-    left to review comes back where it was left. `j`/`k` step to the next
+    hunk the reviewer left it in while that same hunk still needs them, as after a glance at
+    another file mid-review, and otherwise, as after changes to a file approved before, at its
+    first hunk that does; only a file with nothing left to review comes back where it was left. `j`/`k` step to the next
     and previous hunk, reviewed or not, and `]`/`[` to the next and previous hunk that needs
     the reviewer; past a file's last or first one they stop and say so, naming the next file
     to review, which `n` shows. `Ctrl+D`/`Ctrl+U` scroll half a page, `Ctrl+E`/`Ctrl+Y` a line

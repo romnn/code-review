@@ -1223,16 +1223,16 @@ impl Model {
         if self.shows_data() {
             return;
         }
-        let nothing_open = self.open_hunk_after(None).is_none();
         let kept = place.and_then(|place| match place.on {
-            _ if !review_first || nothing_open => Some(place.on.cursor()),
-            Left::Reviewing { hunk, line } => self
+            _ if !review_first || self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
+            // The exact hunk the reviewer left while it needed them, while it still does.
+            Left::Reviewing(hunk) => self
                 .rows
                 .hunks
                 .iter()
                 .position(|shown| *shown == hunk)
                 .filter(|&at| self.hunk_open(at))
-                .map(|_| line.unwrap_or(On::Hunk(hunk))),
+                .map(|_| On::Hunk(hunk)),
             Left::Elsewhere(_) => None,
         });
         if let Some(on) = kept {
