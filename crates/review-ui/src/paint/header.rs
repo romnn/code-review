@@ -18,9 +18,10 @@ use crate::state;
 /// The cells of a progress meter's bar.
 pub const METER_BAR_CELLS: f32 = 5.0;
 
-/// The most rows the diff's file header takes under its path for the selected hunk's scopes,
-/// its tag and the file's details.
-const CONTEXT_ROWS: usize = 2;
+/// The rows of the diff's file header: the path on the first, with the file's length, line
+/// counts and meter at the right, and what the selected hunk is in on the second. It never
+/// takes more or fewer, so the diff under it keeps its place as files and hunks come and go.
+pub const FILE_HEADER_ROWS: u16 = 2;
 
 /// A reviewed/total meter: a short bar and the counts, padded to the width of `total/total` so
 /// it never shifts as numbers change.
@@ -86,8 +87,9 @@ pub fn meter_width(total: usize, cell: f32, gap: f32) -> f32 {
     (cell * METER_BAR_CELLS).round() + gap + float(counts) * cell
 }
 
-/// The selected file's header: its change kind, path and details, and its line counts and
-/// progress where they fit.
+/// The selected file's header: on its first row its change kind, path, line counts and
+/// progress where they fit, and on its second the selected hunk's scopes and the file's
+/// details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileHeader {
     /// The change kind's letter, in bold and colored by kind.
@@ -100,12 +102,14 @@ pub struct FileHeader {
     /// shows shortened; a front end hands it over with the row, so a double click on the path
     /// copies it.
     pub path: String,
-    /// In the file view, which has no hunk headers, the scopes around the selected hunk and
-    /// what kind of change it is, after ` › `, as the buffer's header names the scopes around
-    /// its cursor; it truncates from its start, so the innermost scope stays.
+    /// On the second row, the scopes around the selected hunk, as the buffer's header names the
+    /// scopes around its cursor, the outer ones making way to `… ›` where they do not fit,
+    /// and what kind of change it is after ` · `; it truncates from its start, so the
+    /// innermost scope and the kind stay.
     pub scope: Option<Piece>,
-    /// A rename, entry changes, what kind of change it is where the scope's tag does not say
-    /// it, and why side by side shows unified, joined with ` · `.
+    /// On the second row after the scopes, a rename, entry changes, what kind of change it is
+    /// where the scope's tag does not say it, and why side by side shows unified, joined with
+    /// ` · `.
     pub details: Piece,
     /// The file's length, such as `142 lines`, before the line counts, when it fits.
     pub lines: Option<Piece>,
@@ -114,11 +118,6 @@ pub struct FileHeader {
     /// The hunks approved of the file's, when it fits; blank while the review state is
     /// checked, so the parts beside it keep their place once it counts.
     pub meter: Option<Meter>,
-    /// The rows under the path, each of pieces apart by the room's gap, where the scopes, the
-    /// tag and the details do not fit beside it; then `scope` and `details` are empty. As many
-    /// as the displayed diff's widest context takes, blank ones included, so the header keeps
-    /// its height while the selection moves.
-    pub below: Vec<Vec<Piece>>,
 }
 
 /// How many of `units` are approved, pending marks included.
@@ -134,21 +133,19 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
         .unwrap_or(0)
 }
 
-/// The selected file's header, with the parts that fit `room` in `rows` rows, or `None` with
-/// no file selected; [`no_file`] says so in [`Palette::faint`].
+/// The selected file's header, with the parts that fit `room`, or `None` with no file
+/// selected; [`no_file`] says so in [`Palette::faint`].
 ///
 /// The path comes first: when the room is narrow, the file's length makes way, then the line
 /// counts, then the meter, then the change kind, and only a path too long for its row alone
-/// shortens its folders and truncates. In one row the selected hunk's scopes, its tag and the
-/// details follow the path; in more, as many as [`file_header_rows`] counts, they go under it.
-/// `meter_gap` is the gap inside the meter, between its bar and its counts.
+/// shortens its folders and truncates. `meter_gap` is the gap inside the meter, between its
+/// bar and its counts.
 #[must_use]
 pub fn file_header(
     model: &Model,
     palette: &Palette,
     room: Room,
     meter_gap: f32,
-    rows: usize,
 ) -> Option<FileHeader> {
     // A folder's diff names the folder while the tree has the keys, and the cursor's file
     // once the diff has them. A folder of one file shows that file's header, as
@@ -168,21 +165,8 @@ pub fn file_header(
     };
     let said = said(model, shown, room, meter_gap);
     let row = path_row(&said, room, model.settings.shorten_chains);
+    let scope = scope_row(context, row.under, room);
     let details = said.details(context.tag).collect::<Vec<_>>().join(LABEL);
-    let under = rows.saturating_sub(1);
-    let (scope, details, below) = if under == 0 {
-        let scope = beside_path(context);
-        (
-            (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
-            details,
-            Vec::new(),
-        )
-    } else {
-        let details_width = details_width(&said, context.tag, room);
-        let stacked = stack(context, details_width, row.under, room, under);
-        let below = stacked_rows(stacked, context, details, under, palette);
-        (None, String::new(), below)
-    };
     let (approved, units) = approval(model, shown);
     let path = match shown {
         Shown::File(section) => section.path.clone(),
@@ -203,7 +187,7 @@ pub fn file_header(
         dir: Piece::new(row.dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
         path,
-        scope,
+        scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
         details: Piece::new(details, palette.faint),
         lines: lines
             .filter(|_| show_lines)
@@ -215,54 +199,14 @@ pub fn file_header(
             ]
         }),
         meter: show_meter.then(|| header_meter(model, palette, approved, units)),
-        below,
     })
 }
 
-/// How many rows the diff's file header takes in `room`: one for the path, and under it as
-/// many as the widest context of any hunk or file of the displayed diff takes, so the header
-/// keeps its height as the selection moves within it.
-#[must_use]
-pub fn file_header_rows(model: &Model, room: Room, meter_gap: f32) -> usize {
-    if model.rows.files.is_empty() {
-        return 1;
-    }
-    let shorten = model.settings.shorten_chains;
-    let mut most = 0;
-    if let Some(folder) = model.folder().filter(|_| model.rows.files.len() != 1) {
-        let said = said(model, Shown::Folder(folder), room, meter_gap);
-        let row = path_row(&said, room, shorten);
-        most = needed_rows(&said, &row, Context::default(), room);
-    }
-    for (file, section) in model.rows.files.iter().enumerate() {
-        let said = said(model, Shown::File(section), room, meter_gap);
-        let row = path_row(&said, room, shorten);
-        let notes = model
-            .rows
-            .hunk_notes
-            .get(model.file_hunk_range(file))
-            .unwrap_or_default();
-        // The file with no hunk selected, then each of its hunks.
-        let contexts = std::iter::once(Context::default()).chain(notes.iter().map(Context::of));
-        for context in contexts {
-            if most == CONTEXT_ROWS {
-                return 1 + most;
-            }
-            most = most.max(needed_rows(&said, &row, context, room));
-        }
-    }
-    1 + most
-}
-
-/// Between scopes, and between the path and the scopes after it.
+/// Between scopes.
 const SCOPE: &str = " › ";
 
 /// Between the scopes and the tag, and between details.
 const LABEL: &str = " · ";
-
-/// The cells [`SCOPE`] and [`LABEL`] each take, which the header counts without measuring
-/// them for every hunk.
-const MARK_CELLS: usize = 3;
 
 /// What a file header shows: a file or a folder.
 #[derive(Clone, Copy)]
@@ -405,9 +349,7 @@ struct PathRow {
     dir: String,
     /// Whether the file's length, the counts and the meter show.
     shown: [bool; 3],
-    /// The room after the path, before the parts at the right.
-    after: f32,
-    /// The width of the rows under the path, which start where it does.
+    /// The width of the second row, which starts where the path does.
     under: f32,
 }
 
@@ -450,177 +392,37 @@ fn path_row(said: &Said, room: Room, shorten: bool) -> PathRow {
     };
     PathRow {
         kind,
-        after: left - text(&dir) - text(&said.name),
         dir,
         shown,
         under: budget - kind_room,
     }
 }
 
-/// The scopes and the tag as they follow the path on its row, after [`SCOPE`].
-fn beside_path(context: Context<'_>) -> String {
-    let mut said = String::new();
-    if !context.scopes.is_empty() {
-        said.push_str(SCOPE);
-        said.push_str(context.scopes);
-    }
-    if let Some(tag) = context.tag {
-        said.push_str(if said.is_empty() { SCOPE } else { LABEL });
-        said.push_str(tag);
-    }
-    said
-}
-
-/// The width of the details beside a hunk tagged `tag`, or `None` without any.
-fn details_width(said: &Said, tag: Option<&str>, room: Room) -> Option<f32> {
-    let label = float(MARK_CELLS) * room.cell;
-    said.details(tag)
-        .map(|detail| width_apart(detail, LABEL, room))
-        .reduce(|width, detail| width + label + detail)
-}
-
-/// The width of `text` in `room`, its parts between `mark`, [`SCOPE`] or [`LABEL`], measured
-/// apart, so plain ones, such as the names of scopes, take [`display_width`]'s fast path: the
-/// header measures the context of every hunk of the diff each frame.
-fn width_apart(text: &str, mark: &str, room: Room) -> f32 {
-    let (parts, cells) = text.split(mark).fold((0, 0), |(parts, cells), part| {
-        (parts + 1, cells + display_width(part))
-    });
-    float(cells + MARK_CELLS * (parts - 1)) * room.cell
-}
-
-/// How many rows under the path a header takes for `context`: none where the context and the
-/// details fit after the path, else the rows [`stack`] puts them on.
-fn needed_rows(said: &Said, row: &PathRow, context: Context<'_>, room: Room) -> usize {
-    let mark = float(MARK_CELLS) * room.cell;
-    let details = details_width(said, context.tag, room);
-    // As wide as `beside_path` says them.
-    let scopes =
-        (!context.scopes.is_empty()).then(|| mark + width_apart(context.scopes, SCOPE, room));
-    let tag = context.tag.map(|tag| mark + width_apart(tag, LABEL, room));
-    let beside = scopes.unwrap_or_default()
-        + tag.unwrap_or_default()
-        + details.map_or(0.0, |width| room.gap + width);
-    if beside <= row.after {
-        0
-    } else {
-        stack(context, details, row.under, room, CONTEXT_ROWS).rows
-    }
-}
-
-/// Where a header's context goes in rows `width` wide under its path.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Stacked {
-    /// With scopes, how many outer ones make way on the first row, and whether `… ›` before
-    /// them says so.
-    scopes: Option<(usize, bool)>,
-    /// The tag's row.
-    tag: Option<usize>,
-    /// The details' row.
-    details: Option<usize>,
-    rows: usize,
-}
-
-/// Stacks `context` and details `details` wide in rows `width` wide: the scopes first, their
-/// outer ones making way to `…`, then the tag beside them where it fits, else on the next row,
-/// then the details likewise; at most `limit` rows, the last taking what is left.
-fn stack(
-    context: Context<'_>,
-    details: Option<f32>,
-    width: f32,
-    room: Room,
-    limit: usize,
-) -> Stacked {
-    let text = |text: &str| float(display_width(text)) * room.cell;
-    let mark = float(MARK_CELLS) * room.cell;
-    let mut stacked = Stacked::default();
-    // The width of the last row so far.
-    let mut last = 0.0;
-    let (count, cells) = context.scopes().fold((0, 0.0), |(count, cells), scope| {
-        (count + 1, cells + text(scope))
-    });
-    if count > 0 {
-        let mut scoped = cells + mark * float(count - 1);
-        let mut outer = context.scopes();
-        let mut dropped = 0;
-        while count - dropped > 1 && scoped > width {
-            scoped -= outer.next().map_or(0.0, text) + mark;
-            // `…` takes a cell.
-            if dropped == 0 {
-                scoped += room.cell + mark;
-            }
-            dropped += 1;
-        }
-        // `… ›` makes way too where the innermost scope fits only without it.
-        let prefix = room.cell + mark;
-        let prefixed = dropped > 0 && (scoped <= width || scoped - prefix > width);
-        if dropped > 0 && !prefixed {
-            scoped -= prefix;
-        }
-        stacked.scopes = Some((dropped, prefixed));
-        stacked.rows = 1;
-        last = scoped;
-    }
-    let mut place = |part: f32, gap: f32| {
-        if stacked.rows > 0 && last + gap + part <= width {
-            last += gap + part;
-            stacked.rows - 1
-        } else {
-            last = part;
-            stacked.rows += 1;
-            stacked.rows - 1
-        }
-    };
-    stacked.tag = context
-        .tag
-        .map(|tag| place(width_apart(tag, LABEL, room), mark));
-    stacked.details = details.map(|details| place(details, room.gap));
-    // What the last row cannot hold joins it, and the front end truncates it.
-    let last_row = |row: usize| row.min(limit.saturating_sub(1));
-    Stacked {
-        tag: stacked.tag.map(last_row),
-        details: stacked.details.map(last_row),
-        rows: stacked.rows.min(limit),
-        ..stacked
-    }
-}
-
-/// The `rows` rows under the path, as `stacked` puts `context` and `details` on them.
-fn stacked_rows(
-    stacked: Stacked,
-    context: Context<'_>,
-    details: String,
-    rows: usize,
-    palette: &Palette,
-) -> Vec<Vec<Piece>> {
-    let mut below = vec![Vec::new(); rows];
-    let mut put = |row: usize, piece: Piece| {
-        if let Some(row) = below.get_mut(row) {
-            row.push(piece);
-        }
-    };
-    let mut tag = stacked.tag.zip(context.tag);
-    if let Some((dropped, prefixed)) = stacked.scopes {
-        let shown: Vec<&str> = prefixed
+/// The selected hunk's scopes and tag as the second row says them in `width`: the outer scopes
+/// make way to `… ›`, outermost first, while the rest and the tag do not fit, and `… ›` too
+/// where they fit only without it; empty with neither.
+fn scope_row(context: Context<'_>, width: f32, room: Room) -> String {
+    let scopes: Vec<&str> = context.scopes().collect();
+    let said = |dropped: usize, prefixed: bool| {
+        let joined = prefixed
             .then_some("…")
             .into_iter()
-            .chain(context.scopes().skip(dropped))
-            .collect();
-        let mut scoped = shown.join(SCOPE);
-        if let Some((0, label)) = tag {
-            scoped.push_str(LABEL);
-            scoped.push_str(label);
-            tag = None;
+            .chain(scopes.iter().skip(dropped).copied())
+            .collect::<Vec<_>>()
+            .join(SCOPE);
+        match context.tag {
+            Some(tag) if joined.is_empty() => tag.to_owned(),
+            Some(tag) => format!("{joined}{LABEL}{tag}"),
+            None => joined,
         }
-        put(0, Piece::new(scoped, palette.dim));
+    };
+    let fits = |said: &str| float(display_width(said)) * room.cell <= width;
+    let mut dropped = 0;
+    while dropped + 1 < scopes.len() && !fits(&said(dropped, dropped > 0)) {
+        dropped += 1;
     }
-    if let Some((row, label)) = tag {
-        put(row, Piece::new(label, palette.dim));
-    }
-    if let Some(row) = stacked.details {
-        put(row, Piece::new(details, palette.faint));
-    }
-    below
+    let prefixed = dropped > 0 && (fits(&said(dropped, true)) || !fits(&said(dropped, false)));
+    said(dropped, prefixed)
 }
 
 /// The meter of a header over `units` units, `approved` of them approved, or its place while
@@ -896,92 +698,25 @@ mod tests {
         assert_eq!(shown(29.0), short);
     }
 
-    /// Context that fits after the path stays there; what does not takes rows under it, the
-    /// scopes on the first, a tag too long to join them on the next, and the details beside
-    /// what they fit after; never more than [`CONTEXT_ROWS`].
+    /// The second row names the selected hunk's scopes and tag: the outer scopes make way to
+    /// `… ›` where they do not fit with the rest, and `… ›` too where the innermost fits only
+    /// without it.
     #[test]
-    fn context_takes_rows_under_the_path_only_where_it_does_not_fit_beside_it() {
-        let palette = Palette::new(
-            &crate::theme::all(None).0[0],
-            None,
-            None,
-            crate::config::Background::Bold,
-        );
+    fn the_second_row_keeps_the_innermost_scope_and_the_tag() {
         let context = |scopes, tag| Context { scopes, tag };
-        let rows = |said: &Said, context: Context<'_>, budget: f32| {
-            let room = room(budget);
-            needed_rows(said, &path_row(said, room, true), context, room)
-        };
-        let below = |said: &Said, context: Context<'_>, budget: f32| {
-            let room = room(budget);
-            let row = path_row(said, room, true);
-            let details = said.details(context.tag).collect::<Vec<_>>().join(LABEL);
-            let details_width = details_width(said, context.tag, room);
-            let stacked = stack(context, details_width, row.under, room, CONTEXT_ROWS);
-            stacked_rows(stacked, context, details, stacked.rows, &palette)
-                .into_iter()
-                .map(|row| row.into_iter().map(|piece| piece.text).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        };
-        let plain = said(&[]);
-        // ` › impl Search › fn wider_search` takes 32 cells after the path.
+        let row = |context, width: f32| scope_row(context, width, room(0.0));
         let scoped = context("impl Search › fn wider_search", None);
-        assert_eq!(rows(&plain, scoped, 92.0), 0);
-        assert_eq!(rows(&plain, scoped, 91.0), 1);
+        assert_eq!(row(scoped, 29.0), "impl Search › fn wider_search");
+        assert_eq!(row(scoped, 28.0), "… › fn wider_search");
+        assert_eq!(row(scoped, 18.0), "fn wider_search");
+        let tagged = context("impl Search › fn wider_search", Some("auto-approved"));
         assert_eq!(
-            below(&plain, scoped, 91.0),
-            [["impl Search › fn wider_search"]]
+            row(tagged, 45.0),
+            "impl Search › fn wider_search · auto-approved"
         );
-        // Too narrow for both scopes under the path, the outer one makes way, and `… ›` too
-        // where the innermost scope fits only alone.
-        assert_eq!(below(&plain, scoped, 25.0), [["… › fn wider_search"]]);
-        assert_eq!(below(&plain, scoped, 19.0), [["fn wider_search"]]);
-        let tagged = context(
-            "impl Search › fn wider_search",
-            Some("partly approved in revision 24"),
-        );
-        assert_eq!(
-            below(&plain, tagged, 60.0),
-            [
-                vec!["impl Search › fn wider_search"],
-                vec!["partly approved in revision 24"]
-            ]
-        );
-        assert_eq!(
-            below(&plain, tagged, 120.0),
-            [["impl Search › fn wider_search · partly approved in revision 24"]]
-        );
-        // A rename with no scope still gets its row.
-        let renamed = said(&["renamed from packages/runtime/src/old_fields.rs"]);
-        assert_eq!(rows(&renamed, Context::default(), 80.0), 1);
-        assert_eq!(
-            below(&renamed, Context::default(), 80.0),
-            [["renamed from packages/runtime/src/old_fields.rs"]]
-        );
-        // The details that do not fit their own row join the last one.
-        let both = said(&["renamed from a.rs"]);
-        assert_eq!(rows(&both, tagged, 40.0), CONTEXT_ROWS);
-        assert_eq!(
-            below(&both, tagged, 40.0)[1],
-            ["partly approved in revision 24", "renamed from a.rs"]
-        );
-        // A detail the tag already names shows once.
-        let reformatted = said(&["reformatted only"]);
-        let auto = context("fn apply", Some("reformatted only · auto-approved"));
-        assert_eq!(
-            below(&reformatted, auto, 50.0),
-            [["fn apply · reformatted only · auto-approved"]]
-        );
-        // Nothing to say takes no row.
-        assert_eq!(rows(&plain, Context::default(), 10.0), 0);
-    }
-
-    /// The marks between scopes, tags and details take the cells the header counts for them.
-    #[test]
-    fn marks_take_the_cells_counted_for_them() {
-        assert_eq!(display_width(SCOPE), MARK_CELLS);
-        assert_eq!(display_width(LABEL), MARK_CELLS);
-        assert_eq!(display_width("…"), 1);
+        assert_eq!(row(tagged, 44.0), "… › fn wider_search · auto-approved");
+        assert_eq!(row(context("", Some("changed")), 1.0), "changed");
+        assert_eq!(row(Context::default(), 10.0), "");
     }
 
     /// The path counts the cells it shows in: a wide character takes two.

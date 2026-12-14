@@ -670,7 +670,7 @@ mod tests {
                 note_spacing: 0.0,
                 page_context: 0.0,
                 chrome: Chrome {
-                    code: 3.0 * row_height,
+                    diff: 3.0 * row_height,
                     ..Chrome::default()
                 },
                 panel_row_height: row_height,

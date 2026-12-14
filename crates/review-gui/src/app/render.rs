@@ -21,7 +21,7 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
 use gpui_component::{h_flex, v_flex, window_border};
-use review_ui::frame::{Geometry, HeaderGeometry, List};
+use review_ui::frame::List;
 use review_ui::model::buffer::Marker;
 use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
@@ -912,19 +912,8 @@ impl ReviewApp {
         }
     }
 
-    /// The file header as the last frame drew it, for the geometry the model works the
-    /// diff's room out from.
-    fn header_geometry(&self) -> HeaderGeometry {
-        HeaderGeometry {
-            room: self.header_room(),
-            meter_gap: GRID * 2.0,
-            row: self.sizes().bar(),
-            rows: self.header_drawn.get(),
-        }
-    }
-
-    /// The selected file's header: its change kind, path and details, and its progress, and
-    /// under the path the rows of context that do not fit beside it.
+    /// The selected file's header: on its first row its change kind, path and progress, and
+    /// on its second the selected hunk's scopes and the file's details, under the path.
     fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let room = self.header_room();
@@ -937,46 +926,28 @@ impl ReviewApp {
                 .flex_1()
                 .min_h_0()
                 .px(px(GRID * 3.0))
+                .gap(px(gap))
+                .whitespace_nowrap()
                 .child(self.around_row(Pane::Header, index))
         };
-        let rows = self.header_rows();
-        self.header_drawn.set(rows);
-        let file = header::file_header(self, &colors, room, GRID * 2.0, rows);
-        // The rows share the header's height, its bottom border included, as one bar's.
+        // The rows share the header's height, its bottom border included, as bars do.
         let header = v_flex()
             .flex_none()
-            .h(px(bar * review_ui::scroll::float(rows)))
+            .h(px(bar * f32::from(header::FILE_HEADER_ROWS)))
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
-        let Some(file) = file else {
+        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
             return header
-                .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))));
+                .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))))
+                .child(row(1));
         };
-        // The rows under the path start where it does.
-        let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
-        let below = file.below.into_iter().enumerate().map(|(index, pieces)| {
-            row(index + 1)
-                .gap(px(gap))
-                .pl(px(GRID * 3.0 + indent))
-                .whitespace_nowrap()
-                .children(
-                    pieces
-                        .into_iter()
-                        .map(|part| piece(index + 1, ink::shown_text(part)).min_w_0().truncate()),
-                )
-        });
-        // The details, or with none the path, take the room up to the parts at the right; an
-        // empty part would cost the path a gap.
-        let details = (!file.details.text.is_empty()).then_some(file.details);
         let first = row(0)
-            .gap(px(gap))
-            .whitespace_nowrap()
-            .children(file.kind.map(|kind| piece(0, kind)))
+            .children(file.kind.as_ref().map(|kind| piece(0, kind.clone())))
             .child(
                 h_flex()
+                    .flex_1()
                     .min_w_0()
-                    .when(details.is_none(), gpui::Styled::flex_1)
                     .child(
                         // Cut from its start, it keeps against the name.
                         path(ink::shown_text(file.dir), &file.path)
@@ -990,15 +961,8 @@ impl ReviewApp {
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),
-                    )
-                    .children(file.scope.map(|scope| {
-                        piece(0, ink::shown_text(scope))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis_start()
-                    })),
+                    ),
             )
-            .children(details.map(|details| piece(0, details).flex_1().min_w_0().truncate()))
             .children(
                 self.offers_pages()
                     .then(|| super::pages::view_pages_button(VIEW_PAGES, &colors, cx)),
@@ -1010,10 +974,24 @@ impl ReviewApp {
             .when_some(file.meter, |line, meter| {
                 line.child(progress_meter(meter, cell, |part| piece(0, part)))
             });
+        // The second row starts where the path does.
+        let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
+        let second = row(1)
+            .pl(px(GRID * 3.0 + indent))
+            .children(file.scope.map(|scope| {
+                piece(1, ink::shown_text(scope))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis_start()
+            }))
+            .children(
+                (!file.details.text.is_empty())
+                    .then(|| piece(1, file.details).flex_1().min_w_0().truncate()),
+            );
         header
             .bg(to_gpui(colors.surface))
             .child(first)
-            .children(below)
+            .child(second)
     }
 
     /// The diff list of the selected file, with its scrollbars, or a loading or empty state.
@@ -1762,7 +1740,6 @@ impl ReviewApp {
         }
         let mut geometry =
             measure::measure(&self.lists.handles, self.lists_code_size, self.diff_width);
-        geometry.header = self.header_geometry();
         geometry.drawn_code =
             self.code_widths
                 .widths(&self.rows, self.code_size, self.look().style.syntax);
@@ -1811,14 +1788,11 @@ impl ReviewApp {
         canvas(
             move |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    let geometry = Geometry {
-                        header: this.header_geometry(),
-                        ..measure::measure(
-                            &this.lists.handles,
-                            this.lists_code_size,
-                            this.diff_width,
-                        )
-                    };
+                    let geometry = measure::measure(
+                        &this.lists.handles,
+                        this.lists_code_size,
+                        this.diff_width,
+                    );
                     let laid_out =
                         LaidOut::of(this.grid_in(&geometry), &geometry, this.pages_viewport());
                     this.relayout = this.laid_out != Some(laid_out);

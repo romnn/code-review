@@ -564,9 +564,6 @@ pub struct Model {
     cursor: cursor::DiffCursor,
     presented_frame: Option<Arc<PresentedFrame>>,
     layout_generation: u64,
-    /// The rows the diff's file header takes for the rows installed, in the room of the last
-    /// geometry, which the front ends lay the header out with.
-    header_rows: usize,
     /// The hunk Enter last followed a move from, by its first unit, and which of its moves, so
     /// Enter there again follows the next.
     followed: Option<(review_core::UnitId, usize)>,
@@ -742,7 +739,6 @@ impl Model {
             cursor: cursor::DiffCursor::default(),
             presented_frame: None,
             layout_generation: 0,
-            header_rows: 1,
             followed: None,
             folds: initial_folds(&settings),
             places: HashMap::new(),

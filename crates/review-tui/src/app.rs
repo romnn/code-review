@@ -1220,25 +1220,14 @@ impl App {
         if self.model().shows_images() != shows {
             self.update(|model| model.show_images(shows));
         }
+        let mut panes = Panes::new(area, self.model());
         let comparison = self.comparison();
-        let panes_of = |model: &review_ui::model::Model| {
-            let mut panes = Panes::new(area, model);
-            if comparison.is_some() {
-                images::lay_out(&mut panes);
-            }
-            panes
-        };
-        let mut panes = panes_of(self.model());
-        let now = Instant::now();
-        let geometry = measure::geometry(&panes, self.model());
-        self.update(|model| model.layout(geometry, now));
-        // The layout can give the header other rows, as after a resize; the frame lays out
-        // again in the panes that leaves, so the model works from what it draws.
-        if usize::from(panes.header.height) != self.model().header_rows() {
-            panes = panes_of(self.model());
-            let geometry = measure::geometry(&panes, self.model());
-            self.update(|model| model.layout(geometry, now));
+        if comparison.is_some() {
+            images::lay_out(&mut panes);
         }
+        let geometry = measure::geometry(&panes, self.model());
+        let now = Instant::now();
+        self.update(|model| model.layout(geometry, now));
         self.images
             .follow(comparison.as_ref(), &panes, &self.sender);
         self.drop_images(false);

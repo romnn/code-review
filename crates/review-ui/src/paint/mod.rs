@@ -244,7 +244,7 @@ pub struct Bar {
 
 /// The room a line of parts has, and how wide its text and gaps are, in the front end's unit:
 /// logical pixels in a window, cells in a terminal.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
     /// The width the parts may take.
     pub budget: f32,

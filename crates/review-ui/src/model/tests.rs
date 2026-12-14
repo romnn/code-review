@@ -69,7 +69,6 @@ fn fixed_window() -> Geometry {
             picker: Some(20.0),
             settings: Some(30.0),
         },
-        ..Geometry::default()
     }
 }
 
@@ -6433,7 +6432,7 @@ fn the_file_header_says_how_long_the_file_is() {
             cell: 1.0,
             gap: 1.0,
         };
-        crate::paint::header::file_header(model, &palette, room, 1.0, 1).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
     };
     let engine = include_str!("../../../review-core/demo/trees/head-1/src/engine.rs");
     let wide = header(200.0);
@@ -6472,7 +6471,7 @@ fn the_file_header_names_a_reformatted_file_once() {
         gap: 1.0,
     };
     let header =
-        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0, 1)
+        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0)
             .unwrap();
     let scope = header.scope.map(|scope| scope.text).unwrap_or_default();
     let said = format!("{scope} {}", header.details.text);
@@ -6481,110 +6480,6 @@ fn the_file_header_names_a_reformatted_file_once() {
         scope.ends_with("reformatted only · auto-approved"),
         "the hunk's tag still shows: {scope}"
     );
-}
-
-/// The file header keeps its height as the selection moves between hunks: it takes the rows
-/// the file's widest scopes and tag need, under a path that shows whole, at every hunk.
-#[test]
-fn the_file_header_keeps_its_rows_from_hunk_to_hunk() {
-    use crate::paint::header::{file_header, file_header_rows};
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    host.update(|model| model.show_file("server.go"));
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    host.present_current();
-    host.dispatch(Action::FirstHunk);
-    let room = crate::paint::Room {
-        budget: 40.0,
-        cell: 1.0,
-        gap: 2.0,
-    };
-    let hunks = host.model().rows.hunks.len();
-    let rows = file_header_rows(host.model(), room, 1.0);
-    assert!(
-        rows > 1,
-        "server.go's scopes need a row under its path in 40 cells"
-    );
-    let mut scoped = 0;
-    for _ in 0..hunks {
-        host.present_current();
-        let model = host.model();
-        let palette = crate::paint::Palette::of(model);
-        let header = file_header(model, &palette, room, 1.0, rows).expect("a file shows");
-        assert_eq!(file_header_rows(model, room, 1.0), rows);
-        assert_eq!(header.below.len(), rows - 1, "hunk {:?}", model.hunk());
-        assert_eq!(
-            format!("{}{}", header.dir.text, header.name.text),
-            "server.go"
-        );
-        assert!(header.scope.is_none(), "the scopes show under the path");
-        scoped += usize::from(header.below.iter().any(|row| !row.is_empty()));
-        host.dispatch(Action::NextHunk);
-    }
-    assert!(scoped > 0, "some hunk shows its scopes");
-}
-
-/// The diff's room follows the header the next frame draws: a file whose scopes need rows
-/// under its path leaves the diff fewer rows as soon as its rows install, before any frame
-/// draws its header, so a landing in it sees the viewport it shows in. The header never takes
-/// more than half its pane, and the buffer, with a header of its own, takes one row.
-#[test]
-fn the_diff_leaves_room_for_the_header_its_rows_need() {
-    use crate::frame::HeaderGeometry;
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    let header = |rows| HeaderGeometry {
-        room: crate::paint::Room {
-            budget: 40.0,
-            cell: 1.0,
-            gap: 2.0,
-        },
-        meter_gap: 1.0,
-        row: 1.0,
-        rows,
-    };
-    let frame = |rows| Geometry {
-        header: header(rows),
-        ..fixed_window()
-    };
-    host.update(|model| model.show_file(".github/workflows/ci.yaml"));
-    host.settle();
-    host.update(|model| layout_frame(model, frame(1), Instant::now()));
-    assert_eq!(host.model().header_rows(), 1, "ci.yaml's header is its path alone");
-    assert_eq!(host.model().grid().viewports.diff, Some(40.0));
-    host.update(|model| model.show_file("server.go"));
-    host.settle();
-    let rows = host.model().header_rows();
-    assert!(rows > 1, "server.go's scopes take rows under its path");
-    let shown = 40.0 - f64::from(scroll::float(rows - 1));
-    assert_eq!(host.model().grid().viewports.diff, Some(shown));
-    // The frame that draws the taller header measures the diff it leaves.
-    let drawn = Geometry {
-        heights: Heights {
-            diff: Some(scroll::float(41 - rows)),
-            ..fixed_window().heights
-        },
-        ..frame(rows)
-    };
-    host.update(|model| layout_frame(model, drawn, Instant::now()));
-    assert_eq!(host.model().grid().viewports.diff, Some(shown));
-    // In a pane of three rows the header keeps to one, and the diff keeps the rest.
-    let short = Geometry {
-        heights: Heights {
-            diff: Some(2.0),
-            ..fixed_window().heights
-        },
-        ..frame(1)
-    };
-    host.update(|model| layout_frame(model, short, Instant::now()));
-    assert_eq!(host.model().header_rows(), 1);
-    host.update(|model| layout_frame(model, drawn, Instant::now()));
-    host.dispatch(Action::ToggleBuffer);
-    host.settle();
-    host.update(|model| layout_frame(model, drawn, Instant::now()));
-    assert_eq!(host.model().mode, Mode::Buffer);
-    assert_eq!(host.model().header_rows(), 1);
 }
 
 /// The themes' swatches give way before a name would be cut: they show while the longest
@@ -12691,7 +12586,6 @@ fn a_folder_match_opens_its_own_file() {
                 gap: 1.0,
             },
             1.0,
-            1,
         )
         .unwrap();
         assert_eq!(header.name.text, "b.rs");
@@ -13270,7 +13164,7 @@ fn tab_on_a_folder_focuses_its_diff() {
             gap: 1.0,
         };
         let palette = crate::paint::Palette::of(model);
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 1).unwrap();
+        let header = crate::paint::header::file_header(model, &palette, room, 1.0).unwrap();
         (
             format!("{}{}", header.dir.text, header.name.text),
             header.scope.map(|scope| scope.text),
@@ -13278,7 +13172,7 @@ fn tab_on_a_folder_focuses_its_diff() {
     };
     assert_eq!(
         header(model),
-        ("src/a.rs".to_owned(), Some(" › fn a".to_owned()))
+        ("src/a.rs".to_owned(), Some("fn a".to_owned()))
     );
 
     host.dispatch(Action::NextHunk);
@@ -14635,7 +14529,7 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
             gap: 1.0,
         };
         let palette = crate::paint::Palette::of(model);
-        crate::paint::header::file_header(model, &palette, room, 1.0, 1).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
     };
     let file_headers = |model: &Model| {
         model
@@ -15613,7 +15507,7 @@ fn the_file_meter_counts_units_not_changes() {
             cell: 1.0,
             gap: 1.0,
         };
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 1).unwrap();
+        let header = crate::paint::header::file_header(model, &palette, room, 1.0).unwrap();
         header.meter.unwrap().counts.text.trim().to_owned()
     };
     assert_eq!(meter(&host), "0/1");
@@ -15734,7 +15628,7 @@ fn a_changed_image_compares_its_versions() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 1).unwrap();
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
     assert_eq!(header.details.text, "PNG");
 
     // The toggle draws the head with its changed pixels tinted, and draws it plain again.
@@ -16155,7 +16049,7 @@ fn a_changed_pdf_shows_its_pages() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 1).unwrap();
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
     assert_eq!(header.details.text, "PDF");
     assert!(host.model().comparison().is_none());
     assert!(host.model().awaited_pair().is_none());
@@ -18030,7 +17924,7 @@ fn the_file_header_keeps_its_columns_across_promotion() {
             cell: 1.0,
             gap: 2.0,
         };
-        file_header(model, &crate::paint::Palette::of(model), room, 1.0, 1).expect("a file shows")
+        file_header(model, &crate::paint::Palette::of(model), room, 1.0).expect("a file shows")
     };
     // Where each part of the right side starts, counted from the right edge, as the front ends
     // lay them out: the file's length, the line counts, then the meter's bar and its counts.
@@ -21176,7 +21070,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
         gap: 1.0,
     };
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 1),
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
         None,
         "an offloaded file stays blank in the header until its rows land"
     );
@@ -21217,7 +21111,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 1),
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
         None,
         "an offloaded folder never reports zero files before its rows land"
     );
@@ -21231,7 +21125,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 1)
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0)
         .expect("folder header shows once laid out");
     assert_eq!(header.details.text, "16 files");
 }

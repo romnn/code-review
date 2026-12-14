@@ -8,9 +8,9 @@
 //! every code size.
 
 use ratatui::layout::Rect;
-use review_ui::frame::{Chrome, CodeWidths, Geometry, HeaderGeometry, Heights, Sizes};
+use review_ui::frame::{Chrome, CodeWidths, Geometry, Heights, Sizes};
 use review_ui::model::{Mode, Model};
-use review_ui::paint::settings;
+use review_ui::paint::{header, settings};
 use review_ui::panes;
 use review_ui::text::Pane;
 
@@ -161,7 +161,9 @@ impl Panes {
             model.sidebar_shown(),
             model.typing(),
         );
-        panes.grow_header(u16::try_from(model.header_rows()).unwrap_or(u16::MAX));
+        if model.mode != Mode::Buffer || model.buffer.is_none() {
+            panes.grow_header(header::FILE_HEADER_ROWS);
+        }
         panes.picker = model.picker.as_ref().map(|picker| {
             PickerPanes::lay_out(area, picker.kind == review_ui::model::picker::Kind::Content)
         });
@@ -452,7 +454,6 @@ fn in_width(width: u16, code_size: f32, heights: Heights) -> Geometry {
         drawn_code: CodeWidths::default(),
         buffer_list: f32::from(width),
         heights,
-        header: HeaderGeometry::default(),
     }
 }
 
@@ -484,15 +485,7 @@ pub fn geometry(panes: &Panes, model: &Model) -> Geometry {
     heights.settings = panes
         .settings
         .map(|settings| f32::from(settings.list.height));
-    Geometry {
-        header: HeaderGeometry {
-            room: crate::draw::diff::header_room(panes.main.width),
-            meter_gap: 1.0,
-            row: 1.0,
-            rows: usize::from(panes.header.height),
-        },
-        ..in_width(panes.main.width, model.code_size, heights)
-    }
+    in_width(panes.main.width, model.code_size, heights)
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope,
 use review_ui::paint::code::{self, At, ClipMark, CodeCell, Frame};
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
-use review_ui::paint::{Ink, Palette, Piece, Room};
+use review_ui::paint::{Ink, Palette, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
 use review_ui::text::{Column, Pane, Value};
 use review_ui::theme;
@@ -683,21 +683,9 @@ fn hunk_header(
     });
 }
 
-/// The room of the file header of a diff pane `width` cells wide, which the panes size it in
-/// and it is drawn in.
-#[must_use]
-pub fn header_room(width: u16) -> Room {
-    Room {
-        budget: f32::from(width.saturating_sub(2)),
-        cell: 1.0,
-        gap: f32::from(HEADER_GAP),
-    }
-}
-
-/// The selected file's header: its change kind, its path with the directory cut first, its
-/// details, then its line counts and its progress meter at the right edge when they fit, and
-/// under the path the rows of context that do not fit beside it, as many as `area` holds.
-/// Returns where the path shows.
+/// The selected file's header: its change kind, its path with the directory cut first, then
+/// its line counts and its progress meter at the right edge when they fit, and under the path
+/// the selected hunk's scopes and the details. Returns where the path shows.
 pub fn file_header(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -711,9 +699,12 @@ pub fn file_header(
     let file = header::file_header(
         model,
         palette,
-        header_room(area.width),
+        Room {
+            budget: f32::from(budget),
+            cell: 1.0,
+            gap: f32::from(HEADER_GAP),
+        },
         1.0,
-        usize::from(area.height),
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;
@@ -735,7 +726,6 @@ pub fn file_header(
         lines,
         counts,
         meter,
-        below,
     } = file;
     let right = x + budget;
     // The right edge: the file's length, the counts, then the meter.
@@ -782,48 +772,25 @@ pub fn file_header(
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
     let cells = path_at..at;
-    if let Some(scope) = &scope
-        && at < left_end
-    {
-        let room = left_end - at;
-        let shown = ellipsize_start(&scope.text, room);
-        at += painter.text(at, y, room, &shown, Brush::piece(scope, surface));
-    }
-    let details_at = at + HEADER_GAP;
-    if !details.text.is_empty() && details_at < left_end {
-        let shown = ellipsize_end(&details.text, left_end - details_at);
-        painter.text(
-            details_at,
-            y,
-            left_end - details_at,
-            &shown,
-            Brush::piece(&details, surface),
-        );
-    }
-    below_path(painter, &below, path_at..right, area, surface);
-    Some(ValueCells { y, cells, whole })
-}
-
-/// Draws the header's rows of context under its path, in `cells`, which start where the path
-/// does, as many as `area` holds under its first row.
-fn below_path(
-    painter: &mut Painter<'_>,
-    below: &[Vec<Piece>],
-    cells: Range<u16>,
-    area: Rect,
-    surface: Rgba,
-) {
-    for (row, y) in below.iter().zip(area.y + 1..area.bottom()) {
-        let mut at = cells.start;
-        for piece in row {
-            if at >= cells.end {
-                break;
-            }
-            let room = cells.end - at;
-            let shown = ellipsize_end(&piece.text, room);
-            at += painter.text(at, y, room, &shown, Brush::piece(piece, surface)) + HEADER_GAP;
+    // The second row, under the path: the scopes, then the details.
+    let y = y + 1;
+    if y < area.bottom() {
+        let mut at = path_at;
+        if let Some(scope) = &scope {
+            let room = right.saturating_sub(at);
+            let shown = ellipsize_start(&scope.text, room);
+            at += painter.text(at, y, room, &shown, Brush::piece(scope, surface)) + HEADER_GAP;
+        }
+        if !details.text.is_empty() && at < right {
+            let shown = ellipsize_end(&details.text, right - at);
+            painter.text(at, y, right - at, &shown, Brush::piece(&details, surface));
         }
     }
+    Some(ValueCells {
+        y: area.y,
+        cells,
+        whole,
+    })
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

@@ -1457,14 +1457,14 @@ it, muted, so it never reads as code.
   meter counts units. A change is followed as the engine made it, its lines and bytes, so the
   selection, a file's remembered place, a view switch and a capture that moves its unit keep
   it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes and label
-  after the path (`src/engine.rs › impl Ledger › fn apply_batch`), what its header would say.
+  under the path (`impl Ledger › fn apply_batch`), what its header would say.
   The path is how the reviewer knows which file they are in, since the tree may show it
-  folded and shortened, so the header shows it whole first: the file's length, the line counts,
-  then the meter make way for it, and only a path too long for its row alone shortens its middle
-  folders. Scopes, label and details that do not fit beside the path take up to two rows under
-  it, the scopes first, the outer ones giving way to `… ›` on their row, and the header keeps as
-  many rows as the displayed diff's widest hunk or file needs, so it never changes height as the
-  selection moves.
+  folded and shortened, so the header gives it a row of its own, as an editor's tab sits over
+  its breadcrumbs: the file's length, the line counts, then the meter make way for it, and only
+  a path too long for its row alone shortens its middle folders. The scopes and the label take
+  the second row, under the path, the outer scopes giving way to `… ›`, outermost first, and the
+  details follow them. The header is always two rows, so the diff never moves as files and
+  hunks come and go.
   A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
   and so does a change without lines, such as a mode change. `hunks` is the view described
   under the visual grammar below: each hunk under its header with a few unchanged lines around
@@ -1822,7 +1822,7 @@ it, muted, so it never reads as code.
   or wraps at any font size from 9 to 40 px (zoom and `--font-size` clamp to that range). Where
   room runs out, long text truncates with an ellipsis (paths from their start) and whole
   lower-priority parts make way: the file header drops its file length, line counts, then its
-  meter for its path, and moves its scopes under it. Only the
+  meter for its path. Only the
   title bar and its buttons keep the platform's fixed size, so previewing a font size never moves
   the settings panel. The files pane is as wide as its tree's widest row needs, every folder
   open so folding and filtering never move it, at least 24 text cells and at most a quarter of

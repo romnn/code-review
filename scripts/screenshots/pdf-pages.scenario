@@ -1,8 +1,10 @@
 wait "feature/reconcile"
 key ctrl+p
+wait "59 files"
 type "manual.pdf"
 settle
 key enter
+wait "PDF page"
 key +
 wait "P hides the pages"
 wait "o tints them"

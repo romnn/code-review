@@ -44,9 +44,7 @@ list, so the diff's keys can act on them as they act on one file's.
 - **The diff cursor chooses the place to show.** Reviewer navigation names a hunk, a line in a
   file, or the file itself. A line in unchanged code resolves to the nearest hunk of that file,
   if one exists. The header names the cursor's file and shows its selected hunk's scope when
-  there is one. The folder and its meter show while the tree has the keys. The header keeps as
-  many rows as the widest of the folder's and its files' hunks needs, so moving the cursor
-  across files never changes the height of the diff.
+  there is one. The folder and its meter show while the tree has the keys.
 - **A diff mark requires the presented frame to show the selected hunk and at least one of its
   rows.** A mark key on a selected hunk outside that frame's viewport reveals it. Another press
   can mark it once presented, even if an earlier mark is still saving
