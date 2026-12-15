@@ -847,10 +847,10 @@ impl Model {
             texts,
         } = verified;
         self.checking = None;
-        if matches!(self.cursor.on, super::cursor::On::Line { .. }) {
+        if matches!(self.cursor.on, super::cursor::On::Line(_)) {
             self.cursor.on = super::cursor::On::Nothing;
         }
-        if matches!(self.scrolled_from, Some(super::cursor::On::Line { .. })) {
+        if matches!(self.scrolled_from, Some(super::cursor::On::Line(_))) {
             self.scrolled_from = None;
         }
         // Places kept in the pending view name units the review state never decided.

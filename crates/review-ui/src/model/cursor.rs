@@ -13,14 +13,19 @@ use crate::text::Column;
 #[derive(Debug, Clone, Default)]
 pub(super) enum On {
     Hunk(Hunk),
-    Line {
-        line: CodeLine,
-        text: String,
-        nth: Option<usize>,
-    },
+    Line(LineAt),
     File(String),
     #[default]
     Nothing,
+}
+
+/// A line of code the cursor is on: where it is, what it says, and which of its search matches
+/// the cursor is on when a search put it there.
+#[derive(Debug, Clone)]
+pub(super) struct LineAt {
+    pub(super) line: CodeLine,
+    pub(super) text: String,
+    pub(super) nth: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -204,7 +209,7 @@ fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut F
                 rows: Some(rows.clone()),
             }
         }
-        On::Line { line, text, nth } => {
+        On::Line(LineAt { line, text, nth }) => {
             let file = file_at(line.path.as_str());
             let mut target = Target {
                 file,
@@ -310,11 +315,11 @@ impl Model {
         let line = || {
             let cell = cell?;
             let line = CodeLine::of(section.path.clone(), cell)?;
-            Some(On::Line {
+            Some(On::Line(LineAt {
                 line,
                 text: cell.own_code(),
                 nth,
-            })
+            }))
         };
         let hunk = || Some(On::Hunk(self.rows.hunks.get(row.hunk?)?.clone()));
         if nth.is_some() {
@@ -323,6 +328,15 @@ impl Model {
             hunk().or_else(line)
         }
         .unwrap_or_else(|| On::File(section.path.clone()))
+    }
+
+    /// Whether `line` shows within hunk `at` of the installed rows.
+    pub(super) fn shows_in_hunk(&self, line: &LineAt, at: usize) -> bool {
+        let target = resolve(&On::Line(line.clone()), &self.rows, &self.hunk_rows, None);
+        target
+            .rows
+            .zip(self.hunk_rows.get(at))
+            .is_some_and(|(rows, hunk)| hunk.start <= rows.start && rows.end <= hunk.end)
     }
 
     /// The current match in the diff's text.
@@ -440,11 +454,11 @@ mod tests {
                     let Some(line) = CodeLine::of(file.path.clone(), cell) else {
                         continue;
                     };
-                    let on = On::Line {
+                    let on = On::Line(LineAt {
                         line,
                         text: cell.own_code(),
                         nth: None,
-                    };
+                    });
                     let target = resolve(&on, &layout, &ranges, None);
                     assert_eq!(target.file, Some(row.file));
                     assert_eq!(target.rows(), Some(&layout.screen_rows(index)));

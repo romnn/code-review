@@ -258,21 +258,16 @@ struct Place {
 /// Where a file's cursor was left.
 #[derive(Debug, Clone)]
 enum Left {
-    /// At `on` in `hunk`, a hunk that needed the reviewer: the hunk itself, or a line or search
-    /// match in it. A capture carries it only along an unchanged link, so it is always the hunk
-    /// the reviewer left.
-    Reviewing { hunk: crate::rows::Hunk, on: cursor::On },
+    /// In `hunk`, a hunk that needed the reviewer, at `line` in it when the cursor was on a line
+    /// or a search match rather than on the hunk. A capture carries the hunk only along an
+    /// unchanged link, so it is always the hunk the reviewer left, and the line only while its
+    /// side of the file stays the same.
+    Reviewing {
+        hunk: crate::rows::Hunk,
+        line: Option<cursor::LineAt>,
+    },
     /// Anywhere else.
     Elsewhere(cursor::On),
-}
-
-impl Left {
-    /// The cursor it puts back.
-    fn cursor(&self) -> cursor::On {
-        match self {
-            Self::Reviewing { on, .. } | Self::Elsewhere(on) => on.clone(),
-        }
-    }
 }
 
 /// A `/` search in the diff or the buffer.

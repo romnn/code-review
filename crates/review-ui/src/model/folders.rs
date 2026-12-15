@@ -88,9 +88,10 @@ impl Model {
             let unit = self
                 .places
                 .get(&path)
-                .and_then(|place| match place.on.cursor() {
-                    super::cursor::On::Hunk(hunk) => Some(hunk.unit),
-                    _ => None,
+                .and_then(|place| match &place.on {
+                    super::Left::Reviewing { hunk, .. }
+                    | super::Left::Elsewhere(super::cursor::On::Hunk(hunk)) => Some(hunk.unit),
+                    super::Left::Elsewhere(_) => None,
                 })
                 .map(|unit| unit.to_string());
             return Some(Place { path, unit });

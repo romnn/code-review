@@ -1509,18 +1509,20 @@ impl Model {
         };
         for place in self.places.values_mut() {
             place.on = match &place.on {
-                super::Left::Reviewing { hunk, on } => {
+                super::Left::Reviewing { hunk, line } => {
+                    let line = line.clone().map(super::cursor::On::Line);
                     match carried_unchanged(hunk, old, view, moved) {
-                        // The line in it where that carries as it is, or else the hunk.
                         Some(hunk) => super::Left::Reviewing {
-                            on: match carry(on) {
-                                line @ super::cursor::On::Line { .. } => line,
-                                _ => super::cursor::On::Hunk(hunk.clone()),
-                            },
                             hunk,
+                            line: line.and_then(|line| match carry(&line) {
+                                super::cursor::On::Line(line) => Some(line),
+                                _ => None,
+                            }),
                         },
                         // No longer surely the hunk the reviewer left: a place to read on from.
-                        None => super::Left::Elsewhere(carry(on)),
+                        None => super::Left::Elsewhere(carry(
+                            &line.unwrap_or_else(|| super::cursor::On::Hunk(hunk.clone())),
+                        )),
                     }
                 }
                 super::Left::Elsewhere(on) => super::Left::Elsewhere(carry(on)),
@@ -1873,7 +1875,8 @@ fn carry_cursor(
         On::File(path) => at_path(path)
             .or_else(|| old_file(path).and_then(followed))
             .map_or(On::Nothing, place),
-        On::Line { line, text, nth } => {
+        On::Line(at) => {
+            let line = &at.line;
             let Some(before) = old_file(&line.path) else {
                 return at_path(&line.path).map_or(On::Nothing, place);
             };
@@ -1886,13 +1889,9 @@ fn carry_cursor(
             }
             .is_some_and(|(before, after)| before.oid == after.oid);
             if same_blob {
-                let mut line = line.clone();
-                line.path = after.display_path().to_owned();
-                On::Line {
-                    line,
-                    text: text.clone(),
-                    nth: *nth,
-                }
+                let mut at = at.clone();
+                at.line.path = after.display_path().to_owned();
+                On::Line(at)
             } else {
                 place(after)
             }

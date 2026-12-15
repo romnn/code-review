@@ -319,7 +319,7 @@ impl Model {
     pub(super) fn reveal_cursor(&mut self) {
         if let Some(found) = self.current_match() {
             self.reveal_match(self.match_screen(found));
-        } else if matches!(self.cursor.on, On::Line { .. }) {
+        } else if matches!(self.cursor.on, On::Line(_)) {
             if let Some(rows) = self.target().rows().cloned() {
                 self.reveal_diff_rows(rows);
             }
