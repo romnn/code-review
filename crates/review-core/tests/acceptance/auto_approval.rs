@@ -253,7 +253,10 @@ const JOINED_CALL: &str = indoc! {"
 
 /// `BEFORE_CALL` with `call` inserted after its first statement.
 fn with_call(call: &str) -> String {
-    BEFORE_CALL.replace("    finish(other);\n", &format!("{call}    finish(other);\n"))
+    BEFORE_CALL.replace(
+        "    finish(other);\n",
+        &format!("{call}    finish(other);\n"),
+    )
 }
 
 /// A review of a feature that adds a wrapped call, marked `verdict`.
@@ -435,10 +438,44 @@ fn a_rewrapped_markdown_bullet_follows_the_policy() -> eyre::Result<()> {
     let units = summaries(&history, second)?;
     let unit = find(&units, "(#1127)")?;
     assert_that!(
-        history.view_under(second, AUTO_APPROVE)?.standing(unit.id)?,
+        history
+            .view_under(second, AUTO_APPROVE)?
+            .standing(unit.id)?,
         eq(Standing::Reviewed(Verdict::Accepted))
     );
-    assert_that!(history.view(second)?.standing(unit.id)?, eq(Standing::Changed));
+    assert_that!(
+        history.view(second)?.standing(unit.id)?,
+        eq(Standing::Changed)
+    );
+    Ok(())
+}
+
+/// A reformatting in a file the feature adds counts as reviewed too, though the file's head
+/// entry changes with it.
+#[test]
+fn a_reformatting_in_an_added_file_follows_the_policy() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("README.md", "Read me.\n")?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/main.rs", &with_call(WRAPPED_CALL))?;
+    repo.commit("add a module")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("src/main.rs", &with_call(JOINED_CALL))?;
+    repo.commit("join the call")?;
+    refresh(&review)?;
+    let history = review.history()?;
+    let latest = history
+        .current()
+        .ok_or_else(|| eyre::eyre!("no revision"))?;
+    let unit = summaries(&history, latest)?[0].id;
+    assert_that!(
+        history.view_under(latest, AUTO_APPROVE)?.standing(unit)?,
+        eq(Standing::Reviewed(Verdict::Accepted))
+    );
     Ok(())
 }
 
@@ -496,6 +533,107 @@ fn indistinguishable_reformattings_need_review() -> eyre::Result<()> {
         .map(|unit| view.standing(unit.id))
         .collect::<Result<_, _>>()?;
     assert_that!(calls.len(), eq(2));
-    assert!(calls.iter().all(|standing| standing.needs_review()), "{calls:?}");
+    assert!(
+        calls.iter().all(|standing| standing.needs_review()),
+        "{calls:?}"
+    );
+    Ok(())
+}
+
+/// A sentence on one line, and rewrapped onto two.
+const ONE_LINE: &str = "The fox jumps over the lazy dog and keeps running far away.";
+const TWO_LINES: &str = indoc! {"
+    The fox jumps over the lazy dog
+    and keeps running far away."};
+
+/// Notes whose middle line is `sentence`, inside a fenced block when `fenced`, between lines
+/// that keep the fence outside its context.
+fn notes(fenced: bool, sentence: &str) -> String {
+    let fence = |line: &str| {
+        if fenced {
+            format!("{line}\n")
+        } else {
+            String::new()
+        }
+    };
+    formatdoc! {"
+        # Notes
+
+        {}pad one
+        pad two
+        pad three
+        pad four
+        {sentence}
+        pad five
+        pad six
+        pad seven
+        pad eight
+        {}",
+        fence("```text"),
+        fence("```"),
+    }
+}
+
+/// A sentence the reviewer approved as prose, then rewrapped, needs review once fences that
+/// match the target branch come back around it: its moved line break is literal in the code
+/// block, though the restored fences are no change to show.
+#[test]
+fn a_rewrap_needs_review_once_fences_make_it_literal() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("NOTES.md", &notes(true, "The fox jumps over the dog."))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("NOTES.md", &notes(false, ONE_LINE))?;
+    repo.commit("unfence and extend the sentence")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    let standing = |revision| -> eyre::Result<Standing> {
+        let history = review.history()?;
+        let units = summaries(&history, revision)?;
+        let sentence = find(&units, "lazy dog")?.id;
+        Ok(history
+            .view_under(revision, AUTO_APPROVE)?
+            .standing(sentence)?)
+    };
+    repo.write("NOTES.md", &notes(false, TWO_LINES))?;
+    repo.commit("rewrap")?;
+    let second = refresh(&review)?;
+    assert_that!(standing(second)?, eq(Standing::Reviewed(Verdict::Accepted)));
+    repo.write("NOTES.md", &notes(true, TWO_LINES))?;
+    repo.commit("fence again")?;
+    let third = refresh(&review)?;
+    assert!(standing(third)?.needs_review(), "{:?}", standing(third)?);
+    Ok(())
+}
+
+/// A sentence the reviewer approved inside a code block, whose fences go and which is then
+/// rewrapped, needs review: the rewrap is formatting only in prose, not in the block the
+/// reviewer read it in.
+#[test]
+fn a_rewrap_since_fences_went_needs_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("NOTES.md", &notes(true, "The fox jumps over the dog."))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("NOTES.md", &notes(true, ONE_LINE))?;
+    repo.commit("extend the sentence")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("NOTES.md", &notes(false, ONE_LINE))?;
+    repo.commit("unfence")?;
+    refresh(&review)?;
+    repo.write("NOTES.md", &notes(false, TWO_LINES))?;
+    repo.commit("rewrap")?;
+    let third = refresh(&review)?;
+    let history = review.history()?;
+    let sentence = find(&summaries(&history, third)?, "lazy dog")?.id;
+    let standing = history
+        .view_under(third, AUTO_APPROVE)?
+        .standing(sentence)?;
+    assert!(standing.needs_review(), "{standing:?}");
     Ok(())
 }

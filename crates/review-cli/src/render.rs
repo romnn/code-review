@@ -394,7 +394,10 @@ fn render_unit(
             render_delta(out, &delta, painter);
         }
         (UnitKind::Chunk(chunk), since) => {
-            if let Some(SinceReviewed::Whole(reopened)) = since {
+            // A unit that counts as reviewed, as one only reformatted since may, needs no reason
+            // for showing whole.
+            let reviewed = view.standing(unit)?.is_reviewed();
+            if let Some(SinceReviewed::Whole(reopened)) = since.filter(|_| !reviewed) {
                 let why = match reopened {
                     Reopened::TargetMoved => "the target branch moved since it was reviewed",
                     Reopened::OtherBaseLines => "it changes other lines than when it was reviewed",

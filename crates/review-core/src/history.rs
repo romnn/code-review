@@ -346,11 +346,19 @@ pub(crate) struct HistoryInput<'a> {
     pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<RevisionAnalysis, Error>,
     /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
+    /// Returns whether a unit differs from the unit the reviewer marked whole only in
+    /// formatting.
+    pub reformatted: &'a ReformattedSince<'a>,
 }
 
 /// Returns the links into a revision given its event and the two analyses, older first.
 pub(crate) type LinksInto<'a> =
     dyn Fn(&RevisionEvent, &RevisionAnalysis, &RevisionAnalysis) -> Result<Arc<Links>, Error> + 'a;
+
+/// Returns whether a unit of the second analysis differs from a unit of the first, which the
+/// reviewer marked whole, only in formatting, by evidence between the two revisions alone.
+pub(crate) type ReformattedSince<'a> =
+    dyn Fn(&RevisionAnalysis, UnitIndex, &RevisionAnalysis, UnitIndex) -> bool + 'a;
 
 impl History {
     /// Returns the history of a review that recorded nothing.
@@ -420,6 +428,7 @@ impl History {
             provisional,
             analysis,
             links,
+            reformatted,
         } = input;
 
         let mut history = Self {
@@ -489,7 +498,7 @@ impl History {
                 from = from.min(index);
             }
         }
-        history.derive_states(from);
+        history.derive_states(from, reformatted);
         Ok(history)
     }
 
@@ -617,7 +626,7 @@ impl History {
 
     /// Derives the state of every unit of the revisions from index `from` on.
     #[tracing::instrument(name = "standings", skip_all, fields(from))]
-    fn derive_states(&mut self, from: usize) {
+    fn derive_states(&mut self, from: usize, reformatted: &ReformattedSince<'_>) {
         for index in from..self.revisions.len() {
             let Some(number) = RevisionNumber::from_index(index) else {
                 continue;
@@ -631,35 +640,41 @@ impl History {
                 .predecessor
                 .as_ref()
                 .map(|previous| &previous.links);
-            let earlier_revision = revision
+            let previous = revision
                 .predecessor
                 .as_ref()
-                .and_then(|previous| earlier.get(previous.number.index()));
-            let previous = earlier_revision.map_or(&[][..], |previous| previous.states.as_slice());
-            let (older, newer) = (
-                earlier_revision.map(|previous| previous.analysis.diff()),
-                revision.analysis.diff(),
-            );
-            let base = |diff: Diff<'_>, unit: UnitIndex| {
-                diff.unit(unit)
-                    .and_then(|unit| diff.file_of(unit))
-                    .and_then(|file| file.old.clone())
-            };
-            let same_base = |link: &Link| {
-                older.is_some_and(|older| {
-                    let (older, newer) = (base(older, link.older), base(newer, link.newer));
-                    crate::correspond::same_entry(older.as_ref(), newer.as_ref())
-                })
-            };
-            let states = (0..newer.units.len())
+                .and_then(|previous| earlier.get(previous.number.index()))
+                .map_or(&[][..], |previous| previous.states.as_slice());
+            let states = (0..revision.analysis.diff().units.len())
                 .map(|unit| {
                     let unit = UnitIndex::new(unit);
                     let predecessors = links
                         .and_then(|links| links.predecessors.get(unit.get()))
                         .map_or(&[][..], Vec::as_slice);
                     let id = UnitId::new(number, unit);
-                    let direct = revision.actions.get(&unit);
-                    state_of(id, direct, predecessors, previous, &same_base)
+                    match state_of(id, revision.actions.get(&unit), predecessors, previous) {
+                        // Only formatting links since the whole mark, which proves nothing
+                        // about the reviewed revision and this one but what they show.
+                        UnitState::ChangedSinceReviewed {
+                            verdict,
+                            reviewed,
+                            reformatted: true,
+                        } => UnitState::ChangedSinceReviewed {
+                            verdict,
+                            reviewed,
+                            reformatted: earlier.get(reviewed.revision().index()).is_some_and(
+                                |marked| {
+                                    reformatted(
+                                        &marked.analysis,
+                                        reviewed.index(),
+                                        &revision.analysis,
+                                        unit,
+                                    )
+                                },
+                            ),
+                        },
+                        state => state,
+                    }
                 })
                 .collect();
             revision.states = states;
@@ -991,14 +1006,16 @@ enum Action {
     Partial(String),
 }
 
-/// Derives one unit's state from its own latest review action and its predecessors' states,
-/// `same_base` telling whether a link's file has the same base entry on both sides.
+/// Derives one unit's state from its own latest review action and its predecessors' states.
+///
+/// A change since a whole mark that only unchanged, piece and reformatted links follow, one of
+/// them reformatted at least, is `reformatted` here; whether it is only formatting since the
+/// mark takes a proof between the two revisions.
 fn state_of(
     unit: UnitId,
     direct: Option<&Action>,
     predecessors: &[Link],
     previous: &[UnitState],
-    same_base: &dyn Fn(&Link) -> bool,
 ) -> UnitState {
     let verdict = match direct {
         Some(Action::Mark(MarkVerdict::Unseen)) => return UnitState::Unseen { marked: unit },
@@ -1038,17 +1055,6 @@ fn state_of(
                 verdict,
                 marked,
                 inherited: true,
-            },
-            // Formatting proven where it changed can matter in a base a rebase brought in,
-            // around lines that no change shows, so only the same base keeps it formatting.
-            UnitState::ChangedSinceReviewed {
-                verdict,
-                reviewed,
-                reformatted: true,
-            } if !same_base(link) => UnitState::ChangedSinceReviewed {
-                verdict,
-                reviewed,
-                reformatted: false,
             },
             other => other,
         },
@@ -1161,6 +1167,7 @@ mod tests {
                 provisional: false,
                 analysis: &mut analysis,
                 links: &links,
+                reformatted: &|_, _, _, _| false,
             })
         };
         let history = extend(

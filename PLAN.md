@@ -600,11 +600,14 @@ This keeps the overriding safety rule:
   `reformatted`: everything an unchanged link asks for, but for the head lines, which the same
   two-way splice proof shows the same as reviewed but for formatting, each head with the other's
   lines put in keeping its canonical form; in Markdown, a soft break moved to before an opening
-  parenthesis is formatting there too. A split's parts differ only in formatting where its
-  proof shows that of all its successors. The unit stays changed since reviewed, with the
+  parenthesis is formatting there too. A split's part needs the same proof of its own lines. Such
+  links make the unit eligible, and a proof between the revision the reviewer marked and the
+  current one decides, with the same base file and the same two-way proof: what lies around a
+  change can make its formatting matter, as fences restored to match the target or a rebase onto
+  a base that changed the file can, with no change to show it, so a proof across the last link
+  alone proves nothing about what was reviewed. The unit stays changed since reviewed, with the
   comparison `cr show` prints, so marks alone still show the change; any real edit or partial
-  approval since the review, and any rebase onto a base that changed the file, leaves it needing
-  review, since formatting proven in one base can matter in another where no change shows it.
+  approval since the review leaves it needing review.
 - The proof is the same conservative one that labels the unit `reformatted only`;
   unsupported languages, parse errors and unproven whitespace changes (`whitespace changed ·
   not proven equivalent`) are never approved automatically.
