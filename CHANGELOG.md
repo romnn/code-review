@@ -5,6 +5,9 @@
 - The file header takes two rows: the whole path on the first, whenever its row can hold it,
   and the selected hunk's scopes, label and the file's details on the second, instead of
   shortening the path to make room for them beside it.
+- A file or folder opens at its first hunk that needs review, as after changes to a file
+  approved before: a file left at a hunk approved since comes back at the first open one
+  rather than there, and a folder's diff no longer opens at its top.
 - An approved insertion or deletion beside another change of the same hunk, and that change, no
   longer reopen when a commit or a rebase changes their file elsewhere.
 - A hunk reopened because its match to the reviewed change is uncertain now says so, as "no sure

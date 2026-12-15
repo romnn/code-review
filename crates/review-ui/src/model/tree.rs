@@ -7,7 +7,8 @@ use std::sync::Arc;
 use review_core::UnitId;
 use review_core::tree::{NodeKind, TreeNode};
 
-use super::{Mode, Model, Place};
+use super::cursor::On;
+use super::{Left, Mode, Model, Place};
 use crate::frame::{List, Request};
 use crate::scroll;
 use crate::state::{self, Progress};
@@ -252,7 +253,7 @@ impl Model {
             self.wheel_momentum.stop();
             self.selected = Some(path.to_owned());
             self.drop_list_selection();
-            self.show_selected();
+            self.show_selected(super::selected::Destination::OpenFile);
             // The selected file's highlights start at once, cancelling the previous file's.
             self.pump_highlights();
         }
@@ -305,17 +306,19 @@ impl Model {
         });
     }
 
-    /// Builds the selected file's diff at the place the reviewer left it.
-    pub(super) fn show_selected(&mut self) {
+    /// Builds the selected file's diff at the place the reviewer left it, as `destination` lands
+    /// there.
+    pub(super) fn show_selected(
+        &mut self,
+        destination: fn(Option<Place>) -> super::selected::Destination,
+    ) {
         let Some(path) = self.diff_file() else {
             return;
         };
         let place = self.places.get(path).cloned();
         self.pending_nav.reset();
         self.pending_nav
-            .set_destination(Some(super::selected::Destination::OpenFile(
-                place.as_ref().map(|place| place.on.clone()),
-            )));
+            .set_destination(Some(destination(place.clone())));
         self.pending_nav
             .set_landing(super::selected::ViewLanding::ShowFile { place });
         self.request_layout();
@@ -333,10 +336,27 @@ impl Model {
                 .rows
                 .row_on_screen(super::present::Anchor::at(offset).row)
                 .map(|row| super::present::RowKey::of(&self.rows, &row));
+            // The hunk the cursor is in, not merely near, while it needs the reviewer.
+            let at = match self.cursor.on {
+                On::Hunk(_) => self.hunk(),
+                On::Line { .. } => self
+                    .target()
+                    .rows()
+                    .and_then(|rows| self.rows.row_on_screen(rows.start))
+                    .and_then(|row| row.hunk),
+                On::File(_) | On::Nothing => None,
+            };
+            let on = match at
+                .filter(|&at| self.hunk_open(at))
+                .and_then(|at| self.rows.hunks.get(at))
+            {
+                Some(hunk) => Left::Reviewing(hunk.clone()),
+                None => Left::Elsewhere(self.cursor.on.clone()),
+            };
             self.places.insert(
                 path,
                 Place {
-                    on: self.cursor.on.clone(),
+                    on,
                     top,
                     key,
                     view: self.presented.view,
@@ -515,7 +535,10 @@ impl Model {
         if self.folder.is_some() {
             self.enter_mode(Mode::Diff);
             if self.diff_file().is_none() {
-                self.follow_view();
+                // The hunk the folder's diff opened at stays while it shows.
+                if !self.cursor_shows() {
+                    self.follow_view();
+                }
             } else {
                 self.focus_file_diff();
             }
@@ -532,7 +555,8 @@ impl Model {
             && let Some(hunk) = self.first_review_hunk()
         {
             self.select_hunk(hunk);
-        } else {
+        } else if !self.cursor_shows() {
+            // A selected hunk that shows keeps the view the file came back at.
             self.reveal_cursor();
         }
     }

@@ -9374,7 +9374,14 @@ fn the_view_keeps_the_place() {
     settle(&mut host);
     assert_eq!(top_line(host.model()), line, "the whole file keeps it too");
 
-    // Left in one view, the engine comes back at its line in the other, either way.
+    // Left in one view at a hunk that still needs review, the engine comes back at its line in
+    // the other, either way.
+    let open = host.model().first_review_hunk().unwrap();
+    host.update(|model| model.select_hunk_at_once(open));
+    let start = host.model().hunk_rows[open].start;
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(start)));
+    settle(&mut host);
+    let line = top_line(host.model());
     for _ in 0..2 {
         host.update(|model| model.show_file("src/format.rs"));
         host.dispatch(Action::ToggleView);
@@ -9383,6 +9390,215 @@ fn the_view_keeps_the_place() {
         settle(&mut host);
         assert_eq!(top_line(host.model()), line);
     }
+}
+
+/// A file left at a hunk already approved comes back at its first hunk that needs review, as
+/// after changes to a file approved before, while one left at a hunk or a line of one that
+/// still needs review comes back there; with nothing left to review it comes back where it was
+/// left.
+#[test]
+fn a_file_comes_back_at_what_needs_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let server = "server.go";
+    let back = |host: &mut Host| {
+        host.update(|model| model.show_file("src/format.rs"));
+        host.settle();
+        host.update(|model| model.show_file(server));
+        host.settle();
+        host.model().hunk()
+    };
+    host.update(|model| model.show_file(server));
+    host.settle();
+    // Its first hunk approved, the next two still to review.
+    let approved = 0;
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    assert_eq!(host.model().mode, Mode::Diff);
+    host.update(|model| model.select_hunk_at_once(approved));
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    assert!(!host.model().hunk_open(approved));
+    let first = host.model().open_hunk_after(None).unwrap();
+    let later = host.model().open_hunk_after(Some(first)).unwrap();
+    host.update(|model| model.select_hunk_at_once(approved));
+    assert_eq!(
+        back(&mut host),
+        Some(first),
+        "from an approved hunk, the first to review"
+    );
+    host.update(|model| model.select_hunk_at_once(later));
+    assert_eq!(
+        back(&mut host),
+        Some(later),
+        "a hunk still to review is kept"
+    );
+    // So is a line of it, where a search leaves the cursor.
+    let text = host
+        .model()
+        .rows
+        .row(host.model().hunk_rows[later].start)
+        .and_then(|row| {
+            let cell = row.cells().next()?;
+            Some(cell.code().split_whitespace().next()?.to_owned())
+        })
+        .expect("the hunk shows a line");
+    host.dispatch(Action::FocusDiff);
+    folder_search(&mut host, &text);
+    assert!(matches!(
+        host.model().cursor.on,
+        super::cursor::On::Line { .. }
+    ));
+    assert_eq!(host.model().hunk(), Some(later));
+    assert_eq!(
+        back(&mut host),
+        Some(later),
+        "a line of a hunk to review is kept"
+    );
+
+    // With every hunk approved, the place decides.
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    for _ in 0..host.model().rows.hunks.len() {
+        let Some(open) = host.model().open_hunk_after(None) else {
+            break;
+        };
+        host.update(|model| model.select_hunk_at_once(open));
+        host.present_current();
+        host.dispatch(Action::ToggleApprove);
+        host.settle();
+    }
+    assert_eq!(host.model().open_hunk_after(None), None);
+    host.update(|model| model.select_hunk_at_once(approved));
+    assert_eq!(
+        back(&mut host),
+        Some(approved),
+        "nothing to review: where it was left"
+    );
+}
+
+/// A folder's diff opens at its first hunk that needs review, as a file's does, rather than
+/// at its top: here past the hunk approved before the reviewer left it. Tab keeps it.
+#[test]
+fn a_folders_diff_opens_at_what_needs_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let open_src = |host: &mut Host| {
+        let src = folder_at(host.model(), "src");
+        host.update(|model| model.tree_move_to(src));
+        host.settle();
+        host.present_current();
+    };
+    open_src(&mut host);
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    let first = host.model().first_review_hunk().unwrap();
+    host.update(|model| model.select_hunk_at_once(first));
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.update(|model| model.show_file("server.go"));
+    host.settle();
+    open_src(&mut host);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src"));
+    let hunk = model.hunk().expect("a hunk to review is selected");
+    assert!(model.hunk_open(hunk));
+    assert_eq!(Some(hunk), model.first_review_hunk());
+    assert!(model.cursor_shows());
+    // Tab gives the diff the keys on that hunk.
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    assert_eq!(host.model().hunk(), Some(hunk));
+}
+
+/// Tab on a folder keeps the hunk its diff opened at while it shows, even where the reading
+/// line falls on another file, as under a short first file above an approved one.
+#[test]
+fn tab_keeps_the_hunk_a_folders_diff_opened_at() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let body = |by: u32| {
+        (0..30).fold(String::new(), |mut body, at| {
+            writeln!(body, "fn f{at}() -> u32 {{ {} }}", at + by).unwrap();
+            body
+        })
+    };
+    let review = crate::testing::review_of(
+        dir.path(),
+        &[
+            ("src/a.rs", "fn a() {}\n".to_owned()),
+            ("src/b.rs", body(0)),
+        ],
+        &[
+            ("src/a.rs", "fn a() { 1; }\n".to_owned()),
+            ("src/b.rs", body(1)),
+        ],
+    );
+    {
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let units = view.units_of_file("src/b.rs");
+        review.mark(&view, &units, MarkVerdict::Accepted).unwrap();
+    }
+    let mut host = Host::open(review);
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    host.present_current();
+    let hunk = host
+        .model()
+        .hunk()
+        .expect("the folder's diff opens at a hunk");
+    assert!(host.model().hunk_open(hunk));
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert_eq!(host.model().hunk(), Some(hunk));
+}
+
+/// Tab into a file that came back mid-review partway down a tall hunk keeps the view it came
+/// back at while that hunk shows, rather than going to the hunk's start.
+#[test]
+fn tab_keeps_the_view_a_file_came_back_at() {
+    use std::fmt::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let tall = (0..80).fold(String::from("fn a() {}\n"), |mut text, at| {
+        writeln!(text, "let x{at} = {at};").unwrap();
+        text
+    });
+    let review = crate::testing::review_of(
+        dir.path(),
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            ("b.rs", "fn b() {}\n".to_owned()),
+        ],
+        &[("a.rs", tall), ("b.rs", "fn b() { b(); }\n".to_owned())],
+    );
+    let mut host = Host::open(review);
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    host.update(|model| model.drag_list_to(List::Diff, scroll::rows(30)));
+    host.present_current();
+    assert_eq!(host.model().hunk(), Some(0));
+
+    host.dispatch(Action::FocusTree);
+    host.update(|model| model.show_file("b.rs"));
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.present_current();
+    let offset = host.model().diff_scroll.target();
+    assert!(offset > 0.0, "the file came back partway down its hunk");
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert_eq!(host.model().hunk(), Some(0));
+    assert!((host.model().diff_scroll.target() - offset).abs() < f64::EPSILON);
 }
 
 /// With `[diff] hunk_position = "center"`, every hunk the keys go to lands in the middle of the
@@ -9636,6 +9852,132 @@ fn a_capture_keeps_the_places_of_other_files() {
         selected_text(host.model()).contains("two"),
         "a.rs comes back at the hunk it was left at"
     );
+}
+
+/// `a.rs` with changes at `a`, `b` and `c`, `b` a few lines above `c` and far below `a`.
+fn three_hunks(a: &str, b: &str, c: &str) -> String {
+    let far = "// filler\n".repeat(20);
+    let near = "// filler\n".repeat(4);
+    formatdoc! {"
+        fn a() {{
+            {a}
+        }}
+        {far}fn b() {{
+            {b}
+        }}
+        {near}fn c() {{
+            {c}
+        }}
+    "}
+}
+
+/// A live review of `a.rs`, changed at hunks A, B and C, and of `other.rs`, under `settings`,
+/// with `a.rs`'s diff focused; returns it with the working tree.
+fn three_hunk_host(dir: &Path, settings: Settings) -> (Host, std::path::PathBuf) {
+    let (review, repo) = worktree_review_of(
+        dir,
+        &[
+            ("a.rs", &three_hunks("1", "removed_line(2);", "3")),
+            ("other.rs", &two_hunks("4", "5")),
+        ],
+        &[
+            ("a.rs", &three_hunks("one", "added_line(2);", "three")),
+            ("other.rs", &two_hunks("four", "five")),
+        ],
+    );
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file("a.rs"));
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    (host, repo)
+}
+
+/// Comes back to `a.rs` from `other.rs` after a capture of `a.rs` as `contents`.
+fn capture_away(host: &mut Host, repo: &Path, contents: &str) {
+    host.update(|model| model.show_file("other.rs"));
+    host.settle();
+    std::fs::write(repo.join("a.rs"), contents).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+}
+
+/// A hunk approved when the reviewer left the file, which a capture then changes and so
+/// reopens, gives way to the first hunk to review: it is not where they were reviewing.
+#[test]
+fn a_hunk_reopened_by_a_capture_gives_way_to_the_first_to_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = three_hunk_host(dir.path(), settings());
+    host.update(|model| model.select_hunk_at_once(1));
+    host.present_current();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.update(|model| model.select_hunk_at_once(1));
+    assert!(!host.model().hunk_open(1));
+    capture_away(
+        &mut host,
+        &repo,
+        &three_hunks("one", "added_line(22);", "three"),
+    );
+    assert!(host.model().hunk_open(1), "the change reopened it");
+    assert_eq!(host.model().hunk(), Some(0));
+}
+
+/// A hunk left while it needed review that a capture then changes is no longer surely the one
+/// the reviewer was reviewing, so the first hunk to review comes first.
+#[test]
+fn a_hunk_a_capture_changes_gives_way_to_the_first_to_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = three_hunk_host(dir.path(), settings());
+    host.update(|model| model.select_hunk_at_once(1));
+    assert!(host.model().hunk_open(1));
+    capture_away(
+        &mut host,
+        &repo,
+        &three_hunks("one", "added_line(22);", "three"),
+    );
+    assert!(host.model().hunk_open(1));
+    assert_eq!(host.model().hunk(), Some(0));
+}
+
+/// A line of a hunk to review, where a search leaves the cursor, brings the file back at that
+/// hunk while captures leave it as it was, the head side of the file changing elsewhere
+/// included; once a capture takes the hunk away and the line stays as unchanged code nearer
+/// another hunk, the first hunk to review comes first.
+#[test]
+fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    // The whole file, so that a line left behind shows as unchanged code.
+    let (mut host, repo) = three_hunk_host(dir.path(), whole_file());
+    for line in ["removed_line", "added_line"] {
+        folder_search(&mut host, line);
+        assert!(matches!(
+            host.model().cursor.on,
+            super::cursor::On::Line { .. }
+        ));
+        assert_eq!(host.model().hunk(), Some(1));
+        // A capture of an edit to C keeps hunk B as it was.
+        capture_away(
+            &mut host,
+            &repo,
+            &three_hunks("one", "added_line(2);", &format!("{line}_c")),
+        );
+        assert_eq!(host.model().hunk(), Some(1), "B, the hunk the {line} is in");
+    }
+
+    // B reverted: its old line is unchanged code now, nearest C.
+    folder_search(&mut host, "removed_line");
+    capture_away(
+        &mut host,
+        &repo,
+        &three_hunks("one", "removed_line(2);", "third"),
+    );
+    assert_eq!(host.model().rows.hunks.len(), 2);
+    assert_eq!(host.model().hunk(), Some(0), "A, the first to review");
+    folder_search(&mut host, "removed_line");
+    assert_eq!(host.model().hunk(), Some(1), "the line's nearest hunk is C");
 }
 
 /// Runs git in `repo`, as a reviewer does in their terminal.
@@ -14016,7 +14358,8 @@ fn a_capture_keeps_the_folders_diff() {
     );
 }
 
-/// `R` switching to a newer revision keeps the folder's diff the reviewer is in, from its top.
+/// `R` switching to a newer revision keeps the folder's diff the reviewer is in, at its first
+/// hunk that needs the reviewer.
 #[test]
 fn a_revision_switch_keeps_the_folders_diff() {
     let dir = tempfile::tempdir().unwrap();
@@ -14048,7 +14391,8 @@ fn a_revision_switch_keeps_the_folders_diff() {
     assert_eq!(model.folder(), Some("src"));
     assert_eq!(model.tree_node().unwrap().path, "src");
     assert_eq!(sections(model), files_under(model, "src"));
-    assert_eq!(model.hunk(), None);
+    assert!(model.hunk().is_some());
+    assert_eq!(model.hunk(), model.first_review_hunk());
     assert!(model.current_match().is_none());
     assert!(model.scrolled_from.is_none());
     host.present_current();
@@ -19211,6 +19555,45 @@ fn d_back_keeps_the_text_place() {
     assert_eq!(model.hunk().unwrap(), hunk);
     assert_eq!(model.hunk_units(), units);
     assert!((model.diff_scroll.target() - top).abs() < f64::EPSILON);
+}
+
+/// `d` back keeps the text's place on an approved hunk too while another needs review:
+/// coming back to a file's text is not coming to the file.
+#[test]
+fn d_back_keeps_a_place_on_an_approved_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.dispatch(Action::LastHunk);
+    lay_out(&mut host);
+    host.present_current();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    lay_out(&mut host);
+    host.dispatch(Action::LastHunk);
+    lay_out(&mut host);
+    let hunk = host.model().hunk().unwrap();
+    assert!(!host.model().hunk_open(hunk));
+    assert!(
+        host.model()
+            .first_review_hunk()
+            .is_some_and(|first| first != hunk)
+    );
+
+    host.present_current();
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.present_current();
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(!host.model().shows_data());
+    assert_eq!(host.model().hunk(), Some(hunk));
 }
 
 /// A JSON file the comparison cannot read exactly, here for a comment, shows its text under

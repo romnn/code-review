@@ -354,12 +354,20 @@ state
 expect "overlay":null
 key escape
 
-# A file's place is kept by row, not pixels: scrolled in one density, back up from its end, it
-# shows the same line at the top after the settings below change the density.
+# A file's place is kept by row, not pixels: scrolled in one density, back up from its end, on
+# a hunk that needs review, it shows the same line at the top after the settings below change
+# the density.
 file src/engine.rs
+key u
+key 0
+scroll 5000
 scroll -672
 state
 expect "rows":\[\{"row":27,"source":23,
+expect "hunk":2,"hunks":3,"hunk_units":\["u1-0249"\],"hunk_badges":\["Unreviewed"\]
+key escape
+state
+expect "mode":"Tree"
 file src/compat.rs
 
 # Zed's look, a setting at a time, each found by search and applied with Enter: One Dark, the
@@ -537,9 +545,9 @@ key n
 key n
 state
 expect "mode":"Diff"
-expect "target":"Diff","query":"balance","matches":11,"current":10
-expect "hunk":2,"hunks"
-expect "status":"Match 11 of 11"
+expect "target":"Diff","query":"balance","matches":11,"current":4
+expect "hunk":1,"hunks"
+expect "status":"Match 5 of 11"
 shot 11-diff-find
 key escape
 
@@ -564,14 +572,14 @@ file src/engine.rs
 
 # Side by side, `/` finds each half's code apart, the base's half first in each row, and
 # highlights a match only in its own half.
-# Step back to the first match in the hunk's head half, then to unchanged code that matches in
-# both halves, head then base, and forward again.
+# From the last hunk, the search lands on the first match in the hunk's head half; stepping
+# back reaches unchanged code that matches in both halves, head then base, and forward again.
 key 0
+action LastHunk
 key |
 key /
 key b a l a n c e
 key enter
-key shift-n
 state
 expect "effective_layout":"side-by-side"
 expect "target":"Diff","query":"balance","matches":[0-9]+,"current":[0-9]+,"current_column":"Right"

@@ -85,7 +85,7 @@ impl Model {
             let unit = self
                 .places
                 .get(&path)
-                .and_then(|place| match &place.on {
+                .and_then(|place| match place.on.cursor() {
                     super::cursor::On::Hunk(hunk) => Some(hunk.unit),
                     _ => None,
                 })

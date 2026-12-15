@@ -1292,7 +1292,8 @@ it, muted, so it never reads as code.
     the folder's diff, as lazygit does: every change of the files the tree shows of it, folded
     folders' files too. A folder showing one file uses that file's own diff. With several files,
     each appears under its path in the hunks view, and a file whose hunks all fold folds to its
-    path. Tab, `0`, a click in it or anything else that gives the diff the keys focuses the
+    path. A folder's diff opens at its first hunk that needs the reviewer, as a file's does.
+    Tab, `0`, a click in it or anything else that gives the diff the keys focuses the
     folder's diff as lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
     step through the hunks of all its files in tree order across their separators, Space, `!`
     and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
@@ -1316,7 +1317,10 @@ it, muted, so it never reads as code.
     the file no longer has opens the file at its first hunk that needs the reviewer. The place
     only says where the review opens and never marks anything.
   - *Diff*: a file opens at its first hunk that needs the reviewer, that hunk at the reading
-    line rather than the file's first line at the top. `j`/`k` step to the next
+    line rather than the file's first line at the top. A file shown before comes back at the
+    hunk the reviewer left it in while that same hunk still needs them, as after a glance at
+    another file mid-review, and otherwise, as after changes to a file approved before, at its
+    first hunk that does; only a file with nothing left to review comes back where it was left. `j`/`k` step to the next
     and previous hunk, reviewed or not, and `]`/`[` to the next and previous hunk that needs
     the reviewer; past a file's last or first one they stop and say so, naming the next file
     to review, which `n` shows. `Ctrl+D`/`Ctrl+U` scroll half a page, `Ctrl+E`/`Ctrl+Y` a line

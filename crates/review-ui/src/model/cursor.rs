@@ -352,6 +352,13 @@ impl Model {
             .min(self.rows.screen_len().saturating_sub(1))
     }
 
+    /// Whether the cursor's rows show in the diff.
+    pub(super) fn cursor_shows(&self) -> bool {
+        self.target().rows().is_some_and(|rows| {
+            crate::scroll::shows(rows, self.diff_scroll.offset(), self.grid().viewports.diff)
+        })
+    }
+
     /// Hands the cursor to the file at the reading line during a manual scroll.
     pub(super) fn follow_view(&mut self) {
         if self.mode != Mode::Diff {

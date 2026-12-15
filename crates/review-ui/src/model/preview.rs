@@ -130,8 +130,9 @@ impl Model {
         }
     }
 
-    /// Shows `preview`'s diff from its top, keeping where the reviewer was in the file that
-    /// showed before.
+    /// Shows `preview`'s diff at its first hunk that needs the reviewer, as a file's opens, or
+    /// a folder of one file at that file's place, keeping where the reviewer was in the file
+    /// that showed before.
     fn show_folder(&mut self, preview: FolderPreview) {
         let same_folder = self
             .folder
@@ -155,11 +156,12 @@ impl Model {
         self.unified_text.reset();
         self.pending_nav.reset();
         self.pending_nav.set_landing(ViewLanding::ShowFolder);
-        if let Some(path) = self.diff_file() {
-            let on = self.places.get(path).map(|place| place.on.clone());
-            self.pending_nav
-                .set_destination(Some(Destination::OpenFile(on)));
-        }
+        let place = self
+            .diff_file()
+            .and_then(|path| self.places.get(path))
+            .cloned();
+        self.pending_nav
+            .set_destination(Some(Destination::OpenFile(place)));
         self.request_layout();
         self.pump_highlights();
     }

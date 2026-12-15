@@ -111,8 +111,11 @@ pub(super) struct InstalledView {
 /// Extra follow-up action run once a newly selected file's rows install.
 #[derive(Debug)]
 pub(super) enum Destination {
-    /// Open a new text view at the remembered place or the first open hunk.
-    OpenFile(Option<super::cursor::On>),
+    /// Open a file the reviewer comes to at the place they left it, while they left it in a
+    /// hunk that still needs them or nothing in it does, else at its first hunk that does.
+    OpenFile(Option<super::Place>),
+    /// Show a file's text again at the place it was left, as `d` back from its data view does.
+    ReturnToText(Option<super::Place>),
     /// Reveal the cursor after the viewport is reprojected.
     Reveal,
     /// Select a hunk of a unit in the newly installed rows.
@@ -256,9 +259,9 @@ impl PendingNav {
         match self.destination {
             Some(Destination::OpenChanged { .. }) => {
                 self.destination = match &self.landing {
-                    Some(ViewLanding::ShowFile { place }) => Some(Destination::OpenFile(
-                        place.as_ref().map(|place| place.on.clone()),
-                    )),
+                    Some(ViewLanding::ShowFile { place }) => {
+                        Some(Destination::OpenFile(place.clone()))
+                    }
                     _ => None,
                 };
             }
@@ -1210,37 +1213,58 @@ impl Model {
         }
     }
 
+    /// Lands a text view laid out anew at `place`, where the reviewer left it. With
+    /// `review_first`, as when they come to the file, its first hunk that needs them comes
+    /// first unless they left it in a hunk that still does, as when they glanced at another
+    /// file mid-review, or nothing in it does.
+    fn open_text(&mut self, place: Option<super::Place>, review_first: bool) {
+        use super::Left;
+        use super::cursor::On;
+        if self.shows_data() {
+            return;
+        }
+        let kept = place.and_then(|place| match place.on {
+            _ if !review_first || self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
+            // The exact hunk the reviewer left while it needed them, while it still does.
+            Left::Reviewing(hunk) => self
+                .rows
+                .hunks
+                .iter()
+                .position(|shown| *shown == hunk)
+                .filter(|&at| self.hunk_open(at))
+                .map(|_| On::Hunk(hunk)),
+            Left::Elsewhere(_) => None,
+        });
+        if let Some(on) = kept {
+            let on = match on {
+                On::Hunk(hunk) => self
+                    .rows
+                    .hunk_like(&hunk)
+                    .and_then(|at| self.rows.hunks.get(at))
+                    .cloned()
+                    .map_or(On::Nothing, On::Hunk),
+                other => other,
+            };
+            self.go_to(on);
+        } else {
+            if let Some(hunk) = self
+                .first_review_hunk()
+                .and_then(|hunk| self.rows.hunks.get(hunk))
+                .cloned()
+            {
+                self.go_to(On::Hunk(hunk));
+            }
+            if let Some(offset) = self.hunk_landing() {
+                self.diff_scroll.jump(offset);
+            }
+        }
+    }
+
     fn apply_destination(&mut self, destination: Destination) {
         use super::cursor::On;
         match destination {
-            Destination::OpenFile(place) => {
-                if self.shows_data() {
-                    return;
-                }
-                if let Some(place) = place {
-                    let on = match place {
-                        On::Hunk(hunk) => self
-                            .rows
-                            .hunk_like(&hunk)
-                            .and_then(|at| self.rows.hunks.get(at))
-                            .cloned()
-                            .map_or(On::Nothing, On::Hunk),
-                        other => other,
-                    };
-                    self.go_to(on);
-                } else {
-                    if let Some(hunk) = self
-                        .first_review_hunk()
-                        .and_then(|hunk| self.rows.hunks.get(hunk))
-                        .cloned()
-                    {
-                        self.go_to(On::Hunk(hunk));
-                    }
-                    if let Some(offset) = self.hunk_landing() {
-                        self.diff_scroll.jump(offset);
-                    }
-                }
-            }
+            Destination::OpenFile(place) => self.open_text(place, true),
+            Destination::ReturnToText(place) => self.open_text(place, false),
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {
                 if self.mode == Mode::Diff
