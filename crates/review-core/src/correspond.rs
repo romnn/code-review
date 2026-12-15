@@ -1164,7 +1164,8 @@ fn splits<'a>(
     let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
     let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
     // Each file pair's two heads are parsed once, and each proof parses two hybrids of them;
-    // a split the budget cannot pay for whole stays ambiguous.
+    // a split the budget cannot pay for whole stays ambiguous, as does one whose heads do not
+    // parse.
     let mut budget = CHUNK_PROOF_BUDGET;
     let mut parsed: HashMap<usize, Option<Heads>> = HashMap::new();
     sites
@@ -1192,14 +1193,18 @@ fn splits<'a>(
                 text(older_file.new.as_ref())?,
                 text(newer_file.new.as_ref())?,
             );
-            // The two hybrids, and the two heads unless an earlier split parsed them.
+            // The budget pays for each parse that runs: the two heads, unless an earlier split
+            // parsed them, and the two hybrids, once the heads parse.
             let cost = older_text.len() + newer_text.len();
-            let cost = if parsed.contains_key(&pair) {
-                cost
-            } else {
-                2 * cost
+            let heads_cost = match parsed.get(&pair) {
+                Some(None) => return None,
+                Some(Some(_)) => 0,
+                None => cost,
             };
-            budget = budget.checked_sub(cost)?;
+            if budget < heads_cost + cost {
+                return None;
+            }
+            budget -= heads_cost;
             let heads = parsed
                 .entry(pair)
                 .or_insert_with(|| {
@@ -1208,6 +1213,7 @@ fn splits<'a>(
                     Some(Heads { older, newer })
                 })
                 .as_ref()?;
+            budget -= cost;
             let reformatted = syntax::splice_is_formatting_only(
                 language,
                 &Spliced {
