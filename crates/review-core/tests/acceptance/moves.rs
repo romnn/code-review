@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use color_eyre::eyre::{self, OptionExt as _};
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
-use review_core::analysis::{EditKind, MoveKind};
+use review_core::analysis::{EditKind, MoveKind, Unit};
 use review_core::git::MAX_TEXT_BLOB_BYTES;
 use review_core::{MoveId, UnitState};
 
@@ -505,7 +505,7 @@ fn code_crossing_only_a_closing_line_is_no_move() -> eyre::Result<()> {
         .units
         .iter()
         .filter(|unit| unit.chunk().is_some())
-        .map(|unit| unit.formatting_only())
+        .map(Unit::formatting_only)
         .collect();
     assert_that!(chunks, elements_are![eq(&false), eq(&true), eq(&false)]);
     assert_that!(view.moves(), is_empty());
@@ -749,7 +749,7 @@ fn a_copy_of_reformatted_code_is_no_move() -> eyre::Result<()> {
     assert!(
         view.units_of_file("a.rs").iter().all(|unit| analysis
             .unit(unit.index())
-            .is_some_and(|unit| unit.formatting_only())),
+            .is_some_and(Unit::formatting_only)),
         "a.rs is only reformatted"
     );
     assert_that!(view.moves(), is_empty());

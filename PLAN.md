@@ -627,9 +627,15 @@ This keeps the overriding safety rule:
   Since review, a one-to-one or split-part link may be `reformatted` on a rewrap, but the split
   that makes `piece` links stays strict, since a piece carries its mark whatever the policy; the
   proof against the reviewed revision decides the level. Its hunk says `comments rewrapped ·
-  auto-approved`, or `comments rewrapped since revision N`. Known limits: a derive that copies a
-  doc comment's line breaks (clap's `verbatim_doc_comment`) and a directive that counts lines
-  from further away (`c8 ignore next N`) see a rewrap the proof calls formatting.
+  auto-approved`, or `comments rewrapped since revision N`. It is off by default because it
+  cannot be sound: any tool that reads a comment's lines can tell a rewrap apart, and no rule
+  over comment text can know every such tool. Known cases: a derive that copies a doc comment's
+  line breaks (clap's `verbatim_doc_comment`), a macro matching doc attributes by count,
+  `line!()` and directives that count lines (`c8 ignore next N`), line-length and
+  commented-out-code lints, a pragma or inline tag that spans lines (`@jsx`, JSDoc's
+  `{@link target label}`), a doc renderer's reading of a margin or indentation (Go's code
+  blocks), and Go's line-anchored markers (`// Output:` in examples, `// Code generated … DO NOT
+  EDIT.`).
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, the status line counts them (`13 of 27 hunks reviewed ·
   6 auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a

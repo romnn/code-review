@@ -15618,11 +15618,23 @@ fn a_rewrapped_comment_is_approved_by_opting_in() {
         dir.path(),
         &[(
             "a.rs",
-            "fn a() {\n    // Waits twice as long as the last one. The scheduler\n    // caps it.\n    wait();\n}\n",
+            indoc! {"
+                fn a() {
+                    // Waits twice as long as the last one. The scheduler
+                    // caps it.
+                    wait();
+                }
+            "},
         )],
         &[(
             "a.rs",
-            "fn a() {\n    // Waits twice as long as the last one.\n    // The scheduler caps it.\n    wait();\n}\n",
+            indoc! {"
+                fn a() {
+                    // Waits twice as long as the last one.
+                    // The scheduler caps it.
+                    wait();
+                }
+            "},
         )],
     );
     let mut host = Host::open_with(review, rewraps_approved());

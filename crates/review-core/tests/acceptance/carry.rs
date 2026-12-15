@@ -1575,7 +1575,11 @@ fn a_rewrap_inside_an_approved_change_makes_no_pieces() -> eyre::Result<()> {
     )?;
     repo.commit("base")?;
     repo.branch_at("feature", "main")?;
-    repo.write("app.js", &body("  // Runs the fast\n  // path first.\n"))?;
+    let wrapped = indoc! {"
+          // Runs the fast
+          // path first.
+    "};
+    repo.write("app.js", &body(wrapped))?;
     repo.commit("drop the guard")?;
     let review = repo.review()?;
     let first = refresh(&review)?;

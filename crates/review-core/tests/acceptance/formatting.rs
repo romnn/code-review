@@ -4,6 +4,7 @@ use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::indoc;
 use review_core::ReviewPolicy;
+use review_core::analysis::Unit;
 
 use crate::common::{TestRepo, latest_analysis, refresh};
 
@@ -26,11 +27,7 @@ fn analyze_change(
 }
 
 fn formatting_flags(analysis: &review_core::analysis::Analysis) -> Vec<bool> {
-    analysis
-        .units
-        .iter()
-        .map(|unit| unit.formatting_only())
-        .collect()
+    analysis.units.iter().map(Unit::formatting_only).collect()
 }
 
 /// A wrapped Markdown paragraph follows automatic approval policy beside an edited paragraph.

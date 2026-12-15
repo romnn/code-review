@@ -1185,8 +1185,11 @@ fn prose_line(language: Language, text: &str) -> Option<(&str, &str)> {
     };
     let marker = *markers.iter().find(|marker| text.starts_with(**marker))?;
     let rest = text.get(marker.len()..)?;
-    let rest = rest.strip_suffix('\n').unwrap_or(rest);
-    let rest = rest.strip_suffix('\r').unwrap_or(rest);
+    // Only a CRLF terminator's `\r` goes.
+    let rest = match rest.strip_suffix('\n') {
+        Some(line) => line.strip_suffix('\r').unwrap_or(line),
+        None => rest,
+    };
     if rest.is_empty() {
         return Some((marker, rest));
     }
@@ -1207,15 +1210,13 @@ fn in_or_before_import(comment: &Node<'_>) -> bool {
 /// The opener of block comment `text` with the prefix each of its lines after the first opens
 /// with, and what each of its lines says, when every line reads as prose or is blank: its
 /// opener, one space after it and its closer aside, and the prefix, its indentation and in Rust,
-/// JavaScript and TypeScript its `*`, which every such line but a blank one shares byte for
+/// JavaScript and TypeScript one `*`, which every such line but a blank one shares byte for
 /// byte, as tools strip a margin only where it is the same. Go reads a `*` as the line's own,
 /// such as a list item's. Only a CRLF terminator's `\r` goes; any other byte stays.
 fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
-    let decoration: &[char] = match language {
-        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
-            &[' ', '\t', '*']
-        }
-        Language::Go => &[' ', '\t'],
+    let starred = match language {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => true,
+        Language::Go => false,
         Language::Python | Language::Json | Language::Toml | Language::Markdown => return None,
     };
     let inner = text.strip_suffix("*/")?;
@@ -1232,11 +1233,16 @@ fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
     if !first.is_empty() {
         *first = first.strip_prefix(' ')?;
     }
-    let blank = |line: &str| {
-        line.chars()
-            .all(|character| decoration.contains(&character))
+    // Indentation, one `*` where tools strip it, and the spaces after it.
+    let margin = |line: &str| {
+        let indented = line.trim_start_matches([' ', '\t']);
+        let unstarred = indented
+            .strip_prefix('*')
+            .filter(|_| starred)
+            .unwrap_or(indented);
+        line.len() - unstarred.trim_start_matches([' ', '\t']).len()
     };
-    let margin = |line: &str| line.len() - line.trim_start_matches(decoration).len();
+    let blank = |line: &str| margin(line) == line.len();
     let prefix = rest
         .iter()
         .find(|line| !blank(line))
@@ -1510,199 +1516,600 @@ mod tests {
         }
     }
 
-    /// Only a rewrap of prose is: words that change, move across a blank line or into another
-    /// kind of comment, and lines whose shape means something, such as a directive, a list item,
-    /// a trailing comment or a hard line break, compare exactly.
+    /// Changes that are no rewrap of prose: words that change, move across a blank line or into
+    /// another kind of comment, lines whose shape means something, such as a directive, a list
+    /// item, a trailing comment or a hard line break, and bytes the comment keeps.
+    const NOT_REWRAPS: &[(Language, &str, &str)] = &[
+        // Another word.
+        (
+            Language::Rust,
+            indoc! {"
+                // Waits twice as long
+                // as the last.
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits twice as long as
+                // the first.
+                fn a() {}
+            "},
+        ),
+        // A paragraph break moved.
+        (
+            Language::Rust,
+            indoc! {"
+                // One two.
+                //
+                // Three four.
+                fn a() {}
+            "},
+            indoc! {"
+                // One two.
+                // Three four.
+                //
+                fn a() {}
+            "},
+        ),
+        // From a doc comment into an ordinary one.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Waits twice
+                /// as long.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Waits twice
+                // as long.
+                fn a() {}
+            "},
+        ),
+        // A trailing comment.
+        (
+            Language::Rust,
+            indoc! {"
+                fn a() {} // waits twice
+                // as long
+            "},
+            indoc! {"
+                fn a() {} // waits
+                // twice as long
+            "},
+        ),
+        // Directives that name themselves by their first word or touch their marker.
+        (
+            Language::TypeScript,
+            indoc! {"
+                // Skip the check here
+                // eslint-disable-next-line no-console
+                log();
+            "},
+            indoc! {"
+                // Skip the check here eslint-disable-next-line
+                // no-console
+                log();
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # Long lines are fine here
+                # noqa
+                x = 1
+            "},
+            indoc! {"
+                # Long lines are fine here noqa
+                x = 1
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # The type is checked below
+                # type: ignore
+                x = 1
+            "},
+            indoc! {"
+                # The type is checked below type:
+                # ignore
+                x = 1
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Generate the mocks
+                //go:generate mockgen
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                // Generate the mocks //go:generate
+                // mockgen
+                func A() {}
+            "},
+        ),
+        (
+            Language::TypeScript,
+            indoc! {"
+                /**
+                 * Waits for the job.
+                 * @param job the job
+                 */
+                function a(job) {}
+            "},
+            indoc! {"
+                /**
+                 * Waits for the job. @param job
+                 * the job
+                 */
+                function a(job) {}
+            "},
+        ),
+        // A list item.
+        (
+            Language::Rust,
+            indoc! {"
+                // Waits for:
+                // - the job
+                // - the lock
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits for: - the job
+                // - the lock
+                fn a() {}
+            "},
+        ),
+        // A hard line break.
+        (
+            Language::Rust,
+            indoc! {"
+                /// First line\\
+                /// second line.
+                fn a() {}
+            "},
+            indoc! {"
+                /// First line\\ second
+                /// line.
+                fn a() {}
+            "},
+        ),
+        // A block comment code shares a line with.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                func A() int {
+                \treturn /* the
+                \tlimit */ 1
+                }
+            "},
+            indoc! {"
+                package a
+
+                func A() int {
+                \treturn /* the limit */ 1
+                }
+            "},
+        ),
+        // A doc comment that becomes an ordinary one.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Waits twice
+                /// as long.
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits twice as
+                // long.
+                fn a() {}
+            "},
+        ),
+        // Code fenced in the group, whose lines are literal.
+        (
+            Language::Rust,
+            indoc! {"
+                // Use it so:
+                // ```
+                // use raw bytes
+                // ```
+                fn a() {}
+            "},
+            indoc! {"
+                // Use it so:
+                // ```
+                // use raw
+                // bytes
+                // ```
+                fn a() {}
+            "},
+        ),
+        // A directive next to the group, which counts its lines.
+        (
+            Language::TypeScript,
+            indoc! {"
+                /* c8 ignore next 2 */
+                // Runs only in the browser.
+                work();
+            "},
+            indoc! {"
+                /* c8 ignore next 2 */
+                // Runs only in the
+                // browser.
+                work();
+            "},
+        ),
+        // Python reads an encoding declaration on the first two lines.
+        (
+            Language::Python,
+            indoc! {"
+                # Project notes
+                # This source uses the coding: latin-1 setting.
+                x = 1
+            "},
+            indoc! {"
+                # Project notes
+                # This source uses
+                # the coding: latin-1 setting.
+                x = 1
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # Project notes
+                # This source uses
+                # the encoding notes.
+                x = 1
+            "},
+            indoc! {"
+                # Project notes
+                # This source uses the
+                # encoding notes.
+                x = 1
+            "},
+        ),
+        // Whitespace within a line.
+        (
+            Language::Rust,
+            indoc! {"
+                // Writes to `two  spaces.txt` each
+                // time.
+                fn a() {}
+            "},
+            indoc! {"
+                // Writes to `two spaces.txt` each
+                // time.
+                fn a() {}
+            "},
+        ),
+        // Raw HTML, which may keep its line breaks.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Keep <span>red green
+                /// blue</span> together.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Keep <span>red
+                /// green blue</span> together.
+                fn a() {}
+            "},
+        ),
+        // A folding marker the comment's first word names, whatever follows its letters.
+        (
+            Language::Python,
+            indoc! {"
+                import a
+
+
+                # Keep the marker name
+                # endregion's spelling.
+                x = 1
+            "},
+            indoc! {"
+                import a
+
+
+                # Keep the marker name endregion's
+                # spelling.
+                x = 1
+            "},
+        ),
+        // cgo's preamble is C, before `import "C"` or its spec.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Retry counts it
+                // twice and then
+                // stops.
+                import \"C\"
+            "},
+            indoc! {"
+                package a
+
+                // Retry counts it twice
+                // and then stops.
+                import \"C\"
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                import (
+                \t// Retry counts it
+                \t// twice and then
+                \t// stops.
+                \t\"C\"
+                )
+            "},
+            indoc! {"
+                package a
+
+                import (
+                \t// Retry counts it twice
+                \t// and then stops.
+                \t\"C\"
+                )
+            "},
+        ),
+        // Trailing spaces, which a code span keeps.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Open `alpha 
+                /// beta file` first.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Open `alpha beta file` first.
+                fn a() {}
+            "},
+        ),
+        // Two spaces end a block comment's line in a hard break.
+        (
+            Language::TypeScript,
+            indoc! {"
+                /**
+                 * Waits for it.  
+                 * Then stops.
+                 */
+                function a() {}
+            "},
+            indoc! {"
+                /**
+                 * Waits for it. Then stops.
+                 */
+                function a() {}
+            "},
+        ),
+        // Go reads a block comment's `*` as its own, here a list.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the cache.
+                  * Starts the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                  Opens the cache.
+                  Starts the timer.
+                */
+                func A() {}
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the
+                  * cache and the
+                  * timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the cache
+                  * and the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // Rustdoc strips a margin of stars only where every line has the same.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 * Opens the cache.
+                 * Starts the timer.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 * Opens the cache.
+                  * Starts the timer.
+                 */
+                fn a() {}
+            "},
+        ),
+        // A second star, which rustdoc leaves for a list item.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 ** See the
+                 ** raw bytes for details.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 ** See the raw bytes
+                 ** for details.
+                 */
+                fn a() {}
+            "},
+        ),
+        // A bare carriage return at the end of the file.
+        (
+            Language::Rust,
+            indoc! {"
+                //! Alpha beta
+                //! gamma delta.\r"},
+            "//! Alpha beta gamma delta.",
+        ),
+        // A bare carriage return, which Rust refuses in a doc comment.
+        (
+            Language::Rust,
+            indoc! {"
+                /** Open the file. */
+                fn a() {}
+            "},
+            indoc! {"
+                /** Open the file. \r*/
+                fn a() {}
+            "},
+        ),
+        (
+            Language::Rust,
+            indoc! {"
+                /// Open the\r\r
+                /// file.\r
+                fn a() {}\r
+            "},
+            indoc! {"
+                /// Open the file.\r
+                fn a() {}\r
+            "},
+        ),
+        // A blank line keeps its bytes, a margin of stars with them.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 * Opens the
+                 * cache.
+                 *
+                 * Then stops.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 * Opens the cache.
+
+                 * Then stops.
+                 */
+                fn a() {}
+            "},
+        ),
+        // Go reads an indented paragraph as a code block.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                Opens the cache
+                and the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                 Opens the cache
+                 and the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // A margin is the comment's own, even where every line has it.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                Opens the cache
+                and the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                 Waits for it.
+
+                 Opens the cache and
+                 the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // Go takes a paragraph of one line for a heading.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Waits for it.
+                //
+                // Retry Limits
+                //
+                // Stops at a minute.
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                // Waits for it.
+                //
+                // Retry
+                // Limits
+                //
+                // Stops at a minute.
+                func A() {}
+            "},
+        ),
+    ];
+
+    /// Only a rewrap of prose is one.
     #[test]
     fn only_prose_is_rewrapped() {
-        let cases = [
-            // Another word.
-            (
-                Language::Rust,
-                "// Waits twice as long\n// as the last.\nfn a() {}\n",
-                "// Waits twice as long as\n// the first.\nfn a() {}\n",
-            ),
-            // A paragraph break moved.
-            (
-                Language::Rust,
-                "// One two.\n//\n// Three four.\nfn a() {}\n",
-                "// One two.\n// Three four.\n//\nfn a() {}\n",
-            ),
-            // From a doc comment into an ordinary one.
-            (
-                Language::Rust,
-                "/// Waits twice\n/// as long.\nfn a() {}\n",
-                "/// Waits twice\n// as long.\nfn a() {}\n",
-            ),
-            // A trailing comment.
-            (
-                Language::Rust,
-                "fn a() {} // waits twice\n// as long\n",
-                "fn a() {} // waits\n// twice as long\n",
-            ),
-            // Directives that name themselves by their first word or touch their marker.
-            (
-                Language::TypeScript,
-                "// Skip the check here\n// eslint-disable-next-line no-console\nlog();\n",
-                "// Skip the check here eslint-disable-next-line\n// no-console\nlog();\n",
-            ),
-            (
-                Language::Python,
-                "# Long lines are fine here\n# noqa\nx = 1\n",
-                "# Long lines are fine here noqa\nx = 1\n",
-            ),
-            (
-                Language::Python,
-                "# The type is checked below\n# type: ignore\nx = 1\n",
-                "# The type is checked below type:\n# ignore\nx = 1\n",
-            ),
-            (
-                Language::Go,
-                "package a\n\n// Generate the mocks\n//go:generate mockgen\nfunc A() {}\n",
-                "package a\n\n// Generate the mocks //go:generate\n// mockgen\nfunc A() {}\n",
-            ),
-            (
-                Language::TypeScript,
-                "/**\n * Waits for the job.\n * @param job the job\n */\nfunction a(job) {}\n",
-                "/**\n * Waits for the job. @param job\n * the job\n */\nfunction a(job) {}\n",
-            ),
-            // A list item.
-            (
-                Language::Rust,
-                "// Waits for:\n// - the job\n// - the lock\nfn a() {}\n",
-                "// Waits for: - the job\n// - the lock\nfn a() {}\n",
-            ),
-            // A hard line break.
-            (
-                Language::Rust,
-                "/// First line\\\n/// second line.\nfn a() {}\n",
-                "/// First line\\ second\n/// line.\nfn a() {}\n",
-            ),
-            // A block comment code shares a line with.
-            (
-                Language::Go,
-                "package a\n\nfunc A() int {\n\treturn /* the\n\tlimit */ 1\n}\n",
-                "package a\n\nfunc A() int {\n\treturn /* the limit */ 1\n}\n",
-            ),
-            // A doc comment that becomes an ordinary one.
-            (
-                Language::Rust,
-                "/// Waits twice\n/// as long.\nfn a() {}\n",
-                "// Waits twice as\n// long.\nfn a() {}\n",
-            ),
-            // Code fenced in the group, whose lines are literal.
-            (
-                Language::Rust,
-                "// Use it so:\n// ```\n// use raw bytes\n// ```\nfn a() {}\n",
-                "// Use it so:\n// ```\n// use raw\n// bytes\n// ```\nfn a() {}\n",
-            ),
-            // A directive next to the group, which counts its lines.
-            (
-                Language::TypeScript,
-                "/* c8 ignore next 2 */\n// Runs only in the browser.\nwork();\n",
-                "/* c8 ignore next 2 */\n// Runs only in the\n// browser.\nwork();\n",
-            ),
-            // Python reads an encoding declaration on the first two lines.
-            (
-                Language::Python,
-                "# Project notes\n# This source uses the coding: latin-1 setting.\nx = 1\n",
-                "# Project notes\n# This source uses\n# the coding: latin-1 setting.\nx = 1\n",
-            ),
-            (
-                Language::Python,
-                "# Project notes\n# This source uses\n# the encoding notes.\nx = 1\n",
-                "# Project notes\n# This source uses the\n# encoding notes.\nx = 1\n",
-            ),
-            // Whitespace within a line.
-            (
-                Language::Rust,
-                "// Writes to `two  spaces.txt` each\n// time.\nfn a() {}\n",
-                "// Writes to `two spaces.txt` each\n// time.\nfn a() {}\n",
-            ),
-            // Raw HTML, which may keep its line breaks.
-            (
-                Language::Rust,
-                "/// Keep <span>red green\n/// blue</span> together.\nfn a() {}\n",
-                "/// Keep <span>red\n/// green blue</span> together.\nfn a() {}\n",
-            ),
-            // A folding marker the comment's first word names, whatever follows its letters.
-            (
-                Language::Python,
-                "import a\n\n\n# Keep the marker name\n# endregion's spelling.\nx = 1\n",
-                "import a\n\n\n# Keep the marker name endregion's\n# spelling.\nx = 1\n",
-            ),
-            // cgo's preamble is C, before `import "C"` or its spec.
-            (
-                Language::Go,
-                "package a\n\n// Retry counts it\n// twice and then\n// stops.\nimport \"C\"\n",
-                "package a\n\n// Retry counts it twice\n// and then stops.\nimport \"C\"\n",
-            ),
-            (
-                Language::Go,
-                "package a\n\nimport (\n\t// Retry counts it\n\t// twice and then\n\t// stops.\n\t\"C\"\n)\n",
-                "package a\n\nimport (\n\t// Retry counts it twice\n\t// and then stops.\n\t\"C\"\n)\n",
-            ),
-            // Trailing spaces, which a code span keeps.
-            (
-                Language::Rust,
-                "/// Open `alpha \n/// beta file` first.\nfn a() {}\n",
-                "/// Open `alpha beta file` first.\nfn a() {}\n",
-            ),
-            // Two spaces end a block comment's line in a hard break.
-            (
-                Language::TypeScript,
-                "/**\n * Waits for it.  \n * Then stops.\n */\nfunction a() {}\n",
-                "/**\n * Waits for it. Then stops.\n */\nfunction a() {}\n",
-            ),
-            // Go reads a block comment's `*` as its own, here a list.
-            (
-                Language::Go,
-                "package a\n\n/*\n  * Opens the cache.\n  * Starts the timer.\n*/\nfunc A() {}\n",
-                "package a\n\n/*\n  Opens the cache.\n  Starts the timer.\n*/\nfunc A() {}\n",
-            ),
-            // Rustdoc strips a margin of stars only where every line has the same.
-            (
-                Language::Rust,
-                "/**\n * Opens the cache.\n * Starts the timer.\n */\nfn a() {}\n",
-                "/**\n * Opens the cache.\n  * Starts the timer.\n */\nfn a() {}\n",
-            ),
-            // A bare carriage return, which Rust refuses in a doc comment.
-            (
-                Language::Rust,
-                "/** Open the file. */\nfn a() {}\n",
-                "/** Open the file. \r*/\nfn a() {}\n",
-            ),
-            (
-                Language::Rust,
-                "/// Open the\r\r\n/// file.\r\nfn a() {}\r\n",
-                "/// Open the file.\r\nfn a() {}\r\n",
-            ),
-            // A blank line keeps its bytes, a margin of stars with them.
-            (
-                Language::Rust,
-                "/**\n * Opens the\n * cache.\n *\n * Then stops.\n */\nfn a() {}\n",
-                "/**\n * Opens the cache.\n\n * Then stops.\n */\nfn a() {}\n",
-            ),
-            // Go reads an indented paragraph as a code block.
-            (
-                Language::Go,
-                "package a\n\n/*\nWaits for it.\n\nOpens the cache\nand the timer.\n*/\nfunc A() {}\n",
-                "package a\n\n/*\nWaits for it.\n\n Opens the cache\n and the timer.\n*/\nfunc A() {}\n",
-            ),
-            // A margin is the comment's own, even where every line has it.
-            (
-                Language::Go,
-                "package a\n\n/*\nWaits for it.\n\nOpens the cache\nand the timer.\n*/\nfunc A() {}\n",
-                "package a\n\n/*\n Waits for it.\n\n Opens the cache and\n the timer.\n*/\nfunc A() {}\n",
-            ),
-            // Go takes a paragraph of one line for a heading.
-            (
-                Language::Go,
-                "package a\n\n// Waits for it.\n//\n// Retry Limits\n//\n// Stops at a minute.\nfunc A() {}\n",
-                "package a\n\n// Waits for it.\n//\n// Retry\n// Limits\n//\n// Stops at a minute.\nfunc A() {}\n",
-            ),
-        ];
-        for (language, before, after) in cases {
+        for &(language, before, after) in NOT_REWRAPS {
             assert!(!rewrap(language, before, after), "{language:?}: {after}");
         }
     }
