@@ -1485,43 +1485,13 @@ fn approved_reindent(repo: &TestRepo) -> eyre::Result<Review> {
     Ok(review)
 }
 
-/// An edit inside an approved re-indent splits it: the pieces the same as their part of the
-/// approved change keep its mark, so only the edit needs review, and later only lines inserted
-/// inside a piece do, beside an edit elsewhere in the file; the removed guard's lines keep
-/// theirs throughout. The insertion stays clear of every other unit's context, which a unit
-/// needs unchanged to keep its mark.
+/// A formatter's edit inside an approved re-indent splits it: the pieces the same as their part
+/// of the approved change keep its mark, beside an edit elsewhere in the file, so only the
+/// reformatted statement and that edit need review; the removed guard's lines keep theirs.
 #[test]
-fn the_unchanged_pieces_of_a_split_keep_their_mark() -> eyre::Result<()> {
+fn the_unchanged_pieces_of_a_reformatted_split_keep_their_mark() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
     let review = approved_reindent(&repo)?;
-    repo.write(
-        "app.js",
-        indoc! {"
-            const mode = 1;
-            const speed = 2;
-
-            function main(enabled) {
-              a1();
-              a2();
-              a3();
-              a4();
-              a5();
-              a6();
-              run(fast);
-              b1();
-              b2();
-              b3();
-            }
-        "},
-    )?;
-    repo.commit("join a call")?;
-    let second = refresh(&review)?;
-    assert_that!(open_units(&review, second)?, elements_are![eq("  run(fast);\n")]);
-    let history = review.history()?;
-    let units = summaries(&history, second)?;
-    let call = find(&units, "run(fast)")?.id;
-    review.mark(&history.view(second)?, &[call], MarkVerdict::Accepted)?;
-
     repo.write(
         "app.js",
         indoc! {"
@@ -1532,8 +1502,6 @@ fn the_unchanged_pieces_of_a_split_keep_their_mark() -> eyre::Result<()> {
               a1();
               a2();
               a3();
-              // Why a4 waits.
-              wait();
               a4();
               a5();
               a6();
@@ -1544,75 +1512,11 @@ fn the_unchanged_pieces_of_a_split_keep_their_mark() -> eyre::Result<()> {
             }
         "},
     )?;
-    repo.commit("insert inside a piece, and edit elsewhere")?;
-    let third = refresh(&review)?;
-    let open: Vec<Vec<String>> = open_units(&review, third)?
-        .iter()
-        .map(|added| added.lines().map(|line| line.trim().to_owned()).collect())
-        .collect();
-    assert_that!(
-        open,
-        unordered_elements_are![
-            elements_are![eq("// Why a4 waits."), eq("wait();")],
-            elements_are![eq("const mode = 2;")]
-        ]
-    );
-    Ok(())
-}
-
-/// A split of an approved change that is no re-indent carries nothing: its lines do not pair
-/// one for one, so a piece of it is no part of what was reviewed, as when the change keeps a
-/// line it replaced.
-#[test]
-fn a_split_of_a_change_that_is_no_reindent_carries_nothing() -> eyre::Result<()> {
-    let repo = TestRepo::new()?;
-    repo.write(
-        "src/lib.rs",
-        indoc! {"
-            fn f() {
-                alpha();
-                beta();
-                gamma();
-                delta();
-            }
-        "},
-    )?;
-    repo.commit("base")?;
-    repo.branch_at("feature", "main")?;
-    repo.write(
-        "src/lib.rs",
-        indoc! {"
-            fn f() {
-                xray();
-                yankee();
-                zulu();
-                whiskey();
-            }
-        "},
-    )?;
-    repo.commit("replace")?;
-    let review = repo.review()?;
-    let first = refresh(&review)?;
-    mark_all(&review, first, MarkVerdict::Accepted)?;
-
-    repo.write(
-        "src/lib.rs",
-        indoc! {"
-            fn f() {
-                    alpha();
-                yankee();
-                zulu();
-                whiskey();
-            }
-        "},
-    )?;
-    repo.commit("keep alpha")?;
+    repo.commit("join a call, and edit elsewhere")?;
     let second = refresh(&review)?;
-    let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(2));
-    assert!(
-        units.iter().all(|unit| !is_reviewed(unit.state)),
-        "{units:#?}"
+    assert_that!(
+        open_units(&review, second)?,
+        unordered_elements_are![eq("  run(fast);\n"), eq("const mode = 2;\n")]
     );
     Ok(())
 }
@@ -1660,11 +1564,10 @@ fn moved_pieces_of_a_split_need_review() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Pieces of an approved re-indent with a line between them back at its base indentation need
-/// review again: that line is no change, so no unit shows it, but it changes what the pieces
-/// around it mean, as any unit's changed context does.
+/// Lines inserted inside an approved re-indent reopen its pieces: they can put the pieces in
+/// another scope, as here, and no proof shows that they do not.
 #[test]
-fn pieces_around_a_restored_line_need_review() -> eyre::Result<()> {
+fn a_split_by_inserted_lines_needs_review() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
     let review = approved_reindent(&repo)?;
     repo.write(
@@ -1676,9 +1579,11 @@ fn pieces_around_a_restored_line_need_review() -> eyre::Result<()> {
             function main(enabled) {
               a1();
               a2();
-                a3();
+              function later() {
+              a3();
               a4();
               a5();
+              }
               a6();
               run(
                 fast
@@ -1689,13 +1594,75 @@ fn pieces_around_a_restored_line_need_review() -> eyre::Result<()> {
             }
         "},
     )?;
-    repo.commit("restore a line")?;
+    repo.commit("wrap three calls")?;
     let second = refresh(&review)?;
     let open = open_units(&review, second)?;
-    for call in ["a1();", "a4();"] {
+    for call in ["a1();", "a3();", "b1();"] {
         assert!(
             open.iter().any(|added| added.contains(call)),
             "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Pieces of a reformatted split whose change another function repeats in the same context
+/// need review, as a whole unit repeated so does: nothing tells which run is which.
+#[test]
+fn indistinguishable_pieces_of_a_split_need_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let function = |name: &str, body: &str| {
+        formatdoc! {"
+            function {name}(enabled) {{
+              setup();
+              setup();
+              setup();
+            {body}  teardown();
+              teardown();
+              teardown();
+            }}
+        "}
+    };
+    let guarded = indoc! {"
+          if (enabled) {
+            a1();
+            run(
+              fast
+            );
+            b1();
+          }
+    "};
+    let flat = indoc! {"
+          a1();
+          run(
+            fast
+          );
+          b1();
+    "};
+    let joined = indoc! {"
+          a1();
+          run(fast);
+          b1();
+    "};
+    let file = |body: &str| [function("one", body), function("two", body)].join("\n");
+    repo.write("app.js", &file(guarded))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("app.js", &file(flat))?;
+    repo.commit("drop the guards")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("app.js", &file(joined))?;
+    repo.commit("join the calls")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    for call in ["a1();", "b1();"] {
+        assert_that!(
+            open.iter().filter(|added| added.contains(call)).count(),
+            eq(2),
+            "{call}: {open:?}"
         );
     }
     Ok(())

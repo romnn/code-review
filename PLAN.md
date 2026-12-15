@@ -754,22 +754,23 @@ branch when one exists. Otherwise it is the last revision recorded.
 6. **Ambiguity reopens**: a unit with several candidate predecessors (merges), a predecessor with
    several candidate successors (splits), or no positional candidate at all has no unchanged
    correspondence. Content equality without positional correspondence, such as an identical edit
-   appearing elsewhere in the file, never carries a mark. One split carries: an edit inside a
-   re-indent, which code alignment shows as a run of lines each re-indented one for one, cuts
-   it into pieces. When the head's context around the re-indent, mapped exactly, still adjoins
-   its first and last successor, and only those successors and lines inserted anew lie between
-   them, each successor that is the same re-indent of a run of the same base lines, its head
-   lines the older head's at the same place in the change, is a **piece** of the older unit.
-   It inherits the older unit's review state, but it is not the whole unit, so no delta, note
-   or held key follows it; the edit, the inserted lines and any other piece need review. Pieces
-   that moved, or that a line restored to its base sits between, reopen.
+   appearing elsewhere in the file, never carries a mark. One split carries: a formatter's edit
+   inside a re-indent, which code alignment shows as a run of re-indented lines of its own,
+   cuts it into pieces. When the head's context around the re-indent, mapped exactly, still
+   adjoins its first and last successor, and the head lines from the first to the last are its
+   own with nothing but formatting changed, by the formatting proof, each successor that is the
+   same change of a run of the same base lines, its head lines the older head's at the same
+   place in the change and its change distinguishable as a whole unit's must be, is a
+   **piece** of the older unit. It inherits the older unit's review state, but it is not the
+   whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
+   Lines inserted inside the re-indent reopen it: they can put its lines in another scope.
 
 Correspondences chain across revisions, so each unit knows its **last reviewed predecessor**: the
 nearest earlier unit in its chain with a mark, even if intermediate revisions were never reviewed.
 A unit then is:
 
-- **reviewed** when every link back to that marked predecessor is unchanged and no explicit
-  `unseen` mark lies on the chain;
+- **reviewed** when every link back to that marked predecessor is unchanged, or a piece of the
+  unit before it, and no explicit `unseen` mark lies on the chain;
 - **changed since reviewed** otherwise. When the file's base and the chunk's base lines are the
   same as reviewed and every link back is one-to-one and trusted, it shows what changed on top of
   the reviewed change, as lazygit shows unstaged changes on top of staged ones: the reviewed

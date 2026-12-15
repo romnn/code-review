@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- An edit inside an approved change that re-indents code, such as a formatter joining one call
-  in a block whose wrapper was removed, no longer reopens the whole change: the re-indented
-  lines it left as they were keep their approval, and only the edited lines need review.
+- A formatter's edit inside an approved change that re-indents code, such as joining one call in
+  a block whose wrapper was removed, no longer reopens the whole change: the re-indented lines it
+  left as they were keep their approval, and only the reformatted lines need review.
 - The file header takes two rows: the whole path on the first, whenever its row can hold it,
   and the selected hunk's scopes, label and the file's details on the second, instead of
   shortening the path to make room for them beside it.

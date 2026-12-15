@@ -56,7 +56,7 @@ pub enum UnitState {
         /// The unit the `unseen` mark was made on.
         marked: UnitId,
     },
-    /// Reviewed: marked here, or every link back to the mark is unchanged.
+    /// Reviewed: marked here, or every link back to the mark is unchanged or a piece.
     Reviewed {
         /// The verdict.
         verdict: Verdict,

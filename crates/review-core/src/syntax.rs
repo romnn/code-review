@@ -484,6 +484,40 @@ impl ParsedFile {
     }
 }
 
+/// One version of a file in [`splice_is_formatting_only`]: its text, its canonical form, and the
+/// bytes that change.
+pub(crate) struct Spliced<'a> {
+    pub text: &'a str,
+    pub canonical: &'a [u8],
+    pub range: Range<usize>,
+}
+
+/// Whether replacing `old`'s bytes with `new`'s changes nothing but formatting: each version
+/// with the other's bytes put in has its own canonical form.
+pub(crate) fn splice_is_formatting_only(
+    language: Language,
+    old: &Spliced<'_>,
+    new: &Spliced<'_>,
+) -> bool {
+    let splice = |into: &Spliced<'_>, from: &Spliced<'_>| {
+        let with = from.text.get(from.range.clone())?;
+        Some(
+            [
+                into.text.get(..into.range.start)?,
+                with,
+                into.text.get(into.range.end..)?,
+            ]
+            .concat(),
+        )
+    };
+    let keeps = |into: &Spliced<'_>, from: &Spliced<'_>| {
+        splice(into, from)
+            .and_then(|text| parse(language, &text)?.canonical)
+            .is_some_and(|canonical| canonical == into.canonical)
+    };
+    keeps(old, new) && keeps(new, old)
+}
+
 /// Parses `source` as `language`.
 ///
 /// Returns `None` when the parser fails entirely.
