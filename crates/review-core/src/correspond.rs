@@ -279,7 +279,7 @@ struct Endpoints<'o, 'n> {
 /// formatting, by evidence between the two revisions alone: the same base file and head path
 /// and mode, the base lines the marked change replaced or a run of them where it pairs base and
 /// head lines one for one, and the two-way splice proof between the two heads. The proofs share
-/// the heads they parse and one budget, in order, and read each pair of heads as they come to it.
+/// the heads they parse and one budget, in order, and read a file's heads as they come to it.
 ///
 /// A [`Reformatted`](LinkKind::Reformatted) link proves only what its two revisions show; what
 /// lies around the change since can make the formatting matter, so the reviewed revision must
@@ -293,31 +293,34 @@ pub(crate) fn reformatted_since(
     current: Diff<'_>,
     units: &[Reformatting<'_>],
 ) -> Result<Vec<bool>, Error> {
-    // The texts of the pair of heads the last proof read, which the next unit of the same file
-    // shares; nothing is read once the budget is spent.
+    // The texts of the current file the units come to in order, its head and the marked heads
+    // its units are proven against. Its head is read first: no proof against it costs less than
+    // its length, so the marked head is not read when the budget cannot pay that.
     let mut texts = Texts::default();
-    let mut read = None;
+    let mut file = None;
     let mut proofs = Proofs::new();
     let mut proven = Vec::with_capacity(units.len());
     for unit in units {
-        let found = endpoints(unit.marked, unit.marked_unit, current, unit.unit)
-            .filter(|_| proofs.budget > 0);
-        let Some(found) = found else {
+        let Some(found) = endpoints(unit.marked, unit.marked_unit, current, unit.unit) else {
             proven.push(false);
             continue;
         };
-        let oid = |file: &FileChange| file.new.as_ref().map(|side| side.oid.clone());
-        let pair = (oid(found.marked_file), oid(found.file));
-        if read.as_ref() != Some(&pair) {
+        let (Some(head), Some(marked)) = (&found.file.new, &found.marked_file.new) else {
+            proven.push(false);
+            continue;
+        };
+        if file.as_ref() != Some(&head.oid) {
             texts = Texts::default();
-            for side in [&found.marked_file.new, &found.file.new]
-                .into_iter()
-                .flatten()
-            {
-                texts.get(git.blobs(), &side.oid)?;
-            }
-            read = Some(pair);
+            file = Some(head.oid.clone());
         }
+        let affordable = texts
+            .get(git.blobs(), &head.oid)?
+            .is_some_and(|text| text.len() <= proofs.budget);
+        if !affordable {
+            proven.push(false);
+            continue;
+        }
+        texts.get(git.blobs(), &marked.oid)?;
         proven.push(proofs.reformatted(
             &texts,
             found.marked_file,
