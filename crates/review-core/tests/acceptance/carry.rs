@@ -2105,6 +2105,53 @@ fn approved_code_moved_between_identical_guards_needs_review() -> eyre::Result<(
     Ok(())
 }
 
+/// Approved code moved with its context from one bare block into the next needs review: each
+/// block binds its own `target`, and the blocks are told apart by where they open.
+/// The runs around the call are longer than the opener lines between the blocks, so the diff
+/// keeps the code's lines and moves the opener instead.
+#[test]
+fn approved_code_moved_between_bare_blocks_needs_review() -> eyre::Result<()> {
+    let body = |call: &str| {
+        formatdoc! {"
+                    c1();
+                    c2();
+                    c3();
+                    c4();
+                    c5();
+            {call}        d1();
+                    d2();
+                    d3();
+                    d4();
+                    d5();
+        "}
+    };
+    let file = |first: &str, second: &str| {
+        formatdoc! {"
+            fn main() {{
+                {{
+                    let target = first();
+            {first}    }}
+                {{
+                    let target = second();
+            {second}    }}
+            }}
+        "}
+    };
+    let call = "        reviewed(target);\n";
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "src/main.rs",
+        [
+            &file(&body(""), ""),
+            &file(&body(call), ""),
+            &file("", &body(call)),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
 /// Approved code moved from the first of two `if (ready)` blocks into the second, which a
 /// formatter rewrote in one changed region with the first, needs review: the region holds both
 /// blocks' first lines, so it cannot tell which one the code is in.
@@ -2382,8 +2429,9 @@ fn approved_code_moved_in_an_unsupported_language_keeps_its_mark() -> eyre::Resu
     Ok(())
 }
 
-/// A file renamed into another language and edited elsewhere has no placement to compare,
-/// as its two heads parse in different grammars, so its approved code needs review again.
+/// A file renamed into another language, edited elsewhere or byte for byte the same, has no
+/// placement to compare, as its two heads parse in different grammars, so its approved code
+/// needs review again.
 #[test]
 fn approved_code_in_a_file_renamed_to_another_language_needs_review() -> eyre::Result<()> {
     let file = |first: &str, call: &str| {
@@ -2399,20 +2447,26 @@ fn approved_code_in_a_file_renamed_to_another_language_needs_review() -> eyre::R
             }}
         "}
     };
-    let repo = TestRepo::new()?;
-    repo.write("app.js", &file("start(1);", ""))?;
-    repo.commit("base")?;
-    repo.branch_at("feature", "main")?;
-    repo.write("app.js", &file("start(1);", "  reviewed();\n"))?;
-    repo.commit("feature")?;
-    let review = repo.review()?;
-    let first = refresh(&review)?;
-    mark_all(&review, first, MarkVerdict::Accepted)?;
-    repo.git(&["mv", "app.js", "app.ts"])?;
-    repo.write("app.ts", &file("start(2);", "  reviewed();\n"))?;
-    repo.commit("rename and edit")?;
-    let second = refresh(&review)?;
-    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    // The name the file starts under, and its first statement after the rename.
+    for (from, first) in [("app.js", "start(2);"), ("app.jsx", "start(1);")] {
+        let repo = TestRepo::new()?;
+        repo.write(from, &file("start(1);", ""))?;
+        repo.commit("base")?;
+        repo.branch_at("feature", "main")?;
+        repo.write(from, &file("start(1);", "  reviewed();\n"))?;
+        repo.commit("feature")?;
+        let review = repo.review()?;
+        let older = refresh(&review)?;
+        mark_all(&review, older, MarkVerdict::Accepted)?;
+        repo.git(&["mv", from, "app.ts"])?;
+        repo.write("app.ts", &file(first, "  reviewed();\n"))?;
+        repo.commit("rename")?;
+        let newer = refresh(&review)?;
+        assert!(
+            !is_reviewed(state_of(&review, newer, "reviewed")?),
+            "{from} renamed to app.ts"
+        );
+    }
     Ok(())
 }
 

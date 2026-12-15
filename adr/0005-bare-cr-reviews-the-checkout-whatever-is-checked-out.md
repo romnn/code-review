@@ -173,6 +173,12 @@ the work has landed.
   children.
   Owners inside one changed unit, such as a new file approved whole and then split into
   functions, are left to [#257](https://github.com/romnn/code-review/issues/257).
+  A block used as a Rust `if` guard is compared without its items, so a changed call in it does
+  not reopen the code the guard runs.
+  An interpolated string is compared as text, so code moved between its interpolations keeps
+  its mark.
+  Two constructs of one kind rewritten so that each changed region holds one opener can be paired
+  wrongly, so code moved from one to the other keeps its mark.
 - A pull request into a long-lived branch, such as `release/1.2`, cut from older history of
   the default branch than the checkout has, is compared with the default branch, labeled; the
   pull request's own diff is `cr <number>`'s.

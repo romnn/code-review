@@ -1181,50 +1181,6 @@ fn classify(
     texts: &Texts,
     placements: &mut Placements<'_>,
 ) -> LinkKind {
-    let kind = kind_by_text(older, newer, maps, rules, proofs, texts);
-    let gated = matches!(
-        kind,
-        LinkKind::Unchanged | LinkKind::Reformatted | LinkKind::Changed
-    );
-    if rules != Rules::Current || !gated {
-        return kind;
-    }
-    let (Some(older_unit), Some(newer_unit)) = (
-        older.analysis.unit(older.unit),
-        newer.analysis.unit(newer.unit),
-    ) else {
-        return kind;
-    };
-    let (Some(older_file), Some(newer_file)) = (
-        older.analysis.file_of(older_unit),
-        newer.analysis.file_of(newer_unit),
-    ) else {
-        return kind;
-    };
-    let (UnitKind::Chunk(older_chunk), UnitKind::Chunk(newer_chunk)) =
-        (&older_unit.kind, &newer_unit.kind)
-    else {
-        return kind;
-    };
-    let mut placed = |side, older: LineRange, newer: LineRange| {
-        placements.placed(side, maps, (older_file, older), (newer_file, newer))
-    };
-    let alike = placed(FileSide::Head, older_chunk.new, newer_chunk.new)
-        && (kind != LinkKind::Unchanged
-            || placed(FileSide::Base, older_chunk.old, newer_chunk.old));
-    if alike { kind } else { LinkKind::Untrusted }
-}
-
-/// How `newer`'s unit corresponds to `older`'s, a one-to-one link in a file pair with line maps
-/// `maps`, by the text checks alone.
-fn kind_by_text(
-    older: &mut Side<'_, '_>,
-    newer: &mut Side<'_, '_>,
-    maps: &SideMaps,
-    rules: Rules,
-    proofs: &mut Proofs,
-    texts: &Texts,
-) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
         newer.analysis.unit(newer.unit),
@@ -1239,71 +1195,29 @@ fn kind_by_text(
     };
     match (&older_unit.kind, &newer_unit.kind) {
         (UnitKind::Chunk(older_chunk), UnitKind::Chunk(newer_chunk)) => {
-            if older_chunk.removed != newer_chunk.removed || older_chunk.added != newer_chunk.added
-            {
-                return if rules == Rules::Current && reformatted(older, newer, maps, proofs, texts)
-                {
-                    LinkKind::Reformatted
-                } else {
-                    LinkKind::Changed
-                };
-            }
-            let base_unchanged = same_entry(older_file.old.as_ref(), newer_file.old.as_ref());
-            let head_side = if base_unchanged {
-                HeadSide::Mode
-            } else {
-                HeadSide::PathAndMode
-            };
-            if !stable_head(older_file, newer_file, head_side) {
-                return LinkKind::Untrusted;
-            }
-            // The context must stay the same, but for list items inserted where upstream inserted
-            // too: their proof checks the side away from upstream's lines instead.
-            let same_context = older_chunk.context == newer_chunk.context;
-            let head_exact = exact(
-                maps.head.as_ref(),
-                older_file.new.is_some(),
-                newer_file.new.is_some(),
-                older_chunk.new,
-                newer_chunk.new,
+            let ends = |unit, chunk, file| ChunkEnd { unit, chunk, file };
+            let kind = chunks_by_text(
+                (older, ends(older_unit, older_chunk, older_file)),
+                (newer, ends(newer_unit, newer_chunk, newer_file)),
+                maps,
+                rules,
+                proofs,
+                texts,
             );
-            if !head_exact
-                || !distinguishable(
-                    older,
-                    (older_unit, older_chunk),
-                    newer,
-                    (newer_unit, newer_chunk),
-                )
-            {
-                return LinkKind::Untrusted;
+            let gated = matches!(
+                kind,
+                LinkKind::Unchanged | LinkKind::Reformatted | LinkKind::Changed
+            );
+            if rules != Rules::Current || !gated {
+                return kind;
             }
-            let base_exact = if base_unchanged {
-                same_context
-                    && exact(
-                        maps.base.as_ref(),
-                        older_file.old.is_some(),
-                        newer_file.old.is_some(),
-                        older_chunk.old,
-                        newer_chunk.old,
-                    )
-            } else {
-                rules == Rules::Current
-                    && same_base_path_and_mode(older_file, newer_file)
-                    && replayed_base(
-                        older_chunk,
-                        newer_chunk,
-                        same_context,
-                        older_file,
-                        newer_file,
-                        maps,
-                        texts,
-                    )
+            let mut placed = |side, older: LineRange, newer: LineRange| {
+                placements.placed(side, maps, (older_file, older), (newer_file, newer))
             };
-            if base_exact {
-                LinkKind::Unchanged
-            } else {
-                LinkKind::Untrusted
-            }
+            let alike = placed(FileSide::Head, older_chunk.new, newer_chunk.new)
+                && (kind != LinkKind::Unchanged
+                    || placed(FileSide::Base, older_chunk.old, newer_chunk.old));
+            if alike { kind } else { LinkKind::Untrusted }
         }
         (UnitKind::File(older_kind), UnitKind::File(newer_kind)) => {
             if older_kind == newer_kind && file_unit_stable(*older_kind, older_file, newer_file) {
@@ -1313,6 +1227,99 @@ fn kind_by_text(
             }
         }
         _ => LinkKind::Ambiguous,
+    }
+}
+
+/// A chunk at one end of a one-to-one link, with its unit and its file.
+#[derive(Clone, Copy)]
+struct ChunkEnd<'a> {
+    unit: &'a Unit,
+    chunk: &'a Chunk,
+    file: &'a FileChange,
+}
+
+/// How the chunk at `newer`'s end of a one-to-one link in a file pair with line maps `maps`
+/// corresponds to the chunk at `older`'s, by the text checks alone.
+fn chunks_by_text(
+    (older, older_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
+    (newer, newer_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
+    maps: &SideMaps,
+    rules: Rules,
+    proofs: &mut Proofs,
+    texts: &Texts,
+) -> LinkKind {
+    let ChunkEnd {
+        unit: older_unit,
+        chunk: older_chunk,
+        file: older_file,
+    } = older_end;
+    let ChunkEnd {
+        unit: newer_unit,
+        chunk: newer_chunk,
+        file: newer_file,
+    } = newer_end;
+    if older_chunk.removed != newer_chunk.removed || older_chunk.added != newer_chunk.added {
+        return if rules == Rules::Current && reformatted(older, newer, maps, proofs, texts) {
+            LinkKind::Reformatted
+        } else {
+            LinkKind::Changed
+        };
+    }
+    let base_unchanged = same_entry(older_file.old.as_ref(), newer_file.old.as_ref());
+    let head_side = if base_unchanged {
+        HeadSide::Mode
+    } else {
+        HeadSide::PathAndMode
+    };
+    if !stable_head(older_file, newer_file, head_side) {
+        return LinkKind::Untrusted;
+    }
+    // The context must stay the same, but for list items inserted where upstream inserted
+    // too: their proof checks the side away from upstream's lines instead.
+    let same_context = older_chunk.context == newer_chunk.context;
+    let head_exact = exact(
+        maps.head.as_ref(),
+        older_file.new.is_some(),
+        newer_file.new.is_some(),
+        older_chunk.new,
+        newer_chunk.new,
+    );
+    if !head_exact
+        || !distinguishable(
+            older,
+            (older_unit, older_chunk),
+            newer,
+            (newer_unit, newer_chunk),
+        )
+    {
+        return LinkKind::Untrusted;
+    }
+    let base_exact = if base_unchanged {
+        same_context
+            && exact(
+                maps.base.as_ref(),
+                older_file.old.is_some(),
+                newer_file.old.is_some(),
+                older_chunk.old,
+                newer_chunk.old,
+            )
+    } else {
+        rules == Rules::Current
+            && same_base_path_and_mode(older_file, newer_file)
+            && replayed_base(
+                older_chunk,
+                newer_chunk,
+                same_context,
+                older_file,
+                newer_file,
+                maps,
+                texts,
+            )
+    };
+    if base_exact {
+        LinkKind::Unchanged
+    } else {
+        LinkKind::Untrusted
     }
 }
 
@@ -1546,6 +1553,8 @@ enum FileSide {
 /// Keys cost one parse of each version they compare, paid from a budget of their own, as large
 /// as the formatting proofs', with every step and byte of a key's walk; a placement the budget
 /// cannot pay for fails.
+/// A tree also takes from the budget for the nodes it holds, before it is built, and gives it
+/// back when it is dropped, so the budget bounds the trees held as well as the work done.
 /// The trees are kept for one pair of versions per side, the one asked for last: links come in
 /// unit order, so a file pair's links come together.
 struct Placements<'a> {
@@ -1582,8 +1591,9 @@ impl<'a> Placements<'a> {
     /// Whether lines `older` of `older_file` and `newer` of `newer_file`, on side `side` of a file
     /// pair with line maps `maps`, are placed alike: they have equal placement keys.
     ///
-    /// They are where both files lack that side, where its two versions are the same object,
-    /// which nothing moved in, and where neither file has a language, which keeps today's rule.
+    /// They are where both files lack that side, where neither file has a language, which keeps
+    /// today's rule, and where its two versions are the same object in the same language, which
+    /// nothing moved in.
     /// They are not where only one has that side, the languages differ, or either version has no
     /// key.
     fn placed(
@@ -1608,14 +1618,14 @@ impl<'a> Placements<'a> {
             (Some(older), Some(newer)) => (older, newer),
             _ => return false,
         };
-        if older_entry.oid == newer_entry.oid {
-            return true;
-        }
         let language = match (older_file.language, newer_file.language) {
             (None, None) => return true,
             (Some(older), Some(newer)) if older == newer => older,
             _ => return false,
         };
+        if older_entry.oid == newer_entry.oid {
+            return true;
+        }
         let Some(map) = map else {
             return false;
         };
@@ -1625,16 +1635,23 @@ impl<'a> Placements<'a> {
             language,
         };
         let texts = self.texts;
-        let budget = &mut self.budget;
         if self
             .trees
             .get(&side)
             .is_none_or(|trees| trees.versions != versions)
         {
+            // The trees asked for before go first, so that two pairs are never held at once.
+            if let Some(stale) = self.trees.remove(&side) {
+                self.budget += [stale.older, stale.newer]
+                    .iter()
+                    .flatten()
+                    .map(Placed::held)
+                    .sum::<usize>();
+            }
+            let budget = &mut self.budget;
             let mut parse = |oid: &ObjectId| {
                 let text = texts.cache.get(oid)?.as_deref()?;
-                *budget = budget.checked_sub(text.len())?;
-                Placed::new(language, text)
+                Placed::new(language, text, budget)
             };
             let older = parse(&versions.older);
             let newer = older.as_ref().and_then(|_| parse(&versions.newer));
@@ -1647,6 +1664,7 @@ impl<'a> Placements<'a> {
                 },
             );
         }
+        let budget = &mut self.budget;
         let Some(PairTrees {
             older: Some(older_tree),
             newer: Some(newer_tree),

@@ -14,8 +14,8 @@
 //!   changed region it is in.
 //!   A changed region tells nodes apart only when no other child of the same parent with the
 //!   same kind starts in it, else the range has no key.
-//!   A node whose first child overlaps the range or is an item the omission table leaves out has
-//!   no place, and neither has the root;
+//!   A node whose first token is inside the range, or starts an item the omission table leaves
+//!   out, such as the first statement of a Python block, has no place, and neither has the root;
 //! - its own syntax: each child outside the range, whole, leaves by their exact text without the
 //!   whitespace between them, but for comments and the children the language's omission table
 //!   leaves out there and in every own child: items that stand beside the code without enclosing
@@ -211,6 +211,11 @@ const ECMASCRIPT: &[Omission] = &[
         parent: "switch_case",
         field: "body",
     },
+    // A `default` clause's statements are its `body` field.
+    Omission::Field {
+        parent: "switch_default",
+        field: "body",
+    },
     // A comma after the last parameter changes nothing.
     Omission::Commas {
         parent: "formal_parameters",
@@ -372,6 +377,11 @@ fn omissions(language: Language) -> impl Iterator<Item = &'static Omission> {
     table.iter().chain(jsx)
 }
 
+/// What each node of a [`Placed`] tree costs the budget while the tree is held: its record, its
+/// place among its parent's own children, and the parser's handle on it while the tree is built.
+const NODE_BYTES: usize =
+    size_of::<Syntax>() + size_of::<usize>() + size_of::<tree_sitter::Node<'static>>();
+
 /// A node of a [`Placed`] tree.
 #[derive(Debug)]
 struct Syntax {
@@ -380,8 +390,9 @@ struct Syntax {
     field: u16,
     /// A comment, which no key holds.
     comment: bool,
-    /// Left out of its parent's own syntax by the omission table.
-    omitted: bool,
+    /// A named child the omission table leaves out of its parent: an item beside the code, whose
+    /// first token says nothing of where its parent stands.
+    item: bool,
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
     opaque: bool,
     bytes: Range<usize>,
@@ -408,6 +419,36 @@ struct Kind {
     comment: bool,
     /// The omission table's entries for its children.
     rules: Vec<Omission>,
+}
+
+impl Kind {
+    /// What each kind of `language`'s grammar `grammar` is to a key under the omission table
+    /// `entries`, by kind id, looked up by name once rather than for every node.
+    fn all(
+        language: Language,
+        grammar: &tree_sitter::Language,
+        entries: impl IntoIterator<Item = Omission>,
+    ) -> Vec<Self> {
+        let table = language.table();
+        let entries: Vec<Omission> = entries.into_iter().collect();
+        (0..grammar.node_kind_count())
+            .map(|id| {
+                let name = u16::try_from(id)
+                    .ok()
+                    .and_then(|id| grammar.node_kind_for_id(id))
+                    .unwrap_or_default();
+                Self {
+                    literal: table.literals.contains(&name),
+                    comment: table.comments.contains(&name),
+                    rules: entries
+                        .iter()
+                        .copied()
+                        .filter(|entry| entry.parent() == name)
+                        .collect(),
+                }
+            })
+            .collect()
+    }
 }
 
 /// How a node lies to a range of bytes.
@@ -449,15 +490,20 @@ pub(crate) struct Placed<'a> {
     /// of its children start in.
     /// It holds for the one place function the tree's keys take.
     crowded: HashMap<usize, HashSet<(u16, usize)>>,
+    /// What the tree holds of the budget that paid for it.
+    held: usize,
 }
 
 impl<'a> Placed<'a> {
-    /// Parses `text` as `language`, or `None` when it is Markdown with a Setext heading.
+    /// Parses `text` as `language`, paying `budget` for the text and, before building any of it,
+    /// for every node the tree may hold, or `None` when `budget` cannot pay or the text is
+    /// Markdown with a Setext heading.
     ///
+    /// The tree holds [`Self::held`] of what it took until it is dropped.
     /// A tree with parse errors keys the ranges whose constructs no error breaks: see
     /// [`Syntax::broken`] and [`Syntax::broken_child`].
-    pub(crate) fn new(language: Language, text: &'a str) -> Option<Self> {
-        Self::with(language, text, omissions(language).copied())
+    pub(crate) fn new(language: Language, text: &'a str, budget: &mut usize) -> Option<Self> {
+        Self::with(language, text, omissions(language).copied(), budget)
     }
 
     /// [`Self::new`] with the omission table `entries`.
@@ -465,32 +511,16 @@ impl<'a> Placed<'a> {
         language: Language,
         text: &'a str,
         entries: impl IntoIterator<Item = Omission>,
+        budget: &mut usize,
     ) -> Option<Self> {
+        charge(budget, text.len())?;
         let tree = tree(language, text)?;
         let root = tree.root_node();
-        // What each kind is to a key, looked up by its name once rather than for every node.
-        let grammar = tree.language();
-        let table = language.table();
-        let entries: Vec<Omission> = entries.into_iter().collect();
-        let kinds: Vec<Kind> = (0..grammar.node_kind_count())
-            .map(|id| {
-                let name = u16::try_from(id)
-                    .ok()
-                    .and_then(|id| grammar.node_kind_for_id(id))
-                    .unwrap_or_default();
-                Kind {
-                    literal: table.literals.contains(&name),
-                    comment: table.comments.contains(&name),
-                    rules: entries
-                        .iter()
-                        .copied()
-                        .filter(|entry| entry.parent() == name)
-                        .collect(),
-                }
-            })
-            .collect();
+        let held = root.descendant_count().checked_mul(NODE_BYTES)?;
+        charge(budget, held)?;
+        let kinds = Kind::all(language, &tree.language(), entries);
         let kind = |node: tree_sitter::Node<'_>| kinds.get(usize::from(node.kind_id()));
-        let syntax = |node: tree_sitter::Node<'_>, field: Option<NonZeroU16>, omitted| {
+        let syntax = |node: tree_sitter::Node<'_>, field: Option<NonZeroU16>, item| {
             let (literal, comment) =
                 kind(node).map_or((false, false), |kind| (kind.literal, kind.comment));
             let comment = comment || node.is_extra();
@@ -498,7 +528,7 @@ impl<'a> Placed<'a> {
                 kind: node.kind_id(),
                 field: field.map_or(0, NonZeroU16::get),
                 comment,
-                omitted,
+                item,
                 opaque: literal || comment || node.child_count() == 0,
                 broken: node.is_error() || node.is_missing(),
                 broken_child: None,
@@ -530,7 +560,8 @@ impl<'a> Placed<'a> {
                             .iter()
                             .any(|entry| entry.omits(child.kind(), child.is_named(), field))
                     };
-                    let child_syntax = syntax(child, cursor.field_id(), omitted);
+                    let child_syntax =
+                        syntax(child, cursor.field_id(), omitted && child.is_named());
                     if !child_syntax.comment && !omitted {
                         own.push(found.len());
                     }
@@ -566,7 +597,13 @@ impl<'a> Placed<'a> {
             nodes,
             own,
             crowded: HashMap::new(),
+            held,
         })
+    }
+
+    /// What the tree holds of the budget that paid for it, to be paid back once it is dropped.
+    pub(crate) fn held(&self) -> usize {
+        self.held
     }
 
     /// The key of the zero-based `lines`, where `place` says where each line of this file
@@ -763,24 +800,21 @@ impl Walk<'_, '_> {
     }
 
     /// Records where partial node `node`, a child of `parent`, stands: where its first token is,
-    /// unless that is inside the range or an item left out of it, or it is the root.
+    /// unless that is inside the range or starts an item left out of it, or it is the root.
     fn anchor(&mut self, node: usize, parent: Option<usize>) -> Option<()> {
-        let syntax = self.placed.nodes.get(node)?;
-        let first = self
-            .placed
-            .nodes
-            .get(syntax.children.clone())?
-            .iter()
-            .find(|child| !child.comment);
-        let start = match first {
-            Some(child) if child.omitted || child.relation(&self.range) != Relation::Before => None,
-            Some(child) => Some(child.bytes.start),
-            None => Some(syntax.bytes.start).filter(|&start| start < self.range.start),
-        };
-        let (Some(parent), Some(start)) = (parent, start) else {
+        let Some(parent) = parent else {
             self.key.push(b'-');
             return Some(());
         };
+        let nodes = &self.placed.nodes;
+        let syntax = nodes.get(node)?;
+        // Below the root, a node starts at its first token.
+        let start = syntax.bytes.start;
+        let first = nodes.get(syntax.children.clone())?.first();
+        if start >= self.range.start || first.is_some_and(|child| child.item) {
+            self.key.push(b'-');
+            return Some(());
+        }
         let kind = syntax.kind;
         let row = self.placed.row(start);
         match (self.place)(row) {
@@ -843,7 +877,7 @@ mod tests {
         };
         let mut budget = usize::MAX;
         let mut key = |text: &str, place: &dyn Fn(usize) -> Place| {
-            Placed::with(language, text, entries.iter().copied())
+            Placed::with(language, text, entries.iter().copied(), &mut budget)
                 .unwrap_or_else(|| panic!("{language:?} has no tree for {text:?}"))
                 .key(lines(text), place, &mut budget)
         };
@@ -851,6 +885,12 @@ mod tests {
             key(older, &|line| map.older_place(line)),
             key(newer, &|line| map.newer_place(line)),
         )
+    }
+
+    /// [`Placed::new`] with a budget nothing exhausts.
+    fn parsed(language: Language, text: &str) -> Option<Placed<'_>> {
+        let mut budget = usize::MAX;
+        Placed::new(language, text, &mut budget)
     }
 
     /// Whether the line holding `reviewed` is placed alike in `older` and `newer`.
@@ -1340,6 +1380,24 @@ mod tests {
         },
         Fixture {
             languages: ECMASCRIPT_GRAMMARS,
+            entry: "switch_default/body",
+            older: indoc! {"
+                switch (value) {
+                  default:
+                    other();
+                    reviewed();
+                }
+            "},
+            newer: indoc! {"
+                switch (value) {
+                  default:
+                    changed();
+                    reviewed();
+                }
+            "},
+        },
+        Fixture {
+            languages: ECMASCRIPT_GRAMMARS,
             entry: "formal_parameters,",
             older: indoc! {"
                 function main(
@@ -1603,22 +1661,22 @@ mod tests {
         Fixture {
             languages: GO_ONLY,
             entry: "import_spec_list",
-            older: indoc! {r#"
+            older: indoc! {"
                 package main
 
                 import (
-                	"other"
-                	"reviewed"
+                \t\"other\"
+                \t\"reviewed\"
                 )
-            "#},
-            newer: indoc! {r#"
+            "},
+            newer: indoc! {"
                 package main
 
                 import (
-                	"changed"
-                	"reviewed"
+                \t\"changed\"
+                \t\"reviewed\"
                 )
-            "#},
+            "},
         },
         Fixture {
             languages: GO_ONLY,
@@ -2492,7 +2550,7 @@ mod tests {
         "};
         // The key of the line of `reviewed();`, each line kept where it is.
         let key = |text: &str| {
-            let mut placed = Placed::new(Language::JavaScript, text).unwrap();
+            let mut placed = parsed(Language::JavaScript, text).unwrap();
             let line = text
                 .lines()
                 .position(|line| line.contains("reviewed"))
@@ -2544,13 +2602,13 @@ mod tests {
 
             reviewed
         "};
-        assert!(Placed::new(Language::Markdown, setext).is_none());
+        assert!(parsed(Language::Markdown, setext).is_none());
         let atx = indoc! {"
             # Title
 
             reviewed
         "};
-        assert!(Placed::new(Language::Markdown, atx).is_some());
+        assert!(parsed(Language::Markdown, atx).is_some());
     }
 
     /// A key the budget cannot pay for whole is none.
@@ -2561,7 +2619,7 @@ mod tests {
                 reviewed();
             }
         "};
-        let mut placed = Placed::new(Language::Rust, text).unwrap();
+        let mut placed = parsed(Language::Rust, text).unwrap();
         let mut budget = 1;
         assert_eq!(placed.key(1..2, &Place::Kept, &mut budget), None);
         let mut budget = usize::MAX;
@@ -2572,9 +2630,89 @@ mod tests {
               "reviewed"
             ]
         "#};
-        let mut placed = Placed::new(Language::Json, array).unwrap();
+        let mut placed = parsed(Language::Json, array).unwrap();
         let mut budget = 1;
         assert_eq!(placed.key(1..2, &Place::Kept, &mut budget), None);
+    }
+
+    /// An opening bracket places its construct: code moved from one nested array into the next,
+    /// whose items and punctuation the omission table leaves out, is placed elsewhere.
+    #[test]
+    fn an_opening_bracket_places_its_construct() {
+        let json = |first: &str, second: &str| {
+            formatdoc! {"
+                [
+                  [
+                    1{first}
+                  ],
+                  [
+                    2{second}
+                  ]
+                ]
+            "}
+        };
+        let moved = indoc! {r#"
+            ,
+                "reviewed""#};
+        assert!(!alike(Language::Json, &json(moved, ""), &json("", moved)));
+        let python = |first: &str, second: &str| {
+            formatdoc! {"
+                values = [
+                    [
+                        1,
+                {first}    ],
+                    [
+                        2,
+                {second}    ],
+                ]
+            "}
+        };
+        let moved = "        reviewed,\n";
+        assert!(!alike(
+            Language::Python,
+            &python(moved, ""),
+            &python("", moved)
+        ));
+    }
+
+    /// A tree is paid for before it is built, node by node: a long array whose text the budget
+    /// can pay for, but not its nodes, is never built.
+    #[test]
+    fn a_tree_the_budget_cannot_hold_is_never_built() {
+        let text = format!("[{}0]", "0,".repeat(10_000));
+        let mut budget = text.len() * 2;
+        assert!(Placed::new(Language::Json, &text, &mut budget).is_none());
+        let mut budget = usize::MAX;
+        let placed = Placed::new(Language::Json, &text, &mut budget).unwrap();
+        assert_eq!(usize::MAX - budget, text.len() + placed.held());
+        assert!(placed.held() >= 20_000 * size_of::<Syntax>());
+    }
+
+    /// A key looks nowhere among the root's children for where the root stands, so the keys of
+    /// a file that opens with many comments take no time for them.
+    #[test]
+    fn the_comments_that_open_a_file_cost_its_keys_nothing() {
+        let comments = 100_000;
+        let text = formatdoc! {"
+            {comments}fn main() {{
+                reviewed();
+            }}
+        ", comments = "// note\n".repeat(comments)};
+        let started = std::time::Instant::now();
+        let mut placed = parsed(Language::Rust, &text).unwrap();
+        let mut budget = usize::MAX;
+        for line in 0..comments {
+            assert!(
+                placed
+                    .key(line..line + 1, &Place::Kept, &mut budget)
+                    .is_some()
+            );
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     /// The walk down a deep tree is iterative and does constant work per partial node: a line
@@ -2587,7 +2725,7 @@ mod tests {
             {terms}    ;
         ", terms = "    + 1\n".repeat(terms)};
         let started = std::time::Instant::now();
-        let mut placed = Placed::new(Language::Rust, &text).unwrap();
+        let mut placed = parsed(Language::Rust, &text).unwrap();
         let line = terms / 2;
         let mut budget = usize::MAX;
         assert!(

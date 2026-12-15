@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre;
 use indoc::{formatdoc, indoc, writedoc};
 use review_core::analysis::analyze;
+use review_core::correspond::{LinkKind, correspond};
 use review_core::{Capture, ObjectId, Repo, Review, ReviewTarget};
 
 use crate::common::TestRepo;
@@ -111,6 +112,52 @@ fn analyzes_fifty_thousand_line_diff_quickly() -> eyre::Result<()> {
     );
     if cfg!(not(debug_assertions)) {
         eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+    }
+    Ok(())
+}
+
+/// Links the fifty-thousand-line diff to the same diff with a line added at the top of every
+/// head file: every file pair is parsed for placement, and every unit but the first of each file
+/// still links unchanged, as the trees each pair held are paid back once it is dropped.
+#[test]
+#[ignore = "performance budget; run in release mode"]
+fn links_a_shifted_fifty_thousand_line_diff_quickly() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let commit = |name: &str, text: &dyn Fn(usize) -> String| -> eyre::Result<ObjectId> {
+        for file in 0..25 {
+            repo.write(&format!("src/file{file}.rs"), &text(file))?;
+        }
+        Ok(ObjectId::parse(&repo.commit(name)?)?)
+    };
+    let base = commit("base", &|file| generated_file(file, 2400, false))?;
+    let head = commit("head", &|file| generated_file(file, 2400, true))?;
+    let shifted = commit("shifted", &|file| {
+        ["// shifted\n", &generated_file(file, 2400, true)].concat()
+    })?;
+    let git = Repo::discover(repo.path())?;
+    let older = analyze(&git, &base, &head)?;
+    let newer = analyze(&git, &base, &shifted)?;
+
+    let started = Instant::now();
+    let linked = correspond(&git, &older, &newer)?;
+    let elapsed = started.elapsed();
+
+    let unchanged = linked
+        .links
+        .iter()
+        .filter(|link| link.kind == LinkKind::Unchanged)
+        .count();
+    println!(
+        "linked {} units, {unchanged} unchanged, in {elapsed:?}",
+        older.units.len()
+    );
+    eyre::ensure!(
+        unchanged + 25 >= older.units.len(),
+        "only {unchanged} of {} units unchanged",
+        older.units.len()
+    );
+    if cfg!(not(debug_assertions)) {
+        eyre::ensure!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     }
     Ok(())
 }

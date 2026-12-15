@@ -875,8 +875,9 @@ it. The key records them in pre-order, each with:
 - where its first token stands under the line map between the two versions: on a kept line, the
   line's image and the token's column; in a changed region, the region's index. A region tells
   nodes apart only when no other child of the same parent with the same kind starts in it, in
-  either version; else the range has no key. A node whose first child overlaps the range or is
-  an item the table leaves out has no place, and neither has the root.
+  either version; else the range has no key. A node whose first token is inside the range, or
+  starts an item the table leaves out, such as the first statement of a Python block, has no
+  place, and neither has the root; punctuation such as a block's `{` places its node.
 
 An insertion point has the keys of the line above it and the line below it, where the file has
 them. Two ranges are placed alike when their keys are equal. So whitespace, a wrapped header,
@@ -894,7 +895,7 @@ field; `Commas` leaves out its `,` leaves.
 | --- | --- | --- | --- |
 | Rust | `source_file`, `block` (but `label`), `declaration_list`, `field_declaration_list`, `enum_variant_list`, `match_block`, `use_list`, `field_initializer_list` | | `parameters`, `arguments`, `match_arm` |
 | Python | `module`, `block`, `dictionary`, `list` | | `parameters`, `argument_list` |
-| JavaScript, TypeScript, TSX | `program`, `statement_block`, `class_body`, `switch_body`, `object`, `array`, `object_type`, `interface_body`; in the TSX grammar `jsx_element` | `switch_case` `body`; in the TSX grammar `jsx_opening_element` and `jsx_self_closing_element` `attribute` | `formal_parameters`, `arguments` |
+| JavaScript, TypeScript, TSX | `program`, `statement_block`, `class_body`, `switch_body`, `object`, `array`, `object_type`, `interface_body`; in the TSX grammar `jsx_element` | `switch_case` and `switch_default` `body`; in the TSX grammar `jsx_opening_element` and `jsx_self_closing_element` `attribute` | `formal_parameters`, `arguments` |
 | Go | `source_file`, `statement_list`, `expression_switch_statement`, `type_switch_statement`, `select_statement`, `field_declaration_list`, `literal_value`, `import_spec_list` | | `parameter_list`, `argument_list` |
 | JSON | `document`, `object`, `array` | | |
 | TOML | `document` (but `table`, `table_array_element`), `table` and `table_array_element` (but `bare_key`, `dotted_key`, `quoted_key`), `array`, `inline_table` | | |
@@ -918,10 +919,13 @@ the tree the error left, so a move that tree hid reopens there.
 
 **Bounds.** Keys pay from a budget of their own, as large as the per-chunk proofs': each parse
 pays its text's length, and each step of a key's walk and each byte of text it records one unit.
+A tree pays the size of every node it may hold before it is built, and gets it back when it is
+dropped, so the budget bounds the trees held as well as the work done: a six-megabyte JSON array
+fails closed instead of being copied node by node.
 A tree is flattened once, breadth first, so a key finds the children that overlap its range by
 binary search and a file of 5,000 items costs one pass; the walks are iterative. Only the two
-versions of one file pair per side are kept, at most four trees, since links come in unit order,
-and line starts are built once per text.
+versions of one file pair per side are kept, at most four trees, since links come in unit order;
+a pair is dropped before the next is built, and line starts are built once per text.
 
 **Remaining holes**, accepted and documented:
 
@@ -934,6 +938,12 @@ and line starts are built once per text.
   ([#257](https://github.com/romnn/code-review/issues/257)): the gate on a changed link sees only
   the syntax outside the unit, so code extracted within one changed unit, such as an approved new
   file, can still show as a delta.
+- A block used as a Rust `if` guard is compared without its items, since `block` leaves them
+  out, so a changed call in the guard does not reopen the code it runs.
+- An interpolated string is compared as text, so code moved between two of its interpolations,
+  such as a list passed from one call in an f-string to another, keeps its mark.
+- Two constructs of one kind rewritten so that each changed region holds one opener can be paired
+  wrongly: a block opened above an unchanged line in one version and below it in the other.
 - Languages without a syntax tree keep the rule of the text.
 - A wrong table entry is the one unsafe polarity; each has a fixture.
 
