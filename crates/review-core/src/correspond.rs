@@ -45,7 +45,7 @@ use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::markdown;
 use crate::syntax::Language;
-use crate::text::{LineMap, split_lines};
+use crate::text::{LineMap, same_code, split_lines};
 
 /// The version of the correspondence format and algorithm.
 ///
@@ -286,6 +286,11 @@ fn links_with(
     }
     let mut older_duplicates = Duplicates::new(older);
     let mut newer_duplicates = Duplicates::new(newer);
+    let splits = if rules == Rules::Current {
+        splits(older, newer, &edges, &successors, &predecessors, &pair_maps)
+    } else {
+        HashMap::new()
+    };
     let mut links: Vec<Link> = edges
         .iter()
         .map(|(edge, &pair_index)| {
@@ -310,7 +315,13 @@ fn links_with(
                     rules,
                     &texts,
                 ),
-                Some(maps) if split && !ambiguous_files && piece(older, newer, *edge, maps, &texts) => {
+                Some(maps)
+                    if split
+                        && !ambiguous_files
+                        && splits
+                            .get(&edge.older)
+                            .is_some_and(|whole| piece(whole, older, newer, *edge, maps)) =>
+                {
                     LinkKind::Piece
                 }
                 _ => LinkKind::Ambiguous,
@@ -1072,20 +1083,102 @@ fn classify(
     }
 }
 
-/// Whether the newer unit of `edge` is, unchanged, a piece of the older one that a later edit
-/// split: the older change re-indents its base lines one for one, as code alignment shows a
-/// re-indented run, and the piece is the same re-indent of a run of the same base lines, its
-/// head lines the older head's at the same place in the change, which the head's line map
-/// carries over and which occur once in either head, so no other run of equal lines could be
-/// them.
-///
-/// The base lines alone would not do: a change can split where some of its replaced lines come
-/// back, and its pieces then replace other lines than the reviewed change did.
-fn piece(older: Diff<'_>, newer: Diff<'_>, edge: Edge, maps: &SideMaps, texts: &Texts) -> bool {
+/// An older unit that a later edit split where it was reviewed: its change re-indents its base
+/// lines one for one, as code alignment shows a re-indented run, its successors run from the
+/// first to the last with only lines inserted anew between them, which need review, and the
+/// head's context around it, which the head's line map carries over, adjoins them on either
+/// side, so they did not move.
+struct Split<'a> {
+    removed: Vec<&'a str>,
+    added: Vec<&'a str>,
+}
+
+/// Where the successors of a split unit are: the file pair and newer file they share, and
+/// their head lines.
+struct Site {
+    pair: usize,
+    file: usize,
+    heads: Vec<LineRange>,
+}
+
+/// The older units of `edges` with several successors that are a [`Split`], by unit.
+fn splits<'a>(
+    older: Diff<'a>,
+    newer: Diff<'_>,
+    edges: &BTreeMap<Edge, usize>,
+    successors: &HashMap<UnitIndex, usize>,
+    predecessors: &HashMap<UnitIndex, usize>,
+    pair_maps: &[SideMaps],
+) -> HashMap<UnitIndex, Split<'a>> {
+    // Each split unit's site, or none when its successors are not all chunks of one file.
+    let mut sites: BTreeMap<UnitIndex, Option<Site>> = BTreeMap::new();
+    for (edge, &pair) in edges {
+        if successors.get(&edge.older).is_none_or(|&count| count < 2) {
+            continue;
+        }
+        let Some(unit) = newer.unit(edge.newer) else {
+            continue;
+        };
+        let site = sites.entry(edge.older).or_insert(Some(Site {
+            pair,
+            file: unit.file,
+            heads: Vec::new(),
+        }));
+        match (site.as_mut(), unit.chunk()) {
+            (Some(shared), Some(chunk)) if (shared.pair, shared.file) == (pair, unit.file) => {
+                shared.heads.push(chunk.new);
+            }
+            _ => *site = None,
+        }
+    }
+    let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
+    let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
+    sites
+        .into_iter()
+        .filter_map(|(unit, site)| {
+            let Site { pair, file, heads } = site?;
+            let whole = older.unit(unit)?.chunk()?;
+            let removed = split_lines(&whole.removed);
+            let added = split_lines(&whole.added);
+            let reindent = removed.len() == added.len()
+                && removed.iter().zip(&added).all(|(old, new)| same_code(old, new));
+            let head = pair_maps.get(pair)?.head.as_ref()?;
+            let heads = heads.into_iter().filter(|range| range.len > 0);
+            let place = heads.clone().map(|range| range.start).min()?
+                ..heads.clone().map(LineRange::end).max()?;
+            let adjoins = head.maps_exactly(before(whole.new.start), before(place.start))
+                && head.maps_exactly(after(whole.new.end()), after(place.end));
+            // Lines inserted anew between the successors: units that nothing came from.
+            let inserted = newer.files.get(file)?.units.iter().filter_map(|&index| {
+                let chunk = newer.unit(index)?.chunk()?;
+                (!predecessors.contains_key(&index)
+                    && chunk.new.len > 0
+                    && place.start <= chunk.new.start
+                    && chunk.new.end() <= place.end)
+                    .then_some(chunk.new)
+            });
+            let mut tiles: Vec<LineRange> = heads.chain(inserted).collect();
+            tiles.sort_by_key(|range| range.start);
+            let mut end = place.start;
+            let filled = tiles.iter().all(|range| {
+                let next = range.start == end;
+                end = range.end();
+                next
+            }) && end == place.end;
+            (reindent && adjoins && filled).then_some((unit, Split { removed, added }))
+        })
+        .collect()
+}
+
+/// Whether the newer unit of `edge` is, unchanged, a piece of `whole`, the older unit's
+/// [`Split`]: the same re-indent of a run of the same base lines, its head lines the older
+/// head's at the same place in the change, which the head's line map carries over.
+fn piece(whole: &Split<'_>, older: Diff<'_>, newer: Diff<'_>, edge: Edge, maps: &SideMaps) -> bool {
     let proof = || {
         let (older_unit, newer_unit) = (older.unit(edge.older)?, newer.unit(edge.newer)?);
         let (older_file, newer_file) = (older.file_of(older_unit)?, newer.file_of(newer_unit)?);
-        let (UnitKind::Chunk(whole), UnitKind::Chunk(part)) = (&older_unit.kind, &newer_unit.kind)
+        let (UnitKind::Chunk(reviewed), UnitKind::Chunk(part)) =
+            (&older_unit.kind, &newer_unit.kind)
         else {
             return None;
         };
@@ -1095,38 +1188,19 @@ fn piece(older: Diff<'_>, newer: Diff<'_>, edge: Edge, maps: &SideMaps, texts: &
         {
             return None;
         }
-        let removed = split_lines(&whole.removed);
-        let added = split_lines(&whole.added);
-        let reindent = removed.len() == added.len()
-            && removed.iter().zip(&added).all(|(old, new)| old.trim() == new.trim());
-        let start = part.old.start.checked_sub(whole.old.start)?;
+        let start = part.old.start.checked_sub(reviewed.old.start)?;
         let run = start..start + part.old.len;
-        let reviewed = added.get(run.clone())?;
         let same = !run.is_empty()
             && part.new.len == run.len()
-            && part.removed == removed.get(run.clone())?.concat()
-            && part.added == reviewed.concat();
+            && split_lines(&part.removed).as_slice() == whole.removed.get(run.clone())?
+            && split_lines(&part.added).as_slice() == whole.added.get(run.clone())?;
         let head = LineRange {
-            start: whole.new.start + start,
+            start: reviewed.new.start + start,
             len: run.len(),
         };
-        let once = |side: Option<&EntrySide>| {
-            side.and_then(|side| texts.cache.get(&side.oid)?.as_deref())
-                .is_some_and(|text| occurs_once(&split_lines(text), reviewed))
-        };
-        (reindent
-            && same
-            && exact(maps.head.as_ref(), true, true, head, part.new)
-            && once(older_file.new.as_ref())
-            && once(newer_file.new.as_ref()))
-        .then_some(())
+        (same && exact(maps.head.as_ref(), true, true, head, part.new)).then_some(())
     };
     proof().is_some()
-}
-
-/// Whether `run` occurs exactly once among `lines`.
-fn occurs_once(lines: &[&str], run: &[&str]) -> bool {
-    !run.is_empty() && lines.windows(run.len()).filter(|window| *window == run).count() == 1
 }
 
 fn same_base_path_and_mode(older: &FileChange, newer: &FileChange) -> bool {

@@ -141,6 +141,12 @@ pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
     hunks
 }
 
+/// Whether two lines are the same code as [`align_lines`] compares them, as a re-indented line
+/// is.
+pub(crate) fn same_code(before: &str, after: &str) -> bool {
+    LineKey::of(before) == LineKey::of(after)
+}
+
 /// What [`align_lines`] compares a line by: its code without the whitespace around it, and its
 /// line ending, which a whitespace change must never turn into another kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

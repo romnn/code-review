@@ -756,13 +756,13 @@ branch when one exists. Otherwise it is the last revision recorded.
    correspondence. Content equality without positional correspondence, such as an identical edit
    appearing elsewhere in the file, never carries a mark. One split carries: an edit inside a
    re-indent, which code alignment shows as a run of lines each re-indented one for one, cuts
-   it into pieces, and a piece that is the same re-indent of a run of the same base lines, its
-   head lines the older head's at the same place in the change, mapped exactly and occurring
-   once in either head, is a **piece** of the older unit. It inherits the older unit's review
-   state, but it is not the whole unit, so no delta, note or held key follows it; the edit and
-   any other piece reopen. The base lines alone never prove a piece: a change that splits where
-   some of the lines it replaced come back has pieces that replace other lines than the
-   reviewed change did.
+   it into pieces. When the head's context around the re-indent, mapped exactly, still adjoins
+   its first and last successor, and only those successors and lines inserted anew lie between
+   them, each successor that is the same re-indent of a run of the same base lines, its head
+   lines the older head's at the same place in the change, is a **piece** of the older unit.
+   It inherits the older unit's review state, but it is not the whole unit, so no delta, note
+   or held key follows it; the edit, the inserted lines and any other piece need review. Pieces
+   that moved, or that a line restored to its base sits between, reopen.
 
 Correspondences chain across revisions, so each unit knows its **last reviewed predecessor**: the
 nearest earlier unit in its chain with a mark, even if intermediate revisions were never reviewed.
