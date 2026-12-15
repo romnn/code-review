@@ -2250,7 +2250,7 @@ fn chunk_is_formatting_only(
     }
     *budget -= cost;
     syntax::splice_is_formatting_only(
-        language,
+        |text| syntax::parse(language, text)?.canonical,
         &syntax::Spliced {
             text: old.text,
             canonical: old_canonical,

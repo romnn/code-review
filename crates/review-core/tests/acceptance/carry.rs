@@ -5,7 +5,7 @@ use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::{
     DiffLineKind, LineEnding, MarkVerdict, NoteAttachment, Reopened, Repo, Review, ReviewTarget,
-    ReviewedBaseline, RevisionNumber, SinceReviewed, UnitState, Verdict,
+    ReviewPolicy, ReviewedBaseline, RevisionNumber, SinceReviewed, Standing, UnitState, Verdict,
 };
 
 use crate::common::{TestRepo, find, mark_all, refresh, rust_functions, summaries};
@@ -57,7 +57,8 @@ fn force_push_carry_over() -> eyre::Result<()> {
         amended.state,
         eq(UnitState::ChangedSinceReviewed {
             verdict: Verdict::Seen,
-            reviewed
+            reviewed,
+            reformatted: false,
         })
     );
     let status = history.view(second)?.status();
@@ -1517,6 +1518,17 @@ fn the_unchanged_pieces_of_a_reformatted_split_keep_their_mark() -> eyre::Result
     assert_that!(
         open_units(&review, second)?,
         unordered_elements_are![eq("  run(fast);\n"), eq("const mode = 2;\n")]
+    );
+    // The joined call is only reformatted, so it counts as reviewed where formatting-only
+    // changes are approved automatically.
+    let history = review.history()?;
+    let call = find(&summaries(&history, second)?, "run(fast)")?.id;
+    let automatic = ReviewPolicy {
+        auto_approve_formatting: true,
+    };
+    assert_that!(
+        history.view_under(second, automatic)?.standing(call)?,
+        eq(Standing::Reviewed(Verdict::Accepted))
     );
     Ok(())
 }

@@ -493,9 +493,9 @@ pub(crate) struct Spliced<'a> {
 }
 
 /// Whether replacing `old`'s bytes with `new`'s changes nothing but formatting: each version
-/// with the other's bytes put in has its own canonical form.
+/// with the other's bytes put in has its own canonical form, as `canonical` makes it.
 pub(crate) fn splice_is_formatting_only(
-    language: Language,
+    canonical: impl Fn(&str) -> Option<Vec<u8>>,
     old: &Spliced<'_>,
     new: &Spliced<'_>,
 ) -> bool {
@@ -512,22 +512,46 @@ pub(crate) fn splice_is_formatting_only(
     };
     let keeps = |into: &Spliced<'_>, from: &Spliced<'_>| {
         splice(into, from)
-            .and_then(|text| parse(language, &text)?.canonical)
+            .and_then(|text| canonical(&text))
             .is_some_and(|canonical| canonical == into.canonical)
     };
     keeps(old, new) && keeps(new, old)
+}
+
+/// The canonical form of `source` for proving that a change since review is only formatting:
+/// [`parse`]'s, but a soft break before an opening parenthesis in a Markdown paragraph is
+/// formatting too, which the per-chunk proof, whose results analyses keep, does not take it for.
+pub(crate) fn since_review_canonical(language: Language, source: &str) -> Option<Vec<u8>> {
+    if language != Language::Markdown {
+        return parse(language, source)?.canonical;
+    }
+    let tree = tree(language, source)?;
+    crate::markdown::canonical(
+        source,
+        &tree,
+        crate::markdown::Breaks::AlsoBeforeParentheses,
+    )
+}
+
+/// Parses `source` as `language` into its syntax tree, or `None` when the parser fails entirely.
+fn tree(language: Language, source: &str) -> Option<Tree> {
+    let mut parser = Parser::new();
+    parser.set_language(&language.grammar()).ok()?;
+    parser.parse(source, None)
 }
 
 /// Parses `source` as `language`.
 ///
 /// Returns `None` when the parser fails entirely.
 pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
-    let mut parser = Parser::new();
-    parser.set_language(&language.grammar()).ok()?;
-    let tree = parser.parse(source, None)?;
+    let tree = tree(language, source)?;
     if language == Language::Markdown {
         return Some(ParsedFile {
-            canonical: crate::markdown::canonical(source, &tree),
+            canonical: crate::markdown::canonical(
+                source,
+                &tree,
+                crate::markdown::Breaks::BeforeWords,
+            ),
             tokens: crate::text::generic_tokens(source),
             gaps: Vec::new(),
         });
@@ -2108,6 +2132,33 @@ mod tests {
                 > the established workflow.
             "},
         ));
+    }
+
+    /// A break moved to before a parenthesis is formatting for a change since review, but not
+    /// for the per-chunk proof, whose results analyses keep; a break before a list marker is
+    /// formatting for neither.
+    #[test]
+    fn markdown_takes_a_break_before_a_parenthesis_only_since_review() {
+        let wrapped = indoc! {"
+            - Fix: batches have a time budget, the budget of a check
+              batch (#1127).
+        "};
+        let rewrapped = indoc! {"
+            - Fix: batches have a time budget, the budget of a check batch
+              (#1127).
+        "};
+        let since_review = |text| since_review_canonical(Language::Markdown, text);
+        assert!(!equivalent(Language::Markdown, wrapped, rewrapped));
+        assert!(since_review(wrapped).is_some());
+        assert_eq!(since_review(wrapped), since_review(rewrapped));
+        let item = indoc! {"
+            Read the items
+            1) first.
+        "};
+        assert_ne!(
+            since_review(item),
+            since_review("Read the items 1) first.\n")
+        );
     }
 
     #[test]

@@ -1225,7 +1225,10 @@ impl<'h> RevisionView<'h> {
     ///
     /// Returns the same errors as [`Changes::unit`].
     pub fn since_reviewed(&self, id: UnitId) -> Result<Option<SinceReviewed<'h>>, Error> {
-        let UnitState::ChangedSinceReviewed { reviewed, verdict } = self.state(id)? else {
+        let UnitState::ChangedSinceReviewed {
+            reviewed, verdict, ..
+        } = self.state(id)?
+        else {
             return Ok(None);
         };
         let current_file = self.file(id)?;
@@ -1291,7 +1294,10 @@ impl<'h> RevisionView<'h> {
                 return false;
             };
             let older = UnitId::new(revision, link.older);
-            if !matches!(link.kind, LinkKind::Unchanged | LinkKind::Changed)
+            if !matches!(
+                link.kind,
+                LinkKind::Unchanged | LinkKind::Changed | LinkKind::Reformatted
+            )
                 || self.history.successors(older, current.revision()).len() != 1
                 || revision < reviewed.revision()
             {

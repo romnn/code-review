@@ -5,7 +5,8 @@
 //! It is derived anew for every revision from that revision's formatting proof, so a unit that
 //! stops being formatting-only needs review again, and an explicit mark anywhere on a unit's
 //! chain always decides instead: a flag keeps it flagged, an `unseen` mark makes it need review,
-//! and a change since a review shows that change.
+//! and a change since a review shows that change. A change since a review that is only
+//! formatting, by the same proof, counts as reviewed with that review's verdict.
 
 use serde::Serialize;
 
@@ -51,7 +52,8 @@ impl Standing {
     /// `formatting_only`, under `policy`.
     ///
     /// Only a unit with no mark on its chain ([`UnitState::New`]) is approved automatically;
-    /// any mark decides instead.
+    /// any mark decides instead, and a change since a review that is only formatting counts as
+    /// reviewed with that review's verdict.
     #[must_use]
     pub fn of(state: UnitState, formatting_only: bool, policy: ReviewPolicy) -> Self {
         match state {
@@ -60,6 +62,12 @@ impl Standing {
             }
             UnitState::New | UnitState::Unseen { .. } => Self::Open,
             UnitState::Reviewed { verdict, .. } => Self::Reviewed(verdict),
+            // Only formatting changed since the review.
+            UnitState::ChangedSinceReviewed {
+                verdict,
+                reformatted: true,
+                ..
+            } if policy.auto_approve_formatting => Self::Reviewed(verdict),
             UnitState::ChangedSinceReviewed { .. } => Self::Changed,
         }
     }
@@ -123,12 +131,42 @@ mod tests {
             Standing::of(flagged, true, on),
             Standing::Reviewed(Verdict::Flagged)
         );
-        // A change since a review shows that change rather than approving it.
+        // A change since a review shows that change rather than approving it, unless it is
+        // only formatting.
+        let changed = |reformatted| UnitState::ChangedSinceReviewed {
+            verdict: Verdict::Flagged,
+            reviewed: unit(),
+            reformatted,
+        };
+        assert_eq!(Standing::of(changed(false), true, on), Standing::Changed);
+        assert_eq!(
+            Standing::of(changed(true), false, on),
+            Standing::Reviewed(Verdict::Flagged)
+        );
+        assert_eq!(
+            Standing::of(changed(true), false, ReviewPolicy::MARKS_ONLY),
+            Standing::Changed
+        );
+    }
+
+    /// Whether only formatting changed since a review is derived, so a state serializes as it
+    /// did before it.
+    #[test]
+    fn a_reformatted_state_serializes_as_any_changed_one() {
         let changed = UnitState::ChangedSinceReviewed {
             verdict: Verdict::Accepted,
             reviewed: unit(),
+            reformatted: true,
         };
-        assert_eq!(Standing::of(changed, true, on), Standing::Changed);
+        let json = serde_json::to_value(changed).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["reviewed", "state", "verdict"]);
     }
 
     /// Automatic approval counts as approved and reviewed; a flag is reviewed but not

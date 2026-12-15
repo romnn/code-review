@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, Diff};
-use crate::correspond::{Link, LinkKind};
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, Diff, FileChange};
+use crate::correspond::{Link, LinkKind, Reformatting, same_entry};
 use crate::error::Error;
 use crate::ids::{ObjectId, RevisionNumber, UnitId, UnitIndex};
 use crate::standing::ReviewPolicy;
@@ -74,6 +74,11 @@ pub enum UnitState {
         /// on, or the one the last partial approval was, whose approved text then stands for
         /// the reviewed change.
         reviewed: UnitId,
+        /// Whether only formatting changed since that whole mark: every link back to it is
+        /// unchanged, a piece, or reformatted. Where formatting-only changes are approved
+        /// automatically, the unit then counts as reviewed with the mark's verdict.
+        #[serde(skip)]
+        reformatted: bool,
     },
 }
 
@@ -341,11 +346,19 @@ pub(crate) struct HistoryInput<'a> {
     pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<RevisionAnalysis, Error>,
     /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
+    /// Returns whether each unit differs from the unit its reviewer marked whole only in
+    /// formatting.
+    pub reformatted: &'a ReformattedSince<'a>,
 }
 
 /// Returns the links into a revision given its event and the two analyses, older first.
 pub(crate) type LinksInto<'a> =
     dyn Fn(&RevisionEvent, &RevisionAnalysis, &RevisionAnalysis) -> Result<Arc<Links>, Error> + 'a;
+
+/// Returns whether each of the units of a revision differs from the unit of an earlier one that
+/// its reviewer marked whole only in formatting, by evidence between the two revisions alone.
+pub(crate) type ReformattedSince<'a> =
+    dyn Fn(Diff<'_>, &[Reformatting<'_>]) -> Result<Vec<bool>, Error> + 'a;
 
 impl History {
     /// Returns the history of a review that recorded nothing.
@@ -415,6 +428,7 @@ impl History {
             provisional,
             analysis,
             links,
+            reformatted,
         } = input;
 
         let mut history = Self {
@@ -484,7 +498,7 @@ impl History {
                 from = from.min(index);
             }
         }
-        history.derive_states(from);
+        history.derive_states(from, reformatted)?;
         Ok(history)
     }
 
@@ -612,7 +626,11 @@ impl History {
 
     /// Derives the state of every unit of the revisions from index `from` on.
     #[tracing::instrument(name = "standings", skip_all, fields(from))]
-    fn derive_states(&mut self, from: usize) {
+    fn derive_states(
+        &mut self,
+        from: usize,
+        reformatted: &ReformattedSince<'_>,
+    ) -> Result<(), Error> {
         for index in from..self.revisions.len() {
             let Some(number) = RevisionNumber::from_index(index) else {
                 continue;
@@ -626,23 +644,87 @@ impl History {
                 .predecessor
                 .as_ref()
                 .map(|previous| &previous.links);
-            let previous = revision
+            let before = revision
                 .predecessor
                 .as_ref()
-                .and_then(|previous| earlier.get(previous.number.index()))
-                .map_or(&[][..], |previous| previous.states.as_slice());
-            let states = (0..revision.analysis.diff().units.len())
+                .and_then(|previous| earlier.get(previous.number.index()));
+            let previous = before.map_or(&[][..], |previous| previous.states.as_slice());
+            let diff = revision.analysis.diff();
+            let predecessors = |unit: UnitIndex| {
+                links
+                    .and_then(|links| links.predecessors.get(unit.get()))
+                    .map_or(&[][..], Vec::as_slice)
+            };
+            let mut states: Vec<UnitState> = (0..diff.units.len())
                 .map(|unit| {
                     let unit = UnitIndex::new(unit);
-                    let predecessors = links
-                        .and_then(|links| links.predecessors.get(unit.get()))
-                        .map_or(&[][..], Vec::as_slice);
                     let id = UnitId::new(number, unit);
-                    state_of(id, revision.actions.get(&unit), predecessors, previous)
+                    state_of(
+                        id,
+                        revision.actions.get(&unit),
+                        predecessors(unit),
+                        previous,
+                    )
                 })
                 .collect();
+            // A unit only reformatted since its whole mark across a link that kept its file
+            // whole keeps the last revision's proof, of the same two heads; every other such
+            // unit is proven against the revision its reviewer marked.
+            let kept = |unit: UnitIndex| {
+                let ([link], Some(before)) = (predecessors(unit), before) else {
+                    return false;
+                };
+                let files = (
+                    file_of(before.analysis.diff(), link.older),
+                    file_of(diff, unit),
+                );
+                let (Some(older), Some(newer)) = files else {
+                    return false;
+                };
+                same_entry(older.old.as_ref(), newer.old.as_ref())
+                    && same_entry(older.new.as_ref(), newer.new.as_ref())
+            };
+            // Each unit to prove, by its index, and what to prove it against; a unit whose
+            // marked revision is gone is not proven.
+            let mut proven = Vec::new();
+            let mut proofs = Vec::new();
+            for (index, state) in states.iter_mut().enumerate() {
+                let unit = UnitIndex::new(index);
+                let UnitState::ChangedSinceReviewed {
+                    reviewed,
+                    reformatted: reformatted @ true,
+                    ..
+                } = state
+                else {
+                    continue;
+                };
+                if kept(unit) {
+                    continue;
+                }
+                match earlier.get(reviewed.revision().index()) {
+                    Some(marked) => {
+                        proven.push(index);
+                        proofs.push(Reformatting {
+                            marked: marked.analysis.diff(),
+                            marked_unit: reviewed.index(),
+                            unit,
+                        });
+                    }
+                    None => *reformatted = false,
+                }
+            }
+            if !proofs.is_empty() {
+                for (index, result) in proven.into_iter().zip(reformatted(diff, &proofs)?) {
+                    if let Some(UnitState::ChangedSinceReviewed { reformatted, .. }) =
+                        states.get_mut(index)
+                    {
+                        *reformatted = result;
+                    }
+                }
+            }
             revision.states = states;
         }
+        Ok(())
     }
 
     /// Returns every recorded revision, oldest first.
@@ -970,7 +1052,16 @@ enum Action {
     Partial(String),
 }
 
+/// The file of unit `unit` of `diff`.
+fn file_of(diff: Diff<'_>, unit: UnitIndex) -> Option<&FileChange> {
+    diff.file_of(diff.unit(unit)?)
+}
+
 /// Derives one unit's state from its own latest review action and its predecessors' states.
+///
+/// A change since a whole mark that only unchanged, piece and reformatted links follow, one of
+/// them reformatted at least, is `reformatted` here; whether it is only formatting since the
+/// mark takes a proof between the two revisions.
 fn state_of(
     unit: UnitId,
     direct: Option<&Action>,
@@ -988,6 +1079,7 @@ fn state_of(
             return UnitState::ChangedSinceReviewed {
                 verdict: Verdict::Accepted,
                 reviewed: unit,
+                reformatted: false,
             };
         }
         None => None,
@@ -1017,6 +1109,16 @@ fn state_of(
             },
             other => other,
         },
+        [link] if link.kind == LinkKind::Reformatted => match state(link) {
+            UnitState::Reviewed {
+                verdict, marked, ..
+            } => UnitState::ChangedSinceReviewed {
+                verdict,
+                reviewed: marked,
+                reformatted: true,
+            },
+            other => other,
+        },
         links => {
             // A changed, untrusted or ambiguous link never carries a mark; the newest review
             // on any chain only provides the interdiff.
@@ -1033,14 +1135,18 @@ fn state_of(
                     UnitState::Reviewed {
                         verdict, marked, ..
                     } => Some((marked, verdict)),
-                    UnitState::ChangedSinceReviewed { verdict, reviewed } => {
-                        Some((reviewed, verdict))
-                    }
+                    UnitState::ChangedSinceReviewed {
+                        verdict, reviewed, ..
+                    } => Some((reviewed, verdict)),
                     UnitState::New | UnitState::Unseen { .. } => None,
                 })
                 .max_by_key(|(reviewed, _)| *reviewed)
                 .map_or(UnitState::New, |(reviewed, verdict)| {
-                    UnitState::ChangedSinceReviewed { verdict, reviewed }
+                    UnitState::ChangedSinceReviewed {
+                        verdict,
+                        reviewed,
+                        reformatted: false,
+                    }
                 })
         }
     }
@@ -1112,6 +1218,7 @@ mod tests {
                 provisional: false,
                 analysis: &mut analysis,
                 links: &links,
+                reformatted: &|_, units| Ok(vec![false; units.len()]),
             })
         };
         let history = extend(

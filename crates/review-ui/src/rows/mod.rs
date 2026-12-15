@@ -1598,6 +1598,9 @@ fn hunk_rows(
 fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
     if let Some(UnitState::ChangedSinceReviewed { reviewed, .. }) = view.state(unit) {
         let since = reviewed.revision();
+        if view.standing(unit).is_some_and(Standing::is_reviewed) {
+            return Some(format!("reformatted since revision {since}"));
+        }
         return Some(match view.since_reviewed(unit) {
             Some(SinceReviewed::Delta(Delta {
                 baseline: ReviewedBaseline::Partial,
@@ -2292,9 +2295,13 @@ pub fn shows_changes_apart(view: &RevisionView<'_>, unit: UnitId) -> bool {
 }
 
 /// What changed since `unit` was reviewed, when it shows only that: a noise unit stays folded
-/// as noise, so it shows whole.
+/// as noise, and a unit that counts as reviewed, as one only reformatted since may, shows whole
+/// as reviewed units do, so its changes are no hunks to review.
 fn shown_delta<'h>(view: &Source<'h>, unit: UnitId) -> Option<Delta<'h>> {
     if let Ok(Some(Collapse::Noise(_))) = view.collapse(unit) {
+        return None;
+    }
+    if view.standing(unit).is_some_and(Standing::is_reviewed) {
         return None;
     }
     match view.since_reviewed(unit) {

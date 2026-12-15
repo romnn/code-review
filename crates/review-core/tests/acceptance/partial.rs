@@ -113,7 +113,8 @@ fn distant_edits_are_approved_one_at_a_time() -> eyre::Result<()> {
         view.state(unit)?,
         eq(UnitState::ChangedSinceReviewed {
             verdict: Verdict::Accepted,
-            reviewed: unit
+            reviewed: unit,
+            reformatted: false,
         })
     );
     assert_that!(view.status().total.changed, eq(1));
