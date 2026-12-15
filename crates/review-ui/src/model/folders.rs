@@ -6,6 +6,7 @@ use crate::folders::{FRONT_END, Place, ViewState, restored};
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
+use super::selected::Destination;
 use super::{Effect, Model};
 
 /// The saving of the view state.
@@ -37,9 +38,12 @@ impl Model {
         self.reproject(|model| {
             model.tree_collapsed = restored(saved.collapsed.clone(), &model.tree);
         });
-        self.select_first_file();
-        if let Some(place) = &saved.place {
-            self.restore_place(place);
+        if !saved
+            .place
+            .as_ref()
+            .is_some_and(|place| self.restore_place(place))
+        {
+            self.select_first_file();
         }
         self.folders.saved = saved;
         self.folders.active = true;
@@ -48,19 +52,23 @@ impl Model {
     /// Shows the file of `place` at its hunk, when the shown revision still has that file
     /// outside the folded folders, which stay folded; a unit it no longer has leaves the file at
     /// its first hunk that needs the reviewer.
-    fn restore_place(&mut self, place: &Place) {
+    ///
+    /// The unit lands once the file's rows are laid out, however long its analysis, its text or
+    /// its layout takes. Returns whether the file shows.
+    fn restore_place(&mut self, place: &Place) -> bool {
         let shown = self.visible_tree().iter().any(|&index| {
             self.tree.get(index).is_some_and(|node| {
                 node.kind == review_core::tree::NodeKind::File && node.path == place.path
             })
         });
         if !shown {
-            return;
+            return false;
         }
-        self.show_file(&place.path);
-        if let Some(unit) = place.unit.as_deref().and_then(|unit| unit.parse().ok()) {
-            self.land_at(super::selected::Destination::Saved(unit));
+        match place.unit.as_deref().and_then(|unit| unit.parse().ok()) {
+            Some(unit) => self.open_file(&place.path, |_| Destination::Saved(unit)),
+            None => self.show_file(&place.path),
         }
+        true
     }
 
     /// Where the reviewer is, to save once they quit: the shown file and its selected hunk's

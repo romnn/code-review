@@ -244,6 +244,16 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
+        self.open_file(path, super::selected::Destination::OpenFile);
+    }
+
+    /// Shows `path`'s diff as [`Self::show_file`] does, landing where `destination` says, given
+    /// where the reviewer left the file, once its rows are laid out.
+    pub(super) fn open_file(
+        &mut self,
+        path: &str,
+        destination: impl FnOnce(Option<Place>) -> super::selected::Destination,
+    ) {
         self.reveal_in_tree(path);
         let previewing = self.folder.take().is_some();
         if previewing || self.selected.as_deref() != Some(path) {
@@ -253,7 +263,7 @@ impl Model {
             self.wheel_momentum.stop();
             self.selected = Some(path.to_owned());
             self.drop_list_selection();
-            self.show_selected(super::selected::Destination::OpenFile);
+            self.show_selected(destination);
             // The selected file's highlights start at once, cancelling the previous file's.
             self.pump_highlights();
         }
@@ -310,7 +320,7 @@ impl Model {
     /// there.
     pub(super) fn show_selected(
         &mut self,
-        destination: fn(Option<Place>) -> super::selected::Destination,
+        destination: impl FnOnce(Option<Place>) -> super::selected::Destination,
     ) {
         let Some(path) = self.diff_file() else {
             return;

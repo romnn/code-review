@@ -597,8 +597,9 @@ impl Model {
     pub(super) fn request_layout(&mut self) {
         let target = self.resolve_layout_target();
         self.follow_text();
+        // Until the analysis lands, the navigation waits for the rows it brings.
         let Some(laid) = self.laid_out() else {
-            self.clear_selected_rows();
+            self.clear_installed_view_only();
             return;
         };
         let Some(view) = laid.source() else {
@@ -1260,16 +1261,6 @@ impl Model {
             if let Some(offset) = self.hunk_landing() {
                 self.diff_scroll.jump(offset);
             }
-        }
-    }
-
-    /// Lands at `destination` in the shown file's rows: now when they are laid out, else when
-    /// its first layout installs.
-    pub(super) fn land_at(&mut self, destination: Destination) {
-        if self.layout_pending_initial() {
-            self.pending_nav.set_destination(Some(destination));
-        } else {
-            self.apply_destination(destination);
         }
     }
 
