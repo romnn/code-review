@@ -10,6 +10,8 @@
   `--no-auto-approve` turns it off too.
 - `d` twice in a data file comes back to the search match the reviewer was on, not only to its
   hunk, so `n` goes on to the next match.
+- A review that opens at a hunk stays on its change once the review state is checked, also when
+  the checked view shows the change as its changes since review rather than whole.
 - An approved change that a later commit only reformats, such as a Markdown paragraph rewrapped or
   a call a formatter joins onto one line, counts as reviewed with its earlier verdict where
   formatting-only changes are approved automatically (the default), and its hunk says

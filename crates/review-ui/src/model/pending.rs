@@ -902,6 +902,11 @@ impl Model {
             .as_deref()
             .is_some_and(|path| crate::state::is_file(&self.tree, path))
         {
+            // The verified rows may show the cursor's hunk otherwise, such as a unit shown
+            // whole before as its changes since review; navigation already waiting goes first.
+            if let super::cursor::On::Hunk(hunk) = &self.cursor.on {
+                self.pending_nav.keep(hunk.clone());
+            }
             self.rebuild();
             return;
         }

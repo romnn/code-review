@@ -123,6 +123,11 @@ pub(super) enum Destination {
     /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
     /// where it has none, as [`Self::OpenFile`] does.
     Saved(UnitId),
+    /// Keep the reader on `hunk` in a file laid out anew, as when the verified review replaces
+    /// the pending view: where the rows still show it as it was, in view with `reveal`; else at
+    /// the hunk of its unit they show instead, such as its first change since review, in view
+    /// at once; else at the file's first hunk that needs review.
+    Keep { hunk: Hunk, reveal: bool },
     /// Go to the next open hunk after an approval.
     Advance(ApprovalAdvance),
     /// Land a file opened from a folder's diff.
@@ -247,6 +252,17 @@ impl PendingNav {
 
     pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
         self.destination = destination;
+    }
+
+    /// Asks the next layout to keep the reader on `hunk`, unless a destination that picks its
+    /// own target waits; a reveal of the cursor gives way, to apply once the hunk is found.
+    pub(super) fn keep(&mut self, hunk: Hunk) {
+        let reveal = match self.destination {
+            None => false,
+            Some(Destination::Reveal) => true,
+            Some(_) => return,
+        };
+        self.destination = Some(Destination::Keep { hunk, reveal });
     }
 
     /// Cancels an advance if a later verdict replaces any of the approval's units.
@@ -1285,6 +1301,16 @@ impl Model {
                 None => self.open_text(None, true),
             },
             Destination::ReturnToText(place) => self.open_text(place, false),
+            Destination::Keep { hunk, reveal } => match self.rows.hunk_like(&hunk) {
+                // The cursor resolves on it as it was.
+                Some(at) if self.rows.hunks.get(at) == Some(&hunk) => {
+                    if reveal {
+                        self.reveal_cursor();
+                    }
+                }
+                Some(at) => self.select_hunk_at_once(at),
+                None => self.open_text(None, true),
+            },
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {
                 if self.mode == Mode::Diff
