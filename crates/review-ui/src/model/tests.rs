@@ -9976,8 +9976,9 @@ fn a_hunk_a_capture_changes_gives_way_to_the_first_to_review() {
 
 /// A line of a hunk to review, where a search leaves the cursor, brings the file back at that
 /// hunk while captures leave it as it was, the head side of the file changing elsewhere
-/// included; once a capture takes the hunk away and the line stays as unchanged code nearer
-/// another hunk, the first hunk to review comes first.
+/// included, and at the line itself while its side's file stays the same; once a capture takes
+/// the hunk away and the line stays as unchanged code nearer another hunk, the first hunk to
+/// review comes first.
 #[test]
 fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
     let dir = tempfile::tempdir().unwrap();
@@ -9997,6 +9998,12 @@ fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
             &three_hunks("one", "added_line(2);", &format!("{line}_c")),
         );
         assert_eq!(host.model().hunk(), Some(1), "B, the hunk the {line} is in");
+        // The base did not change, so the removed line itself comes back.
+        assert_eq!(
+            matches!(host.model().cursor.on, super::cursor::On::Line { .. }),
+            line == "removed_line",
+            "{line}"
+        );
     }
 
     // B reverted: its old line is unchanged code now, nearest C.
@@ -12624,6 +12631,45 @@ fn frame_boundary_search_then_open_uses_the_shown_match() {
     host.key(Action::FirstHunk, false);
     host.key(Action::ToggleBuffer, false);
     assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+/// `d` twice in a data file comes back to the search match the reviewer was on, in a hunk that
+/// still needs them, and `n` goes on to the next.
+#[test]
+fn the_data_view_and_back_keep_the_search_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(data_review(dir.path()));
+    host.update(|model| model.show_file("data.json"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.present_current();
+    host.update(|model| model.edit_field(Field::Find, "the"));
+    host.present_current();
+    host.update(|model| model.submit_field(Field::Find));
+    host.present_current();
+    host.key(Action::FindNext, false);
+    host.present_current();
+    let current = |host: &Host| host.model().search_of(Mode::Diff).unwrap().current;
+    let second = current(&host).unwrap();
+    assert!(
+        host.model().hunk().is_some_and(|hunk| host.model().hunk_open(hunk)),
+        "the match is in a hunk that needs review"
+    );
+
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(host.model().shows_data());
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(&mut host);
+    assert!(!host.model().shows_data());
+    assert_eq!(current(&host), Some(second), "back on the same match");
+    host.present_current();
+    host.key(Action::FindNext, false);
+    assert_eq!(current(&host), Some(second + 1), "on to the next match");
 }
 
 #[test]

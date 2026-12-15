@@ -258,9 +258,10 @@ struct Place {
 /// Where a file's cursor was left.
 #[derive(Debug, Clone)]
 enum Left {
-    /// In a hunk that needed the reviewer. A capture carries it only along an unchanged link, so
-    /// it is always the hunk the reviewer left.
-    Reviewing(crate::rows::Hunk),
+    /// At `on` in `hunk`, a hunk that needed the reviewer: the hunk itself, or a line or search
+    /// match in it. A capture carries it only along an unchanged link, so it is always the hunk
+    /// the reviewer left.
+    Reviewing { hunk: crate::rows::Hunk, on: cursor::On },
     /// Anywhere else.
     Elsewhere(cursor::On),
 }
@@ -269,8 +270,7 @@ impl Left {
     /// The cursor it puts back.
     fn cursor(&self) -> cursor::On {
         match self {
-            Self::Reviewing(hunk) => cursor::On::Hunk(hunk.clone()),
-            Self::Elsewhere(on) => on.clone(),
+            Self::Reviewing { on, .. } | Self::Elsewhere(on) => on.clone(),
         }
     }
 }

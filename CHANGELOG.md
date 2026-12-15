@@ -8,6 +8,8 @@
   `comments rewrapped · auto-approved` or `comments rewrapped since revision N`. Only comments
   that read as prose rewrap; directives, lists, code and other structured comments stay exact.
   `--no-auto-approve` turns it off too.
+- `d` twice in a data file comes back to the search match the reviewer was on, not only to its
+  hunk, so `n` goes on to the next match.
 - An approved change that a later commit only reformats, such as a Markdown paragraph rewrapped or
   a call a formatter joins onto one line, counts as reviewed with its earlier verdict where
   formatting-only changes are approved automatically (the default), and its hunk says

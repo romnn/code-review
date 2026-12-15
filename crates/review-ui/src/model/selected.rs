@@ -1230,13 +1230,13 @@ impl Model {
         let kept = place.and_then(|place| match place.on {
             _ if !review_first || self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
             // The exact hunk the reviewer left while it needed them, while it still does.
-            Left::Reviewing(hunk) => self
+            Left::Reviewing { hunk, on } => self
                 .rows
                 .hunks
                 .iter()
                 .position(|shown| *shown == hunk)
                 .filter(|&at| self.hunk_open(at))
-                .map(|_| On::Hunk(hunk)),
+                .map(|_| on),
             Left::Elsewhere(_) => None,
         });
         if let Some(on) = kept {

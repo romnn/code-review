@@ -369,7 +369,10 @@ impl Model {
                 .filter(|&at| self.hunk_open(at))
                 .and_then(|at| self.rows.hunks.get(at))
             {
-                Some(hunk) => Left::Reviewing(hunk.clone()),
+                Some(hunk) => Left::Reviewing {
+                    hunk: hunk.clone(),
+                    on: self.cursor.on.clone(),
+                },
                 None => Left::Elsewhere(self.cursor.on.clone()),
             };
             self.places.insert(
