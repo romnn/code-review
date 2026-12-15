@@ -20,7 +20,7 @@ use serde::Deserialize;
 use super::memo::Read;
 use super::{Review, cached_analysis, record_alignment, recorded_alignment, revision_events};
 use crate::analysis::build::analyze_with_cache;
-use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis};
+use crate::analysis::{ANALYSIS_FORMAT, Alignment, Analysis, Proof};
 use crate::correspond::{Link, Renames, correspond_before_archive};
 use crate::error::Error;
 use crate::git::{PrivateRepo, Repo};
@@ -164,7 +164,7 @@ fn replay(
             }
         },
         // The rules before archives link nothing reformatted.
-        reformatted: &|_, units| Ok(vec![false; units.len()]),
+        reformatted: &|_, units| Ok(vec![Proof::Unproven; units.len()]),
         links: &|_, older, newer| {
             let (Some(older), Some(newer)) = (older.sealed(), newer.sealed()) else {
                 return Err(Error::InvalidTarget(

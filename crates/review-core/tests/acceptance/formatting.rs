@@ -29,7 +29,7 @@ fn formatting_flags(analysis: &review_core::analysis::Analysis) -> Vec<bool> {
     analysis
         .units
         .iter()
-        .map(|unit| unit.formatting_only)
+        .map(|unit| unit.formatting_only())
         .collect()
 }
 
@@ -62,6 +62,7 @@ fn markdown_reflow_is_proven_beside_an_edit() -> eyre::Result<()> {
     let history = review.history()?;
     let policy = ReviewPolicy {
         auto_approve_formatting: true,
+        auto_approve_comment_rewraps: false,
     };
     assert_that!(
         history
@@ -216,7 +217,7 @@ fn javascript_return_line_break_is_not_formatting_only() -> eyre::Result<()> {
             }
         "},
     )?;
-    assert!(analysis.units.iter().all(|unit| !unit.formatting_only));
+    assert!(analysis.units.iter().all(|unit| !unit.formatting_only()));
     Ok(())
 }
 
@@ -239,7 +240,7 @@ fn python_reindent_is_not_formatting_only() -> eyre::Result<()> {
                     handle(item)
         "},
     )?;
-    assert!(nested.units.iter().all(|unit| !unit.formatting_only));
+    assert!(nested.units.iter().all(|unit| !unit.formatting_only()));
     let (_repo, dedented) = analyze_change(
         "main.py",
         indoc! {"
@@ -253,7 +254,7 @@ fn python_reindent_is_not_formatting_only() -> eyre::Result<()> {
             finish()
         "},
     )?;
-    assert!(dedented.units.iter().all(|unit| !unit.formatting_only));
+    assert!(dedented.units.iter().all(|unit| !unit.formatting_only()));
     Ok(())
 }
 
@@ -273,7 +274,7 @@ fn multiline_string_change_is_not_formatting_only() -> eyre::Result<()> {
             \";
         "},
     )?;
-    assert!(analysis.units.iter().all(|unit| !unit.formatting_only));
+    assert!(analysis.units.iter().all(|unit| !unit.formatting_only()));
     Ok(())
 }
 
@@ -292,7 +293,7 @@ fn unsupported_language_is_never_formatting_only() -> eyre::Result<()> {
                 b: 1
         "},
     )?;
-    assert!(analysis.units.iter().all(|unit| !unit.formatting_only));
+    assert!(analysis.units.iter().all(|unit| !unit.formatting_only()));
     assert!(
         analysis
             .units

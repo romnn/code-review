@@ -1135,7 +1135,10 @@ fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<V
     };
     // A blank line keeps its bytes, a block comment's margin with them; only a paragraph's
     // breaks may move.
-    let blank = |line: &&str| line.chars().all(|character| matches!(character, ' ' | '\t' | '*'));
+    let blank = |line: &&str| {
+        line.chars()
+            .all(|character| matches!(character, ' ' | '\t' | '*'))
+    };
     let blanks: Vec<&str> = lines.iter().copied().filter(blank).collect();
     let paragraphs: Vec<String> = lines
         .split(blank)
@@ -1229,7 +1232,10 @@ fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
     if !first.is_empty() {
         *first = first.strip_prefix(' ')?;
     }
-    let blank = |line: &str| line.chars().all(|character| decoration.contains(&character));
+    let blank = |line: &str| {
+        line.chars()
+            .all(|character| decoration.contains(&character))
+    };
     let margin = |line: &str| line.len() - line.trim_start_matches(decoration).len();
     let prefix = rest
         .iter()

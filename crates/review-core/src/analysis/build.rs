@@ -1,6 +1,6 @@
 //! Computing an [`Analysis`] from a snapshot pair.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use super::base_index::SharedBaseIndex;
 use super::edits::{self, FirstGap, ScriptSide};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
-    FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Unit, UnitKind, copies,
+    FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Proof, Unit, UnitKind, copies,
     hex_digest, json_digest, moves, noise,
 };
 use crate::error::Error;
@@ -307,7 +307,7 @@ impl AnalysisDraft {
                 .all(|(draft, sealed)| {
                     draft.file == sealed.file
                         && draft.kind == sealed.kind
-                        && draft.formatting_only == sealed.formatting_only
+                        && draft.proof == sealed.proof
                 })
     }
 
@@ -803,7 +803,7 @@ pub(crate) fn compute_file_with(
     for kind in file_units {
         units.push(CachedUnit {
             kind: UnitKind::File(kind),
-            formatting_only: false,
+            proof: Proof::Unproven,
             region: None,
         });
     }
@@ -827,13 +827,13 @@ pub(crate) fn compute_file_with(
         units.reserve(file_chunks.chunks.len());
         for FileChunk {
             chunk,
-            proven,
+            proof,
             region,
         } in file_chunks.chunks
         {
             units.push(CachedUnit {
                 kind: UnitKind::Chunk(chunk),
-                formatting_only: proven,
+                proof,
                 region: Some(region),
             });
         }
@@ -842,7 +842,7 @@ pub(crate) fn compute_file_with(
         // Every changed entry yields at least one unit, so nothing can escape review.
         units.push(CachedUnit {
             kind: UnitKind::File(FileUnit::Other),
-            formatting_only: false,
+            proof: Proof::Unproven,
             region: None,
         });
     }
@@ -863,7 +863,7 @@ impl Builder {
         let file_index = self.files.len();
         let mut indices = Vec::with_capacity(cached.units.len());
         for unit in &cached.units {
-            let index = self.push_unit(file_index, unit.kind.clone(), unit.formatting_only);
+            let index = self.push_unit(file_index, unit.kind.clone(), unit.proof);
             if let Some(region) = unit.region {
                 self.regions.insert(index, region);
             }
@@ -881,12 +881,12 @@ impl Builder {
         self.coverage.push(cached.coverage);
     }
 
-    fn push_unit(&mut self, file: usize, kind: UnitKind, formatting_only: bool) -> UnitIndex {
+    fn push_unit(&mut self, file: usize, kind: UnitKind, proof: Proof) -> UnitIndex {
         let index = UnitIndex::new(self.units.len());
         self.units.push(Unit {
             file,
             kind,
-            formatting_only,
+            proof,
             moved: false,
         });
         index
@@ -1082,7 +1082,7 @@ pub(crate) struct CachedFile {
 #[derive(Debug, Clone)]
 struct CachedUnit {
     kind: UnitKind,
-    formatting_only: bool,
+    proof: Proof,
     /// Chunk region within its file, absent for file-level units.
     region: Option<usize>,
 }
@@ -1449,8 +1449,8 @@ struct FileChunks {
 #[derive(Clone)]
 struct FileChunk {
     chunk: Chunk,
-    /// Whether it is proven formatting-only, by the whole-file proof or its own.
-    proven: bool,
+    /// What it is proven to be, by the whole-file proof or its own.
+    proof: Proof,
     /// Its region in the file, see [`regions`].
     region: usize,
 }
@@ -2056,8 +2056,13 @@ fn chunks_with_pair(
         parsed: parsed
             .as_ref()
             .map(|(old_parsed, new_parsed)| (old_parsed.as_ref(), new_parsed.as_ref())),
+        prose: OnceCell::new(),
     };
-    let mut budget = CHUNK_PROOF_BUDGET;
+    // Rewraps pay from a budget of their own, so they never starve the strict proofs.
+    let mut budgets = Budgets {
+        formatting: CHUNK_PROOF_BUDGET,
+        rewrap: CHUNK_PROOF_BUDGET,
+    };
     let chunks = hunks
         .iter()
         .zip(regions(&old, &new, &hunks))
@@ -2066,9 +2071,9 @@ fn chunks_with_pair(
             let added = new.join(&hunk.after);
             let ChunkProof {
                 whitespace_only,
-                proven,
+                proof,
                 edits,
-            } = prove_chunk(&context, hunk, &removed, &added, &mut budget);
+            } = prove_chunk(&context, hunk, &removed, &added, &mut budgets);
             let mut context = old.context(&hunk.before);
             context.push('\0');
             context.push_str(&new.context(&hunk.after));
@@ -2089,7 +2094,7 @@ fn chunks_with_pair(
             };
             FileChunk {
                 chunk,
-                proven,
+                proof,
                 region,
             }
         })
@@ -2107,12 +2112,21 @@ struct FileParse<'a> {
     old: &'a Side<'a>,
     new: &'a Side<'a>,
     parsed: Option<(&'a syntax::ParsedFile, &'a syntax::ParsedFile)>,
+    /// The canonical forms of the two whole files that take a rewrap of comments for
+    /// formatting, computed for the first chunk that could be one.
+    prose: OnceCell<Option<(Vec<u8>, Vec<u8>)>>,
+}
+
+/// What the per-chunk proofs of one file may still parse, in bytes.
+struct Budgets {
+    formatting: usize,
+    rewrap: usize,
 }
 
 /// The formatting proof and edit script of one chunk.
 struct ChunkProof {
     whitespace_only: bool,
-    proven: bool,
+    proof: Proof,
     edits: Vec<Edit>,
 }
 
@@ -2123,12 +2137,16 @@ fn prove_chunk(
     hunk: &text::Hunk,
     removed: &str,
     added: &str,
-    budget: &mut usize,
+    budgets: &mut Budgets,
 ) -> ChunkProof {
     if removed.is_empty() || added.is_empty() {
         return ChunkProof {
             whitespace_only: false,
-            proven: context.formatting_only,
+            proof: if context.formatting_only {
+                Proof::Formatting
+            } else {
+                Proof::Unproven
+            },
             edits: vec![Edit {
                 kind: EditKind::Changed,
                 removed: 0..removed.len(),
@@ -2154,7 +2172,7 @@ fn prove_chunk(
         .iter()
         .map(|range| removed.get(range.clone()))
         .eq(added_tokens.iter().map(|range| added.get(range.clone())));
-    let proven = context.formatting_only
+    let proof = if context.formatting_only
         || (whitespace_only
             && chunk_is_formatting_only(
                 context.language,
@@ -2162,8 +2180,14 @@ fn prove_chunk(
                 context.new,
                 context.parsed,
                 hunk,
-                budget,
-            ));
+                &mut budgets.formatting,
+            )) {
+        Proof::Formatting
+    } else if same_words(removed, added) && chunk_is_rewrap(context, hunk, &mut budgets.rewrap) {
+        Proof::Rewrap
+    } else {
+        Proof::Unproven
+    };
     let edits = edits::edit_script(
         &ScriptSide {
             text: removed,
@@ -2179,7 +2203,7 @@ fn prove_chunk(
     );
     ChunkProof {
         whitespace_only,
-        proven,
+        proof,
         edits,
     }
 }
@@ -2244,13 +2268,56 @@ fn chunk_is_formatting_only(
     else {
         return false;
     };
+    splice_proof(
+        |text| syntax::parse(language, text)?.canonical,
+        (old, old_canonical),
+        (new, new_canonical),
+        hunk,
+        budget,
+    )
+}
+
+/// Proves one chunk a rewrap of comments on its own, as [`chunk_is_formatting_only`] proves one
+/// formatting-only, by the canonical form that takes a rewrap for formatting. That form of the
+/// two whole files pays from `budget` too, once per file.
+fn chunk_is_rewrap(context: &FileParse<'_>, hunk: &text::Hunk, budget: &mut usize) -> bool {
+    let (Some(language), Some(_)) = (context.language, context.parsed) else {
+        return false;
+    };
+    let canonical = |text: &str| syntax::prose_canonical(language, text);
+    let prose = context.prose.get_or_init(|| {
+        *budget = budget.checked_sub(context.old.text.len() + context.new.text.len())?;
+        Some((canonical(context.old.text)?, canonical(context.new.text)?))
+    });
+    let Some((old_canonical, new_canonical)) = prose else {
+        return false;
+    };
+    splice_proof(
+        canonical,
+        (context.old, old_canonical),
+        (context.new, new_canonical),
+        hunk,
+        budget,
+    )
+}
+
+/// Whether `hunk` changes nothing `canonical` keeps, by the two-way splice of
+/// [`syntax::splice_is_formatting_only`] between the old and new file with their canonical
+/// forms, when `budget` can pay for parsing both hybrids.
+fn splice_proof(
+    canonical: impl Fn(&str) -> Option<Vec<u8>>,
+    (old, old_canonical): (&Side<'_>, &[u8]),
+    (new, new_canonical): (&Side<'_>, &[u8]),
+    hunk: &text::Hunk,
+    budget: &mut usize,
+) -> bool {
     let cost = old.text.len() + new.text.len();
     if cost > *budget {
         return false;
     }
     *budget -= cost;
     syntax::splice_is_formatting_only(
-        |text| syntax::parse(language, text)?.canonical,
+        canonical,
         &syntax::Spliced {
             text: old.text,
             canonical: old_canonical,
@@ -2262,6 +2329,13 @@ fn chunk_is_formatting_only(
             range: new.byte_range(&hunk.after),
         },
     )
+}
+
+/// Whether `removed` and `added` read the same once whitespace and the characters of comment
+/// markers are left out, as a rewrap of comments must: a cheap test before its proof.
+pub(crate) fn same_words(removed: &str, added: &str) -> bool {
+    let kept = |character: &char| !character.is_whitespace() && !"/#*!".contains(*character);
+    removed.chars().filter(kept).eq(added.chars().filter(kept))
 }
 
 /// Returns the tokens of `parsed` overlapping `range`, clipped to it and made relative to its
@@ -2304,7 +2378,9 @@ mod tests {
         analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks, escape_bytes,
         fetch_blob, move_is_formatting_only,
     };
-    use crate::analysis::{Alignment, Analysis, EditKind, FileUnit, MoveKind, NoiseCategory};
+    use crate::analysis::{
+        Alignment, Analysis, EditKind, FileUnit, MoveKind, NoiseCategory, Proof,
+    };
     use crate::error::Error;
     use crate::git::Repo;
     use crate::ids::{ObjectId, UnitIndex};
@@ -3395,7 +3471,7 @@ mod tests {
                 (
                     chunk.chunk.removed.as_str(),
                     chunk.chunk.added.as_str(),
-                    chunk.proven,
+                    chunk.proof == Proof::Formatting,
                 )
             })
             .collect();
@@ -3643,7 +3719,11 @@ mod tests {
             Some(TextSide::unkeyed(new)),
             None,
         );
-        let proven = file.chunks.iter().map(|chunk| chunk.proven).collect();
+        let proven = file
+            .chunks
+            .iter()
+            .map(|chunk| chunk.proof == Proof::Formatting)
+            .collect();
         (proven, file.formatting_only)
     }
 

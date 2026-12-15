@@ -41,9 +41,9 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::build::{CHUNK_PROOF_BUDGET, line_bytes};
+use crate::analysis::build::{CHUNK_PROOF_BUDGET, line_bytes, same_words};
 use crate::analysis::{
-    Analysis, CONTEXT_LINES, Chunk, Diff, EntrySide, FileChange, FileUnit, LineRange, Unit,
+    Analysis, CONTEXT_LINES, Chunk, Diff, EntrySide, FileChange, FileUnit, LineRange, Proof, Unit,
     UnitKind,
 };
 use crate::error::Error;
@@ -57,8 +57,9 @@ use crate::text::{LineMap, split_lines};
 ///
 /// Version 5 carries uniquely anchored text changes across edits to their base files, version
 /// 6 no longer takes a chunk that only touches an insertion point for a candidate, and version
-/// 7 carries Markdown list items appended where upstream appended items too.
-pub const CORRESPONDENCE_FORMAT: u32 = 11;
+/// 7 carries Markdown list items appended where upstream appended items too. Version 12 links a
+/// change that only rewraps comments since the older revision reformatted.
+pub const CORRESPONDENCE_FORMAT: u32 = 12;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -292,7 +293,7 @@ pub(crate) fn reformatted_since(
     git: &mut GitSession,
     current: Diff<'_>,
     units: &[Reformatting<'_>],
-) -> Result<Vec<bool>, Error> {
+) -> Result<Vec<Proof>, Error> {
     // The texts of the current file the units come to in order: its head and the marked heads
     // its units are proven against. Reading pays from an allowance as large as the budget, so
     // the batch reads and keeps no more than that and one blob, whatever order the marks come
@@ -309,7 +310,7 @@ pub(crate) fn reformatted_since(
             let (head, marked) = (found.file.new.as_ref()?, found.marked_file.new.as_ref()?);
             Some((found, head, marked))
         }) else {
-            proven.push(false);
+            proven.push(Proof::Unproven);
             continue;
         };
         if file.as_ref() != Some(&head.oid) {
@@ -317,7 +318,7 @@ pub(crate) fn reformatted_since(
             file = Some(head.oid.clone());
         }
         let mut read = |texts: &mut Texts, oid: &ObjectId| -> Result<Option<usize>, Error> {
-            if !texts.cache.contains_key(oid) && (allowance == 0 || proofs.budget == 0) {
+            if !texts.cache.contains_key(oid) && (allowance == 0 || proofs.formatting.budget == 0) {
                 return Ok(None);
             }
             let fresh = !texts.cache.contains_key(oid);
@@ -327,18 +328,20 @@ pub(crate) fn reformatted_since(
             }
             Ok(len)
         };
-        let affordable = read(&mut texts, &head.oid)?.is_some_and(|len| len <= proofs.budget)
+        let affordable = read(&mut texts, &head.oid)?
+            .is_some_and(|len| len <= proofs.formatting.budget)
             && read(&mut texts, &marked.oid)?.is_some();
-        proven.push(
-            affordable
-                && proofs.reformatted(
-                    &texts,
-                    found.marked_file,
-                    found.marked,
-                    found.file,
-                    found.lines,
-                ),
-        );
+        proven.push(if affordable {
+            proofs.reformatted(
+                &texts,
+                found.marked_file,
+                found.marked,
+                found.file,
+                found.lines,
+            )
+        } else {
+            Proof::Unproven
+        });
     }
     Ok(proven)
 }
@@ -1315,7 +1318,7 @@ fn reformatted(
             older_chunk.new.range(),
             newer_file,
             newer_chunk.new.range(),
-        )
+        ) != Proof::Unproven
 }
 
 /// An older unit that a later edit split where it was reviewed, by its removed and added lines.
@@ -1344,25 +1347,39 @@ struct Heads {
 }
 
 /// The formatting proofs of one correspondence, or of one revision's changes against the
-/// revisions their reviewer marked: each pair of heads' canonical forms in a language, parsed
-/// once, and the budget that pays for every parse a proof runs, as the per-chunk proofs have one.
-/// A proof the budget cannot pay for whole fails.
+/// revisions their reviewer marked: the strict proof, and failing it the proof of a rewrap of
+/// comments, each with a budget of its own, so rewraps never starve the strict proofs.
 struct Proofs {
+    formatting: Splices,
+    rewrap: Splices,
+}
+
+/// The two-way splice proofs under one canonical form: each pair of heads' canonical forms in a
+/// language, parsed once, and the budget that pays for every parse a proof runs, as the
+/// per-chunk proofs have one. A proof the budget cannot pay for whole fails.
+struct Splices {
+    canonical: fn(Language, &str) -> Option<Vec<u8>>,
     budget: usize,
     heads: HashMap<(ObjectId, ObjectId, Language), Option<Heads>>,
 }
 
 impl Proofs {
     fn new() -> Self {
-        Self {
+        let splices = |canonical| Splices {
+            canonical,
             budget: CHUNK_PROOF_BUDGET,
             heads: HashMap::new(),
+        };
+        Self {
+            formatting: splices(syntax::since_review_canonical),
+            rewrap: splices(syntax::prose_canonical),
         }
     }
 
-    /// Whether the head lines `older` of `older_file` and `newer` of `newer_file`, whose texts
-    /// `texts` holds, differ only in formatting: each head with the other's lines put in keeps
-    /// its canonical form for a change since review.
+    /// What the head lines `older` of `older_file` and `newer` of `newer_file`, whose texts
+    /// `texts` holds, are proven to differ in: each head with the other's lines put in keeps its
+    /// canonical form for a change since review, or failing that the one that takes a rewrap of
+    /// comments for formatting.
     fn reformatted(
         &mut self,
         texts: &Texts,
@@ -1370,6 +1387,36 @@ impl Proofs {
         older: Range<usize>,
         newer_file: &FileChange,
         newer: Range<usize>,
+    ) -> Proof {
+        let ends = (older_file, older);
+        let other = (newer_file, newer);
+        if self.formatting.proves(texts, ends.clone(), other.clone()) {
+            return Proof::Formatting;
+        }
+        let lines = |(file, lines): &(&FileChange, Range<usize>)| {
+            let text = texts.cache.get(&file.new.as_ref()?.oid)?.as_deref()?;
+            text.get(line_bytes(text, lines.clone())?)
+        };
+        let same_words = lines(&ends)
+            .zip(lines(&other))
+            .is_some_and(|(older, newer)| same_words(older, newer));
+        if same_words && self.rewrap.proves(texts, ends, other) {
+            Proof::Rewrap
+        } else {
+            Proof::Unproven
+        }
+    }
+}
+
+impl Splices {
+    /// Whether the head lines `older` and `newer` of their files, whose texts `texts` holds,
+    /// differ in nothing this form keeps: each head with the other's lines put in keeps its
+    /// canonical form.
+    fn proves(
+        &mut self,
+        texts: &Texts,
+        (older_file, older): (&FileChange, Range<usize>),
+        (newer_file, newer): (&FileChange, Range<usize>),
     ) -> bool {
         let text = |file: &FileChange| texts.cache.get(&file.new.as_ref()?.oid)?.as_deref();
         let proof = || {
@@ -1398,7 +1445,7 @@ impl Proofs {
                 line_bytes(newer_text, newer)?,
             );
             self.budget -= heads_cost;
-            let canonical = |text: &str| syntax::since_review_canonical(language, text);
+            let canonical = |text: &str| (self.canonical)(language, text);
             let heads = self
                 .heads
                 .entry(pair)
@@ -1503,7 +1550,9 @@ fn splits<'a>(
                     whole.new.range(),
                     place.clone(),
                 )
-                && proofs.reformatted(texts, older_file, whole.new.range(), newer_file, place);
+                // Pieces carry marks as they are, so only strict formatting makes them.
+                && proofs.reformatted(texts, older_file, whole.new.range(), newer_file, place)
+                    == Proof::Formatting;
             reformatted.then(|| {
                 let removed = split_lines(&whole.removed);
                 let added = split_lines(&whole.added);
@@ -1582,7 +1631,7 @@ fn split_link(
             head.range(),
             newer_file,
             part.new.range(),
-        );
+        ) != Proof::Unproven;
     if reformatted {
         LinkKind::Reformatted
     } else {

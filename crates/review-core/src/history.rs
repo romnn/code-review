@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, Diff, FileChange};
+use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, Diff, FileChange, Proof};
 use crate::correspond::{Link, LinkKind, Reformatting, same_entry};
 use crate::error::Error;
 use crate::ids::{ObjectId, RevisionNumber, UnitId, UnitIndex};
@@ -74,11 +74,11 @@ pub enum UnitState {
         /// on, or the one the last partial approval was, whose approved text then stands for
         /// the reviewed change.
         reviewed: UnitId,
-        /// Whether only formatting changed since that whole mark: every link back to it is
-        /// unchanged, a piece, or reformatted. Where formatting-only changes are approved
-        /// automatically, the unit then counts as reviewed with the mark's verdict.
+        /// What the change since that whole mark is proven to be, where every link back to it
+        /// is unchanged, a piece, or reformatted. Where the review's policy accepts that proof,
+        /// the unit counts as reviewed with the mark's verdict.
         #[serde(skip)]
-        reformatted: bool,
+        reformatted: Proof,
     },
 }
 
@@ -346,8 +346,7 @@ pub(crate) struct HistoryInput<'a> {
     pub analysis: &'a mut dyn FnMut(&RevisionEvent) -> Result<RevisionAnalysis, Error>,
     /// Returns the links into a revision from its predecessor.
     pub links: &'a LinksInto<'a>,
-    /// Returns whether each unit differs from the unit its reviewer marked whole only in
-    /// formatting.
+    /// Returns what each unit is proven to be against the unit its reviewer marked whole.
     pub reformatted: &'a ReformattedSince<'a>,
 }
 
@@ -355,10 +354,10 @@ pub(crate) struct HistoryInput<'a> {
 pub(crate) type LinksInto<'a> =
     dyn Fn(&RevisionEvent, &RevisionAnalysis, &RevisionAnalysis) -> Result<Arc<Links>, Error> + 'a;
 
-/// Returns whether each of the units of a revision differs from the unit of an earlier one that
-/// its reviewer marked whole only in formatting, by evidence between the two revisions alone.
+/// Returns what each of the units of a revision is proven to be against the unit of an earlier
+/// one that its reviewer marked whole, by evidence between the two revisions alone.
 pub(crate) type ReformattedSince<'a> =
-    dyn Fn(Diff<'_>, &[Reformatting<'_>]) -> Result<Vec<bool>, Error> + 'a;
+    dyn Fn(Diff<'_>, &[Reformatting<'_>]) -> Result<Vec<Proof>, Error> + 'a;
 
 impl History {
     /// Returns the history of a review that recorded nothing.
@@ -692,12 +691,15 @@ impl History {
                 let unit = UnitIndex::new(index);
                 let UnitState::ChangedSinceReviewed {
                     reviewed,
-                    reformatted: reformatted @ true,
+                    reformatted,
                     ..
                 } = state
                 else {
                     continue;
                 };
+                if *reformatted == Proof::Unproven {
+                    continue;
+                }
                 if kept(unit) {
                     continue;
                 }
@@ -710,7 +712,7 @@ impl History {
                             unit,
                         });
                     }
-                    None => *reformatted = false,
+                    None => *reformatted = Proof::Unproven,
                 }
             }
             if !proofs.is_empty() {
@@ -1079,7 +1081,7 @@ fn state_of(
             return UnitState::ChangedSinceReviewed {
                 verdict: Verdict::Accepted,
                 reviewed: unit,
-                reformatted: false,
+                reformatted: Proof::Unproven,
             };
         }
         None => None,
@@ -1115,7 +1117,8 @@ fn state_of(
             } => UnitState::ChangedSinceReviewed {
                 verdict,
                 reviewed: marked,
-                reformatted: true,
+                // The most the chain admits; the proof against the mark settles it.
+                reformatted: Proof::Formatting,
             },
             other => other,
         },
@@ -1145,7 +1148,7 @@ fn state_of(
                     UnitState::ChangedSinceReviewed {
                         verdict,
                         reviewed,
-                        reformatted: false,
+                        reformatted: Proof::Unproven,
                     }
                 })
         }
@@ -1218,7 +1221,7 @@ mod tests {
                 provisional: false,
                 analysis: &mut analysis,
                 links: &links,
-                reformatted: &|_, units| Ok(vec![false; units.len()]),
+                reformatted: &|_, units| Ok(vec![Proof::Unproven; units.len()]),
             })
         };
         let history = extend(

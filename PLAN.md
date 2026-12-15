@@ -611,6 +611,25 @@ This keeps the overriding safety rule:
 - The proof is the same conservative one that labels the unit `reformatted only`;
   unsupported languages, parse errors and unproven whitespace changes (`whitespace changed ·
   not proven equivalent`) are never approved automatically.
+- Rewraps of comments are a second, opt-in level, `[review] auto_approve_comment_rewraps`,
+  off by default and counting only with `auto_approve_formatting`, since moving a line break can
+  change what a reader takes from a comment. A unit's `Proof` is `formatting`, `rewrap` or
+  `unproven`: `rewrap` when the strict proof fails and the same two-way splice holds under a
+  canonical form that compares a group of comments as prose. A group is comments on consecutive
+  lines, each alone on its line: line comments with one marker, or one block comment whose lines
+  after the first share one exact prefix. It is prose when every line is blank or opens with a
+  plain word, names no directive (`noqa`, `nolint`, `istanbul`, …), has no `<` and ends in no
+  hard break; then only where its paragraphs' lines break may move, every other byte kept, the
+  marker and prefix included. Any other comment compares exactly, as do Python's first two lines,
+  Go comments in or right before an import (cgo's preamble), and in Go whether a paragraph is one
+  line (a heading). The proof runs only on chunks whose text, whitespace and the characters
+  `/ # * !` left out, is the same, from a budget of its own. There is no whole-file rewrap.
+  Since review, a one-to-one or split-part link may be `reformatted` on a rewrap, but the split
+  that makes `piece` links stays strict, since a piece carries its mark whatever the policy; the
+  proof against the reviewed revision decides the level. Its hunk says `comments rewrapped ·
+  auto-approved`, or `comments rewrapped since revision N`. Known limits: a derive that copies a
+  doc comment's line breaks (clap's `verbatim_doc_comment`) and a directive that counts lines
+  from further away (`c8 ignore next N`) see a rewrap the proof calls formatting.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, the status line counts them (`13 of 27 hunks reviewed ·
   6 auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
@@ -1252,8 +1271,8 @@ thiserror, a hash crate, and tree-sitter with its grammars).
 | `cr drop <review>` | Remove a review by its key, also once its checkout is gone; refused while it is open. |
 
 Every command accepts `--review <key>`, defaulting to this checkout's review, `--json`, and
-`--no-auto-approve`, which counts proven formatting-only units as needing review, whatever the
-shared configuration's `[review] auto_approve_formatting` says.
+`--no-auto-approve`, which counts proven formatting-only units and rewraps of comments as
+needing review, whatever the shared configuration's `[review]` switches say.
 
 Every mutation names its review, because IDs are local to one: a unit or move ID qualified with
 the review's tag, `u1-0000@3fa2b1c0`, or `--revision N@tag` for marks of files and categories,

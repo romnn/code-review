@@ -296,7 +296,7 @@ fn renested_yaml_block_is_not_a_plain_move() -> eyre::Result<()> {
         analysis
             .units
             .iter()
-            .all(|unit| !unit.moved && !unit.formatting_only)
+            .all(|unit| !unit.moved && !unit.formatting_only())
     );
     // The block's lines are a chunk of their own that changes only their whitespace.
     assert!(analysis.units.iter().any(|unit| {
@@ -414,7 +414,7 @@ fn python_moved_into_a_class_keeps_its_edits() -> eyre::Result<()> {
             .is_some_and(|chunk| chunk.removed.starts_with("def moved_function"))
     });
     assert!(reindented.is_some_and(|unit| {
-        !unit.formatting_only && unit.chunk().is_some_and(|chunk| chunk.whitespace_only)
+        !unit.formatting_only() && unit.chunk().is_some_and(|chunk| chunk.whitespace_only)
     }));
     Ok(())
 }
@@ -505,7 +505,7 @@ fn code_crossing_only_a_closing_line_is_no_move() -> eyre::Result<()> {
         .units
         .iter()
         .filter(|unit| unit.chunk().is_some())
-        .map(|unit| unit.formatting_only)
+        .map(|unit| unit.formatting_only())
         .collect();
     assert_that!(chunks, elements_are![eq(&false), eq(&true), eq(&false)]);
     assert_that!(view.moves(), is_empty());
@@ -749,7 +749,7 @@ fn a_copy_of_reformatted_code_is_no_move() -> eyre::Result<()> {
     assert!(
         view.units_of_file("a.rs").iter().all(|unit| analysis
             .unit(unit.index())
-            .is_some_and(|unit| unit.formatting_only)),
+            .is_some_and(|unit| unit.formatting_only())),
         "a.rs is only reformatted"
     );
     assert_that!(view.moves(), is_empty());

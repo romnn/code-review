@@ -627,7 +627,7 @@ pub fn prompt(view: &RevisionView<'_>, key: &ReviewKey) -> String {
         };
         let mut tags = Vec::new();
         if let Ok(unit) = view.unit(id) {
-            if unit.formatting_only {
+            if unit.formatting_only() {
                 tags.push("formatting-only");
             }
             if unit.moved {

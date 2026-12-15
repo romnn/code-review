@@ -3,9 +3,10 @@
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
+use review_core::analysis::Proof;
 use review_core::{
-    DiffLineKind, LineEnding, MarkVerdict, NoteAttachment, Reopened, Repo, Review, ReviewTarget,
-    ReviewPolicy, ReviewedBaseline, RevisionNumber, SinceReviewed, Standing, UnitState, Verdict,
+    DiffLineKind, LineEnding, MarkVerdict, NoteAttachment, Reopened, Repo, Review, ReviewPolicy,
+    ReviewTarget, ReviewedBaseline, RevisionNumber, SinceReviewed, Standing, UnitState, Verdict,
 };
 
 use crate::common::{TestRepo, find, mark_all, refresh, rust_functions, summaries};
@@ -58,7 +59,7 @@ fn force_push_carry_over() -> eyre::Result<()> {
         eq(UnitState::ChangedSinceReviewed {
             verdict: Verdict::Seen,
             reviewed,
-            reformatted: false,
+            reformatted: Proof::Unproven,
         })
     );
     let status = history.view(second)?.status();
@@ -1525,11 +1526,68 @@ fn the_unchanged_pieces_of_a_reformatted_split_keep_their_mark() -> eyre::Result
     let call = find(&summaries(&history, second)?, "run(fast)")?.id;
     let automatic = ReviewPolicy {
         auto_approve_formatting: true,
+        auto_approve_comment_rewraps: false,
     };
     assert_that!(
         history.view_under(second, automatic)?.standing(call)?,
         eq(Standing::Reviewed(Verdict::Accepted))
     );
+    Ok(())
+}
+
+/// A comment rewrapped inside an approved re-indent splits it into parts that carry nothing: a
+/// piece keeps its mark whatever the policy, so only strict formatting may make pieces.
+#[test]
+fn a_rewrap_inside_an_approved_change_makes_no_pieces() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let body = |comment: &str| {
+        formatdoc! {"
+            function main(enabled) {{
+            {comment}  a1();
+              a2();
+              a3();
+              a4();
+              b1();
+              b2();
+              b3();
+              b4();
+            }}
+        "}
+    };
+    repo.write(
+        "app.js",
+        indoc! {"
+            function main(enabled) {
+              if (enabled) {
+                // Runs the fast
+                // path first.
+                a1();
+                a2();
+                a3();
+                a4();
+                b1();
+                b2();
+                b3();
+                b4();
+              }
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("app.js", &body("  // Runs the fast\n  // path first.\n"))?;
+    repo.commit("drop the guard")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+    repo.write("app.js", &body("  // Runs the fast path first.\n"))?;
+    repo.commit("rewrap the comment")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    for part in ["fast path", "a1();"] {
+        let state = find(&units, part)?.state;
+        assert!(!is_reviewed(state), "{part}: {state:?}");
+    }
     Ok(())
 }
 

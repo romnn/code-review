@@ -198,6 +198,7 @@ fn settings_entry(
         | Choice::Wrap(_)
         | Choice::Approved(_)
         | Choice::AutoApprove(_)
+        | Choice::AutoApproveRewraps(_)
         | Choice::FontSize(_) => None,
     };
     SettingsEntry {

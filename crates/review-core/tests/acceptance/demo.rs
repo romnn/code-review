@@ -32,7 +32,7 @@ fn classify(review: &Review, revision: RevisionNumber) -> eyre::Result<Classific
             Ok(format!(
                 "{id} {} {kind} formatting_only={} moved={} noise={:?} state={}",
                 view.file(id)?.display_path(),
-                unit.formatting_only,
+                unit.formatting_only(),
                 unit.moved,
                 view.noise(id)?,
                 view.state(id)?.name()

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `[review] auto_approve_comment_rewraps = true`, off by default and also in the settings list,
+  approves a hunk that only moves where a comment's lines break, its words in the same order,
+  as formatting-only hunks are, against the base and since a review. Its hunk says
+  `comments rewrapped · auto-approved` or `comments rewrapped since revision N`. Only comments
+  that read as prose rewrap; directives, lists, code and other structured comments stay exact.
+  `--no-auto-approve` turns it off too.
 - An approved change that a later commit only reformats, such as a Markdown paragraph rewrapped or
   a call a formatter joins onto one line, counts as reviewed with its earlier verdict where
   formatting-only changes are approved automatically (the default), and its hunk says

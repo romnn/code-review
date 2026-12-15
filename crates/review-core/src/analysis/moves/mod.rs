@@ -89,7 +89,7 @@ impl<'a> Revision<'a> {
                 unit: unit_index,
                 file: unit.file,
                 region: regions.get(&unit_index).copied().unwrap_or_default(),
-                formatting_only: unit.formatting_only,
+                formatting_only: unit.formatting_only(),
                 removed_stays: vec![false; removed.len()],
                 added_stays: vec![false; added.len()],
                 removed,

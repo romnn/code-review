@@ -530,9 +530,9 @@ fn category_units(view: &RevisionView<'_>, category: Category) -> eyre::Result<V
         let noise = view.noise(unit)?.is_some();
         let wanted = match category {
             Category::Noise => noise,
-            Category::Formatting => record.formatting_only,
+            Category::Formatting => record.formatting_only(),
             Category::Moved => record.moved,
-            Category::Collapsed => noise || record.formatting_only || record.moved,
+            Category::Collapsed => noise || record.formatting_only() || record.moved,
         };
         if wanted {
             units.push(unit);

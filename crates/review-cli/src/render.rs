@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use color_eyre::eyre;
-use review_core::analysis::{EntrySide, NoiseCategory, UnitKind};
+use review_core::analysis::{EntrySide, NoiseCategory, Proof, UnitKind};
 use review_core::walkthrough::{Partition, StepKind};
 use review_core::{
     Collapse, Delta, DiffLineKind, Interdiff, LineEnding, Location, NoteAttachment, Recorded,
@@ -202,7 +202,18 @@ pub fn partition(view: &RevisionView<'_>, parts: &Partition) -> String {
 /// automatically, which no mark records.
 fn standing_label(view: &RevisionView<'_>, unit: UnitId) -> eyre::Result<String> {
     Ok(match (view.standing(unit)?, view.state(unit)?) {
+        (Standing::AutoApproved, _) if view.unit(unit)?.proof == Proof::Rewrap => {
+            "approved automatically · comments rewrapped".to_owned()
+        }
         (Standing::AutoApproved, _) => "approved automatically · reformatted only".to_owned(),
+        (
+            Standing::Reviewed(verdict),
+            UnitState::ChangedSinceReviewed {
+                reviewed,
+                reformatted: Proof::Rewrap,
+                ..
+            },
+        ) => format!("{} · comments rewrapped since {reviewed}", verdict.name()),
         (Standing::Reviewed(verdict), UnitState::ChangedSinceReviewed { reviewed, .. }) => {
             format!("{} · reformatted since {reviewed}", verdict.name())
         }
@@ -420,7 +431,7 @@ fn render_unit(
                 painter,
             );
             render_lines(out, &chunk.added, &chunk.added_highlights(), '+', painter);
-            if chunk.whitespace_only && !record.formatting_only {
+            if chunk.whitespace_only && !record.formatting_only() {
                 writeln!(
                     out,
                     "    {}",
@@ -709,7 +720,7 @@ pub fn show_json<'a>(shown: &Shown<'a>) -> eyre::Result<ShowJson<'a>> {
                         new: file.new.clone(),
                         removed: chunk.map(|chunk| chunk.removed.clone()),
                         added: chunk.map(|chunk| chunk.added.clone()),
-                        formatting_only: record.formatting_only,
+                        formatting_only: record.formatting_only(),
                         moved: record.moved,
                         noise: view.noise(unit)?,
                         interdiff: view.interdiff(unit)?,

@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::indoc;
+use review_core::analysis::Proof;
 use review_core::{
     Capture, Error, History, LineRun, MarkVerdict, Reopened, Repo, Review, ReviewTarget,
     ReviewedBaseline, RevisionNumber, ShownRun, SinceReviewed, UnitId, UnitState, Verdict,
@@ -114,7 +115,7 @@ fn distant_edits_are_approved_one_at_a_time() -> eyre::Result<()> {
         eq(UnitState::ChangedSinceReviewed {
             verdict: Verdict::Accepted,
             reviewed: unit,
-            reformatted: false,
+            reformatted: Proof::Unproven,
         })
     );
     assert_that!(view.status().total.changed, eq(1));

@@ -27,8 +27,8 @@ pub struct Snapshot {
     pub revision: RevisionNumber,
     /// Which units still need the reviewer in every view of it.
     ///
-    /// The engine decides by it, and `cr` reads the same `[review] auto_approve_formatting`
-    /// setting from the configuration file, so the window and `cr` agree.
+    /// The engine decides by it, and `cr` reads the same `[review]` settings from the
+    /// configuration file, so the window and `cr` agree.
     pub policy: ReviewPolicy,
 }
 
@@ -451,6 +451,7 @@ mod tests {
             revision,
             policy: ReviewPolicy {
                 auto_approve_formatting: true,
+                auto_approve_comment_rewraps: false,
             },
         };
         assert_eq!(newer.newer(), Some(second));
@@ -678,6 +679,7 @@ mod tests {
             history: Arc::clone(&history),
             policy: ReviewPolicy {
                 auto_approve_formatting: true,
+                auto_approve_comment_rewraps: false,
             },
         };
         assert!(snapshot.newer().is_none());

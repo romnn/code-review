@@ -9,18 +9,20 @@ use color_eyre::eyre::{self, WrapErr as _};
 use review_core::ReviewPolicy;
 
 /// The policy when the file does not say otherwise: proven formatting-only units are approved
-/// automatically, as in the apps.
+/// automatically, and rewraps of comments are not, as in the apps.
 pub const UNCONFIGURED: ReviewPolicy = ReviewPolicy {
     auto_approve_formatting: true,
+    auto_approve_comment_rewraps: false,
 };
 
 /// Reads the review policy from the configuration file at `path`; a missing file, section or
-/// key keeps automatic approval on, as the apps do.
+/// key keeps that setting's default, as the apps do.
 ///
 /// # Errors
 ///
 /// Returns an error when the file exists but cannot be read, is not TOML, or its
-/// `[review] auto_approve_formatting` is not `true` or `false`.
+/// `[review] auto_approve_formatting` or `auto_approve_comment_rewraps` is not `true` or
+/// `false`.
 pub fn review_policy(path: &Path) -> eyre::Result<ReviewPolicy> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -41,13 +43,21 @@ fn parse_review_policy(text: &str) -> eyre::Result<ReviewPolicy> {
     let review = review
         .as_table()
         .ok_or_else(|| eyre::eyre!("[review] is not a table"))?;
-    match review.get("auto_approve_formatting") {
-        None => Ok(UNCONFIGURED),
-        Some(&toml::Value::Boolean(auto_approve_formatting)) => Ok(ReviewPolicy {
-            auto_approve_formatting,
-        }),
-        Some(_) => eyre::bail!("[review] auto_approve_formatting is neither true nor false"),
-    }
+    let switch = |key: &str, default: bool| match review.get(key) {
+        None => Ok(default),
+        Some(&toml::Value::Boolean(on)) => Ok(on),
+        Some(_) => Err(eyre::eyre!("[review] {key} is neither true nor false")),
+    };
+    Ok(ReviewPolicy {
+        auto_approve_formatting: switch(
+            "auto_approve_formatting",
+            UNCONFIGURED.auto_approve_formatting,
+        )?,
+        auto_approve_comment_rewraps: switch(
+            "auto_approve_comment_rewraps",
+            UNCONFIGURED.auto_approve_comment_rewraps,
+        )?,
+    })
 }
 
 #[cfg(test)]
@@ -56,8 +66,8 @@ mod tests {
 
     use super::*;
 
-    /// Only `[review] auto_approve_formatting` matters: other sections, even ones the apps
-    /// would reject, leave it alone, and an absent setting keeps automatic approval on.
+    /// Only `[review]`'s switches matter: other sections, even ones the apps would reject, leave
+    /// them alone, and an absent switch keeps its default.
     #[test]
     fn reads_only_the_review_section() {
         let off = ReviewPolicy::MARKS_ONLY;
@@ -96,6 +106,17 @@ mod tests {
             .unwrap(),
             UNCONFIGURED
         );
+        assert_eq!(
+            parse_review_policy(indoc! {"
+                [review]
+                auto_approve_comment_rewraps = true
+            "})
+            .unwrap(),
+            ReviewPolicy {
+                auto_approve_formatting: true,
+                auto_approve_comment_rewraps: true,
+            }
+        );
     }
 
     /// A value `cr` cannot read is an error rather than silently a policy.
@@ -105,6 +126,13 @@ mod tests {
             parse_review_policy(indoc! {"
                 [review]
                 auto_approve_formatting = \"no\"
+            "})
+            .is_err()
+        );
+        assert!(
+            parse_review_policy(indoc! {"
+                [review]
+                auto_approve_comment_rewraps = 1
             "})
             .is_err()
         );

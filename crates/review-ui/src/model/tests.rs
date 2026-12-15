@@ -377,9 +377,7 @@ fn settings() -> Settings {
         shorten_chains: config.shorten_chains,
         mouse: crate::config::Mouse::default(),
         approved: config.approved,
-        policy: review_core::ReviewPolicy {
-            auto_approve_formatting: config.auto_approve_formatting,
-        },
+        policy: config.policy,
         language_servers: true,
         live: config.live,
         removed: None,
@@ -15554,6 +15552,96 @@ fn a_change_reformatted_since_review_counts_as_reviewed() {
         "Space marks it unseen: {state:?}, {}",
         host.model().status
     );
+}
+
+/// The settings of a front end that also approves rewraps of comments automatically.
+fn rewraps_approved() -> Settings {
+    Settings {
+        policy: review_core::ReviewPolicy {
+            auto_approve_formatting: true,
+            auto_approve_comment_rewraps: true,
+        },
+        ..settings()
+    }
+}
+
+/// The tags of the hunks' notes, in order.
+fn note_tags(model: &Model) -> Vec<String> {
+    model
+        .rows
+        .all_rows()
+        .iter()
+        .filter_map(|row| row.note()?.tag.clone())
+        .collect()
+}
+
+/// A comment only rewrapped since it was accepted counts as reviewed where rewraps are approved
+/// automatically, and its header says so; where only reformatting is, it shows what changed.
+#[test]
+fn a_comment_rewrapped_since_review_says_so() {
+    let first = indoc! {"
+        fn a() {
+            // Each retry waits twice as long as the last one. The scheduler caps
+            // the wait at a minute.
+            wait();
+        }
+    "};
+    let second = indoc! {"
+        fn a() {
+            // Each retry waits twice as long as the last one.
+            // The scheduler caps the wait at a minute.
+            wait();
+        }
+    "};
+    let dir = tempfile::tempdir().unwrap();
+    let host = accepted_below(dir.path(), "a.rs", "", first, second, settings());
+    assert!(
+        !run_lines(host.model()).is_empty(),
+        "a rewrap shows what changed"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = accepted_below(dir.path(), "a.rs", "", first, second, rewraps_approved());
+    assert_eq!(run_lines(host.model()), Vec::<usize>::new());
+    assert_eq!(
+        note_tags(host.model()),
+        ["comments rewrapped since revision 1"]
+    );
+}
+
+/// A comment only rewrapped against the base says so, approved automatically where rewraps
+/// are, and needs review where the settings list turns them off.
+#[test]
+fn a_rewrapped_comment_is_approved_by_opting_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (review, _) = worktree_review_of(
+        dir.path(),
+        &[(
+            "a.rs",
+            "fn a() {\n    // Waits twice as long as the last one. The scheduler\n    // caps it.\n    wait();\n}\n",
+        )],
+        &[(
+            "a.rs",
+            "fn a() {\n    // Waits twice as long as the last one.\n    // The scheduler caps it.\n    wait();\n}\n",
+        )],
+    );
+    let mut host = Host::open_with(review, rewraps_approved());
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    assert_eq!(host.model().auto_approved(), 1);
+    assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Auto]);
+    assert_eq!(
+        note_tags(host.model()),
+        ["comments rewrapped · auto-approved"]
+    );
+
+    host.update(Model::open_settings);
+    host.update(|model| model.click_setting(settings::Choice::AutoApproveRewraps(false)));
+    host.update(Model::close_settings);
+    assert_eq!(host.model().auto_approved(), 0);
+    assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Unreviewed]);
+    assert_eq!(note_tags(host.model()), ["comments rewrapped"]);
+    assert!(host.model().settings.policy.auto_approve_formatting);
 }
 
 /// A sibling's approval preserves this change. An explicit approval can advance the cursor.
