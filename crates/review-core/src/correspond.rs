@@ -58,7 +58,7 @@ use crate::text::{LineMap, split_lines};
 /// Version 5 carries uniquely anchored text changes across edits to their base files, version
 /// 6 no longer takes a chunk that only touches an insertion point for a candidate, and version
 /// 7 carries Markdown list items appended where upstream appended items too.
-pub const CORRESPONDENCE_FORMAT: u32 = 9;
+pub const CORRESPONDENCE_FORMAT: u32 = 10;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -255,11 +255,31 @@ pub(crate) fn correspond_diffs(
     links_with(git, older, newer, Rules::Current, true)
 }
 
-/// Whether unit `newer_unit` of `newer` differs from unit `marked` of `older`, which the
-/// reviewer marked whole, only in formatting, by evidence between the two revisions alone: the
-/// same base file and head path and mode, the base lines the marked change replaced or a run of
-/// them where it pairs base and head lines one for one, and the two-way splice proof between the
-/// two heads.
+/// A unit of one revision to prove against a unit of an earlier one, which the reviewer marked
+/// whole.
+pub(crate) struct Reformatting<'a> {
+    /// The earlier revision.
+    pub marked: Diff<'a>,
+    /// The unit the reviewer marked there.
+    pub marked_unit: UnitIndex,
+    /// The unit of the later revision.
+    pub unit: UnitIndex,
+}
+
+/// What a proof of a unit against the one its reviewer marked compares: the marked head lines
+/// the unit's head lines take the place of, in the two files.
+struct Endpoints<'o, 'n> {
+    marked_file: &'o FileChange,
+    marked: Range<usize>,
+    file: &'n FileChange,
+    lines: Range<usize>,
+}
+
+/// Whether each of `units` of `current` differs from the unit its reviewer marked only in
+/// formatting, by evidence between the two revisions alone: the same base file and head path
+/// and mode, the base lines the marked change replaced or a run of them where it pairs base and
+/// head lines one for one, and the two-way splice proof between the two heads. The proofs share
+/// the heads they parse and one budget, in order.
 ///
 /// A [`Reformatted`](LinkKind::Reformatted) link proves only what its two revisions show; what
 /// lies around the change since can make the formatting matter, so the reviewed revision must
@@ -270,65 +290,74 @@ pub(crate) fn correspond_diffs(
 /// Returns an error when a head's text cannot be read.
 pub(crate) fn reformatted_since(
     git: &mut GitSession,
-    older: Diff<'_>,
-    marked: UnitIndex,
-    newer: Diff<'_>,
-    newer_unit: UnitIndex,
-) -> Result<bool, Error> {
-    let (Some(older_unit), Some(newer_unit)) = (older.unit(marked), newer.unit(newer_unit)) else {
-        return Ok(false);
-    };
-    let (Some(older_file), Some(newer_file)) =
-        (older.file_of(older_unit), newer.file_of(newer_unit))
-    else {
-        return Ok(false);
-    };
-    let (UnitKind::Chunk(reviewed), UnitKind::Chunk(current)) =
-        (&older_unit.kind, &newer_unit.kind)
-    else {
-        return Ok(false);
-    };
-    let same_head = older_file
+    current: Diff<'_>,
+    units: &[Reformatting<'_>],
+) -> Result<Vec<bool>, Error> {
+    let endpoints: Vec<Option<Endpoints<'_, '_>>> = units
+        .iter()
+        .map(|unit| endpoints(unit.marked, unit.marked_unit, current, unit.unit))
+        .collect();
+    let mut texts = Texts::default();
+    for found in endpoints.iter().flatten() {
+        for side in [&found.marked_file.new, &found.file.new]
+            .into_iter()
+            .flatten()
+        {
+            texts.get(git.blobs(), &side.oid)?;
+        }
+    }
+    let mut proofs = Proofs::new(&texts);
+    Ok(endpoints
+        .into_iter()
+        .map(|found| {
+            found.is_some_and(|found| {
+                proofs.reformatted(found.marked_file, found.marked, found.file, found.lines)
+            })
+        })
+        .collect())
+}
+
+/// What a proof of unit `unit` of `current` against unit `marked_unit` of `marked` compares, when
+/// their files have the same base and head path and mode, and the unit's base lines are the
+/// marked change's or, where it pairs base and head lines one for one, a run of them.
+fn endpoints<'o, 'n>(
+    marked: Diff<'o>,
+    marked_unit: UnitIndex,
+    current: Diff<'n>,
+    unit: UnitIndex,
+) -> Option<Endpoints<'o, 'n>> {
+    let (reviewed_unit, current_unit) = (marked.unit(marked_unit)?, current.unit(unit)?);
+    let (marked_file, file) = (
+        marked.file_of(reviewed_unit)?,
+        current.file_of(current_unit)?,
+    );
+    let (reviewed, changed) = (reviewed_unit.chunk()?, current_unit.chunk()?);
+    let same_head = marked_file
         .new
         .as_ref()
-        .zip(newer_file.new.as_ref())
+        .zip(file.new.as_ref())
         .is_some_and(|(older, newer)| older.path == newer.path && older.mode == newer.mode);
-    // The marked head lines the current change takes the place of: all of them, or, for a part
-    // of a split, those paired with its base lines.
-    let one_for_one = split_lines(&reviewed.removed).len() == split_lines(&reviewed.added).len();
-    let marked_head = if current.old == reviewed.old {
-        Some(reviewed.new.range())
-    } else {
-        current
-            .old
-            .start
-            .checked_sub(reviewed.old.start)
-            .filter(|&start| {
-                one_for_one && current.old.len > 0 && start + current.old.len <= reviewed.old.len
-            })
-            .map(|start| {
-                let start = reviewed.new.start + start;
-                start..start + current.old.len
-            })
-    };
-    let Some(marked_head) = marked_head
-        .filter(|_| same_head && same_entry(older_file.old.as_ref(), newer_file.old.as_ref()))
-    else {
-        return Ok(false);
-    };
-    let mut texts = Texts::default();
-    for side in [&older_file.new, &newer_file.new].into_iter().flatten() {
-        texts.get(git.blobs(), &side.oid)?;
+    if !same_head || !same_entry(marked_file.old.as_ref(), file.old.as_ref()) {
+        return None;
     }
-    Ok(
-        Proofs::new(&texts).reformatted(
-            0,
-            older_file,
-            marked_head,
-            newer_file,
-            current.new.range(),
-        ),
-    )
+    let marked_lines = if changed.old == reviewed.old {
+        reviewed.new.range()
+    } else {
+        let start = changed.old.start.checked_sub(reviewed.old.start)?;
+        let one_for_one =
+            split_lines(&reviewed.removed).len() == split_lines(&reviewed.added).len();
+        if !one_for_one || changed.old.len == 0 || start + changed.old.len > reviewed.old.len {
+            return None;
+        }
+        let start = reviewed.new.start + start;
+        start..start + changed.old.len
+    };
+    Some(Endpoints {
+        marked_file,
+        marked: marked_lines,
+        file,
+        lines: changed.new.range(),
+    })
 }
 
 fn links_with(
@@ -402,7 +431,6 @@ fn links_with(
                     maps,
                     rules,
                     &mut proofs,
-                    pair_index,
                 ),
                 Some(maps) if split && !ambiguous_files => match splits.get(&edge.older) {
                     Some(whole) => split_link(
@@ -419,7 +447,6 @@ fn links_with(
                         },
                         maps,
                         &mut proofs,
-                        pair_index,
                     ),
                     None => LinkKind::Ambiguous,
                 },
@@ -1098,7 +1125,6 @@ fn classify(
     maps: &SideMaps,
     rules: Rules,
     proofs: &mut Proofs<'_>,
-    pair: usize,
 ) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
@@ -1116,7 +1142,7 @@ fn classify(
         (UnitKind::Chunk(older_chunk), UnitKind::Chunk(newer_chunk)) => {
             if older_chunk.removed != newer_chunk.removed || older_chunk.added != newer_chunk.added
             {
-                return if rules == Rules::Current && reformatted(older, newer, maps, proofs, pair) {
+                return if rules == Rules::Current && reformatted(older, newer, maps, proofs) {
                     LinkKind::Reformatted
                 } else {
                     LinkKind::Changed
@@ -1199,7 +1225,6 @@ fn reformatted(
     newer: &mut Side<'_, '_>,
     maps: &SideMaps,
     proofs: &mut Proofs<'_>,
-    pair: usize,
 ) -> bool {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
@@ -1246,7 +1271,6 @@ fn reformatted(
             (newer_unit, newer_chunk),
         )
         && proofs.reformatted(
-            pair,
             older_file,
             older_chunk.new.range(),
             newer_file,
@@ -1279,13 +1303,14 @@ struct Heads {
     newer: Vec<u8>,
 }
 
-/// The formatting proofs of one correspondence: each file pair's two head canonical forms,
-/// parsed once, and the budget that pays for every parse a proof runs, as the per-chunk proofs
-/// have one. A proof the budget cannot pay for whole fails.
+/// The formatting proofs of one correspondence, or of one revision's changes against the
+/// revisions their reviewer marked: each pair of heads' canonical forms, parsed once, and the
+/// budget that pays for every parse a proof runs, as the per-chunk proofs have one. A proof the
+/// budget cannot pay for whole fails.
 struct Proofs<'t> {
     texts: &'t Texts,
     budget: usize,
-    heads: HashMap<usize, Option<Heads>>,
+    heads: HashMap<(ObjectId, ObjectId), Option<Heads>>,
 }
 
 impl<'t> Proofs<'t> {
@@ -1297,12 +1322,11 @@ impl<'t> Proofs<'t> {
         }
     }
 
-    /// Whether the head lines `older` of file pair `pair`'s older file and `newer` of its newer
-    /// file differ only in formatting: each head with the other's lines put in keeps its
-    /// canonical form for a change since review.
+    /// Whether the head lines `older` of `older_file` and `newer` of `newer_file` differ only in
+    /// formatting: each head with the other's lines put in keeps its canonical form for a change
+    /// since review.
     fn reformatted(
         &mut self,
-        pair: usize,
         older_file: &FileChange,
         older: Range<usize>,
         newer_file: &FileChange,
@@ -1315,6 +1339,10 @@ impl<'t> Proofs<'t> {
                 .language
                 .filter(|&language| older_file.language == Some(language))?;
             let (older_text, newer_text) = (text(older_file)?, text(newer_file)?);
+            let pair = (
+                older_file.new.as_ref()?.oid.clone(),
+                newer_file.new.as_ref()?.oid.clone(),
+            );
             // The budget pays for each parse that runs: the two heads, unless an earlier proof
             // parsed them, and the two hybrids, once the heads parse.
             let cost = older_text.len() + newer_text.len();
@@ -1435,7 +1463,7 @@ fn splits<'a>(
                     whole.new.range(),
                     place.clone(),
                 )
-                && proofs.reformatted(pair, older_file, whole.new.range(), newer_file, place);
+                && proofs.reformatted(older_file, whole.new.range(), newer_file, place);
             reformatted.then(|| {
                 let removed = split_lines(&whole.removed);
                 let added = split_lines(&whole.added);
@@ -1461,7 +1489,6 @@ fn split_link(
     newer: &mut Side<'_, '_>,
     maps: &SideMaps,
     proofs: &mut Proofs<'_>,
-    pair: usize,
 ) -> LinkKind {
     let (Some(older_unit), Some(newer_unit)) = (
         older.analysis.unit(older.unit),
@@ -1508,7 +1535,7 @@ fn split_link(
             .head
             .as_ref()
             .is_some_and(|map| adjoins(map, head.range(), part.new.range()))
-        && proofs.reformatted(pair, older_file, head.range(), newer_file, part.new.range());
+        && proofs.reformatted(older_file, head.range(), newer_file, part.new.range());
     if reformatted {
         LinkKind::Reformatted
     } else {

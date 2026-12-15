@@ -1777,16 +1777,8 @@ impl Review {
                         )
                     })
                 },
-                // A head that cannot be read proves nothing, so the change needs review.
-                reformatted: &|older, marked, newer, unit| {
-                    crate::correspond::reformatted_since(
-                        replay.borrow_mut().git_mut(),
-                        older.diff(),
-                        marked,
-                        newer.diff(),
-                        unit,
-                    )
-                    .unwrap_or(false)
+                reformatted: &|current, units| {
+                    crate::correspond::reformatted_since(replay.borrow_mut().git_mut(), current, units)
                 },
             },
             |analysis_pairs, correspond_pairs| {

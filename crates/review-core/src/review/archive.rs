@@ -164,7 +164,7 @@ fn replay(
             }
         },
         // The rules before archives link nothing reformatted.
-        reformatted: &|_, _, _, _| false,
+        reformatted: &|_, units| Ok(vec![false; units.len()]),
         links: &|_, older, newer| {
             let (Some(older), Some(newer)) = (older.sealed(), newer.sealed()) else {
                 return Err(Error::InvalidTarget(
