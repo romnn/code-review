@@ -123,6 +123,11 @@ pub(super) enum Destination {
     /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
     /// where it has none, as [`Self::OpenFile`] does.
     Saved(UnitId),
+    /// Keep the reader on `hunk` in a file laid out anew, as when the verified review replaces
+    /// the pending view: where the rows still show it as it was; else at the hunk of its unit
+    /// they show instead, such as its first change since review, in view at once; else at the
+    /// file's first hunk that needs review.
+    Keep(Hunk),
     /// Go to the next open hunk after an approval.
     Advance(ApprovalAdvance),
     /// Land a file opened from a folder's diff.
@@ -247,6 +252,11 @@ impl PendingNav {
 
     pub(super) fn set_destination(&mut self, destination: Option<Destination>) {
         self.destination = destination;
+    }
+
+    /// Sets `destination` only when no earlier destination is already waiting to apply.
+    pub(super) fn set_destination_if_empty(&mut self, destination: Destination) {
+        self.destination.get_or_insert(destination);
     }
 
     /// Cancels an advance if a later verdict replaces any of the approval's units.
@@ -1018,7 +1028,6 @@ impl Model {
             buffer_restore,
         } = self.pending_nav.take_all();
         let capture_without_anchor = landing.is_some_and(|landing| self.apply_landing(landing));
-        self.carry_hunk_forward();
         self.reproject_diff_cursor();
         if capture_without_anchor
             && let Some(rows) = self.target().rows()
@@ -1037,23 +1046,6 @@ impl Model {
             && self.mode == Mode::Buffer
         {
             self.apply_buffer_restore(restore);
-        }
-    }
-
-    /// Moves a hunk cursor the installed rows no longer show as it was to the hunk of its unit
-    /// they show instead, such as a unit shown whole before and as its changes since review now:
-    /// where the reviewer reads on. A destination still waiting decides after it.
-    fn carry_hunk_forward(&mut self) {
-        use super::cursor::On;
-        let On::Hunk(hunk) = &self.cursor.on else {
-            return;
-        };
-        if let Some(hunk) = self
-            .rows
-            .hunk_like(hunk)
-            .and_then(|at| self.rows.hunks.get(at))
-        {
-            self.cursor.on = On::Hunk(hunk.clone());
         }
     }
 
@@ -1303,6 +1295,12 @@ impl Model {
                 None => self.open_text(None, true),
             },
             Destination::ReturnToText(place) => self.open_text(place, false),
+            Destination::Keep(hunk) => match self.rows.hunk_like(&hunk) {
+                // The cursor resolves on it as it was.
+                Some(at) if self.rows.hunks.get(at) == Some(&hunk) => {}
+                Some(at) => self.select_hunk_at_once(at),
+                None => self.open_text(None, true),
+            },
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {
                 if self.mode == Mode::Diff

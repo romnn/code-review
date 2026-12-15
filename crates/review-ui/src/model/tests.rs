@@ -22806,25 +22806,94 @@ fn verification_keeps_the_cursor_on_its_unit() {
     host.draw();
     assert!(host.model().checking().is_none(), "verified");
     assert_eq!(host.model().hunk_units(), [unit], "the verified view");
-    let since_review: Vec<Option<usize>> = host
-        .model()
-        .rows
-        .hunks
-        .iter()
-        .filter(|hunk| hunk.unit == unit)
-        .map(crate::rows::Hunk::at)
-        .collect();
-    assert_eq!(
-        since_review.len(),
-        2,
-        "two changes since review: {since_review:?}"
-    );
+    assert_eq!(run_lines(host.model()), [24, 34]);
     let hunk = host.model().hunk().unwrap();
-    assert_eq!(
-        host.model().rows.hunks[hunk].at(),
-        since_review[0],
-        "the first"
-    );
+    assert_eq!(host.model().rows.hunks[hunk].at(), Some(24), "the first");
+}
+
+/// Navigation waiting for the rows when verification lands, such as a step into a file still
+/// laying out, goes where it was asked, not to the hunk the pending view showed.
+#[test]
+fn verification_leaves_waiting_navigation_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
+    let data = dir.path().join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    drop(review);
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    host.update(|model| model.select_hunk_at_once(1));
+    host.update(|model| {
+        model
+            .pending_nav
+            .set_destination(Some(super::selected::Destination::SelectHunkAtOnce(0)));
+    });
+    verify_behind(&mut host);
+    host.draw();
+    assert!(host.model().checking().is_none(), "verified");
+    assert_eq!(host.model().hunk(), Some(0));
+}
+
+/// A checkout review saved at a unit its working tree has since reverted opens on that unit in
+/// the pending view, and once verification captures the revert, at the file's first hunk that
+/// needs review.
+#[test]
+fn verification_without_the_unit_lands_on_the_first_to_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
+
+    let data = dir.path().join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let units = view.units_of_file("big.rs");
+    let [_, second] = units[..] else {
+        panic!("two units in big.rs: {units:?}");
+    };
+    review
+        .save_view_state(
+            crate::folders::FRONT_END,
+            &crate::folders::ViewState {
+                collapsed: Vec::new(),
+                place: Some(crate::folders::Place {
+                    path: "big.rs".to_owned(),
+                    unit: Some(second.to_string()),
+                }),
+            },
+        )
+        .unwrap();
+    drop(review);
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10], "1")).unwrap();
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    assert_eq!(host.model().hunk_units(), [second], "the pending view");
+    verify_behind(&mut host);
+    host.draw();
+    assert!(host.model().checking().is_none(), "verified");
+    assert_eq!(host.model().rows.hunks.len(), 1);
+    assert_eq!(host.model().hunk(), Some(0), "the first to review");
 }
 
 fn cold_checkout_with_pending_move(dir: &Path) -> Host {
