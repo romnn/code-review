@@ -637,3 +637,46 @@ fn a_rewrap_since_fences_went_needs_review() -> eyre::Result<()> {
     assert!(standing.needs_review(), "{standing:?}");
     Ok(())
 }
+
+/// The same text reformatted in files of two languages counts as reviewed in both: each proof
+/// compares the forms of its own language.
+#[test]
+fn the_same_reformatting_in_two_languages_follows_the_policy() -> eyre::Result<()> {
+    let paths = ["notes.md", "run.js"];
+    let repo = TestRepo::new()?;
+    for path in paths {
+        repo.write(path, "start();\n")?;
+    }
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let wrapped = indoc! {"
+        start();
+        run(alpha,
+        beta);
+    "};
+    for path in paths {
+        repo.write(path, wrapped)?;
+    }
+    repo.commit("add the call twice")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    let joined = indoc! {"
+        start();
+        run(alpha, beta);
+    "};
+    for path in paths {
+        repo.write(path, joined)?;
+    }
+    repo.commit("join the calls")?;
+    let second = refresh(&review)?;
+    let history = review.history()?;
+    let view = history.view_under(second, AUTO_APPROVE)?;
+    let standings: Vec<Standing> = summaries(&history, second)?
+        .iter()
+        .map(|unit| view.standing(unit.id))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(standings, [Standing::Reviewed(Verdict::Accepted); 2]);
+    Ok(())
+}
