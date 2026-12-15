@@ -120,6 +120,9 @@ pub(super) enum Destination {
     Reveal,
     /// Select a hunk of a unit in the newly installed rows.
     Unit { unit: UnitId, line: Option<usize> },
+    /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
+    /// where it has none, as [`Self::OpenFile`] does.
+    Saved(UnitId),
     /// Go to the next open hunk after an approval.
     Advance(ApprovalAdvance),
     /// Land a file opened from a folder's diff.
@@ -594,8 +597,9 @@ impl Model {
     pub(super) fn request_layout(&mut self) {
         let target = self.resolve_layout_target();
         self.follow_text();
+        // Until the analysis lands, the navigation waits for the rows it brings.
         let Some(laid) = self.laid_out() else {
-            self.clear_selected_rows();
+            self.clear_installed_view_only();
             return;
         };
         let Some(view) = laid.source() else {
@@ -1264,6 +1268,10 @@ impl Model {
         use super::cursor::On;
         match destination {
             Destination::OpenFile(place) => self.open_text(place, true),
+            Destination::Saved(unit) => match self.hunk_of(unit) {
+                Some(hunk) => self.select_hunk_at_once(hunk),
+                None => self.open_text(None, true),
+            },
             Destination::ReturnToText(place) => self.open_text(place, false),
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {

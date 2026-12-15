@@ -1911,6 +1911,40 @@ fn the_review_opens_where_the_reviewer_quit() {
     );
 }
 
+/// A review saved at a hunk deep in a file laid out in the background opens at that hunk once
+/// the rows land.
+#[test]
+fn the_review_opens_where_the_reviewer_quit_in_a_large_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[], "0")),
+        ],
+        &[
+            ("a.rs", "fn a() { a(); }\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[10, 800, 1_550], "1")),
+        ],
+    );
+    let mut host = Host::open_with(review.clone(), whole_file());
+    host.update(|model| model.show_file("big.rs"));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    for _ in 0..2 {
+        host.present_current();
+        host.dispatch(Action::NextHunk);
+    }
+    assert_eq!(host.model().hunk(), Some(2));
+    host.dispatch(Action::Quit);
+    host.settle();
+
+    let host = Host::open_with(review, whole_file());
+    assert_eq!(host.model().shown_file(), Some("big.rs"));
+    assert_eq!(host.model().hunk(), Some(2));
+}
+
 /// Approved code loses its diff colors, its signs aside, its removed lines fading as code that
 /// is gone, and sits on the hunks' gray band, while code still to review keeps them, an edited
 /// line on its soft background, and has a bar too, and a mark on the ruler; and in the bold
@@ -22338,6 +22372,144 @@ fn an_offloaded_draft_layout_cannot_land_after_moves_publish() {
     host.settle();
     assert!(has_move_rows(&host));
     assert!(host.model().move_status().is_none());
+}
+
+/// Changing the presentation keeps a search match the cursor is on, a line rather than its
+/// hunk.
+#[test]
+fn a_presentation_change_keeps_the_search_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "balance"));
+    host.update(|model| model.submit_field(Field::Find));
+    let current = |host: &Host| host.model().find.as_ref().and_then(|find| find.current);
+    assert!(current(&host).is_some());
+    host.present_current();
+    host.dispatch(Action::ToggleView);
+    lay_out(&mut host);
+    assert!(current(&host).is_some(), "the match stays");
+    assert!(matches!(host.model().cursor.on, cursor::On::Line { .. }));
+}
+
+/// The saved place lands on its hunk when its file is selected already, as when a filter
+/// selected it while the review opened.
+#[test]
+fn the_saved_place_lands_in_a_file_selected_already() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("big.rs", numbered_lines(200, &[], "0"))],
+        &[("big.rs", numbered_lines(200, &[10, 150], "1"))],
+    );
+    let mut host = Host::open_with(review, settings());
+    assert_eq!(host.model().selected.as_deref(), Some("big.rs"));
+    let unit = host.model().rows.hunks[1].unit.to_string();
+    host.update(|model| {
+        model.restore_view_state(crate::folders::ViewState {
+            collapsed: Vec::new(),
+            place: Some(crate::folders::Place {
+                path: "big.rs".to_owned(),
+                unit: Some(unit),
+            }),
+        });
+    });
+    host.settle();
+    assert_eq!(host.model().hunk(), Some(1));
+}
+
+/// Changing the presentation while a file lays out in the background keeps the file's own
+/// landing, its first hunk that needs review, rather than looking for the hunk of the file shown
+/// before.
+#[test]
+fn a_presentation_change_while_a_file_lays_out_keeps_its_landing() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[], "0")),
+        ],
+        &[
+            ("a.rs", "fn a() { a(); }\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[10, 800, 1_550], "1")),
+        ],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    host.update(|model| model.show_file("a.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    assert_eq!(host.model().hunk(), Some(0));
+    host.update(|model| model.show_file("big.rs"));
+    assert!(host.model().layout_pending_initial());
+    host.present_current();
+    host.dispatch(Action::ToggleView);
+    host.settle();
+    assert_eq!(host.model().shown_file(), Some("big.rs"));
+    assert_eq!(host.model().hunk(), Some(0));
+}
+
+/// A checkout review opens at its saved hunk although its pending view shows before the
+/// analysis is read, and the file lays out in the background once it is.
+#[test]
+fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(repo.join("big.rs"), numbered_lines(1_600, &[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("a.rs"), "fn a() { a(); }\n").unwrap();
+    std::fs::write(
+        repo.join("big.rs"),
+        numbered_lines(1_600, &[10, 800, 1_550], "1"),
+    )
+    .unwrap();
+
+    let data = dir.path().join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    review
+        .save_view_state(
+            crate::folders::FRONT_END,
+            &crate::folders::ViewState {
+                collapsed: Vec::new(),
+                place: Some(crate::folders::Place {
+                    path: "big.rs".to_owned(),
+                    unit: Some("u1-0003".to_owned()),
+                }),
+            },
+        )
+        .unwrap();
+    // The analysis is no longer cached, so the pending view shows before it is read.
+    std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
+    drop(review);
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    assert!(
+        host.model().rows.hunks.is_empty(),
+        "before the analysis is read"
+    );
+    let analyzed = run_until(&mut host, |outcome| matches!(outcome, Outcome::Analyzed(_)));
+    host.complete(analyzed);
+    host.settle();
+    assert_eq!(host.model().shown_file(), Some("big.rs"));
+    assert_eq!(host.model().hunk(), Some(2));
+    assert_eq!(
+        host.model().hunk_units(),
+        ["u1-0003".parse::<UnitId>().unwrap()]
+    );
 }
 
 fn cold_checkout_with_pending_move(dir: &Path) -> Host {

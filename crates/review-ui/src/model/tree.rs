@@ -244,19 +244,38 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
+        // Revealing it can clear a filter, whose new tree may show the file already.
         self.reveal_in_tree(path);
-        let previewing = self.folder.take().is_some();
-        if previewing || self.selected.as_deref() != Some(path) {
-            if !previewing {
-                self.remember_place();
-            }
-            self.wheel_momentum.stop();
-            self.selected = Some(path.to_owned());
-            self.drop_list_selection();
-            self.show_selected(super::selected::Destination::OpenFile);
-            // The selected file's highlights start at once, cancelling the previous file's.
-            self.pump_highlights();
+        if self.folder.is_none() && self.selected.as_deref() == Some(path) {
+            self.put_cursor_on_file(path);
+        } else {
+            self.open_file(path, super::selected::Destination::OpenFile);
         }
+    }
+
+    /// Shows `path`'s diff as [`Self::show_file`] does, laid out anew even when it shows
+    /// already, landing where `destination` says, given where the reviewer left the file, once
+    /// its rows are laid out.
+    pub(super) fn open_file(
+        &mut self,
+        path: &str,
+        destination: impl FnOnce(Option<Place>) -> super::selected::Destination,
+    ) {
+        self.reveal_in_tree(path);
+        if self.folder.take().is_none() {
+            self.remember_place();
+        }
+        self.wheel_momentum.stop();
+        self.selected = Some(path.to_owned());
+        self.drop_list_selection();
+        self.show_selected(destination);
+        // The selected file's highlights start at once, cancelling the previous file's.
+        self.pump_highlights();
+        self.put_cursor_on_file(path);
+    }
+
+    /// Moves the tree cursor onto the file node `path`, in view.
+    fn put_cursor_on_file(&mut self, path: &str) {
         if let Some(position) = self.visible_tree().iter().position(|&index| {
             // The file node, never a folder that shares its path.
             self.tree
@@ -310,7 +329,7 @@ impl Model {
     /// there.
     pub(super) fn show_selected(
         &mut self,
-        destination: fn(Option<Place>) -> super::selected::Destination,
+        destination: impl FnOnce(Option<Place>) -> super::selected::Destination,
     ) {
         let Some(path) = self.diff_file() else {
             return;

@@ -928,9 +928,13 @@ impl Model {
         // The rows the lines were taken on, to keep a wrapped line's piece where the other
         // view shows the very same text.
         let old = std::sync::Arc::clone(&self.rows);
+        // A cursor on a hunk the installed rows resolve: while a file's rows are laid out, the
+        // cursor still names a hunk of the file before, and the opening file's own destination
+        // stands. A line cursor, such as a search match's, follows its line instead.
         if in_diff
             && self.diff_file().is_some()
-            && let super::cursor::On::Hunk(hunk) = &self.cursor.on
+            && matches!(self.cursor.on, super::cursor::On::Hunk(_))
+            && let Some(hunk) = self.hunk().and_then(|hunk| self.rows.hunks.get(hunk))
         {
             self.pending_nav
                 .set_destination(Some(super::selected::Destination::Unit {
