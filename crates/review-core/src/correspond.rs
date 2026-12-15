@@ -293,19 +293,22 @@ pub(crate) fn reformatted_since(
     current: Diff<'_>,
     units: &[Reformatting<'_>],
 ) -> Result<Vec<bool>, Error> {
-    // The texts of the current file the units come to in order, its head and the marked heads
-    // its units are proven against. Its head is read first: no proof against it costs less than
-    // its length, so the marked head is not read when the budget cannot pay that.
+    // The texts of the current file the units come to in order: its head and the marked heads
+    // its units are proven against. Reading pays from an allowance as large as the budget, so
+    // the batch reads and keeps no more than that and one blob, whatever order the marks come
+    // in. Its head is read first: no proof against it costs less than its length, so nothing more
+    // is read when the budget cannot pay that.
     let mut texts = Texts::default();
     let mut file = None;
+    let mut allowance = CHUNK_PROOF_BUDGET;
     let mut proofs = Proofs::new();
     let mut proven = Vec::with_capacity(units.len());
     for unit in units {
-        let Some(found) = endpoints(unit.marked, unit.marked_unit, current, unit.unit) else {
-            proven.push(false);
-            continue;
-        };
-        let (Some(head), Some(marked)) = (&found.file.new, &found.marked_file.new) else {
+        let found = endpoints(unit.marked, unit.marked_unit, current, unit.unit);
+        let Some((found, head, marked)) = found.and_then(|found| {
+            let (head, marked) = (found.file.new.as_ref()?, found.marked_file.new.as_ref()?);
+            Some((found, head, marked))
+        }) else {
             proven.push(false);
             continue;
         };
@@ -313,21 +316,29 @@ pub(crate) fn reformatted_since(
             texts = Texts::default();
             file = Some(head.oid.clone());
         }
-        let affordable = texts
-            .get(git.blobs(), &head.oid)?
-            .is_some_and(|text| text.len() <= proofs.budget);
-        if !affordable {
-            proven.push(false);
-            continue;
-        }
-        texts.get(git.blobs(), &marked.oid)?;
-        proven.push(proofs.reformatted(
-            &texts,
-            found.marked_file,
-            found.marked,
-            found.file,
-            found.lines,
-        ));
+        let mut read = |texts: &mut Texts, oid: &ObjectId| -> Result<Option<usize>, Error> {
+            if !texts.cache.contains_key(oid) && (allowance == 0 || proofs.budget == 0) {
+                return Ok(None);
+            }
+            let fresh = !texts.cache.contains_key(oid);
+            let len = texts.get(git.blobs(), oid)?.map(str::len);
+            if fresh {
+                allowance = allowance.saturating_sub(len.unwrap_or(0));
+            }
+            Ok(len)
+        };
+        let affordable = read(&mut texts, &head.oid)?.is_some_and(|len| len <= proofs.budget)
+            && read(&mut texts, &marked.oid)?.is_some();
+        proven.push(
+            affordable
+                && proofs.reformatted(
+                    &texts,
+                    found.marked_file,
+                    found.marked,
+                    found.file,
+                    found.lines,
+                ),
+        );
     }
     Ok(proven)
 }
