@@ -9480,7 +9480,7 @@ fn a_file_comes_back_at_what_needs_review() {
     folder_search(&mut host, &text);
     assert!(matches!(
         host.model().cursor.on,
-        super::cursor::On::Line { .. }
+        super::cursor::On::Line(_)
     ));
     assert_eq!(host.model().hunk(), Some(later));
     assert_eq!(
@@ -9976,8 +9976,9 @@ fn a_hunk_a_capture_changes_gives_way_to_the_first_to_review() {
 
 /// A line of a hunk to review, where a search leaves the cursor, brings the file back at that
 /// hunk while captures leave it as it was, the head side of the file changing elsewhere
-/// included; once a capture takes the hunk away and the line stays as unchanged code nearer
-/// another hunk, the first hunk to review comes first.
+/// included, and at the line itself while its side's file stays the same; once a capture takes
+/// the hunk away and the line stays as unchanged code nearer another hunk, the first hunk to
+/// review comes first.
 #[test]
 fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
     let dir = tempfile::tempdir().unwrap();
@@ -9985,10 +9986,12 @@ fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
     let (mut host, repo) = three_hunk_host(dir.path(), whole_file());
     for line in ["removed_line", "added_line"] {
         folder_search(&mut host, line);
-        assert!(matches!(
-            host.model().cursor.on,
-            super::cursor::On::Line { .. }
-        ));
+        let on_line = |host: &Host| match &host.model().cursor.on {
+            super::cursor::On::Line(at) => Some((at.line.side, at.line.line)),
+            _ => None,
+        };
+        let left = on_line(&host);
+        assert!(left.is_some());
         assert_eq!(host.model().hunk(), Some(1));
         // A capture of an edit to C keeps hunk B as it was.
         capture_away(
@@ -9997,6 +10000,12 @@ fn a_line_left_in_a_hunk_comes_back_only_with_that_hunk() {
             &three_hunks("one", "added_line(2);", &format!("{line}_c")),
         );
         assert_eq!(host.model().hunk(), Some(1), "B, the hunk the {line} is in");
+        // The base did not change, so the removed line itself comes back.
+        let back = on_line(&host);
+        assert_eq!(back.is_some(), line == "removed_line", "{line}");
+        if back.is_some() {
+            assert_eq!(back, left);
+        }
     }
 
     // B reverted: its old line is unchanged code now, nearest C.
@@ -12624,6 +12633,82 @@ fn frame_boundary_search_then_open_uses_the_shown_match() {
     host.key(Action::FirstHunk, false);
     host.key(Action::ToggleBuffer, false);
     assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/b.rs");
+}
+
+/// `data.json` of the data review shown as text in `layout`, its diff focused, on the first
+/// match of a search for `query`.
+fn data_text_at_match(dir: &Path, layout: crate::config::DiffLayout, query: &str) -> Host {
+    let mut host = Host::open(data_review(dir));
+    host.update(|model| model.apply_layout(layout));
+    host.update(|model| model.show_file("data.json"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, query));
+    host.update(|model| model.submit_field(Field::Find));
+    host.present_current();
+    host
+}
+
+/// `d`, as the reviewer presses it, and the frame that shows its result.
+fn toggle_data(host: &mut Host) {
+    host.dispatch(Action::ToggleData);
+    host.settle();
+    lay_out(host);
+}
+
+/// `d` twice in a data file comes back to the search match the reviewer was on, in a hunk that
+/// still needs them, and `n` goes on to the next.
+#[test]
+fn the_data_view_and_back_keep_the_search_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = data_text_at_match(dir.path(), crate::config::DiffLayout::Unified, "the");
+    host.key(Action::NextFile, false);
+    host.present_current();
+    let find = host.model().search_of(Mode::Diff).unwrap();
+    let (matches, second) = (Arc::clone(&find.matches), find.current.unwrap());
+    assert!(
+        host.model()
+            .hunk()
+            .is_some_and(|hunk| host.model().hunk_open(hunk)),
+        "the match is in a hunk that needs review"
+    );
+    let current = |host: &Host| {
+        let find = host.model().search_of(Mode::Diff).unwrap();
+        find.current.map(|current| find.matches[current].clone())
+    };
+
+    toggle_data(&mut host);
+    assert!(host.model().shows_data());
+    toggle_data(&mut host);
+    assert!(!host.model().shows_data());
+    assert_eq!(
+        current(&host).as_ref(),
+        matches.get(second),
+        "the same match"
+    );
+    host.key(Action::NextFile, false);
+    assert_eq!(current(&host).as_ref(), matches.get(second + 1), "the next");
+}
+
+/// A line the reviewer left that the rows no longer show in its hunk, as one side by side shows
+/// and the unified layout does not, brings the diff back at that hunk.
+#[test]
+fn a_line_no_longer_shown_comes_back_at_its_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = crate::config::DiffLayout::SideBySide;
+    let mut host = data_text_at_match(dir.path(), layout, "\"a\": 1, \"b\"");
+    let hunk = host.model().hunk().unwrap();
+    let unit = host.model().rows.hunks[hunk].unit;
+    assert!(matches!(host.model().cursor.on, super::cursor::On::Line(_)));
+    toggle_data(&mut host);
+    host.update(|model| model.apply_layout(crate::config::DiffLayout::Unified));
+    host.settle();
+    lay_out(&mut host);
+    toggle_data(&mut host);
+    assert!(matches!(host.model().cursor.on, super::cursor::On::Hunk(_)));
+    assert_eq!(host.model().hunk_units(), [unit]);
 }
 
 #[test]
@@ -17985,7 +18070,7 @@ fn verification_does_not_keep_a_pending_line_cursor() {
     assert!(host.model().current_match().is_some());
     assert!(matches!(
         host.model().cursor.on,
-        super::cursor::On::Line { .. }
+        super::cursor::On::Line(_)
     ));
     host.present_current();
     host.dispatch(Action::ToggleScrollMode);
@@ -22538,7 +22623,7 @@ fn a_presentation_change_keeps_the_search_match() {
     host.dispatch(Action::ToggleView);
     lay_out(&mut host);
     assert!(current(&host).is_some(), "the match stays");
-    assert!(matches!(host.model().cursor.on, cursor::On::Line { .. }));
+    assert!(matches!(host.model().cursor.on, cursor::On::Line(_)));
 }
 
 /// The saved place lands on its hunk when its file is selected already, as when a filter

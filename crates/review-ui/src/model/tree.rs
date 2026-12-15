@@ -358,7 +358,7 @@ impl Model {
             // The hunk the cursor is in, not merely near, while it needs the reviewer.
             let at = match self.cursor.on {
                 On::Hunk(_) => self.hunk(),
-                On::Line { .. } => self
+                On::Line(_) => self
                     .target()
                     .rows()
                     .and_then(|rows| self.rows.row_on_screen(rows.start))
@@ -369,7 +369,13 @@ impl Model {
                 .filter(|&at| self.hunk_open(at))
                 .and_then(|at| self.rows.hunks.get(at))
             {
-                Some(hunk) => Left::Reviewing(hunk.clone()),
+                Some(hunk) => Left::Reviewing {
+                    hunk: hunk.clone(),
+                    line: match &self.cursor.on {
+                        On::Line(line) => Some(line.clone()),
+                        On::Hunk(_) | On::File(_) | On::Nothing => None,
+                    },
+                },
                 None => Left::Elsewhere(self.cursor.on.clone()),
             };
             self.places.insert(

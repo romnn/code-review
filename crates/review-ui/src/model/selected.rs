@@ -1227,17 +1227,29 @@ impl Model {
         if self.shows_data() {
             return;
         }
+        let anywhere = !review_first || self.open_hunk_after(None).is_none();
         let kept = place.and_then(|place| match place.on {
-            _ if !review_first || self.open_hunk_after(None).is_none() => Some(place.on.cursor()),
-            // The exact hunk the reviewer left while it needed them, while it still does.
-            Left::Reviewing(hunk) => self
-                .rows
-                .hunks
-                .iter()
-                .position(|shown| *shown == hunk)
-                .filter(|&at| self.hunk_open(at))
-                .map(|_| On::Hunk(hunk)),
-            Left::Elsewhere(_) => None,
+            Left::Reviewing { hunk, line } => {
+                // Come to review, only the exact hunk the reviewer left while it still needs them.
+                let open = self
+                    .rows
+                    .hunks
+                    .iter()
+                    .position(|shown| *shown == hunk)
+                    .is_some_and(|at| self.hunk_open(at));
+                if !anywhere && !open {
+                    return None;
+                }
+                // The line or match in it while the rows show it there, or else the hunk.
+                let at = self.rows.hunk_like(&hunk);
+                Some(
+                    match line.filter(|line| at.is_some_and(|at| self.shows_in_hunk(line, at))) {
+                        Some(line) => On::Line(line),
+                        None => On::Hunk(hunk),
+                    },
+                )
+            }
+            Left::Elsewhere(on) => anywhere.then_some(on),
         });
         if let Some(on) = kept {
             let on = match on {
