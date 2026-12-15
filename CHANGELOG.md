@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An approved change that a later commit only reformats, such as a Markdown paragraph rewrapped or
+  a call a formatter joins onto one line, counts as reviewed with its earlier verdict where
+  formatting-only changes are approved automatically (the default), and its hunk says
+  `reformatted since revision N`. With `auto_approve_formatting = false` it still shows what
+  changed.
 - A formatter's edit inside an approved change that re-indents code, such as joining one call in
   a block whose wrapper was removed, no longer reopens the whole change: the re-indented lines it
   left as they were keep their approval, and only the reformatted lines need review.

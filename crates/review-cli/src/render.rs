@@ -201,8 +201,11 @@ pub fn partition(view: &RevisionView<'_>, parts: &Partition) -> String {
 /// A unit's standing as its line shows it: its review state, or that it was approved
 /// automatically, which no mark records.
 fn standing_label(view: &RevisionView<'_>, unit: UnitId) -> eyre::Result<String> {
-    Ok(match view.standing(unit)? {
-        Standing::AutoApproved => "approved automatically · reformatted only".to_owned(),
+    Ok(match (view.standing(unit)?, view.state(unit)?) {
+        (Standing::AutoApproved, _) => "approved automatically · reformatted only".to_owned(),
+        (Standing::Reviewed(verdict), UnitState::ChangedSinceReviewed { reviewed, .. }) => {
+            format!("{} · reformatted since {reviewed}", verdict.name())
+        }
         _ => match view.since_reviewed(unit)? {
             Some(SinceReviewed::Delta(Delta {
                 reviewed,

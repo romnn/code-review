@@ -3,10 +3,10 @@
 
 use color_eyre::eyre;
 use googletest::prelude::*;
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use review_core::{MarkVerdict, ReviewPolicy, Standing, UnitState, Verdict};
 
-use crate::common::{TestRepo, find, refresh, summaries};
+use crate::common::{TestRepo, find, mark_all, refresh, summaries};
 
 /// The policy of a front end that approves proven formatting-only units automatically.
 const AUTO_APPROVE: ReviewPolicy = ReviewPolicy {
@@ -228,5 +228,274 @@ fn a_revision_without_the_proof_needs_review() -> eyre::Result<()> {
             .auto_approved,
         eq(1)
     );
+    Ok(())
+}
+
+/// A Rust file before a feature, and with the feature's call wrapped, which a later commit
+/// joins onto one line.
+const BEFORE_CALL: &str = indoc! {"
+    fn main() {
+        let other = 0;
+        finish(other);
+    }
+
+    fn tail() {
+        let unrelated = 1;
+    }
+"};
+const WRAPPED_CALL: &str = indoc! {"
+        let total = compute(alpha,
+            beta);
+"};
+const JOINED_CALL: &str = indoc! {"
+        let total = compute(alpha, beta);
+"};
+
+/// `BEFORE_CALL` with `call` inserted after its first statement.
+fn with_call(call: &str) -> String {
+    BEFORE_CALL.replace("    finish(other);\n", &format!("{call}    finish(other);\n"))
+}
+
+/// A review of a feature that adds a wrapped call, marked `verdict`.
+fn reviewed_call(verdict: MarkVerdict) -> eyre::Result<(TestRepo, review_core::Review)> {
+    let repo = TestRepo::new()?;
+    repo.write("src/main.rs", BEFORE_CALL)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/main.rs", &with_call(WRAPPED_CALL))?;
+    repo.commit("add a call")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, verdict)?;
+    Ok((repo, review))
+}
+
+/// Where the latest revision's one unit stands under each policy.
+fn standings(review: &review_core::Review) -> eyre::Result<(Standing, Standing, UnitState)> {
+    let history = review.history()?;
+    let latest = history
+        .current()
+        .ok_or_else(|| eyre::eyre!("no revision"))?;
+    let units = summaries(&history, latest)?;
+    let unit = find(&units, "compute")?.id;
+    Ok((
+        history.view_under(latest, AUTO_APPROVE)?.standing(unit)?,
+        history.view(latest)?.standing(unit)?,
+        history.view(latest)?.state(unit)?,
+    ))
+}
+
+/// A change only reformatted since its review counts as reviewed with that review's verdict
+/// where formatting-only changes are approved automatically, a flag included, and shows what
+/// changed where only marks decide; no mark is written for it.
+#[test]
+fn a_change_reformatted_since_its_review_follows_the_policy() -> eyre::Result<()> {
+    for (verdict, reviewed) in [
+        (MarkVerdict::Accepted, Verdict::Accepted),
+        (MarkVerdict::Flagged, Verdict::Flagged),
+    ] {
+        let (repo, review) = reviewed_call(verdict)?;
+        repo.write("src/main.rs", &with_call(JOINED_CALL))?;
+        repo.commit("join the call")?;
+        refresh(&review)?;
+        let (automatic, marks_only, state) = standings(&review)?;
+        assert_that!(automatic, eq(Standing::Reviewed(reviewed)));
+        assert_that!(marks_only, eq(Standing::Changed));
+        assert!(
+            matches!(state, UnitState::ChangedSinceReviewed { .. }),
+            "{state:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A reformatting after a real edit since the review leaves the edit to review, and an
+/// `unseen` mark on a reformatted change makes it need review.
+#[test]
+fn a_reformatting_never_covers_an_edit_or_an_unseen_mark() -> eyre::Result<()> {
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    repo.write(
+        "src/main.rs",
+        &with_call(&WRAPPED_CALL.replace("beta", "gamma")),
+    )?;
+    repo.commit("edit the call")?;
+    refresh(&review)?;
+    repo.write(
+        "src/main.rs",
+        &with_call(&JOINED_CALL.replace("beta", "gamma")),
+    )?;
+    repo.commit("join the call")?;
+    refresh(&review)?;
+    assert_that!(standings(&review)?.0, eq(Standing::Changed));
+
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    repo.write("src/main.rs", &with_call(JOINED_CALL))?;
+    repo.commit("join the call")?;
+    let second = refresh(&review)?;
+    let history = review.history()?;
+    let view = history.view(second)?;
+    let unit = find(&summaries(&history, second)?, "compute")?.id;
+    review.mark(&view, &[unit], MarkVerdict::Unseen)?;
+    assert_that!(standings(&review)?.0, eq(Standing::Open));
+    Ok(())
+}
+
+/// A later commit elsewhere in the file keeps a reformatted change reviewed, but a rebase onto
+/// a target that changed the file reopens it: the moved base could make its formatting matter
+/// where no change shows it.
+#[test]
+fn a_reformatted_change_stays_reviewed_until_a_rebase() -> eyre::Result<()> {
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    let joined = with_call(JOINED_CALL);
+    repo.write("src/main.rs", &joined)?;
+    repo.commit("join the call")?;
+    refresh(&review)?;
+    repo.write(
+        "src/main.rs",
+        &joined.replace("let unrelated = 1;", "let unrelated = 2;"),
+    )?;
+    repo.commit("edit elsewhere")?;
+    refresh(&review)?;
+    assert_that!(
+        standings(&review)?.0,
+        eq(Standing::Reviewed(Verdict::Accepted))
+    );
+
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    repo.write("src/main.rs", &joined)?;
+    repo.commit("join the call")?;
+    refresh(&review)?;
+    repo.switch("main")?;
+    let moved = BEFORE_CALL.replace("let unrelated = 1;", "let unrelated = 3;");
+    repo.write("src/main.rs", &moved)?;
+    repo.commit("target edits the file")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "src/main.rs",
+        &joined.replace("let unrelated = 1;", "let unrelated = 3;"),
+    )?;
+    repo.commit("rebased")?;
+    refresh(&review)?;
+    assert_that!(standings(&review)?.0, eq(Standing::Changed));
+    Ok(())
+}
+
+/// A reformatting that also removes another base line changes what the change replaces, so it
+/// needs review.
+#[test]
+fn a_reformatting_that_removes_a_base_line_needs_review() -> eyre::Result<()> {
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    repo.write(
+        "src/main.rs",
+        &with_call(JOINED_CALL).replace("    let other = 0;\n", ""),
+    )?;
+    repo.commit("join the call, drop a line")?;
+    refresh(&review)?;
+    let (automatic, ..) = standings(&review)?;
+    assert!(automatic.needs_review(), "{automatic:?}");
+    Ok(())
+}
+
+/// An approved changelog bullet that a later commit only rewraps, moving a line break to before
+/// a parenthesis, counts as reviewed where formatting-only changes are approved automatically,
+/// and shows what changed where only marks decide.
+#[test]
+fn a_rewrapped_markdown_bullet_follows_the_policy() -> eyre::Result<()> {
+    let changelog = |bullet: &str| {
+        formatdoc! {"
+            # Changelog
+
+            ## Unreleased
+
+            {bullet}- Internal: the scenario runner counts failed tool calls.
+        "}
+    };
+    let wrapped = indoc! {"
+        - Fix: field-extraction batches now have a time budget too, the base budget of a check
+          batch (#1127).
+    "};
+    let rewrapped = indoc! {"
+        - Fix: field-extraction batches now have a time budget too, the base budget of a check batch
+          (#1127).
+    "};
+    let repo = TestRepo::new()?;
+    repo.write("CHANGELOG.md", &changelog(""))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("CHANGELOG.md", &changelog(wrapped))?;
+    repo.commit("add an entry")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("CHANGELOG.md", &changelog(rewrapped))?;
+    repo.commit("rewrap the entry")?;
+    let second = refresh(&review)?;
+    let history = review.history()?;
+    let units = summaries(&history, second)?;
+    let unit = find(&units, "(#1127)")?;
+    assert_that!(
+        history.view_under(second, AUTO_APPROVE)?.standing(unit.id)?,
+        eq(Standing::Reviewed(Verdict::Accepted))
+    );
+    assert_that!(history.view(second)?.standing(unit.id)?, eq(Standing::Changed));
+    Ok(())
+}
+
+/// A reformatting next to an edit of its context needs review: the edit can change what the
+/// reformatted lines mean, as it does for an unchanged unit.
+#[test]
+fn a_reformatting_beside_an_edit_needs_review() -> eyre::Result<()> {
+    let (repo, review) = reviewed_call(MarkVerdict::Accepted)?;
+    repo.write(
+        "src/main.rs",
+        &with_call(JOINED_CALL).replace("fn main()", "fn start()"),
+    )?;
+    repo.commit("join the call, rename the function")?;
+    refresh(&review)?;
+    let (automatic, ..) = standings(&review)?;
+    assert!(automatic.needs_review(), "{automatic:?}");
+    Ok(())
+}
+
+/// Calls repeated in the same context, both reformatted, need review: nothing tells which
+/// reviewed call each one is, as for repeated unchanged units.
+#[test]
+fn indistinguishable_reformattings_need_review() -> eyre::Result<()> {
+    let function = |name: &str, call: &str| {
+        formatdoc! {"
+            fn {name}() {{
+                setup();
+                setup();
+                setup();
+            {call}    finish();
+                finish();
+                finish();
+            }}
+        "}
+    };
+    let file = |call: &str| [function("one", call), function("two", call)].join("\n");
+    let repo = TestRepo::new()?;
+    repo.write("src/main.rs", &file(""))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/main.rs", &file(WRAPPED_CALL))?;
+    repo.commit("add the calls")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("src/main.rs", &file(JOINED_CALL))?;
+    repo.commit("join the calls")?;
+    let second = refresh(&review)?;
+    let history = review.history()?;
+    let view = history.view_under(second, AUTO_APPROVE)?;
+    let calls: Vec<Standing> = summaries(&history, second)?
+        .iter()
+        .filter(|unit| unit.added.contains("compute"))
+        .map(|unit| view.standing(unit.id))
+        .collect::<Result<_, _>>()?;
+    assert_that!(calls.len(), eq(2));
+    assert!(calls.iter().all(|standing| standing.needs_review()), "{calls:?}");
     Ok(())
 }

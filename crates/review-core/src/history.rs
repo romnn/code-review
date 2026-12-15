@@ -74,6 +74,11 @@ pub enum UnitState {
         /// on, or the one the last partial approval was, whose approved text then stands for
         /// the reviewed change.
         reviewed: UnitId,
+        /// Whether only formatting changed since that whole mark: every link back to it is
+        /// unchanged, a piece, or reformatted. Where formatting-only changes are approved
+        /// automatically, the unit then counts as reviewed with the mark's verdict.
+        #[serde(skip)]
+        reformatted: bool,
     },
 }
 
@@ -626,19 +631,35 @@ impl History {
                 .predecessor
                 .as_ref()
                 .map(|previous| &previous.links);
-            let previous = revision
+            let earlier_revision = revision
                 .predecessor
                 .as_ref()
-                .and_then(|previous| earlier.get(previous.number.index()))
-                .map_or(&[][..], |previous| previous.states.as_slice());
-            let states = (0..revision.analysis.diff().units.len())
+                .and_then(|previous| earlier.get(previous.number.index()));
+            let previous = earlier_revision.map_or(&[][..], |previous| previous.states.as_slice());
+            let (older, newer) = (
+                earlier_revision.map(|previous| previous.analysis.diff()),
+                revision.analysis.diff(),
+            );
+            let base = |diff: Diff<'_>, unit: UnitIndex| {
+                diff.unit(unit)
+                    .and_then(|unit| diff.file_of(unit))
+                    .and_then(|file| file.old.clone())
+            };
+            let same_base = |link: &Link| {
+                older.is_some_and(|older| {
+                    let (older, newer) = (base(older, link.older), base(newer, link.newer));
+                    crate::correspond::same_entry(older.as_ref(), newer.as_ref())
+                })
+            };
+            let states = (0..newer.units.len())
                 .map(|unit| {
                     let unit = UnitIndex::new(unit);
                     let predecessors = links
                         .and_then(|links| links.predecessors.get(unit.get()))
                         .map_or(&[][..], Vec::as_slice);
                     let id = UnitId::new(number, unit);
-                    state_of(id, revision.actions.get(&unit), predecessors, previous)
+                    let direct = revision.actions.get(&unit);
+                    state_of(id, direct, predecessors, previous, &same_base)
                 })
                 .collect();
             revision.states = states;
@@ -970,12 +991,14 @@ enum Action {
     Partial(String),
 }
 
-/// Derives one unit's state from its own latest review action and its predecessors' states.
+/// Derives one unit's state from its own latest review action and its predecessors' states,
+/// `same_base` telling whether a link's file has the same base entry on both sides.
 fn state_of(
     unit: UnitId,
     direct: Option<&Action>,
     predecessors: &[Link],
     previous: &[UnitState],
+    same_base: &dyn Fn(&Link) -> bool,
 ) -> UnitState {
     let verdict = match direct {
         Some(Action::Mark(MarkVerdict::Unseen)) => return UnitState::Unseen { marked: unit },
@@ -988,6 +1011,7 @@ fn state_of(
             return UnitState::ChangedSinceReviewed {
                 verdict: Verdict::Accepted,
                 reviewed: unit,
+                reformatted: false,
             };
         }
         None => None,
@@ -1015,6 +1039,27 @@ fn state_of(
                 marked,
                 inherited: true,
             },
+            // Formatting proven where it changed can matter in a base a rebase brought in,
+            // around lines that no change shows, so only the same base keeps it formatting.
+            UnitState::ChangedSinceReviewed {
+                verdict,
+                reviewed,
+                reformatted: true,
+            } if !same_base(link) => UnitState::ChangedSinceReviewed {
+                verdict,
+                reviewed,
+                reformatted: false,
+            },
+            other => other,
+        },
+        [link] if link.kind == LinkKind::Reformatted => match state(link) {
+            UnitState::Reviewed {
+                verdict, marked, ..
+            } => UnitState::ChangedSinceReviewed {
+                verdict,
+                reviewed: marked,
+                reformatted: true,
+            },
             other => other,
         },
         links => {
@@ -1033,14 +1078,18 @@ fn state_of(
                     UnitState::Reviewed {
                         verdict, marked, ..
                     } => Some((marked, verdict)),
-                    UnitState::ChangedSinceReviewed { verdict, reviewed } => {
-                        Some((reviewed, verdict))
-                    }
+                    UnitState::ChangedSinceReviewed {
+                        verdict, reviewed, ..
+                    } => Some((reviewed, verdict)),
                     UnitState::New | UnitState::Unseen { .. } => None,
                 })
                 .max_by_key(|(reviewed, _)| *reviewed)
                 .map_or(UnitState::New, |(reviewed, verdict)| {
-                    UnitState::ChangedSinceReviewed { verdict, reviewed }
+                    UnitState::ChangedSinceReviewed {
+                        verdict,
+                        reviewed,
+                        reformatted: false,
+                    }
                 })
         }
     }

@@ -11,8 +11,19 @@ use tree_sitter::{Node, Parser, Tree};
 
 use crate::syntax::push_field;
 
-/// Returns the source with proven paragraph soft breaks represented as spaces.
-pub(crate) fn canonical(source: &str, tree: &Tree) -> Option<Vec<u8>> {
+/// Which soft breaks of a paragraph a canonical form takes for spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Breaks {
+    /// A break before a word: the rule of the per-chunk proof, whose results analyses keep.
+    BeforeWords,
+    /// Also a break before an opening parenthesis, which opens no block: the rule of the proof
+    /// that a change since review is only a rewrap.
+    AlsoBeforeParentheses,
+}
+
+/// Returns the source with proven paragraph soft breaks represented as spaces, those that
+/// `breaks` takes.
+pub(crate) fn canonical(source: &str, tree: &Tree, breaks: Breaks) -> Option<Vec<u8>> {
     let root = tree.root_node();
     if root.has_error() {
         return None;
@@ -45,7 +56,7 @@ pub(crate) fn canonical(source: &str, tree: &Tree) -> Option<Vec<u8>> {
                 b's',
                 source.get(copied..node.start_byte())?.as_bytes(),
             );
-            push_field(&mut output, b'p', &paragraph(&body, root)?);
+            push_field(&mut output, b'p', &paragraph(&body, root, breaks)?);
             copied = node.end_byte();
         }
     }
@@ -171,12 +182,12 @@ fn without_continuations(source: &str, node: Node<'_>) -> Option<String> {
 }
 
 /// Keeps each inline construct whole, with soft breaks normalized in the prose around it.
-fn paragraph(source: &str, root: Node<'_>) -> Option<Vec<u8>> {
+fn paragraph(source: &str, root: Node<'_>, breaks: Breaks) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(source.len());
     let mut copied = 0;
     let mut cursor = root.walk();
     for markup in root.named_children(&mut cursor) {
-        let prose = soft_breaks(source, copied..markup.start_byte())?;
+        let prose = soft_breaks(source, copied..markup.start_byte(), breaks)?;
         push_field(&mut output, b't', &prose);
         push_field(&mut output, b'k', markup.kind().as_bytes());
         push_field(
@@ -189,13 +200,14 @@ fn paragraph(source: &str, root: Node<'_>) -> Option<Vec<u8>> {
     push_field(
         &mut output,
         b't',
-        &soft_breaks(source, copied..source.len())?,
+        &soft_breaks(source, copied..source.len(), breaks)?,
     );
     Some(output)
 }
 
-/// Normalizes a single break followed by a word, retaining indentation and hard break markers.
-fn soft_breaks(source: &str, range: Range<usize>) -> Option<Vec<u8>> {
+/// Normalizes a single break followed by a word, or by an opening parenthesis where `breaks`
+/// says so, retaining indentation and hard break markers.
+fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<u8>> {
     let mut output = Vec::new();
     let mut copied = range.start;
     for (offset, _) in source.get(range.clone())?.match_indices('\n') {
@@ -207,7 +219,11 @@ fn soft_breaks(source: &str, range: Range<usize>) -> Option<Vec<u8>> {
             .next_back()
             .is_some_and(|character| !character.is_whitespace() && character != '\\');
         let next = source.get(newline + 1..)?.chars().next();
-        if before.len() >= copied && follows_word && next.is_some_and(char::is_alphabetic) {
+        let opens = next.is_some_and(|character| {
+            character.is_alphabetic()
+                || (breaks == Breaks::AlsoBeforeParentheses && character == '(')
+        });
+        if before.len() >= copied && follows_word && opens {
             output.extend_from_slice(source.get(copied..before.len())?.as_bytes());
             output.push(b' ');
             copied = newline + 1;

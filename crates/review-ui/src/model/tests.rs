@@ -15510,6 +15510,52 @@ fn space_on_a_folded_unit_shows_its_changes() {
     assert!(model.status.starts_with("Unfolded"), "{}", model.status);
 }
 
+/// A change only reformatted since it was accepted counts as reviewed where formatting-only
+/// changes are approved automatically: it shows whole, as reviewed hunks do, its header says it
+/// was reformatted, and Space makes it need review rather than approving a part of it. Where
+/// only marks decide, it shows what changed.
+#[test]
+fn a_change_reformatted_since_review_counts_as_reviewed() {
+    let first = indoc! {"
+        fn a() {
+            let total = compute(alpha,
+                beta);
+        }
+    "};
+    let second = indoc! {"
+        fn a() {
+            let total = compute(alpha, beta);
+        }
+    "};
+    let dir = tempfile::tempdir().unwrap();
+    let host = accepted_below(dir.path(), "a.rs", "", first, second, marks_only());
+    assert!(!run_lines(host.model()).is_empty(), "marks alone show what changed");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = accepted_below(dir.path(), "a.rs", "", first, second, settings());
+    assert_eq!(run_lines(host.model()), Vec::<usize>::new());
+    let tags: Vec<String> = host
+        .model()
+        .rows
+        .all_rows()
+        .iter()
+        .filter_map(|row| row.note()?.tag.clone())
+        .collect();
+    assert_eq!(tags, ["reformatted since revision 1"]);
+    // On the file in the tree, since focusing a done file's diff moves on to the next to review.
+    let unit = host.model().rows.hunks[0].unit;
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    let history = host.review.history().unwrap();
+    let state = history.current_view().unwrap().state(unit).unwrap();
+    assert!(
+        matches!(state, review_core::UnitState::Unseen { .. }),
+        "Space marks it unseen: {state:?}, {}",
+        host.model().status
+    );
+}
+
 /// A sibling's approval preserves this change. An explicit approval can advance the cursor.
 #[test]
 fn the_selected_change_is_kept_by_where_it_is() {

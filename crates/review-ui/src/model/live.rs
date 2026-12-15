@@ -1970,7 +1970,7 @@ fn carried_aim(
 }
 
 /// The correspondence from the old snapshot to the new one, by unit index: where a whole unit
-/// went, so never to one piece of a unit a later edit split.
+/// went, so never to one part of a unit a later edit split.
 struct Moved {
     /// Where each old unit went, by any link that is not ambiguous.
     any: HashMap<UnitIndex, UnitIndex>,
@@ -1984,9 +1984,13 @@ impl Moved {
             any: HashMap::new(),
             unchanged: HashMap::new(),
         };
+        let mut successors: HashMap<UnitIndex, usize> = HashMap::new();
         for link in links {
-            if !matches!(link.kind, LinkKind::Ambiguous | LinkKind::Piece) {
-                moved.any.entry(link.older).or_insert(link.newer);
+            *successors.entry(link.older).or_default() += 1;
+        }
+        for link in links {
+            if link.kind != LinkKind::Ambiguous && successors.get(&link.older) == Some(&1) {
+                moved.any.insert(link.older, link.newer);
             }
             if link.kind == LinkKind::Unchanged {
                 moved.unchanged.insert(link.older, link.newer);
@@ -2028,10 +2032,10 @@ impl Live {
 mod tests {
     use super::*;
 
-    /// A piece of a unit a later edit split is not where the whole unit went, so a review key
-    /// held on the unit never moves on to one piece of it.
+    /// No part of a unit a later edit split is where the whole unit went, so a review key held
+    /// on the unit never moves on to one part of it.
     #[test]
-    fn a_piece_is_not_where_a_unit_went() {
+    fn a_part_is_not_where_a_unit_went() {
         let index = |unit: &str| unit.parse::<UnitId>().unwrap().index();
         let link = |newer, kind| Link {
             older: index("u1-0000"),
@@ -2039,8 +2043,14 @@ mod tests {
             kind,
         };
         let moved = Moved::new(&[
+            link("u2-0000", LinkKind::Ambiguous),
+            link("u2-0001", LinkKind::Reformatted),
+            link("u2-0002", LinkKind::Ambiguous),
+        ]);
+        assert_eq!(moved.any(index("u1-0000")), None);
+        let moved = Moved::new(&[
             link("u2-0000", LinkKind::Piece),
-            link("u2-0001", LinkKind::Ambiguous),
+            link("u2-0001", LinkKind::Reformatted),
             link("u2-0002", LinkKind::Piece),
         ]);
         assert_eq!(moved.any(index("u1-0000")), None);

@@ -595,6 +595,16 @@ This keeps the overriding safety rule:
 - Any mark on the unit's chain decides instead: a flag keeps it flagged, an `unseen` mark (`u`,
   or Space on an automatically approved hunk) makes it need review, and a change since a review
   shows that change. Only a unit with no mark at all is approved automatically.
+- A change since a review that is only formatting counts as reviewed with that review's verdict,
+  a flag still flagged, and its hunk shows whole with `reformatted since revision N`. Its link is
+  `reformatted`: everything an unchanged link asks for, but for the head lines, which the same
+  two-way splice proof shows the same as reviewed but for formatting, each head with the other's
+  lines put in keeping its canonical form; in Markdown, a soft break moved to before an opening
+  parenthesis is formatting there too. A split's parts differ only in formatting where its
+  proof shows that of all its successors. The unit stays changed since reviewed, with the
+  comparison `cr show` prints, so marks alone still show the change; any real edit or partial
+  approval since the review, and any rebase onto a base that changed the file, leaves it needing
+  review, since formatting proven in one base can matter in another where no change shows it.
 - The proof is the same conservative one that labels the unit `reformatted only`;
   unsupported languages, parse errors and unproven whitespace changes (`whitespace changed ·
   not proven equivalent`) are never approved automatically.
@@ -779,6 +789,8 @@ A unit then is:
   change shows, and the lines the same as reviewed as context. Otherwise,
   such as when the target branch moved, it shows the whole current change and says why
   ([ADR 9](adr/0009-a-hunk-changed-since-it-was-reviewed-shows-what-changed-on-top-of-it.md));
+  one only reformatted since may count as reviewed instead (see "Approving reformatting
+  automatically");
 - **new** when it has no marked predecessor.
 
 Each such run is approved on its own
