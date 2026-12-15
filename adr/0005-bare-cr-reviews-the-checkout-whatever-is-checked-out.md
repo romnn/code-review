@@ -119,11 +119,10 @@ the work has landed.
   language with a syntax tree a chunk also keeps its mark, or shows what changed on top of it,
   only where its lines are placed alike: the syntax outside them, which does not travel with
   them, is the same where they stand.
-  Each construct around the lines, and each that starts or ends in them, gives its kind and its
-  own syntax outside them, which leaves out only the items a per-language table shows stand
-  beside the code, such as the other statements of its block.
-  An item left out that way also gives where its first token stands along the head's line map,
-  as nothing else tells it from its siblings.
+  Each construct around the lines, and each that starts or ends in them, gives its kind, its own
+  syntax outside them, which leaves out only the items a per-language table shows stand beside
+  the code, such as the other statements of its block, and where its first token stands along
+  the head's line map.
   A unit that a rebase replayed on a changed base needs its base lines placed alike too.
   Code moved into another function, table or section with its context therefore reopens and
   shows whole, while edits elsewhere and a formatter's edits keep marks.

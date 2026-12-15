@@ -9,14 +9,13 @@
 //! The range's **key** records its partial nodes in pre-order, each with:
 //!
 //! - its kind and its field in its parent;
-//! - for an item, a child the omission table leaves out of its parent, where its first token
-//!   stands under the line map between the two versions of the file: the kept line it is on,
-//!   mapped to the newer version, and its column, or the index of the changed region it is in.
-//!   The item's siblings are not in the key, so where it starts is what tells it from them; any
-//!   other node is told apart by its parent, its field and its siblings, which the key holds.
-//!   A changed region tells items apart only when no other child of the same parent with the
+//! - where its first token stands under the line map between the two versions of the file: the
+//!   kept line it is on, mapped to the newer version, and its column, or the index of the
+//!   changed region it is in.
+//!   A changed region tells nodes apart only when no other child of the same parent with the
 //!   same kind, and a first child of the same kind, starts in it, else the range has no key.
-//!   An item whose first token is inside the range, which travels with the code, has no place;
+//!   A node whose first token is inside the range, or starts an item the omission table leaves
+//!   out, such as the first statement of a Python block, has no place, and neither has the root;
 //! - its own syntax: each child outside the range, whole, leaves by their exact text without the
 //!   whitespace between them, but for comments and the children the language's omission table
 //!   leaves out there and in every own child: items that stand beside the code without enclosing
@@ -392,7 +391,7 @@ struct Syntax {
     /// A comment, which no key holds.
     comment: bool,
     /// A named child the omission table leaves out of its parent: an item beside the code, whose
-    /// siblings a key does not hold, so that only where it starts tells it from them.
+    /// first token says nothing of where its parent stands.
     item: bool,
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
     opaque: bool,
@@ -869,16 +868,22 @@ impl Walk<'_, '_> {
         Some(())
     }
 
-    /// Records where partial node `node`, a child of `parent`, stands when it is an item: where
-    /// its first token is, unless that is inside the range.
+    /// Records where partial node `node`, a child of `parent`, stands: where its first token is,
+    /// unless that is inside the range or starts an item left out of it, or it is the root.
     fn anchor(&mut self, node: usize, parent: Option<usize>) -> Option<()> {
-        let syntax = self.placed.nodes.get(node)?;
-        // An item, never the root, starts at its first token.
-        let start = syntax.bytes.start;
-        let Some(parent) = parent.filter(|_| syntax.item && start < self.range.start) else {
+        let Some(parent) = parent else {
             self.key.push(b'-');
             return Some(());
         };
+        let nodes = &self.placed.nodes;
+        let syntax = nodes.get(node)?;
+        // Below the root, a node starts at its first token.
+        let start = syntax.bytes.start;
+        let first = nodes.get(syntax.children.clone())?.first();
+        if start >= self.range.start || first.is_some_and(|child| child.item) {
+            self.key.push(b'-');
+            return Some(());
+        }
         let row = self.placed.row(start);
         match (self.place)(row) {
             Place::Kept(line) => {

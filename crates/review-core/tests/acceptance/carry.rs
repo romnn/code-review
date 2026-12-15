@@ -2361,33 +2361,59 @@ fn approved_code_keeps_its_mark_across_edits_around_it() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A formatter that joins a function's brace onto its header across a comment, as Prettier and
-/// Biome do, or rewrites a call and the `if` header after it in one changed region, as rustfmt
-/// does, leaves approved code deep in the body where it was, so it keeps its mark.
+/// Approved settings that move from one `[[job]]` table into another one inserted above them
+/// need review again, though both headers read the same: where each table starts tells them
+/// apart, as nothing else in the key does.
+#[test]
+fn approved_settings_moved_into_another_table_of_an_array_need_review() -> eyre::Result<()> {
+    let settings = indoc! {"
+        s1 = 1
+        s2 = 2
+        s3 = 3
+        s4 = 4
+        s5 = 5
+        s6 = 6
+    "};
+    let file = |head: &str, reviewed: &str| formatdoc! {"
+        {head}{settings}{reviewed}t1 = 1
+        t2 = 2
+        t3 = 3
+        t4 = 4
+        t5 = 5
+        t6 = 6
+    "};
+    let alpha = indoc! {"
+        [[job]] # retired
+        name = \"retired\"
+
+        [[job]] # alpha
+        name = \"alpha\"
+    "};
+    let beta = indoc! {"
+        [[job]] # alpha
+        name = \"alpha\"
+
+        [[job]] # beta
+    "};
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "jobs.toml",
+        [
+            &file(alpha, ""),
+            &file(alpha, "reviewed = true\n"),
+            &file(beta, "reviewed = true\n"),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A formatter that rewrites a call and the `if` header after it in one changed region, as
+/// rustfmt does, leaves approved code deep in the `if` where it was, so it keeps its mark: the
+/// call and the `if` are statements of different shapes, so the region tells them apart.
 #[test]
 fn approved_code_keeps_its_mark_across_a_formatter_s_header_edits() -> eyre::Result<()> {
-    let javascript = |header: &str, call: &str| {
-        formatdoc! {"
-            {header}  c1();
-              c2();
-              c3();
-              c4();
-            {call}  d1();
-              d2();
-              d3();
-              d4();
-            }}
-        "}
-    };
-    let split = indoc! {"
-        function main()
-          // note
-        {
-    "};
-    let joined = indoc! {"
-        function main() {
-          // note
-    "};
     let rust = |prepare: &str, guard: &str, call: &str| {
         formatdoc! {"
             fn main() {{
@@ -2406,32 +2432,17 @@ fn approved_code_keeps_its_mark_across_a_formatter_s_header_edits() -> eyre::Res
             }}
         "}
     };
-    let cases = [
-        (
-            "app.js",
-            [
-                javascript(split, ""),
-                javascript(split, "  reviewed();\n"),
-                javascript(joined, "  reviewed();\n"),
-            ],
-        ),
-        (
-            "src/main.rs",
-            [
-                rust("prepare( mode );", "if  ready", ""),
-                rust("prepare( mode );", "if  ready", "        reviewed();\n"),
-                rust("prepare(mode);", "if ready", "        reviewed();\n"),
-            ],
-        ),
-    ];
-    for (path, [base, feature, later]) in cases {
-        let repo = TestRepo::new()?;
-        let (review, second) = approved_then(&repo, path, [&base, &feature, &later])?;
-        assert!(
-            is_reviewed(state_of(&review, second, "reviewed")?),
-            "{path}"
-        );
-    }
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "src/main.rs",
+        [
+            &rust("prepare( mode );", "if  ready", ""),
+            &rust("prepare( mode );", "if  ready", "        reviewed();\n"),
+            &rust("prepare(mode);", "if ready", "        reviewed();\n"),
+        ],
+    )?;
+    assert!(is_reviewed(state_of(&review, second, "reviewed")?));
     Ok(())
 }
 

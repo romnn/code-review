@@ -872,15 +872,15 @@ it. The key records them in pre-order, each with:
 - its **own syntax**: each child outside the range, whole, leaves by their exact text and
   without whitespace, but for comments and the children the omission table leaves out, there and
   in every own child;
-- for an **item**, a child the omission table leaves out of its parent, where its first token
-  stands under the line map between the two versions: on a kept line, the line's image and the
-  token's column; in a changed region, the region's index. The item's siblings are not in the
-  key, so where it starts is what tells it from them; any other node, such as a function's
-  body, is told apart by its parent, its field and its siblings, which the key holds, so a
-  formatter that moves the body's `{` onto the header moves nothing. A region tells items apart
-  only when no other child of the same parent starts in it with the same kind and a first child
-  of the same kind, in either version; else the range has no key. An item whose first token is
-  inside the range travels with the code and has no place.
+- where its first token stands under the line map between the two versions: on a kept line, the
+  line's image and the token's column; in a changed region, the region's index. A region tells
+  nodes apart only when no other child of the same parent starts in it with the same kind and a
+  first child of the same kind, in either version; else the range has no key. A node whose first
+  token is inside the range, or starts an item the table leaves out, such as the first statement
+  of a Python block, has no place, and neither has the root; punctuation such as a block's `{`
+  places its node. Anchoring only the items the table leaves out was not enough: two `[[job]]`
+  tables, or two callbacks among a call's arguments, are compared without their contents, so
+  only where they start tells them apart.
 
 An insertion point has the keys of the line above it and the line below it, where the file has
 them. Two ranges are placed alike when their keys are equal. So whitespace, a wrapped header,
@@ -954,7 +954,8 @@ a pair is dropped before the next is built, and line starts are built once per t
 
 Accepted needless reopens: an edit to an unbraced `else` statement in JavaScript, a renamed
 function beside an unrelated deletion's insertion point, a TOML table header edit, two sibling
-items of one shape, such as two guards, reformatted in one changed region, a renamed function or
+items of one shape, such as two guards, reformatted in one changed region, a formatter moving a
+function's `{` onto its header across a comment, as Prettier and Biome do, a renamed function or
 changed guard reopening its body, an attribute edit on an enclosing JSX element, and an edit in
 the same macro token tree.
 
