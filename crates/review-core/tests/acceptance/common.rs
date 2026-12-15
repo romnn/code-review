@@ -267,3 +267,14 @@ pub fn rust_functions(count: usize) -> String {
         .collect::<Vec<_>>()
         .concat()
 }
+
+/// `text` with each line indented by `by`.
+pub(crate) fn indent(text: &str, by: &str) -> String {
+    let mut indented = String::with_capacity(text.len());
+    for line in text.lines() {
+        indented.push_str(by);
+        indented.push_str(line);
+        indented.push('\n');
+    }
+    indented
+}

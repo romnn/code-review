@@ -260,6 +260,18 @@ pub(crate) struct LineMap {
     forward: Vec<Option<usize>>,
     unique: Vec<bool>,
     after_len: usize,
+    /// The diff's changed regions, in order.
+    hunks: Vec<Hunk>,
+}
+
+/// Where a line of either version of a file stands along a [`LineMap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// The line is unchanged, at this line of the newer version.
+    Kept(usize),
+    /// The line is in the diff's changed region with this index, which pairs the region's lines
+    /// of the older version with its lines of the newer one.
+    Rewritten(usize),
 }
 
 impl LineMap {
@@ -303,6 +315,7 @@ impl LineMap {
             forward,
             unique,
             after_len: after.len(),
+            hunks,
         }
     }
 
@@ -312,12 +325,30 @@ impl LineMap {
             forward: (0..len).map(Some).collect(),
             unique: Vec::new(),
             after_len: len,
+            hunks: Vec::new(),
         }
     }
 
     /// Returns the image of line `line`, if it is unchanged.
     pub(crate) fn line(&self, line: usize) -> Option<usize> {
         self.forward.get(line).copied().flatten()
+    }
+
+    /// Where line `line` of the older version stands.
+    pub(crate) fn older_place(&self, line: usize) -> Place {
+        self.line(line).map_or_else(
+            || Place::Rewritten(self.hunks.partition_point(|hunk| hunk.before.end <= line)),
+            Place::Kept,
+        )
+    }
+
+    /// Where line `line` of the newer version stands.
+    pub(crate) fn newer_place(&self, line: usize) -> Place {
+        let region = self.hunks.partition_point(|hunk| hunk.after.end <= line);
+        match self.hunks.get(region) {
+            Some(hunk) if hunk.after.contains(&line) => Place::Rewritten(region),
+            _ => Place::Kept(line),
+        }
     }
 
     /// Maps the gap before line `gap` (an insertion point) leniently: through whichever

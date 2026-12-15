@@ -106,11 +106,11 @@ fn states_of(units: &[UnitSummary], path: &str) -> Vec<UnitState> {
 #[gtest]
 fn the_commits_are_approved_and_the_working_tree_stays_open() -> eyre::Result<()> {
     let test = on_feature(&[
-        ("a.rs", &lines("a", &[])),
-        ("b.rs", &lines("b", &[])),
-        ("old.rs", &lines("old", &[])),
+        ("a.txt", &lines("a", &[])),
+        ("b.txt", &lines("b", &[])),
+        ("old.txt", &lines("old", &[])),
     ])?;
-    test.write("a.rs", &lines("a", &[(3, "committed top")]))?;
+    test.write("a.txt", &lines("a", &[(3, "committed top")]))?;
     test.write("c.rs", "fn added() {}\n")?;
     std::fs::write(
         test.path().join("logo.png"),
@@ -118,13 +118,13 @@ fn the_commits_are_approved_and_the_working_tree_stays_open() -> eyre::Result<()
     )?;
     test.commit("first")?;
     test.write(
-        "a.rs",
+        "a.txt",
         &lines("a", &[(3, "committed top"), (20, "committed middle")]),
     )?;
-    test.git(&["mv", "old.rs", "new.rs"])?;
+    test.git(&["mv", "old.txt", "new.txt"])?;
     test.commit("second")?;
     test.write(
-        "a.rs",
+        "a.txt",
         &lines(
             "a",
             &[
@@ -134,13 +134,13 @@ fn the_commits_are_approved_and_the_working_tree_stays_open() -> eyre::Result<()
             ],
         ),
     )?;
-    test.write("b.rs", &lines("b", &[(5, "staged edit")]))?;
-    test.git(&["add", "b.rs"])?;
+    test.write("b.txt", &lines("b", &[(5, "staged edit")]))?;
+    test.git(&["add", "b.txt"])?;
     test.write("d.rs", "fn local() {}\n")?;
     let review = open(&test)?;
 
     let approved = approve(&review, &capture(&review)?)?;
-    // Two chunks of `a.rs`, the new file, the image and the rename.
+    // Two chunks of `a.txt`, the new file, the image and the rename.
     expect_that!(approved.len(), eq(5));
     let units = units(&review)?;
     expect_that!(accepted(&units, "committed top")?, eq(true));
@@ -151,7 +151,7 @@ fn the_commits_are_approved_and_the_working_tree_stays_open() -> eyre::Result<()
         elements_are![predicate(is_accepted)]
     );
     expect_that!(
-        states_of(&units, "new.rs"),
+        states_of(&units, "new.txt"),
         elements_are![predicate(is_accepted)]
     );
     // What the commits do not hold, staged or not, is still to review.
@@ -204,28 +204,28 @@ fn a_unit_the_working_tree_merged_or_split_stays_open() -> eyre::Result<()> {
 /// is approved with their edits, while an edit the working tree makes after it stays open.
 #[gtest]
 fn only_the_commits_renames_are_approved() -> eyre::Result<()> {
-    let test = on_feature(&[("a.rs", &lines("a", &[])), ("b.rs", &lines("b", &[]))])?;
-    test.write("a.rs", &lines("a", &[(5, "committed in a")]))?;
-    test.git(&["mv", "b.rs", "renamed.rs"])?;
-    test.write("renamed.rs", &lines("b", &[(5, "committed in b")]))?;
+    let test = on_feature(&[("a.txt", &lines("a", &[])), ("b.txt", &lines("b", &[]))])?;
+    test.write("a.txt", &lines("a", &[(5, "committed in a")]))?;
+    test.git(&["mv", "b.txt", "renamed.txt"])?;
+    test.write("renamed.txt", &lines("b", &[(5, "committed in b")]))?;
     test.commit("edit and rename")?;
-    std::fs::rename(test.path().join("a.rs"), test.path().join("moved.rs"))?;
+    std::fs::rename(test.path().join("a.txt"), test.path().join("moved.txt"))?;
     test.write(
-        "renamed.rs",
+        "renamed.txt",
         &lines("b", &[(5, "committed in b"), (30, "local in b")]),
     )?;
     let review = open(&test)?;
 
     approve(&review, &capture(&review)?)?;
     let units = units(&review)?;
-    // The working tree's rename takes the committed edit of `a.rs` along, so neither is the
+    // The working tree's rename takes the committed edit of `a.txt` along, so neither is the
     // commits'.
-    expect_that!(rename_of(&units, "moved.rs")?.state, eq(UnitState::New));
+    expect_that!(rename_of(&units, "moved.txt")?.state, eq(UnitState::New));
     expect_that!(find(&units, "committed in a")?.state, eq(UnitState::New));
     expect_that!(accepted(&units, "committed in b")?, eq(true));
     expect_that!(find(&units, "local in b")?.state, eq(UnitState::New));
     expect_that!(
-        is_accepted(&rename_of(&units, "renamed.rs")?.state),
+        is_accepted(&rename_of(&units, "renamed.txt")?.state),
         eq(true)
     );
     Ok(())
@@ -530,11 +530,11 @@ fn marks_made_before_the_batch_stay() -> eyre::Result<()> {
 /// window recorded a revision, a view read before it is refused.
 #[gtest]
 fn the_batch_marks_what_its_view_showed() -> eyre::Result<()> {
-    let test = on_feature(&[("a.rs", &lines("a", &[]))])?;
-    test.write("a.rs", &lines("a", &[(3, "committed three")]))?;
+    let test = on_feature(&[("a.txt", &lines("a", &[]))])?;
+    test.write("a.txt", &lines("a", &[(3, "committed three")]))?;
     test.commit("edit")?;
     test.write(
-        "a.rs",
+        "a.txt",
         &lines("a", &[(3, "committed three"), (20, "local twenty")]),
     )?;
     let review = open(&test)?;
@@ -546,7 +546,7 @@ fn the_batch_marks_what_its_view_showed() -> eyre::Result<()> {
         .map(|record| record.head.clone());
     // The working tree changes, and its capture lands after the view showed.
     let later = [(3, "committed three"), (20, "local twenty"), (35, "later")];
-    test.write("a.rs", &lines("a", &later))?;
+    test.write("a.txt", &lines("a", &later))?;
     capture(&review)?;
 
     expect_that!(approve(&review, &shown)?.len(), eq(1));
@@ -564,7 +564,7 @@ fn the_batch_marks_what_its_view_showed() -> eyre::Result<()> {
     // Another window records the working tree as it is now, past the view read before.
     let stale = capture(&review)?;
     test.write(
-        "a.rs",
+        "a.txt",
         &lines("a", &[(3, "committed three"), (36, "newest")]),
     )?;
     open(&test)?.refresh()?;

@@ -7370,7 +7370,7 @@ fn a_live_review_shows_an_edit_and_keeps_the_place() {
     host.dispatch(Action::ToggleFold);
     let shown = host.model().shown;
 
-    edit_and_capture(&mut host, &repo, &["one", "    more"].join("\n"), "two");
+    edit_and_capture(&mut host, &repo, &["one;", "    more"].join("\n"), "two");
 
     let model = host.model();
     let view = model.view().unwrap();
@@ -8633,7 +8633,7 @@ fn a_review_buffer_keeps_its_hunk_under_the_cursor() {
     host.dispatch(Action::ToggleBuffer);
     assert_eq!(host.model().buffer_hunk(), Some(1));
 
-    let more = ["one", "    a", "    b", "    c", "    d"].join("\n");
+    let more = ["one;", "    a;", "    b;", "    c;", "    d"].join("\n");
     edit_and_capture(&mut host, &repo, &more, "two");
     let model = host.model();
     assert_eq!(model.mode, Mode::Buffer);
@@ -10458,10 +10458,10 @@ fn approving_what_is_committed_keeps_every_mark() {
 #[test]
 fn approving_what_is_committed_marks_the_capture_on_screen() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut host, repo) = feature_host(dir.path(), "committed top", "2");
+    let (mut host, repo) = feature_host(dir.path(), "// committed top", "2");
     std::fs::write(
         repo.join("a.rs"),
-        two_hunks("committed top", "local bottom"),
+        two_hunks("// committed top", "// local bottom"),
     )
     .unwrap();
     host.update(Model::changed);
