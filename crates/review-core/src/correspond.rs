@@ -28,7 +28,7 @@
 //!   context lines tell it apart from every identical change;
 //! - in a language with a syntax tree, its head lines, and its base lines where the base file
 //!   changed, are placed alike: the syntax outside them, which does not travel with them, is the
-//!   same where they stand (see [`Placed`]).
+//!   same where they stand (see [`Pair`]).
 //!
 //! A file unit is unchanged only when its file's base entry is the same on both revisions, and so
 //! are its head path and mode, or its whole head entry for a unit that asserts content (binary,
@@ -58,7 +58,7 @@ use crate::error::Error;
 use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::markdown;
-use crate::syntax::{self, Language, Placed, Spliced};
+use crate::syntax::{self, Language, Pair, Spliced};
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
@@ -1259,7 +1259,9 @@ fn chunks_by_text(
         file: newer_file,
     } = newer_end;
     if older_chunk.removed != newer_chunk.removed || older_chunk.added != newer_chunk.added {
-        return if rules == Rules::Current && reformatted(older, newer, maps, proofs, texts) {
+        return if rules == Rules::Current
+            && reformatted((older, older_end), (newer, newer_end), maps, proofs, texts)
+        {
             LinkKind::Reformatted
         } else {
             LinkKind::Changed
@@ -1328,29 +1330,22 @@ fn chunks_by_text(
 /// lines, which the formatting proof shows the same but for formatting. With the same base, the
 /// head lines around them carried over make the context the same.
 fn reformatted(
-    older: &mut Side<'_, '_>,
-    newer: &mut Side<'_, '_>,
+    (older, older_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
+    (newer, newer_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
     maps: &SideMaps,
     proofs: &mut Proofs,
     texts: &Texts,
 ) -> bool {
-    let (Some(older_unit), Some(newer_unit)) = (
-        older.analysis.unit(older.unit),
-        newer.analysis.unit(newer.unit),
-    ) else {
-        return false;
-    };
-    let (Some(older_file), Some(newer_file)) = (
-        older.analysis.file_of(older_unit),
-        newer.analysis.file_of(newer_unit),
-    ) else {
-        return false;
-    };
-    let (UnitKind::Chunk(older_chunk), UnitKind::Chunk(newer_chunk)) =
-        (&older_unit.kind, &newer_unit.kind)
-    else {
-        return false;
-    };
+    let ChunkEnd {
+        unit: older_unit,
+        chunk: older_chunk,
+        file: older_file,
+    } = older_end;
+    let ChunkEnd {
+        unit: newer_unit,
+        chunk: newer_chunk,
+        file: newer_file,
+    } = newer_end;
     // The same head path and mode, even of a file added on both revisions, whose head entry
     // the reformatting changes.
     let same_head = older_file
@@ -1548,7 +1543,7 @@ enum FileSide {
 }
 
 /// The placement keys of one correspondence's links: whether a unit's lines stand where the
-/// unit it links to stood, by the syntax outside them (see [`Placed`]).
+/// unit it links to stood, by the syntax outside them (see [`Pair`]).
 ///
 /// Keys cost one parse of each version they compare, paid from a budget of their own, as large
 /// as the formatting proofs', with every step and byte of a key's walk; a placement the budget
@@ -1560,15 +1555,14 @@ enum FileSide {
 struct Placements<'a> {
     texts: &'a Texts,
     budget: usize,
-    trees: HashMap<FileSide, PairTrees<'a>>,
+    pairs: HashMap<FileSide, Cached<'a>>,
 }
 
-/// The trees of a pair of versions of a file, `None` where the budget could not pay for one or
-/// it has no keys.
-struct PairTrees<'a> {
+/// The versions of a file a side asked for last, and their trees, `None` where they could not
+/// be built.
+struct Cached<'a> {
     versions: Versions,
-    older: Option<Placed<'a>>,
-    newer: Option<Placed<'a>>,
+    pair: Option<Pair<'a>>,
 }
 
 /// The objects of the older and newer version of a file, and the language they are parsed in.
@@ -1584,7 +1578,7 @@ impl<'a> Placements<'a> {
         Self {
             texts,
             budget: CHUNK_PROOF_BUDGET,
-            trees: HashMap::new(),
+            pairs: HashMap::new(),
         }
     }
 
@@ -1636,48 +1630,30 @@ impl<'a> Placements<'a> {
         };
         let texts = self.texts;
         if self
-            .trees
+            .pairs
             .get(&side)
-            .is_none_or(|trees| trees.versions != versions)
+            .is_none_or(|cached| cached.versions != versions)
         {
-            // The trees asked for before go first, so that two pairs are never held at once.
-            if let Some(stale) = self.trees.remove(&side) {
-                self.budget += [stale.older, stale.newer]
-                    .iter()
-                    .flatten()
-                    .map(Placed::held)
-                    .sum::<usize>();
+            // The pair asked for before goes first, so that two pairs are never held at once.
+            if let Some(Cached {
+                pair: Some(stale), ..
+            }) = self.pairs.remove(&side)
+            {
+                self.budget += stale.held();
             }
-            let budget = &mut self.budget;
-            let mut parse = |oid: &ObjectId| {
-                let text = texts.cache.get(oid)?.as_deref()?;
-                Placed::new(language, text, budget)
-            };
-            let older = parse(&versions.older);
-            let newer = older.as_ref().and_then(|_| parse(&versions.newer));
-            self.trees.insert(
-                side,
-                PairTrees {
-                    versions,
-                    older,
-                    newer,
-                },
-            );
+            let text = |oid: &ObjectId| texts.cache.get(oid)?.as_deref();
+            let pair = text(&versions.older)
+                .zip(text(&versions.newer))
+                .and_then(|(older, newer)| Pair::new(language, older, newer, &mut self.budget));
+            self.pairs.insert(side, Cached { versions, pair });
         }
-        let budget = &mut self.budget;
-        let Some(PairTrees {
-            older: Some(older_tree),
-            newer: Some(newer_tree),
-            ..
-        }) = self.trees.get_mut(&side)
+        let Some(Cached {
+            pair: Some(pair), ..
+        }) = self.pairs.get_mut(&side)
         else {
             return false;
         };
-        let Some(older_key) = older_tree.key(older.range(), &|line| map.older_place(line), budget)
-        else {
-            return false;
-        };
-        newer_tree.key(newer.range(), &|line| map.newer_place(line), budget) == Some(older_key)
+        pair.alike(older.range(), newer.range(), map, &mut self.budget)
     }
 }
 

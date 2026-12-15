@@ -25,7 +25,7 @@ use tree_sitter::{Node, Parser, Tree};
 
 mod placement;
 
-pub(crate) use placement::Placed;
+pub(crate) use placement::Pair;
 
 /// A language with a validated formatting-equivalence predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

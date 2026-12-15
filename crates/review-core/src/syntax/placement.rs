@@ -9,13 +9,14 @@
 //! The range's **key** records its partial nodes in pre-order, each with:
 //!
 //! - its kind and its field in its parent;
-//! - where its first token stands under the line map between the two versions of the file: the
-//!   kept line it is on, mapped to the newer version, and its column, or the index of the
-//!   changed region it is in.
-//!   A changed region tells nodes apart only when no other child of the same parent with the
-//!   same kind starts in it, else the range has no key.
-//!   A node whose first token is inside the range, or starts an item the omission table leaves
-//!   out, such as the first statement of a Python block, has no place, and neither has the root;
+//! - for an item, a child the omission table leaves out of its parent, where its first token
+//!   stands under the line map between the two versions of the file: the kept line it is on,
+//!   mapped to the newer version, and its column, or the index of the changed region it is in.
+//!   The item's siblings are not in the key, so where it starts is what tells it from them; any
+//!   other node is told apart by its parent, its field and its siblings, which the key holds.
+//!   A changed region tells items apart only when no other child of the same parent with the
+//!   same kind, and a first child of the same kind, starts in it, else the range has no key.
+//!   An item whose first token is inside the range, which travels with the code, has no place;
 //! - its own syntax: each child outside the range, whole, leaves by their exact text without the
 //!   whitespace between them, but for comments and the children the language's omission table
 //!   leaves out there and in every own child: items that stand beside the code without enclosing
@@ -37,7 +38,7 @@ use std::num::NonZeroU16;
 use std::ops::Range;
 
 use super::{Language, push_field, tree};
-use crate::text::Place;
+use crate::text::{LineMap, Place};
 
 /// Children that a key leaves out of its node's own syntax: they stand beside the reviewed code,
 /// so an edit to them moves nothing.
@@ -391,7 +392,7 @@ struct Syntax {
     /// A comment, which no key holds.
     comment: bool,
     /// A named child the omission table leaves out of its parent: an item beside the code, whose
-    /// first token says nothing of where its parent stands.
+    /// siblings a key does not hold, so that only where it starts tells it from them.
     item: bool,
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
     opaque: bool,
@@ -451,6 +452,16 @@ impl Kind {
     }
 }
 
+/// What tells a node from its siblings where a changed region cannot: its kind and the kind of
+/// its first child.
+/// An anchored item starts before the range, so its first child is in the key, as its own syntax
+/// or as a partial node, and a sibling of another shape cannot have the same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Shape {
+    kind: u16,
+    first: Option<u16>,
+}
+
 /// How a node lies to a range of bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Relation {
@@ -479,30 +490,77 @@ impl Syntax {
 ///
 /// Its nodes are in breadth-first order, so each node's children follow one another and a key
 /// finds those that overlap its range by binary search.
-pub(crate) struct Placed<'a> {
+struct Placed<'a> {
     text: &'a str,
     /// Where each line starts, and then the text's end.
     starts: Vec<usize>,
     nodes: Vec<Syntax>,
     /// Each node's children that are neither comments nor left out, by node.
     own: Vec<usize>,
-    /// For each parent node a key has looked at, the kinds and changed regions that two or more
+    /// For each parent node a key has looked at, the shapes and changed regions that two or more
     /// of its children start in.
     /// It holds for the one place function the tree's keys take.
-    crowded: HashMap<usize, HashSet<(u16, usize)>>,
-    /// What the tree holds of the budget that paid for it.
+    crowded: HashMap<usize, HashSet<(Shape, usize)>>,
+    /// What the tree holds of the budget that paid for it, to be paid back once it is dropped.
     held: usize,
 }
 
+/// The trees of the older and newer version of a file, built together: a pair holds both trees
+/// or none.
+pub(crate) struct Pair<'a> {
+    older: Placed<'a>,
+    newer: Placed<'a>,
+}
+
+impl<'a> Pair<'a> {
+    /// Builds the trees of `older` and `newer`, both in `language`, paying `budget` as
+    /// [`Placed::new`] does, or `None` when either cannot be built, the older tree's nodes then
+    /// paid back.
+    pub(crate) fn new(
+        language: Language,
+        older: &'a str,
+        newer: &'a str,
+        budget: &mut usize,
+    ) -> Option<Self> {
+        let older = Placed::new(language, older, budget)?;
+        let Some(newer) = Placed::new(language, newer, budget) else {
+            *budget += older.held;
+            return None;
+        };
+        Some(Self { older, newer })
+    }
+
+    /// What the pair holds of the budget that paid for it, to be paid back once it is dropped.
+    pub(crate) fn held(&self) -> usize {
+        self.older.held + self.newer.held
+    }
+
+    /// Whether lines `older` of the older version and lines `newer` of the newer one, zero-based,
+    /// are placed alike under the line map `map` between the versions, paying `budget` for their
+    /// keys.
+    pub(crate) fn alike(
+        &mut self,
+        older: Range<usize>,
+        newer: Range<usize>,
+        map: &LineMap,
+        budget: &mut usize,
+    ) -> bool {
+        let Some(older_key) = self.older.key(older, &|line| map.older_place(line), budget) else {
+            return false;
+        };
+        self.newer.key(newer, &|line| map.newer_place(line), budget) == Some(older_key)
+    }
+}
+
 impl<'a> Placed<'a> {
-    /// Parses `text` as `language`, paying `budget` for the text and, before building any of it,
-    /// for every node the tree may hold, or `None` when `budget` cannot pay or the text is
-    /// Markdown with a Setext heading.
+    /// Parses `text` as `language`, paying `budget` for the text, or `None` when `budget` cannot
+    /// pay or the text is Markdown with a Setext heading.
     ///
-    /// The tree holds [`Self::held`] of what it took until it is dropped.
+    /// The tree also holds [`Placed::held`] of `budget` until it is dropped, for every node it may
+    /// hold, which must fit before any is built and is taken only with the tree.
     /// A tree with parse errors keys the ranges whose constructs no error breaks: see
     /// [`Syntax::broken`] and [`Syntax::broken_child`].
-    pub(crate) fn new(language: Language, text: &'a str, budget: &mut usize) -> Option<Self> {
+    fn new(language: Language, text: &'a str, budget: &mut usize) -> Option<Self> {
         Self::with(language, text, omissions(language).copied(), budget)
     }
 
@@ -516,8 +574,10 @@ impl<'a> Placed<'a> {
         charge(budget, text.len())?;
         let tree = tree(language, text)?;
         let root = tree.root_node();
-        let held = root.descendant_count().checked_mul(NODE_BYTES)?;
-        charge(budget, held)?;
+        let held = root
+            .descendant_count()
+            .checked_mul(NODE_BYTES)
+            .filter(|&held| held <= *budget)?;
         let kinds = Kind::all(language, &tree.language(), entries);
         let kind = |node: tree_sitter::Node<'_>| kinds.get(usize::from(node.kind_id()));
         let syntax = |node: tree_sitter::Node<'_>, field: Option<NonZeroU16>, item| {
@@ -591,6 +651,7 @@ impl<'a> Placed<'a> {
         if starts.last() != Some(&text.len()) {
             starts.push(text.len());
         }
+        charge(budget, held)?;
         Some(Self {
             text,
             starts,
@@ -601,18 +662,13 @@ impl<'a> Placed<'a> {
         })
     }
 
-    /// What the tree holds of the budget that paid for it, to be paid back once it is dropped.
-    pub(crate) fn held(&self) -> usize {
-        self.held
-    }
-
     /// The key of the zero-based `lines`, where `place` says where each line of this file
     /// stands, or `None` when the lines are not this file's, a changed region cannot tell a
     /// partial node from a sibling, or `budget` cannot pay for every step of the walk and every
     /// byte of text it records.
     ///
     /// Every key of one tree must take the same `place`.
-    pub(crate) fn key(
+    fn key(
         &mut self,
         lines: Range<usize>,
         place: &dyn Fn(usize) -> Place,
@@ -653,12 +709,12 @@ impl<'a> Placed<'a> {
             .saturating_sub(1)
     }
 
-    /// Whether another child of `parent` of kind `kind` starts in changed region `region`, so
-    /// the region cannot tell them apart, under `place`.
+    /// Whether another child of `parent` of the shape of its child `node` starts in changed
+    /// region `region`, so the region cannot tell them apart, under `place`.
     fn crowded(
         &mut self,
         parent: usize,
-        kind: u16,
+        node: usize,
         region: usize,
         place: &dyn Fn(usize) -> Place,
         budget: &mut usize,
@@ -668,19 +724,33 @@ impl<'a> Placed<'a> {
             charge(budget, children.len())?;
             let (mut seen, mut twice) = (HashSet::new(), HashSet::new());
             for child in children.iter().filter(|child| !child.comment) {
-                if let Place::Rewritten(region) = place(self.row(child.bytes.start))
-                    && !seen.insert((child.kind, region))
-                {
-                    twice.insert((child.kind, region));
+                if let Place::Rewritten(region) = place(self.row(child.bytes.start)) {
+                    let start = (self.shape(child), region);
+                    if !seen.insert(start) {
+                        twice.insert(start);
+                    }
                 }
             }
             self.crowded.insert(parent, twice);
         }
+        let start = (self.shape(self.nodes.get(node)?), region);
         Some(
             self.crowded
                 .get(&parent)
-                .is_some_and(|twice| twice.contains(&(kind, region))),
+                .is_some_and(|twice| twice.contains(&start)),
         )
+    }
+
+    /// The shape of `node`.
+    fn shape(&self, node: &Syntax) -> Shape {
+        let first = self
+            .nodes
+            .get(node.children.clone())
+            .and_then(<[Syntax]>::first);
+        Shape {
+            kind: node.kind,
+            first: first.map(|first| first.kind),
+        }
     }
 }
 
@@ -799,23 +869,16 @@ impl Walk<'_, '_> {
         Some(())
     }
 
-    /// Records where partial node `node`, a child of `parent`, stands: where its first token is,
-    /// unless that is inside the range or starts an item left out of it, or it is the root.
+    /// Records where partial node `node`, a child of `parent`, stands when it is an item: where
+    /// its first token is, unless that is inside the range.
     fn anchor(&mut self, node: usize, parent: Option<usize>) -> Option<()> {
-        let Some(parent) = parent else {
+        let syntax = self.placed.nodes.get(node)?;
+        // An item, never the root, starts at its first token.
+        let start = syntax.bytes.start;
+        let Some(parent) = parent.filter(|_| syntax.item && start < self.range.start) else {
             self.key.push(b'-');
             return Some(());
         };
-        let nodes = &self.placed.nodes;
-        let syntax = nodes.get(node)?;
-        // Below the root, a node starts at its first token.
-        let start = syntax.bytes.start;
-        let first = nodes.get(syntax.children.clone())?.first();
-        if start >= self.range.start || first.is_some_and(|child| child.item) {
-            self.key.push(b'-');
-            return Some(());
-        }
-        let kind = syntax.kind;
         let row = self.placed.row(start);
         match (self.place)(row) {
             Place::Kept(line) => {
@@ -827,7 +890,7 @@ impl Walk<'_, '_> {
             Place::Rewritten(region) => {
                 if self
                     .placed
-                    .crowded(parent, kind, region, self.place, self.budget)?
+                    .crowded(parent, node, region, self.place, self.budget)?
                 {
                     return None;
                 }
@@ -2684,8 +2747,56 @@ mod tests {
         assert!(Placed::new(Language::Json, &text, &mut budget).is_none());
         let mut budget = usize::MAX;
         let placed = Placed::new(Language::Json, &text, &mut budget).unwrap();
-        assert_eq!(usize::MAX - budget, text.len() + placed.held());
-        assert!(placed.held() >= 20_000 * size_of::<Syntax>());
+        assert_eq!(usize::MAX - budget, text.len() + placed.held);
+        assert!(placed.held >= 20_000 * size_of::<Syntax>());
+    }
+
+    /// A Markdown file with a Setext heading pays for its text but takes nothing for its nodes,
+    /// so several of them leave enough for a later file's tree.
+    #[test]
+    fn a_tree_refused_takes_nothing_for_its_nodes() {
+        let setext = indoc! {"
+            Title
+            =====
+
+            reviewed
+        "};
+        let later = indoc! {"
+            # Title
+
+            reviewed
+        "};
+        let mut unbounded = usize::MAX;
+        assert!(Placed::new(Language::Markdown, later, &mut unbounded).is_some());
+        let cost = usize::MAX - unbounded;
+        let files = 20;
+        let mut budget = setext.len() * files + cost;
+        for _ in 0..files {
+            let before = budget;
+            assert!(Placed::new(Language::Markdown, setext, &mut budget).is_none());
+            assert_eq!(before - budget, setext.len());
+        }
+        assert!(Placed::new(Language::Markdown, later, &mut budget).is_some());
+    }
+
+    /// A pair holds both trees or none: when the newer tree cannot be built, the older one's
+    /// nodes are paid back, and only the two texts stay paid for.
+    #[test]
+    fn a_pair_whose_newer_tree_fails_pays_back_the_older() {
+        let older = indoc! {"
+            # Title
+
+            reviewed
+        "};
+        let newer = indoc! {"
+            Title
+            =====
+
+            reviewed
+        "};
+        let mut budget = usize::MAX;
+        assert!(Pair::new(Language::Markdown, older, newer, &mut budget).is_none());
+        assert_eq!(usize::MAX - budget, older.len() + newer.len());
     }
 
     /// A key looks nowhere among the root's children for where the root stands, so the keys of

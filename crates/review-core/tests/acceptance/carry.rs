@@ -2361,6 +2361,80 @@ fn approved_code_keeps_its_mark_across_edits_around_it() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A formatter that joins a function's brace onto its header across a comment, as Prettier and
+/// Biome do, or rewrites a call and the `if` header after it in one changed region, as rustfmt
+/// does, leaves approved code deep in the body where it was, so it keeps its mark.
+#[test]
+fn approved_code_keeps_its_mark_across_a_formatter_s_header_edits() -> eyre::Result<()> {
+    let javascript = |header: &str, call: &str| {
+        formatdoc! {"
+            {header}  c1();
+              c2();
+              c3();
+              c4();
+            {call}  d1();
+              d2();
+              d3();
+              d4();
+            }}
+        "}
+    };
+    let split = indoc! {"
+        function main()
+          // note
+        {
+    "};
+    let joined = indoc! {"
+        function main() {
+          // note
+    "};
+    let rust = |prepare: &str, guard: &str, call: &str| {
+        formatdoc! {"
+            fn main() {{
+                {prepare}
+                {guard} {{
+                    c1();
+                    c2();
+                    c3();
+                    c4();
+            {call}        d1();
+                    d2();
+                    d3();
+                    d4();
+                }}
+                finish();
+            }}
+        "}
+    };
+    let cases = [
+        (
+            "app.js",
+            [
+                javascript(split, ""),
+                javascript(split, "  reviewed();\n"),
+                javascript(joined, "  reviewed();\n"),
+            ],
+        ),
+        (
+            "src/main.rs",
+            [
+                rust("prepare( mode );", "if  ready", ""),
+                rust("prepare( mode );", "if  ready", "        reviewed();\n"),
+                rust("prepare(mode);", "if ready", "        reviewed();\n"),
+            ],
+        ),
+    ];
+    for (path, [base, feature, later]) in cases {
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(&repo, path, [&base, &feature, &later])?;
+        assert!(
+            is_reviewed(state_of(&review, second, "reviewed")?),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
 /// A statement inserted before the first one of a Python function, more than three lines
 /// from approved code in it, leaves the code where it was: a block starts where its first
 /// statement does, so where it stands is its function's.

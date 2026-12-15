@@ -872,12 +872,15 @@ it. The key records them in pre-order, each with:
 - its **own syntax**: each child outside the range, whole, leaves by their exact text and
   without whitespace, but for comments and the children the omission table leaves out, there and
   in every own child;
-- where its first token stands under the line map between the two versions: on a kept line, the
-  line's image and the token's column; in a changed region, the region's index. A region tells
-  nodes apart only when no other child of the same parent with the same kind starts in it, in
-  either version; else the range has no key. A node whose first token is inside the range, or
-  starts an item the table leaves out, such as the first statement of a Python block, has no
-  place, and neither has the root; punctuation such as a block's `{` places its node.
+- for an **item**, a child the omission table leaves out of its parent, where its first token
+  stands under the line map between the two versions: on a kept line, the line's image and the
+  token's column; in a changed region, the region's index. The item's siblings are not in the
+  key, so where it starts is what tells it from them; any other node, such as a function's
+  body, is told apart by its parent, its field and its siblings, which the key holds, so a
+  formatter that moves the body's `{` onto the header moves nothing. A region tells items apart
+  only when no other child of the same parent starts in it with the same kind and a first child
+  of the same kind, in either version; else the range has no key. An item whose first token is
+  inside the range travels with the code and has no place.
 
 An insertion point has the keys of the line above it and the line below it, where the file has
 them. Two ranges are placed alike when their keys are equal. So whitespace, a wrapped header,
@@ -919,9 +922,11 @@ the tree the error left, so a move that tree hid reopens there.
 
 **Bounds.** Keys pay from a budget of their own, as large as the per-chunk proofs': each parse
 pays its text's length, and each step of a key's walk and each byte of text it records one unit.
-A tree pays the size of every node it may hold before it is built, and gets it back when it is
-dropped, so the budget bounds the trees held as well as the work done: a six-megabyte JSON array
-fails closed instead of being copied node by node.
+The size of every node a tree may hold must fit in the budget before the tree is built, is
+taken only with the tree, and comes back when the tree is dropped, so the budget bounds the
+trees held as well as the work done: a six-megabyte JSON array fails closed instead of being
+copied node by node. The two trees of a file pair are built together and held both or neither,
+so a newer tree that fails gives the older tree's nodes back.
 A tree is flattened once, breadth first, so a key finds the children that overlap its range by
 binary search and a file of 5,000 items costs one pass; the walks are iterative. Only the two
 versions of one file pair per side are kept, at most four trees, since links come in unit order;
@@ -948,9 +953,10 @@ a pair is dropped before the next is built, and line starts are built once per t
 - A wrong table entry is the one unsafe polarity; each has a fixture.
 
 Accepted needless reopens: an edit to an unbraced `else` statement in JavaScript, a renamed
-function beside an unrelated deletion's insertion point, a TOML table header edit, two siblings
-of one kind reformatted in one changed region, a renamed function or changed guard reopening its
-body, an attribute edit on an enclosing JSX element, and an edit in the same macro token tree.
+function beside an unrelated deletion's insertion point, a TOML table header edit, two sibling
+items of one shape, such as two guards, reformatted in one changed region, a renamed function or
+changed guard reopening its body, an attribute edit on an enclosing JSX element, and an edit in
+the same macro token tree.
 
 ### Walkthroughs
 
