@@ -15656,8 +15656,9 @@ fn a_rewrapped_comment_is_approved_by_opting_in() {
     assert!(host.model().settings.policy.auto_approve_formatting);
 }
 
-/// A choice in the settings list saves only its own switch, so a window that still has the
-/// other switch on never turns it back on after another window turned it off.
+/// A choice in the settings list saves its own switch, even one the window already has, and
+/// only that, so a window that still has the other switch on never turns it back on after
+/// another window turned it off.
 #[test]
 fn a_review_switch_saves_only_itself() {
     let dir = tempfile::tempdir().unwrap();
@@ -15676,10 +15677,27 @@ fn a_review_switch_saves_only_itself() {
     host.update(|model| model.click_setting(settings::Choice::AutoApprove(false)));
     host.update(Model::close_settings);
     host.settle();
-    let saved = crate::config::parse(&std::fs::read_to_string(&config).unwrap())
-        .unwrap()
-        .policy;
-    assert_eq!(saved, review_core::ReviewPolicy::MARKS_ONLY);
+    let saved = || {
+        crate::config::parse(&std::fs::read_to_string(&config).unwrap())
+            .unwrap()
+            .policy
+    };
+    assert_eq!(saved(), review_core::ReviewPolicy::MARKS_ONLY);
+
+    // Choosing what the window already has saves it again, as after a save that failed.
+    std::fs::write(
+        &config,
+        indoc! {"
+            [review]
+            auto_approve_formatting = true
+        "},
+    )
+    .unwrap();
+    host.update(Model::open_settings);
+    host.update(|model| model.click_setting(settings::Choice::AutoApprove(false)));
+    host.update(Model::close_settings);
+    host.settle();
+    assert!(!saved().auto_approve_formatting);
 }
 
 /// A sibling's approval preserves this change. An explicit approval can advance the cursor.

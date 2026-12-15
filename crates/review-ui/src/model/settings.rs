@@ -442,7 +442,10 @@ impl Model {
                 Some(Choice::Approved(approved)) => Some(approved),
                 _ => None,
             },
-            policy: cursor.as_ref().and_then(|choice| self.policy_of(choice)),
+            policy: cursor
+                .as_ref()
+                .and_then(|choice| self.policy_of(choice))
+                .map(|(policy, ..)| policy),
         };
         self.preview(preview);
     }
@@ -499,18 +502,27 @@ impl Model {
         (look != *applied).then_some(look)
     }
 
-    /// The policy an entry chooses over the one in use, when it chooses one.
-    fn policy_of(&self, choice: &Choice) -> Option<ReviewPolicy> {
+    /// The policy an entry chooses over the one in use, when it chooses one, with the switch it
+    /// sets and to what.
+    fn policy_of(&self, choice: &Choice) -> Option<(ReviewPolicy, &'static str, bool)> {
         let in_use = self.policy_in_use();
         match *choice {
-            Choice::AutoApprove(on) => Some(ReviewPolicy {
-                auto_approve_formatting: on,
-                ..in_use
-            }),
-            Choice::AutoApproveRewraps(on) => Some(ReviewPolicy {
-                auto_approve_comment_rewraps: on,
-                ..in_use
-            }),
+            Choice::AutoApprove(on) => Some((
+                ReviewPolicy {
+                    auto_approve_formatting: on,
+                    ..in_use
+                },
+                "auto_approve_formatting",
+                on,
+            )),
+            Choice::AutoApproveRewraps(on) => Some((
+                ReviewPolicy {
+                    auto_approve_comment_rewraps: on,
+                    ..in_use
+                },
+                "auto_approve_comment_rewraps",
+                on,
+            )),
             _ => None,
         }
     }
@@ -744,8 +756,8 @@ impl Model {
                 return self.apply_approved(*approved);
             }
             Choice::AutoApprove(_) | Choice::AutoApproveRewraps(_) => {
-                if let Some(policy) = self.policy_of(choice) {
-                    self.apply_policy(policy);
+                if let Some((policy, key, on)) = self.policy_of(choice) {
+                    self.apply_policy(policy, key, on);
                 }
                 return;
             }
@@ -1088,12 +1100,12 @@ impl Model {
     }
 
     /// Decides under `policy` which units need the reviewer, keeping the reviewer's place, and
-    /// remembers it.
-    pub(super) fn apply_policy(&mut self, policy: ReviewPolicy) {
+    /// remembers the switch `key` chosen, `on`.
+    pub(super) fn apply_policy(&mut self, policy: ReviewPolicy, key: &'static str, on: bool) {
         if let Some(panel) = &mut self.settings_panel {
             panel.policy = policy;
         }
-        let before = std::mem::replace(&mut self.settings.policy, policy);
+        self.settings.policy = policy;
         self.settings_transition(|this| this.set_policy(policy));
         let what = match (
             policy.auto_approve_formatting,
@@ -1106,28 +1118,14 @@ impl Model {
             }
         };
         // Only the switch chosen, so another window's stale view of the other never lands.
-        let switches = [
-            (
-                "auto_approve_formatting",
-                before.auto_approve_formatting,
-                policy.auto_approve_formatting,
-            ),
-            (
-                "auto_approve_comment_rewraps",
-                before.auto_approve_comment_rewraps,
-                policy.auto_approve_comment_rewraps,
-            ),
-        ];
-        let remembered: Vec<Remembered> = switches
-            .into_iter()
-            .filter(|(_, before, after)| before != after)
-            .map(|(key, _, after)| Remembered {
+        self.remember(
+            &[Remembered {
                 table: "review",
                 key,
-                value: after.into(),
-            })
-            .collect();
-        self.remember(&remembered, what);
+                value: on.into(),
+            }],
+            what,
+        );
     }
 
     /// Says what was applied and writes `remembered` to the configuration in the background;
