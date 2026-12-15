@@ -22328,6 +22328,55 @@ fn an_offloaded_draft_layout_cannot_land_after_moves_publish() {
     assert!(host.model().move_status().is_none());
 }
 
+/// Changing the presentation keeps a search match the cursor is on, a line rather than its
+/// hunk.
+#[test]
+fn a_presentation_change_keeps_the_search_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "balance"));
+    host.update(|model| model.submit_field(Field::Find));
+    let current = |host: &Host| host.model().find.as_ref().and_then(|find| find.current);
+    assert!(current(&host).is_some());
+    host.present_current();
+    host.dispatch(Action::ToggleView);
+    lay_out(&mut host);
+    assert!(current(&host).is_some(), "the match stays");
+    assert!(matches!(host.model().cursor.on, cursor::On::Line { .. }));
+}
+
+/// The saved place lands on its hunk when its file is selected already, as when a filter
+/// selected it while the review opened.
+#[test]
+fn the_saved_place_lands_in_a_file_selected_already() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("big.rs", numbered_lines(200, &[], "0"))],
+        &[("big.rs", numbered_lines(200, &[10, 150], "1"))],
+    );
+    let mut host = Host::open_with(review, settings());
+    assert_eq!(host.model().selected.as_deref(), Some("big.rs"));
+    let unit = host.model().rows.hunks[1].unit.to_string();
+    host.update(|model| {
+        model.restore_view_state(crate::folders::ViewState {
+            collapsed: Vec::new(),
+            place: Some(crate::folders::Place {
+                path: "big.rs".to_owned(),
+                unit: Some(unit),
+            }),
+        });
+    });
+    host.settle();
+    assert_eq!(host.model().hunk(), Some(1));
+}
+
 /// Changing the presentation while a file lays out in the background keeps the file's own
 /// landing, its first hunk that needs review, rather than looking for the hunk of the file shown
 /// before.
@@ -22394,9 +22443,9 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
             },
         )
         .unwrap();
-    drop(review);
     // The analysis is no longer cached, so the pending view shows before it is read.
-    remove_analyses(&data);
+    std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
+    drop(review);
 
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
@@ -22415,18 +22464,6 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
         host.model().hunk_units(),
         ["u1-0003".parse::<UnitId>().unwrap()]
     );
-}
-
-/// Removes every cached analysis under `dir`.
-fn remove_analyses(dir: &Path) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.ends_with("analysis") {
-            std::fs::remove_dir_all(&path).unwrap();
-        } else if path.is_dir() {
-            remove_analyses(&path);
-        }
-    }
 }
 
 fn cold_checkout_with_pending_move(dir: &Path) -> Host {
