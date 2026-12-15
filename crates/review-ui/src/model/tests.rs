@@ -15656,6 +15656,32 @@ fn a_rewrapped_comment_is_approved_by_opting_in() {
     assert!(host.model().settings.policy.auto_approve_formatting);
 }
 
+/// A choice in the settings list saves only its own switch, so a window that still has the
+/// other switch on never turns it back on after another window turned it off.
+#[test]
+fn a_review_switch_saves_only_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(
+        &config,
+        indoc! {"
+            [review]
+            auto_approve_comment_rewraps = false
+        "},
+    )
+    .unwrap();
+    let mut host = Host::open_with(demo(dir.path()), rewraps_approved());
+    host.update(|model| model.settings.config_path = Some(config.clone()));
+    host.update(Model::open_settings);
+    host.update(|model| model.click_setting(settings::Choice::AutoApprove(false)));
+    host.update(Model::close_settings);
+    host.settle();
+    let saved = crate::config::parse(&std::fs::read_to_string(&config).unwrap())
+        .unwrap()
+        .policy;
+    assert_eq!(saved, review_core::ReviewPolicy::MARKS_ONLY);
+}
+
 /// A sibling's approval preserves this change. An explicit approval can advance the cursor.
 #[test]
 fn the_selected_change_is_kept_by_where_it_is() {

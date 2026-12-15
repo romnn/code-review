@@ -624,9 +624,9 @@ This keeps the overriding safety rule:
   Go comments in or right before an import (cgo's preamble), and in Go whether a paragraph is one
   line (a heading). The proof runs only on chunks whose text, whitespace and the characters
   `/ # * !` left out, is the same, from a budget of its own. There is no whole-file rewrap.
-  Since review, a one-to-one or split-part link may be `reformatted` on a rewrap, but the split
-  that makes `piece` links stays strict, since a piece carries its mark whatever the policy; the
-  proof against the reviewed revision decides the level. Its hunk says `comments rewrapped ·
+  Since review, a one-to-one link may be `reformatted` on a rewrap, but splits stay strict,
+  since a piece carries its mark whatever the policy; the proof against the reviewed revision
+  decides the level. Its hunk says `comments rewrapped ·
   auto-approved`, or `comments rewrapped since revision N`. It is off by default because it
   cannot be sound: any tool that reads a comment's lines can tell a rewrap apart, and no rule
   over comment text can know every such tool. Known cases: a derive that copies a doc comment's

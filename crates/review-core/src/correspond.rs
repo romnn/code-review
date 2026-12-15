@@ -1551,8 +1551,11 @@ fn splits<'a>(
                     place.clone(),
                 )
                 // Pieces carry marks as they are, so only strict formatting makes them.
-                && proofs.reformatted(texts, older_file, whole.new.range(), newer_file, place)
-                    == Proof::Formatting;
+                && proofs.formatting.proves(
+                    texts,
+                    (older_file, whole.new.range()),
+                    (newer_file, place),
+                );
             reformatted.then(|| {
                 let removed = split_lines(&whole.removed);
                 let added = split_lines(&whole.added);
@@ -1625,13 +1628,11 @@ fn split_link(
             .head
             .as_ref()
             .is_some_and(|map| adjoins(map, head.range(), part.new.range()))
-        && proofs.reformatted(
+        && proofs.formatting.proves(
             texts,
-            older_file,
-            head.range(),
-            newer_file,
-            part.new.range(),
-        ) != Proof::Unproven;
+            (older_file, head.range()),
+            (newer_file, part.new.range()),
+        );
     if reformatted {
         LinkKind::Reformatted
     } else {

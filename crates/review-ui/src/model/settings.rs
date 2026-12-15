@@ -1093,7 +1093,7 @@ impl Model {
         if let Some(panel) = &mut self.settings_panel {
             panel.policy = policy;
         }
-        self.settings.policy = policy;
+        let before = std::mem::replace(&mut self.settings.policy, policy);
         self.settings_transition(|this| this.set_policy(policy));
         let what = match (
             policy.auto_approve_formatting,
@@ -1105,21 +1105,29 @@ impl Model {
                 "Proven formatting-only hunks and comment rewraps approved automatically"
             }
         };
-        self.remember(
-            &[
-                Remembered {
-                    table: "review",
-                    key: "auto_approve_formatting",
-                    value: policy.auto_approve_formatting.into(),
-                },
-                Remembered {
-                    table: "review",
-                    key: "auto_approve_comment_rewraps",
-                    value: policy.auto_approve_comment_rewraps.into(),
-                },
-            ],
-            what,
-        );
+        // Only the switch chosen, so another window's stale view of the other never lands.
+        let switches = [
+            (
+                "auto_approve_formatting",
+                before.auto_approve_formatting,
+                policy.auto_approve_formatting,
+            ),
+            (
+                "auto_approve_comment_rewraps",
+                before.auto_approve_comment_rewraps,
+                policy.auto_approve_comment_rewraps,
+            ),
+        ];
+        let remembered: Vec<Remembered> = switches
+            .into_iter()
+            .filter(|(_, before, after)| before != after)
+            .map(|(key, _, after)| Remembered {
+                table: "review",
+                key,
+                value: after.into(),
+            })
+            .collect();
+        self.remember(&remembered, what);
     }
 
     /// Says what was applied and writes `remembered` to the configuration in the background;

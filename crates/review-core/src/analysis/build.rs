@@ -2183,7 +2183,10 @@ fn prove_chunk(
                 &mut budgets.formatting,
             )) {
         Proof::Formatting
-    } else if same_words(removed, added) && chunk_is_rewrap(context, hunk, &mut budgets.rewrap) {
+    } else if !whitespace_only
+        && same_words(removed, added)
+        && chunk_is_rewrap(context, hunk, &mut budgets.rewrap)
+    {
         Proof::Rewrap
     } else {
         Proof::Unproven
@@ -2366,6 +2369,7 @@ fn clip_tokens<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
     use std::collections::HashMap;
     use std::ops::Range;
 
@@ -2373,10 +2377,10 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Chunk, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof, MoveSources,
-        OriginalCanonical, SharedBaseIndex, SharedEvidenceCache, SharedParseCache, Side, TextSide,
-        analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks, escape_bytes,
-        fetch_blob, move_is_formatting_only,
+        Budgets, Chunk, FileParse, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof,
+        MoveSources, OriginalCanonical, SharedBaseIndex, SharedEvidenceCache, SharedParseCache,
+        Side, TextSide, analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks,
+        escape_bytes, fetch_blob, move_is_formatting_only, prove_chunk,
     };
     use crate::analysis::{
         Alignment, Analysis, EditKind, FileUnit, MoveKind, NoiseCategory, Proof,
@@ -3975,6 +3979,54 @@ mod tests {
         let mut enough = cost;
         assert!(prove(&mut enough));
         assert_eq!(enough, 0);
+    }
+
+    /// A chunk whose tokens are all the same changes no comment, so once the strict proof's
+    /// budget runs out it stays unproven rather than proven a rewrap; a rewrapped comment beside
+    /// it still is one.
+    #[test]
+    fn only_a_changed_comment_is_a_rewrap() {
+        let old = indoc! {"
+            fn f() {
+                for x in xs { g(x); }
+                let z = 0;
+                // Waits twice as long as the
+                // last one.
+                let a = 1;
+            }
+        "};
+        let new = indoc! {"
+            fn f() {
+                for x in xs {
+                    g(x);
+                }
+                let z = 0;
+                // Waits twice as long as the last one.
+                let a = 1;
+            }
+        "};
+        let parsed = syntax::parse(Language::Rust, old).zip(syntax::parse(Language::Rust, new));
+        let (old_side, new_side) = (Side::new(old), Side::new(new));
+        let context = FileParse {
+            language: Some(Language::Rust),
+            formatting_only: false,
+            old: &old_side,
+            new: &new_side,
+            parsed: parsed.as_ref().map(|(old, new)| (old, new)),
+            prose: OnceCell::new(),
+        };
+        let proofs: Vec<Proof> = text::diff_lines(&old_side.lines, &new_side.lines)
+            .iter()
+            .map(|hunk| {
+                let mut budgets = Budgets {
+                    formatting: 0,
+                    rewrap: usize::MAX,
+                };
+                let (removed, added) = (old_side.join(&hunk.before), new_side.join(&hunk.after));
+                prove_chunk(&context, hunk, &removed, &added, &mut budgets).proof
+            })
+            .collect();
+        assert_eq!(proofs, [Proof::Unproven, Proof::Rewrap]);
     }
 
     /// CRLF line endings and a last line without a terminator: the reflow at the end of the

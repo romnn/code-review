@@ -83,7 +83,7 @@ pub fn open_summary(key: &ReviewKey, recorded: &Recorded, status: &Status) -> St
 fn totals(status: &Status) -> String {
     let total = &status.total;
     format!(
-        "{} units: {} new, {} changed since reviewed, {} reviewed, {} accepted, {} flagged, {} approved automatically as formatting-only; collapsed: {} noise, {} formatting-only, {} moved\n",
+        "{} units: {} new, {} changed since reviewed, {} reviewed, {} accepted, {} flagged, {} approved automatically; collapsed: {} noise, {} formatting-only, {} moved\n",
         total.units,
         total.new,
         total.changed,
