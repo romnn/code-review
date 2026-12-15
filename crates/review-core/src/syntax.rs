@@ -1128,13 +1128,17 @@ fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<V
                 return None;
             }
             (
-                marker,
+                marker.to_owned(),
                 lines.into_iter().map(|(_, content)| content).collect(),
             )
         }
     };
+    // A blank line keeps its bytes, a block comment's margin with them; only a paragraph's
+    // breaks may move.
+    let blank = |line: &&str| line.chars().all(|character| matches!(character, ' ' | '\t' | '*'));
+    let blanks: Vec<&str> = lines.iter().copied().filter(blank).collect();
     let paragraphs: Vec<String> = lines
-        .split(|line| line.is_empty())
+        .split(blank)
         .map(|paragraph| {
             let words = paragraph.join(" ");
             if language == Language::Go && paragraph.len() == 1 {
@@ -1147,6 +1151,7 @@ fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<V
     let mut canonical = Vec::new();
     push_field(&mut canonical, b'm', marker.as_bytes());
     push_field(&mut canonical, b'r', paragraphs.join("\n").as_bytes());
+    push_field(&mut canonical, b'b', blanks.join("\n").as_bytes());
     Some(canonical)
 }
 
@@ -1176,7 +1181,9 @@ fn prose_line(language: Language, text: &str) -> Option<(&str, &str)> {
         Language::Json | Language::Markdown => &[],
     };
     let marker = *markers.iter().find(|marker| text.starts_with(**marker))?;
-    let rest = text.get(marker.len()..)?.trim_end_matches(['\n', '\r']);
+    let rest = text.get(marker.len()..)?;
+    let rest = rest.strip_suffix('\n').unwrap_or(rest);
+    let rest = rest.strip_suffix('\r').unwrap_or(rest);
     if rest.is_empty() {
         return Some((marker, rest));
     }
@@ -1194,52 +1201,49 @@ fn in_or_before_import(comment: &Node<'_>) -> bool {
     import(comment.parent()) || import(comment.next_named_sibling())
 }
 
-/// The opener of block comment `text` and what each of its lines says, when every line reads as
-/// prose or is blank: its opener, its closer and one space after either aside, and in Rust,
-/// JavaScript and TypeScript the `*` that opens each line after the first, where every such
-/// line has one. Go reads that `*` as the line's own, such as a list item's.
-fn prose_block(language: Language, text: &str) -> Option<(&str, Vec<&str>)> {
-    let starred = match language {
-        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => true,
-        Language::Go => false,
+/// The opener of block comment `text` with the prefix each of its lines after the first opens
+/// with, and what each of its lines says, when every line reads as prose or is blank: its
+/// opener, one space after it and its closer aside, and the prefix, its indentation and in Rust,
+/// JavaScript and TypeScript its `*`, which every such line but a blank one shares byte for
+/// byte, as tools strip a margin only where it is the same. Go reads a `*` as the line's own,
+/// such as a list item's. Only a CRLF terminator's `\r` goes; any other byte stays.
+fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
+    let decoration: &[char] = match language {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            &[' ', '\t', '*']
+        }
+        Language::Go => &[' ', '\t'],
         Language::Python | Language::Json | Language::Toml | Language::Markdown => return None,
     };
     let inner = text.strip_suffix("*/")?;
     let (opener, inner) = ["/**", "/*!", "/*"]
         .iter()
         .find_map(|opener| Some((*opener, inner.strip_prefix(opener)?)))?;
-    let mut lines: Vec<&str> = inner
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-    let rest = lines.get_mut(1..).unwrap_or_default();
-    let blank = |line: &str| line.trim().is_empty();
-    let stars = starred
-        && rest
-            .iter()
-            .all(|line| blank(line) || line.trim_start_matches([' ', '\t']).starts_with('*'));
-    if stars {
-        for line in rest.iter_mut().filter(|line| !blank(line)) {
-            let decoration = line.trim_start_matches([' ', '\t']);
-            *line = decoration.get(1..).unwrap_or_default();
-        }
+    let mut lines: Vec<&str> = inner.split('\n').collect();
+    let ended = lines.len().saturating_sub(1);
+    for line in lines.iter_mut().take(ended) {
+        *line = line.strip_suffix('\r').unwrap_or(line);
     }
-    let lines = lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            // A directive such as Go's `/*line` touches the opener.
-            if index == 0 && !line.is_empty() && !line.starts_with(' ') {
-                return None;
-            }
-            let content = line.strip_prefix(' ').unwrap_or(line);
-            if blank(content) {
-                return Some("");
-            }
-            reads_as_prose(content).then_some(content)
-        })
-        .collect::<Option<_>>()?;
-    Some((opener, lines))
+    let (first, rest) = lines.split_first_mut()?;
+    // A directive such as Go's `/*line` touches the opener.
+    if !first.is_empty() {
+        *first = first.strip_prefix(' ')?;
+    }
+    let blank = |line: &str| line.chars().all(|character| decoration.contains(&character));
+    let margin = |line: &str| line.len() - line.trim_start_matches(decoration).len();
+    let prefix = rest
+        .iter()
+        .find(|line| !blank(line))
+        .and_then(|line| line.get(..margin(line)))
+        .unwrap_or_default();
+    // A line with a wider margin opens with what is left of it, which reads as no prose.
+    for line in rest.iter_mut().filter(|line| !blank(line)) {
+        *line = line.strip_prefix(prefix)?;
+    }
+    lines
+        .iter()
+        .all(|line| blank(line) || reads_as_prose(line))
+        .then(|| (format!("{opener}{prefix}"), lines))
 }
 
 /// Whether a comment's line `content` reads as prose whose line breaks a rewrap may move: it
@@ -1624,13 +1628,13 @@ mod tests {
             // cgo's preamble is C, before `import "C"` or its spec.
             (
                 Language::Go,
-                "package a\n\n// Retry counts it\n// twice.\nimport \"C\"\n",
-                "package a\n\n// Retry counts it twice.\nimport \"C\"\n",
+                "package a\n\n// Retry counts it\n// twice and then\n// stops.\nimport \"C\"\n",
+                "package a\n\n// Retry counts it twice\n// and then stops.\nimport \"C\"\n",
             ),
             (
                 Language::Go,
-                "package a\n\nimport (\n\t// Retry counts it\n\t// twice.\n\t\"C\"\n)\n",
-                "package a\n\nimport (\n\t// Retry counts it twice.\n\t\"C\"\n)\n",
+                "package a\n\nimport (\n\t// Retry counts it\n\t// twice and then\n\t// stops.\n\t\"C\"\n)\n",
+                "package a\n\nimport (\n\t// Retry counts it twice\n\t// and then stops.\n\t\"C\"\n)\n",
             ),
             // Trailing spaces, which a code span keeps.
             (
@@ -1649,6 +1653,41 @@ mod tests {
                 Language::Go,
                 "package a\n\n/*\n  * Opens the cache.\n  * Starts the timer.\n*/\nfunc A() {}\n",
                 "package a\n\n/*\n  Opens the cache.\n  Starts the timer.\n*/\nfunc A() {}\n",
+            ),
+            // Rustdoc strips a margin of stars only where every line has the same.
+            (
+                Language::Rust,
+                "/**\n * Opens the cache.\n * Starts the timer.\n */\nfn a() {}\n",
+                "/**\n * Opens the cache.\n  * Starts the timer.\n */\nfn a() {}\n",
+            ),
+            // A bare carriage return, which Rust refuses in a doc comment.
+            (
+                Language::Rust,
+                "/** Open the file. */\nfn a() {}\n",
+                "/** Open the file. \r*/\nfn a() {}\n",
+            ),
+            (
+                Language::Rust,
+                "/// Open the\r\r\n/// file.\r\nfn a() {}\r\n",
+                "/// Open the file.\r\nfn a() {}\r\n",
+            ),
+            // A blank line keeps its bytes, a margin of stars with them.
+            (
+                Language::Rust,
+                "/**\n * Opens the\n * cache.\n *\n * Then stops.\n */\nfn a() {}\n",
+                "/**\n * Opens the cache.\n\n * Then stops.\n */\nfn a() {}\n",
+            ),
+            // Go reads an indented paragraph as a code block.
+            (
+                Language::Go,
+                "package a\n\n/*\nWaits for it.\n\nOpens the cache\nand the timer.\n*/\nfunc A() {}\n",
+                "package a\n\n/*\nWaits for it.\n\n Opens the cache\n and the timer.\n*/\nfunc A() {}\n",
+            ),
+            // A margin is the comment's own, even where every line has it.
+            (
+                Language::Go,
+                "package a\n\n/*\nWaits for it.\n\nOpens the cache\nand the timer.\n*/\nfunc A() {}\n",
+                "package a\n\n/*\n Waits for it.\n\n Opens the cache and\n the timer.\n*/\nfunc A() {}\n",
             ),
             // Go takes a paragraph of one line for a heading.
             (
