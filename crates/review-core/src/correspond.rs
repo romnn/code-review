@@ -36,7 +36,6 @@
 //! where it was reviewed, gives the mark to each successor that is the same change of a run of
 //! its base lines at the same place.
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -1165,7 +1164,7 @@ fn splits<'a>(
     let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
     let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
     // Each file pair's two heads are parsed once, and each proof parses two hybrids of them;
-    // splits past the budget stay ambiguous.
+    // a split the budget cannot pay for whole stays ambiguous.
     let mut budget = CHUNK_PROOF_BUDGET;
     let mut parsed: HashMap<usize, Option<Heads>> = HashMap::new();
     sites
@@ -1193,21 +1192,22 @@ fn splits<'a>(
                 text(older_file.new.as_ref())?,
                 text(newer_file.new.as_ref())?,
             );
+            // The two hybrids, and the two heads unless an earlier split parsed them.
             let cost = older_text.len() + newer_text.len();
-            let heads = match parsed.entry(pair) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    budget = budget.checked_sub(cost)?;
-                    let canonical = |text: &str| syntax::parse(language, text)?.canonical;
-                    entry.insert(
-                        canonical(older_text)
-                            .zip(canonical(newer_text))
-                            .map(|(older, newer)| Heads { older, newer }),
-                    )
-                }
-            }
-            .as_ref()?;
+            let cost = if parsed.contains_key(&pair) {
+                cost
+            } else {
+                2 * cost
+            };
             budget = budget.checked_sub(cost)?;
+            let heads = parsed
+                .entry(pair)
+                .or_insert_with(|| {
+                    let canonical = |text: &str| syntax::parse(language, text)?.canonical;
+                    let (older, newer) = (canonical(older_text)?, canonical(newer_text)?);
+                    Some(Heads { older, newer })
+                })
+                .as_ref()?;
             let reformatted = syntax::splice_is_formatting_only(
                 language,
                 &Spliced {
