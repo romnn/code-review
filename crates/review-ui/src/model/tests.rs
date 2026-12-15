@@ -22741,6 +22741,87 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
     );
 }
 
+/// A checkout review saved at a unit that changed since it was approved opens at that unit in
+/// the pending view, which shows it whole, and stays on it once verification shows it as its
+/// changes since review, at the first of them.
+#[test]
+fn verification_keeps_the_cursor_on_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("a.rs"), "fn a() { a(); }\n").unwrap();
+    let changed: Vec<usize> = (20..40).collect();
+    std::fs::write(repo.join("big.rs"), numbered_lines(60, &changed, "1")).unwrap();
+
+    let data = dir.path().join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.units_of_file("big.rs"), MarkVerdict::Accepted)
+        .unwrap();
+    // One line of the approved change changes again.
+    std::fs::write(
+        repo.join("big.rs"),
+        numbered_lines(60, &changed, "1").replace("let v30 = 1;", "let v30 = 2;"),
+    )
+    .unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let [unit] = view.units_of_file("big.rs")[..] else {
+        panic!("one unit in big.rs");
+    };
+    review
+        .save_view_state(
+            crate::folders::FRONT_END,
+            &crate::folders::ViewState {
+                collapsed: Vec::new(),
+                place: Some(crate::folders::Place {
+                    path: "big.rs".to_owned(),
+                    unit: Some(unit.to_string()),
+                }),
+            },
+        )
+        .unwrap();
+    drop(review);
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    // The pending view lays out while its verification waits.
+    while let Some(position) = host
+        .jobs
+        .iter()
+        .position(|job| !matches!(job.lane(), pool::Lane::Background | pool::Lane::Own))
+    {
+        let completion = host.jobs.remove(position).unwrap().run();
+        host.complete(completion);
+    }
+    host.draw();
+    assert!(host.model().checking().is_some(), "not verified yet");
+    assert_eq!(host.model().shown_file(), Some("big.rs"));
+    assert_eq!(host.model().hunk_units(), [unit], "the pending view");
+    verify_behind(&mut host);
+    host.draw();
+    host.settle();
+    assert!(host.model().checking().is_none(), "verified");
+    assert_eq!(host.model().hunk_units(), [unit], "the verified view");
+    let hunk = host.model().hunk().unwrap();
+    assert!(
+        host.model().rows.hunks[hunk].at().is_some(),
+        "at a change since review"
+    );
+}
+
 fn cold_checkout_with_pending_move(dir: &Path) -> Host {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
