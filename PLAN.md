@@ -906,10 +906,15 @@ without it. A TOML unit's key holds the header of every table in the file, so mo
 header above a `[job.config]` changes it, and adding or renaming any table header reopens the
 file's table units.
 
-**No evidence fails closed.** A parse error in either version, a Markdown document with a Setext
-heading, which does not enclose its section, two languages, a side only one revision has, or a
-budget that cannot pay give no key, and the link does not carry. So a file that stops parsing
-reopens every approved unit in it that a revision with the error links to.
+**No evidence fails closed.** A Markdown document with a Setext heading, which does not enclose
+its section, two languages, a side only one revision has, or a budget that cannot pay give no
+key, and the link does not carry. A parse error gives no key through a construct with a child
+the parser made up that starts before the range ends, since what it made up may hide a construct
+opened around the range, such as a function header half written above the unit or a string left
+open in its block. An error inside another statement or function, or after the range, leaves
+the key alone, so an agent's edit in progress elsewhere in a file keeps its marks on screen and
+in a revision recorded meanwhile. The revision where the file parses again is proven against
+the tree the error left, so a move that tree hid reopens there.
 
 **Bounds.** Keys pay from a budget of their own, as large as the per-chunk proofs': each parse
 pays its text's length, and each step of a key's walk and each byte of text it records one unit.

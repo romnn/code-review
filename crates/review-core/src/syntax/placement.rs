@@ -25,8 +25,12 @@
 //! An empty range, an insertion point, has the keys of the line above it and the line below it,
 //! where the file has them.
 //! Two ranges are placed alike when their keys are equal.
-//! A tree with a parse error, or a Markdown document with a Setext heading, which does not
-//! enclose its section, gives no key.
+//! A Markdown document with a Setext heading, which does not enclose its section, gives no key.
+//! A tree with parse errors gives no key through a construct the parser made up, or one with a
+//! made-up child that starts before the range ends, as code moved in a half-edited file would
+//! show: an error inside another statement or after the range leaves the key alone.
+//! A revision whose file parses again is then proven against the tree the error left, so a
+//! move the recovered tree hid reopens there.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
@@ -381,6 +385,13 @@ struct Syntax {
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
     opaque: bool,
     bytes: Range<usize>,
+    /// Whether the parser made it up to recover from an error: what is there may belong
+    /// elsewhere.
+    broken: bool,
+    /// Where its first broken child starts, if it has one: a key of a range that ends after
+    /// that cannot go through it, since what the parser made up may have hidden a construct
+    /// opened around the range. Tokens after the range cannot open one.
+    broken_child: Option<usize>,
     /// Its children, which follow one another in the tree's nodes.
     children: Range<usize>,
     /// Where its children that are neither comments nor left out are listed in the tree's own
@@ -441,8 +452,10 @@ pub(crate) struct Placed<'a> {
 }
 
 impl<'a> Placed<'a> {
-    /// Parses `text` as `language`, or `None` when it has a parse error or, in Markdown, a
-    /// Setext heading.
+    /// Parses `text` as `language`, or `None` when it is Markdown with a Setext heading.
+    ///
+    /// A tree with parse errors keys the ranges whose constructs no error breaks: see
+    /// [`Syntax::broken`] and [`Syntax::broken_child`].
     pub(crate) fn new(language: Language, text: &'a str) -> Option<Self> {
         Self::with(language, text, omissions(language).copied())
     }
@@ -455,9 +468,6 @@ impl<'a> Placed<'a> {
     ) -> Option<Self> {
         let tree = tree(language, text)?;
         let root = tree.root_node();
-        if root.has_error() {
-            return None;
-        }
         // What each kind is to a key, looked up by its name once rather than for every node.
         let grammar = tree.language();
         let table = language.table();
@@ -490,6 +500,8 @@ impl<'a> Placed<'a> {
                 comment,
                 omitted,
                 opaque: literal || comment || node.child_count() == 0,
+                broken: node.is_error() || node.is_missing(),
+                broken_child: None,
                 bytes: node.byte_range(),
                 children: 0..0,
                 own: 0..0,
@@ -529,7 +541,14 @@ impl<'a> Placed<'a> {
                     }
                 }
             }
+            let broken_child = nodes.get(first..).and_then(|children| {
+                children
+                    .iter()
+                    .find(|child| child.broken)
+                    .map(|child| child.bytes.start)
+            });
             if let Some(parent) = nodes.get_mut(next) {
+                parent.broken_child = broken_child;
                 parent.children = first..found.len();
                 parent.own = first_own..own.len();
             }
@@ -695,6 +714,12 @@ impl Walk<'_, '_> {
     /// its own syntax after it.
     fn partial(&mut self, node: usize, parent: Option<usize>) -> Option<()> {
         let syntax = self.placed.nodes.get(node)?;
+        if syntax
+            .broken_child
+            .is_some_and(|start| start < self.range.end)
+        {
+            return None;
+        }
         self.key.push(b'(');
         push_kind(&mut self.key, syntax);
         let (children, own) = (syntax.children.clone(), syntax.own.clone());
@@ -2454,10 +2479,65 @@ mod tests {
         assert_ne!(list_key, tuple_key);
     }
 
-    /// A file with a parse error, or a Markdown document with a Setext heading, has no keys.
+    /// A parse error breaks only the keys whose constructs it breaks before the range ends:
+    /// not one inside another statement or after the range.
+    #[test]
+    fn a_parse_error_breaks_only_the_keys_it_reaches() {
+        let main = indoc! {"
+            function main() {
+              c1();
+              reviewed();
+              d1();
+            }
+        "};
+        // The key of the line of `reviewed();`, each line kept where it is.
+        let key = |text: &str| {
+            let mut placed = Placed::new(Language::JavaScript, text).unwrap();
+            let line = text
+                .lines()
+                .position(|line| line.contains("reviewed"))
+                .unwrap();
+            placed.key(line..line + 1, &Place::Kept, &mut usize::MAX.clone())
+        };
+        let clean = key(main).unwrap();
+        assert_eq!(
+            key(&main.replace("c1();", "c1(;")).as_ref(),
+            Some(&clean),
+            "inside another statement"
+        );
+        let after = formatdoc! {"
+            {main}function broken( {{
+        "};
+        assert_eq!(key(&after).as_ref(), Some(&clean), "after the range");
+        let string = main.replace(
+            "  c1();",
+            indoc! {r#"
+              "abc
+              c1();"#},
+        );
+        assert_eq!(
+            key(&string),
+            None,
+            "a made-up statement above it in its block"
+        );
+        let header = formatdoc! {"
+            function broken( {{
+            {main}"};
+        assert_eq!(key(&header), None, "a made-up construct around it");
+        let unclosed = formatdoc! {"
+            function other() {{
+              x();
+            {main}"};
+        assert_ne!(
+            key(&unclosed).as_ref(),
+            Some(&clean),
+            "an unclosed function around it"
+        );
+    }
+
+    /// A Markdown document with a Setext heading has no keys.
     #[test]
     fn a_tree_that_proves_nothing_has_no_keys() {
-        assert!(Placed::new(Language::Rust, "fn main( {\n").is_none());
         let setext = indoc! {"
             Title
             =====

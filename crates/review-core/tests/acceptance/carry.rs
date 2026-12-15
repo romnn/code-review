@@ -2656,33 +2656,45 @@ fn approved_code_whose_labels_parameters_or_branches_change_needs_review() -> ey
     Ok(())
 }
 
-/// A newer head with a parse error proves nothing about where approved code stands, so the
-/// code needs review again, though it and its context stay as they were.
+/// A parse error that breaks the constructs around approved code before it, as a function
+/// header half written above it or a string left open above it in its block, reopens the code;
+/// one after it, or inside another function, leaves the mark alone, as an agent's edit in
+/// progress elsewhere in the file would.
 #[test]
-fn approved_code_in_a_head_with_a_parse_error_needs_review() -> eyre::Result<()> {
-    let file = |call: &str, tail: &str| {
+fn a_parse_error_reopens_only_the_code_it_reaches() -> eyre::Result<()> {
+    let main = |call: &str, open: &str| {
         formatdoc! {"
             function main() {{
-              c1();
+            {open}  c1();
               c2();
               c3();
             {call}  d1();
               d2();
               d3();
             }}
-            {tail}"}
+        "}
     };
-    let repo = TestRepo::new()?;
-    let (review, second) = approved_then(
-        &repo,
-        "app.js",
-        [
-            &file("", ""),
-            &file("  reviewed();\n", ""),
-            &file("  reviewed();\n", "function broken( {\n"),
-        ],
-    )?;
-    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    let reviewed = main("  reviewed();\n", "");
+    let broken = "function broken( {\n";
+    let other = indoc! {"
+        function other() {
+          x(;
+        }
+    "};
+    for (head, reopens) in [
+        (format!("{reviewed}{broken}"), false),
+        (format!("{other}{reviewed}"), false),
+        (format!("{broken}{reviewed}"), true),
+        (main("  reviewed();\n", "  \"abc\n"), true),
+    ] {
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(&repo, "app.js", [&main("", ""), &reviewed, &head])?;
+        assert_eq!(
+            !is_reviewed(state_of(&review, second, "reviewed")?),
+            reopens,
+            "{head}"
+        );
+    }
     Ok(())
 }
 

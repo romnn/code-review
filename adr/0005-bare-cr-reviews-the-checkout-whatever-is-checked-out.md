@@ -126,8 +126,9 @@ the work has landed.
   A unit that a rebase replayed on a changed base needs its base lines placed alike too.
   Code moved into another function, table or section with its context therefore reopens and
   shows whole, while edits elsewhere and a formatter's edits keep marks.
-  A parse error proves nothing, so the unit reopens; languages without a syntax tree keep the
-  rule of the text.
+  A parse error proves nothing about the constructs it breaks before the unit, so the unit
+  reopens; one inside another statement or after the unit leaves its key alone. Languages
+  without a syntax tree keep the rule of the text.
   See [Carrying state across revisions](../PLAN.md#carrying-state-across-revisions) and its
   "Placement".
 - **A capture is taken only when git is not busy** (a lock, a merge, a rebase, a cherry-pick, a
@@ -163,8 +164,9 @@ the work has landed.
   Repeated context or a changed base path, mode or hunk footprint can still reopen the hunk.
   The same rule applies when finding the pull request changes the selected base.
   Units the new base already holds leave the diff, and their marks stay in the history.
-- A file that stops parsing in a revision reopens its approved hunks there, and a revision
-  recorded with the error keeps them open.
+- A parse error before approved code that breaks a construct around it, such as a function
+  header half written above it, reopens the code, and a revision recorded with the error keeps
+  it open.
   A renamed function or a changed guard reopens the code under it.
   Moves among siblings, such as statements reordered or a `return` inserted above, stay out of
   reach: placement proves which constructs own the code, not its order among their other
