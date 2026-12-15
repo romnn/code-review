@@ -763,7 +763,8 @@ branch when one exists. Otherwise it is the last revision recorded.
    place in the change and its change distinguishable as a whole unit's must be, is a
    **piece** of the older unit. It inherits the older unit's review state, but it is not the
    whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
-   Lines inserted inside the re-indent reopen it: they can put its lines in another scope.
+   Lines inserted inside the re-indent reopen it, as they can put its lines in another scope,
+   unless they are blank lines, which the formatting proof counts as formatting.
 
 Correspondences chain across revisions, so each unit knows its **last reviewed predecessor**: the
 nearest earlier unit in its chain with a mark, even if intermediate revisions were never reviewed.

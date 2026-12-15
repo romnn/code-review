@@ -36,6 +36,7 @@
 //! where it was reviewed, gives the mark to each successor that is the same change of a run of
 //! its base lines at the same place.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -1112,12 +1113,18 @@ struct Split<'a> {
     added: Vec<&'a str>,
 }
 
-/// Where the successors of a split unit are: the file pair and newer file they share, and their
-/// head lines.
+/// Where the successors of a split unit are: the file pair and newer file they share, and the
+/// head lines from the first to the last, once one has any.
 struct Site {
     pair: usize,
     file: usize,
-    heads: Vec<LineRange>,
+    place: Option<Range<usize>>,
+}
+
+/// The canonical forms of a file pair's two heads, for the formatting proof.
+struct Heads {
+    older: Vec<u8>,
+    newer: Vec<u8>,
 }
 
 /// The older units of `edges` with several successors that are a [`Split`], by unit.
@@ -1141,24 +1148,31 @@ fn splits<'a>(
         let site = sites.entry(edge.older).or_insert(Some(Site {
             pair,
             file: unit.file,
-            heads: Vec::new(),
+            place: None,
         }));
         match (site.as_mut(), unit.chunk()) {
             (Some(shared), Some(chunk)) if (shared.pair, shared.file) == (pair, unit.file) => {
-                shared.heads.push(chunk.new);
+                let head = chunk.new.range();
+                if !head.is_empty() {
+                    shared.place = Some(shared.place.take().map_or(head.clone(), |place| {
+                        place.start.min(head.start)..place.end.max(head.end)
+                    }));
+                }
             }
             _ => *site = None,
         }
     }
     let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
     let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
-    // Each proof parses the two heads and two hybrids of them; splits past the budget stay
-    // ambiguous.
+    // Each file pair's two heads are parsed once, and each proof parses two hybrids of them;
+    // splits past the budget stay ambiguous.
     let mut budget = CHUNK_PROOF_BUDGET;
+    let mut parsed: HashMap<usize, Option<Heads>> = HashMap::new();
     sites
         .into_iter()
         .filter_map(|(unit, site)| {
-            let Site { pair, file, heads } = site?;
+            let Site { pair, file, place } = site?;
+            let place = place?;
             let older_unit = older.unit(unit)?;
             let whole = older_unit.chunk()?;
             let (older_file, newer_file) = (older.file_of(older_unit)?, newer.files.get(file)?);
@@ -1169,9 +1183,6 @@ fn splits<'a>(
                 return None;
             }
             let head = pair_maps.get(pair)?.head.as_ref()?;
-            let heads = heads.into_iter().filter(|range| range.len > 0);
-            let place =
-                heads.clone().map(|range| range.start).min()?..heads.map(LineRange::end).max()?;
             let adjoins = head.maps_exactly(before(whole.new.start), before(place.start))
                 && head.maps_exactly(after(whole.new.end()), after(place.end));
             let language = newer_file
@@ -1182,20 +1193,31 @@ fn splits<'a>(
                 text(older_file.new.as_ref())?,
                 text(newer_file.new.as_ref())?,
             );
-            budget = budget.checked_sub(2 * (older_text.len() + newer_text.len()))?;
-            let canonical = |text: &str| syntax::parse(language, text)?.canonical;
-            let (older_canonical, newer_canonical) =
-                (canonical(older_text)?, canonical(newer_text)?);
+            let cost = older_text.len() + newer_text.len();
+            let heads = match parsed.entry(pair) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    budget = budget.checked_sub(cost)?;
+                    let canonical = |text: &str| syntax::parse(language, text)?.canonical;
+                    entry.insert(
+                        canonical(older_text)
+                            .zip(canonical(newer_text))
+                            .map(|(older, newer)| Heads { older, newer }),
+                    )
+                }
+            }
+            .as_ref()?;
+            budget = budget.checked_sub(cost)?;
             let reformatted = syntax::splice_is_formatting_only(
                 language,
                 &Spliced {
                     text: older_text,
-                    canonical: &older_canonical,
+                    canonical: &heads.older,
                     range: line_bytes(older_text, whole.new.range())?,
                 },
                 &Spliced {
                     text: newer_text,
-                    canonical: &newer_canonical,
+                    canonical: &heads.newer,
                     range: line_bytes(newer_text, place)?,
                 },
             );
