@@ -905,8 +905,7 @@ impl Model {
             // The verified rows may show the cursor's hunk otherwise, such as a unit shown
             // whole before as its changes since review; navigation already waiting goes first.
             if let super::cursor::On::Hunk(hunk) = &self.cursor.on {
-                self.pending_nav
-                    .set_destination_if_empty(super::selected::Destination::Keep(hunk.clone()));
+                self.pending_nav.keep(hunk.clone());
             }
             self.rebuild();
             return;

@@ -22743,7 +22743,7 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
 
 /// A checkout review saved at a unit that changed since it was approved opens at that unit in
 /// the pending view, which shows it whole, and stays on it once verification shows it as its
-/// changes since review, at the first of them.
+/// changes since review, at the first of them, a reveal of the cursor waiting or not.
 #[test]
 fn verification_keeps_the_cursor_on_its_unit() {
     let dir = tempfile::tempdir().unwrap();
@@ -22802,6 +22802,12 @@ fn verification_keeps_the_cursor_on_its_unit() {
     assert!(host.model().checking().is_some(), "not verified yet");
     assert_eq!(host.model().shown_file(), Some("big.rs"));
     assert_eq!(host.model().hunk_units(), [unit], "the pending view");
+    // A reveal of the cursor still waiting, as after a step during a relayout, gives way.
+    host.update(|model| {
+        model
+            .pending_nav
+            .set_destination(Some(super::selected::Destination::Reveal));
+    });
     verify_behind(&mut host);
     host.draw();
     assert!(host.model().checking().is_none(), "verified");
@@ -22809,6 +22815,44 @@ fn verification_keeps_the_cursor_on_its_unit() {
     assert_eq!(run_lines(host.model()), [24, 34]);
     let hunk = host.model().hunk().unwrap();
     assert_eq!(host.model().rows.hunks[hunk].at(), Some(24), "the first");
+}
+
+/// In a folder's diff, a hunk verification no longer has leaves the place alone rather than go
+/// to another file's first hunk to review.
+#[test]
+fn verification_without_the_unit_keeps_a_folder_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(repo.join("src/z.rs"), numbered_lines(60, &[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(repo.join("src/a.rs"), "fn a() { a(); }\n").unwrap();
+    std::fs::write(repo.join("src/z.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
+    let data = dir.path().join("data");
+    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    review.refresh_for_display(&mut |_| {}).unwrap();
+    drop(review);
+    std::fs::write(repo.join("src/z.rs"), numbered_lines(60, &[10], "1")).unwrap();
+
+    let loaded =
+        crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.draw();
+    let last = host.model().rows.hunks.len() - 1;
+    host.update(|model| model.select_hunk_at_once(last));
+    let a = host.model().rows.hunks[0].unit;
+    verify_behind(&mut host);
+    host.draw();
+    assert!(host.model().checking().is_none(), "verified");
+    assert!(host.model().folder.is_some(), "the folder still shows");
+    assert_ne!(host.model().hunk_units(), [a], "not a.rs's hunk");
 }
 
 /// Navigation waiting for the rows when verification lands, such as a step into a file still
