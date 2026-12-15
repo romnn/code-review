@@ -902,13 +902,6 @@ impl Model {
             .as_deref()
             .is_some_and(|path| crate::state::is_file(&self.tree, path))
         {
-            // The verified rows may show the cursor's unit in other hunks, such as its changes
-            // since review: the cursor stays on the unit, at its first hunk, or else goes to the
-            // first that needs the reviewer.
-            if let super::cursor::On::Hunk(hunk) = &self.cursor.on {
-                self.pending_nav
-                    .set_destination(Some(super::selected::Destination::Saved(hunk.unit)));
-            }
             self.rebuild();
             return;
         }

@@ -22767,10 +22767,12 @@ fn verification_keeps_the_cursor_on_its_unit() {
     review
         .mark(&view, &view.units_of_file("big.rs"), MarkVerdict::Accepted)
         .unwrap();
-    // One line of the approved change changes again.
+    // Two lines of the approved change change again, apart.
     std::fs::write(
         repo.join("big.rs"),
-        numbered_lines(60, &changed, "1").replace("let v30 = 1;", "let v30 = 2;"),
+        numbered_lines(60, &changed, "1")
+            .replace("let v24 = 1;", "let v24 = 2;")
+            .replace("let v34 = 1;", "let v34 = 2;"),
     )
     .unwrap();
     review.refresh_for_display(&mut |_| {}).unwrap();
@@ -22797,28 +22799,31 @@ fn verification_keeps_the_cursor_on_its_unit() {
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
     let mut host = Host::opening(loaded, settings());
     show_opened(&mut host);
-    // The pending view lays out while its verification waits.
-    while let Some(position) = host
-        .jobs
-        .iter()
-        .position(|job| !matches!(job.lane(), pool::Lane::Background | pool::Lane::Own))
-    {
-        let completion = host.jobs.remove(position).unwrap().run();
-        host.complete(completion);
-    }
-    host.draw();
     assert!(host.model().checking().is_some(), "not verified yet");
     assert_eq!(host.model().shown_file(), Some("big.rs"));
     assert_eq!(host.model().hunk_units(), [unit], "the pending view");
     verify_behind(&mut host);
     host.draw();
-    host.settle();
     assert!(host.model().checking().is_none(), "verified");
     assert_eq!(host.model().hunk_units(), [unit], "the verified view");
+    let since_review: Vec<Option<usize>> = host
+        .model()
+        .rows
+        .hunks
+        .iter()
+        .filter(|hunk| hunk.unit == unit)
+        .map(crate::rows::Hunk::at)
+        .collect();
+    assert_eq!(
+        since_review.len(),
+        2,
+        "two changes since review: {since_review:?}"
+    );
     let hunk = host.model().hunk().unwrap();
-    assert!(
-        host.model().rows.hunks[hunk].at().is_some(),
-        "at a change since review"
+    assert_eq!(
+        host.model().rows.hunks[hunk].at(),
+        since_review[0],
+        "the first"
     );
 }
 

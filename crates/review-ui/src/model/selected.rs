@@ -1018,6 +1018,7 @@ impl Model {
             buffer_restore,
         } = self.pending_nav.take_all();
         let capture_without_anchor = landing.is_some_and(|landing| self.apply_landing(landing));
+        self.carry_hunk_forward();
         self.reproject_diff_cursor();
         if capture_without_anchor
             && let Some(rows) = self.target().rows()
@@ -1036,6 +1037,23 @@ impl Model {
             && self.mode == Mode::Buffer
         {
             self.apply_buffer_restore(restore);
+        }
+    }
+
+    /// Moves a hunk cursor the installed rows no longer show as it was to the hunk of its unit
+    /// they show instead, such as a unit shown whole before and as its changes since review now:
+    /// where the reviewer reads on. A destination still waiting decides after it.
+    fn carry_hunk_forward(&mut self) {
+        use super::cursor::On;
+        let On::Hunk(hunk) = &self.cursor.on else {
+            return;
+        };
+        if let Some(hunk) = self
+            .rows
+            .hunk_like(hunk)
+            .and_then(|at| self.rows.hunks.get(at))
+        {
+            self.cursor.on = On::Hunk(hunk.clone());
         }
     }
 
