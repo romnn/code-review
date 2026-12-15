@@ -244,8 +244,9 @@ impl Model {
     ///
     /// A folder's diff showing in the selected file's place gives way to `path`'s.
     pub fn show_file(&mut self, path: &str) {
+        // Revealing it can clear a filter, whose new tree may show the file already.
+        self.reveal_in_tree(path);
         if self.folder.is_none() && self.selected.as_deref() == Some(path) {
-            self.reveal_in_tree(path);
             self.put_cursor_on_file(path);
         } else {
             self.open_file(path, super::selected::Destination::OpenFile);
