@@ -1881,14 +1881,14 @@ fn first_gaps_equivalent(
 }
 
 /// The bytes of `text` that its zero-based `lines` span, each with its line ending.
-fn line_bytes(text: &str, lines: Range<usize>) -> Option<Range<usize>> {
+pub(crate) fn line_bytes(text: &str, lines: Range<usize>) -> Option<Range<usize>> {
     LineStarts::of(text).bytes(lines)
 }
 
 /// How many bytes the per-chunk proofs of one file may parse, beyond the two whole files.
 /// Each candidate chunk parses two hybrids about the file's size; candidates past the budget
 /// stay unproven.
-const CHUNK_PROOF_BUDGET: usize = 64 << 20;
+pub(crate) const CHUNK_PROOF_BUDGET: usize = 64 << 20;
 
 /// One side of a file prepared for chunking: its lines, their byte offsets and its tokens.
 struct Side<'a> {
@@ -2249,27 +2249,19 @@ fn chunk_is_formatting_only(
         return false;
     }
     *budget -= cost;
-    let (removed, added) = (old.byte_range(&hunk.before), new.byte_range(&hunk.after));
-    let splice = |text: &str, range: &Range<usize>, with: &str| {
-        let (Some(before), Some(after)) = (text.get(..range.start), text.get(range.end..)) else {
-            return None;
-        };
-        Some([before, with, after].concat())
-    };
-    let (Some(removed_text), Some(added_text)) =
-        (old.text.get(removed.clone()), new.text.get(added.clone()))
-    else {
-        return false;
-    };
-    let (Some(forward), Some(backward)) = (
-        splice(old.text, &removed, added_text),
-        splice(new.text, &added, removed_text),
-    ) else {
-        return false;
-    };
-    let canonical = |text: &str| syntax::parse(language, text).and_then(|parsed| parsed.canonical);
-    canonical(&forward).as_ref() == Some(old_canonical)
-        && canonical(&backward).as_ref() == Some(new_canonical)
+    syntax::splice_is_formatting_only(
+        language,
+        &syntax::Spliced {
+            text: old.text,
+            canonical: old_canonical,
+            range: old.byte_range(&hunk.before),
+        },
+        &syntax::Spliced {
+            text: new.text,
+            canonical: new_canonical,
+            range: new.byte_range(&hunk.after),
+        },
+    )
 }
 
 /// Returns the tokens of `parsed` overlapping `range`, clipped to it and made relative to its

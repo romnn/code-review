@@ -11,8 +11,8 @@
 //! This keeps even indistinguishable repeated edits reviewed when the same tree is committed, or
 //! when a rebase touches only other files.
 //!
-//! Otherwise a correspondence is **unchanged**, the only kind that carries a mark, when all of
-//! these hold:
+//! Otherwise a correspondence is **unchanged**, the only kind that carries a mark besides a
+//! piece, when all of these hold:
 //!
 //! - the file mapping is unambiguous and the link is one-to-one (no merge, no split);
 //! - the file's base entry is the same, or the chunk's base footprint has a unique unchanged
@@ -30,12 +30,18 @@
 //! A file unit is unchanged only when its file's base entry is the same on both revisions, and so
 //! are its head path and mode, or its whole head entry for a unit that asserts content (binary,
 //! symlink, submodule and the like) or for a file absent from both bases.
+//!
+//! A split carries its older unit's mark to the successors that are **pieces** of it: one whose
+//! lines from the first successor to the last are its own with nothing but formatting changed,
+//! where it was reviewed, gives the mark to each successor that is the same change of a run of
+//! its base lines at the same place.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::build::{CHUNK_PROOF_BUDGET, line_bytes};
 use crate::analysis::{
     Analysis, CONTEXT_LINES, Chunk, Diff, EntrySide, FileChange, FileUnit, LineRange, Unit,
     UnitKind,
@@ -44,7 +50,7 @@ use crate::error::Error;
 use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::markdown;
-use crate::syntax::Language;
+use crate::syntax::{self, Language, Spliced};
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
@@ -52,7 +58,7 @@ use crate::text::{LineMap, split_lines};
 /// Version 5 carries uniquely anchored text changes across edits to their base files, version
 /// 6 no longer takes a chunk that only touches an insertion point for a candidate, and version
 /// 7 carries Markdown list items appended where upstream appended items too.
-pub const CORRESPONDENCE_FORMAT: u32 = 7;
+pub const CORRESPONDENCE_FORMAT: u32 = 8;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -69,6 +75,10 @@ pub enum LinkKind {
     Untrusted,
     /// A merge, split or ambiguous file mapping; review state and notes do not carry over.
     Ambiguous,
+    /// A piece of a change that a later edit split, the same as its part of the older unit at a
+    /// trusted position: review state carries over to it, but it is not the whole older unit,
+    /// so nothing that follows a whole unit follows it.
+    Piece,
 }
 
 /// One link between a revision and its predecessor.
@@ -282,11 +292,17 @@ fn links_with(
     }
     let mut older_duplicates = Duplicates::new(older);
     let mut newer_duplicates = Duplicates::new(newer);
+    let splits = if rules == Rules::Current {
+        splits(older, newer, &edges, &successors, &pair_maps, &texts)
+    } else {
+        HashMap::new()
+    };
     let mut links: Vec<Link> = edges
         .iter()
         .map(|(edge, &pair_index)| {
-            let one_to_one = predecessors.get(&edge.newer) == Some(&1)
-                && successors.get(&edge.older) == Some(&1);
+            let alone = predecessors.get(&edge.newer) == Some(&1);
+            let one_to_one = alone && successors.get(&edge.older) == Some(&1);
+            let split = alone && successors.get(&edge.older).is_some_and(|&count| count > 1);
             let ambiguous_files = pairs.get(pair_index).is_none_or(|pair| pair.ambiguous);
             let kind = match pair_maps.get(pair_index) {
                 _ if identical.contains(edge) => LinkKind::Unchanged,
@@ -305,6 +321,27 @@ fn links_with(
                     rules,
                     &texts,
                 ),
+                Some(maps) if split && !ambiguous_files => match splits.get(&edge.older) {
+                    Some(whole)
+                        if piece(
+                            whole,
+                            &mut Side {
+                                analysis: older,
+                                unit: edge.older,
+                                duplicates: &mut older_duplicates,
+                            },
+                            &mut Side {
+                                analysis: newer,
+                                unit: edge.newer,
+                                duplicates: &mut newer_duplicates,
+                            },
+                            maps,
+                        ) =>
+                    {
+                        LinkKind::Piece
+                    }
+                    _ => LinkKind::Ambiguous,
+                },
                 _ => LinkKind::Ambiguous,
             };
             Link {
@@ -1062,6 +1099,185 @@ fn classify(
         }
         _ => LinkKind::Ambiguous,
     }
+}
+
+/// An older unit that a later edit split where it was reviewed, by its removed and added lines.
+///
+/// The head's context around it, which the head's line map carries over, adjoins its first and
+/// last successor, and the head lines from the first to the last are its own with nothing but
+/// formatting changed, by the formatting proof. So none of them moved, and none means anything
+/// else than it did.
+struct Split<'a> {
+    removed: Vec<&'a str>,
+    added: Vec<&'a str>,
+}
+
+/// Where the successors of a split unit are: the file pair and newer file they share, and the
+/// head lines from the first to the last, once one has any.
+struct Site {
+    pair: usize,
+    file: usize,
+    place: Option<Range<usize>>,
+}
+
+/// The canonical forms of a file pair's two heads, for the formatting proof.
+struct Heads {
+    older: Vec<u8>,
+    newer: Vec<u8>,
+}
+
+/// The older units of `edges` with several successors that are a [`Split`], by unit.
+fn splits<'a>(
+    older: Diff<'a>,
+    newer: Diff<'_>,
+    edges: &BTreeMap<Edge, usize>,
+    successors: &HashMap<UnitIndex, usize>,
+    pair_maps: &[SideMaps],
+    texts: &Texts,
+) -> HashMap<UnitIndex, Split<'a>> {
+    // Each split unit's site, or none when its successors are not all chunks of one file.
+    let mut sites: BTreeMap<UnitIndex, Option<Site>> = BTreeMap::new();
+    for (edge, &pair) in edges {
+        if successors.get(&edge.older).is_none_or(|&count| count < 2) {
+            continue;
+        }
+        let Some(unit) = newer.unit(edge.newer) else {
+            continue;
+        };
+        let site = sites.entry(edge.older).or_insert(Some(Site {
+            pair,
+            file: unit.file,
+            place: None,
+        }));
+        match (site.as_mut(), unit.chunk()) {
+            (Some(shared), Some(chunk)) if (shared.pair, shared.file) == (pair, unit.file) => {
+                let head = chunk.new.range();
+                if !head.is_empty() {
+                    shared.place = Some(shared.place.take().map_or(head.clone(), |place| {
+                        place.start.min(head.start)..place.end.max(head.end)
+                    }));
+                }
+            }
+            _ => *site = None,
+        }
+    }
+    let before = |start: usize| start.saturating_sub(CONTEXT_LINES)..start;
+    let after = |end: usize| end..end.saturating_add(CONTEXT_LINES);
+    // Each file pair's two heads are parsed once, and each proof parses two hybrids of them;
+    // a split the budget cannot pay for whole stays ambiguous, as does one whose heads do not
+    // parse.
+    let mut budget = CHUNK_PROOF_BUDGET;
+    let mut parsed: HashMap<usize, Option<Heads>> = HashMap::new();
+    sites
+        .into_iter()
+        .filter_map(|(unit, site)| {
+            let Site { pair, file, place } = site?;
+            let place = place?;
+            let older_unit = older.unit(unit)?;
+            let whole = older_unit.chunk()?;
+            let (older_file, newer_file) = (older.file_of(older_unit)?, newer.files.get(file)?);
+            // The same base file, so the same base lines, and a head of the same mode.
+            if !same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
+                || !stable_head(older_file, newer_file, HeadSide::Mode)
+            {
+                return None;
+            }
+            let head = pair_maps.get(pair)?.head.as_ref()?;
+            let adjoins = head.maps_exactly(before(whole.new.start), before(place.start))
+                && head.maps_exactly(after(whole.new.end()), after(place.end));
+            let language = newer_file
+                .language
+                .filter(|&language| adjoins && older_file.language == Some(language))?;
+            let text = |side: Option<&EntrySide>| texts.cache.get(&side?.oid)?.as_deref();
+            let (older_text, newer_text) = (
+                text(older_file.new.as_ref())?,
+                text(newer_file.new.as_ref())?,
+            );
+            // The budget pays for each parse that runs: the two heads, unless an earlier split
+            // parsed them, and the two hybrids, once the heads parse.
+            let cost = older_text.len() + newer_text.len();
+            let heads_cost = match parsed.get(&pair) {
+                Some(None) => return None,
+                Some(Some(_)) => 0,
+                None => cost,
+            };
+            if budget < heads_cost + cost {
+                return None;
+            }
+            budget -= heads_cost;
+            let heads = parsed
+                .entry(pair)
+                .or_insert_with(|| {
+                    let canonical = |text: &str| syntax::parse(language, text)?.canonical;
+                    let (older, newer) = (canonical(older_text)?, canonical(newer_text)?);
+                    Some(Heads { older, newer })
+                })
+                .as_ref()?;
+            budget -= cost;
+            let reformatted = syntax::splice_is_formatting_only(
+                language,
+                &Spliced {
+                    text: older_text,
+                    canonical: &heads.older,
+                    range: line_bytes(older_text, whole.new.range())?,
+                },
+                &Spliced {
+                    text: newer_text,
+                    canonical: &heads.newer,
+                    range: line_bytes(newer_text, place)?,
+                },
+            );
+            reformatted.then(|| {
+                let removed = split_lines(&whole.removed);
+                let added = split_lines(&whole.added);
+                (unit, Split { removed, added })
+            })
+        })
+        .collect()
+}
+
+/// Whether `newer`'s unit is, unchanged, a piece of `whole`, `older`'s unit: the same change of
+/// a run of the same base lines at the same place in the change, its head lines the older
+/// head's there, which the head's line map carries over, and as for a whole unit, no other
+/// change in either file to take it for.
+fn piece(
+    whole: &Split<'_>,
+    older: &mut Side<'_, '_>,
+    newer: &mut Side<'_, '_>,
+    maps: &SideMaps,
+) -> bool {
+    let (Some(older_unit), Some(newer_unit)) = (
+        older.analysis.unit(older.unit),
+        newer.analysis.unit(newer.unit),
+    ) else {
+        return false;
+    };
+    let (UnitKind::Chunk(reviewed), UnitKind::Chunk(part)) = (&older_unit.kind, &newer_unit.kind)
+    else {
+        return false;
+    };
+    let Some(start) = part.old.start.checked_sub(reviewed.old.start) else {
+        return false;
+    };
+    let run = start..start + part.old.len;
+    let lines = |of: &[&str], text: &str| {
+        of.get(run.clone())
+            .is_some_and(|lines| split_lines(text) == lines)
+    };
+    let head = LineRange {
+        start: reviewed.new.start + start,
+        len: run.len(),
+    };
+    let distinguishable = (older.duplicates.unique(older_unit, reviewed)
+        && newer.duplicates.unique(newer_unit, part))
+        || (older.duplicates.unique_in_context(older_unit, reviewed)
+            && newer.duplicates.unique_in_context(newer_unit, part));
+    !run.is_empty()
+        && part.new.len == run.len()
+        && lines(&whole.removed, &part.removed)
+        && lines(&whole.added, &part.added)
+        && exact(maps.head.as_ref(), true, true, head, part.new)
+        && distinguishable
 }
 
 fn same_base_path_and_mode(older: &FileChange, newer: &FileChange) -> bool {

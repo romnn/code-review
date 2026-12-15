@@ -5,7 +5,7 @@ use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::{
     DiffLineKind, LineEnding, MarkVerdict, NoteAttachment, Reopened, Repo, Review, ReviewTarget,
-    ReviewedBaseline, SinceReviewed, UnitState, Verdict,
+    ReviewedBaseline, RevisionNumber, SinceReviewed, UnitState, Verdict,
 };
 
 use crate::common::{TestRepo, find, mark_all, refresh, rust_functions, summaries};
@@ -1415,6 +1415,256 @@ fn units_beside_an_insertion_keep_their_marks_when_the_file_changes() -> eyre::R
             .all(|unit| is_reviewed(unit.state)),
         "{units:#?}"
     );
+    Ok(())
+}
+
+/// The added text of every unit of `revision` that needs review.
+fn open_units(review: &Review, revision: RevisionNumber) -> eyre::Result<Vec<String>> {
+    Ok(summaries(&review.history()?, revision)?
+        .into_iter()
+        .filter(|unit| !is_reviewed(unit.state))
+        .map(|unit| unit.added)
+        .collect())
+}
+
+/// A review of a feature that drops a guard around a run of calls, all approved: its one
+/// change re-indents the run, below two constants.
+fn approved_reindent(repo: &TestRepo) -> eyre::Result<Review> {
+    repo.write(
+        "app.js",
+        indoc! {"
+            const mode = 1;
+            const speed = 2;
+
+            function main(enabled) {
+              if (enabled) {
+                a1();
+                a2();
+                a3();
+                a4();
+                a5();
+                a6();
+                run(
+                  fast
+                );
+                b1();
+                b2();
+                b3();
+              }
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            const mode = 1;
+            const speed = 2;
+
+            function main(enabled) {
+              a1();
+              a2();
+              a3();
+              a4();
+              a5();
+              a6();
+              run(
+                fast
+              );
+              b1();
+              b2();
+              b3();
+            }
+        "},
+    )?;
+    repo.commit("drop the guard")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+    Ok(review)
+}
+
+/// A formatter's edit inside an approved re-indent splits it: the pieces the same as their part
+/// of the approved change keep its mark, beside an edit elsewhere in the file, so only the
+/// reformatted statement and that edit need review; the removed guard's lines keep theirs.
+#[test]
+fn the_unchanged_pieces_of_a_reformatted_split_keep_their_mark() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let review = approved_reindent(&repo)?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            const mode = 2;
+            const speed = 2;
+
+            function main(enabled) {
+              a1();
+              a2();
+              a3();
+              a4();
+              a5();
+              a6();
+              run(fast);
+              b1();
+              b2();
+              b3();
+            }
+        "},
+    )?;
+    repo.commit("join a call, and edit elsewhere")?;
+    let second = refresh(&review)?;
+    assert_that!(
+        open_units(&review, second)?,
+        unordered_elements_are![eq("  run(fast);\n"), eq("const mode = 2;\n")]
+    );
+    Ok(())
+}
+
+/// Pieces of an approved re-indent that moved, as into a function extracted from it, need
+/// review again though their lines and base lines are as approved: they are no longer where
+/// the change was reviewed.
+#[test]
+fn moved_pieces_of_a_split_need_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let review = approved_reindent(&repo)?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            const mode = 1;
+            const speed = 2;
+
+            function main(enabled) {
+              fallback();
+            }
+
+            function extracted() {
+              a1();
+              a2();
+              a3();
+              a4();
+              a5();
+              a6();
+              run(fast);
+              b1();
+              b2();
+              b3();
+            }
+        "},
+    )?;
+    repo.commit("extract the body")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    for call in ["a1();", "b1();"] {
+        assert!(
+            open.iter().any(|added| added.contains(call)),
+            "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Lines inserted inside an approved re-indent reopen its pieces: they can put the pieces in
+/// another scope, as here, and no proof shows that they do not.
+#[test]
+fn a_split_by_inserted_lines_needs_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let review = approved_reindent(&repo)?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            const mode = 1;
+            const speed = 2;
+
+            function main(enabled) {
+              a1();
+              a2();
+              function later() {
+              a3();
+              a4();
+              a5();
+              }
+              a6();
+              run(
+                fast
+              );
+              b1();
+              b2();
+              b3();
+            }
+        "},
+    )?;
+    repo.commit("wrap three calls")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    for call in ["a1();", "a3();", "b1();"] {
+        assert!(
+            open.iter().any(|added| added.contains(call)),
+            "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Pieces of a reformatted split whose change another function repeats in the same context
+/// need review, as a whole unit repeated so does: nothing tells which run is which.
+#[test]
+fn indistinguishable_pieces_of_a_split_need_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let function = |name: &str, body: &str| {
+        formatdoc! {"
+            function {name}(enabled) {{
+              setup();
+              setup();
+              setup();
+            {body}  teardown();
+              teardown();
+              teardown();
+            }}
+        "}
+    };
+    let guarded = indoc! {"
+          if (enabled) {
+            a1();
+            run(
+              fast
+            );
+            b1();
+          }
+    "};
+    let flat = indoc! {"
+          a1();
+          run(
+            fast
+          );
+          b1();
+    "};
+    let joined = indoc! {"
+          a1();
+          run(fast);
+          b1();
+    "};
+    let file = |body: &str| [function("one", body), function("two", body)].join("\n");
+    repo.write("app.js", &file(guarded))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("app.js", &file(flat))?;
+    repo.commit("drop the guards")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write("app.js", &file(joined))?;
+    repo.commit("join the calls")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    for call in ["a1();", "b1();"] {
+        assert_that!(
+            open.iter().filter(|added| added.contains(call)).count(),
+            eq(2),
+            "{call}: {open:?}"
+        );
+    }
     Ok(())
 }
 

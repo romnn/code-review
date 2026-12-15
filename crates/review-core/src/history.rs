@@ -56,7 +56,7 @@ pub enum UnitState {
         /// The unit the `unseen` mark was made on.
         marked: UnitId,
     },
-    /// Reviewed: marked here, or every link back to the mark is unchanged.
+    /// Reviewed: marked here, or every link back to the mark is unchanged or a piece.
     Reviewed {
         /// The verdict.
         verdict: Verdict,
@@ -1007,7 +1007,7 @@ fn state_of(
     };
     match predecessors {
         [] => UnitState::New,
-        [link] if link.kind == LinkKind::Unchanged => match state(link) {
+        [link] if matches!(link.kind, LinkKind::Unchanged | LinkKind::Piece) => match state(link) {
             UnitState::Reviewed {
                 verdict, marked, ..
             } => UnitState::Reviewed {
