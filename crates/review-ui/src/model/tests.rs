@@ -1911,6 +1911,40 @@ fn the_review_opens_where_the_reviewer_quit() {
     );
 }
 
+/// A review saved at a hunk deep in a file laid out in the background opens at that hunk once
+/// the rows land.
+#[test]
+fn the_review_opens_where_the_reviewer_quit_in_a_large_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[], "0")),
+        ],
+        &[
+            ("a.rs", "fn a() { a(); }\n".to_owned()),
+            ("big.rs", numbered_lines(1_600, &[10, 800, 1_550], "1")),
+        ],
+    );
+    let mut host = Host::open_with(review.clone(), whole_file());
+    host.update(|model| model.show_file("big.rs"));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    for _ in 0..2 {
+        host.present_current();
+        host.dispatch(Action::NextHunk);
+    }
+    assert_eq!(host.model().hunk(), Some(2));
+    host.dispatch(Action::Quit);
+    host.settle();
+
+    let host = Host::open_with(review, whole_file());
+    assert_eq!(host.model().shown_file(), Some("big.rs"));
+    assert_eq!(host.model().hunk(), Some(2));
+}
+
 /// Approved code loses its diff colors, its signs aside, its removed lines fading as code that
 /// is gone, and sits on the hunks' gray band, while code still to review keeps them, an edited
 /// line on its soft background, and has a bar too, and a mark on the ruler; and in the bold

@@ -120,6 +120,9 @@ pub(super) enum Destination {
     Reveal,
     /// Select a hunk of a unit in the newly installed rows.
     Unit { unit: UnitId, line: Option<usize> },
+    /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
+    /// where it has none, as [`Self::OpenFile`] does.
+    Saved(UnitId),
     /// Go to the next open hunk after an approval.
     Advance(ApprovalAdvance),
     /// Land a file opened from a folder's diff.
@@ -1260,10 +1263,24 @@ impl Model {
         }
     }
 
+    /// Lands at `destination` in the shown file's rows: now when they are laid out, else when
+    /// its first layout installs.
+    pub(super) fn land_at(&mut self, destination: Destination) {
+        if self.layout_pending_initial() {
+            self.pending_nav.set_destination(Some(destination));
+        } else {
+            self.apply_destination(destination);
+        }
+    }
+
     fn apply_destination(&mut self, destination: Destination) {
         use super::cursor::On;
         match destination {
             Destination::OpenFile(place) => self.open_text(place, true),
+            Destination::Saved(unit) => match self.hunk_of(unit) {
+                Some(hunk) => self.select_hunk_at_once(hunk),
+                None => self.open_text(None, true),
+            },
             Destination::ReturnToText(place) => self.open_text(place, false),
             Destination::Reveal => self.reveal_cursor(),
             Destination::Unit { unit, line } => {

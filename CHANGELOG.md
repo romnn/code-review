@@ -21,6 +21,8 @@
   their share is a quieter tone of the bar's fill rather than one close to its empty track.
 - Reviewing large files with small edits uses less memory and lays out the diff faster after
   marks, folds and updates, in both unified and side-by-side layouts.
+- Opening a review again lands at the hunk it was quit on in a large file too, rather than at
+  the file's first hunk that needs review.
 
 ## v0.3.0
 

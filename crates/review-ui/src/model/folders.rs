@@ -58,13 +58,8 @@ impl Model {
             return;
         }
         self.show_file(&place.path);
-        if let Some(hunk) = place
-            .unit
-            .as_deref()
-            .and_then(|unit| unit.parse().ok())
-            .and_then(|unit| self.hunk_of(unit))
-        {
-            self.select_hunk_at_once(hunk);
+        if let Some(unit) = place.unit.as_deref().and_then(|unit| unit.parse().ok()) {
+            self.land_at(super::selected::Destination::Saved(unit));
         }
     }
 
