@@ -1007,7 +1007,7 @@ fn state_of(
     };
     match predecessors {
         [] => UnitState::New,
-        [link] if link.kind == LinkKind::Unchanged => match state(link) {
+        [link] if matches!(link.kind, LinkKind::Unchanged | LinkKind::Piece) => match state(link) {
             UnitState::Reviewed {
                 verdict, marked, ..
             } => UnitState::Reviewed {

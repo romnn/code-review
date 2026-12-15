@@ -52,7 +52,7 @@ use crate::text::{LineMap, split_lines};
 /// Version 5 carries uniquely anchored text changes across edits to their base files, version
 /// 6 no longer takes a chunk that only touches an insertion point for a candidate, and version
 /// 7 carries Markdown list items appended where upstream appended items too.
-pub const CORRESPONDENCE_FORMAT: u32 = 7;
+pub const CORRESPONDENCE_FORMAT: u32 = 8;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -69,6 +69,10 @@ pub enum LinkKind {
     Untrusted,
     /// A merge, split or ambiguous file mapping; review state and notes do not carry over.
     Ambiguous,
+    /// A piece of a change that a later edit split, the same as its part of the older unit at a
+    /// trusted position: review state carries over to it, but it is not the whole older unit,
+    /// so nothing that follows a whole unit follows it.
+    Piece,
 }
 
 /// One link between a revision and its predecessor.
@@ -285,8 +289,9 @@ fn links_with(
     let mut links: Vec<Link> = edges
         .iter()
         .map(|(edge, &pair_index)| {
-            let one_to_one = predecessors.get(&edge.newer) == Some(&1)
-                && successors.get(&edge.older) == Some(&1);
+            let alone = predecessors.get(&edge.newer) == Some(&1);
+            let one_to_one = alone && successors.get(&edge.older) == Some(&1);
+            let split = alone && successors.get(&edge.older).is_some_and(|&count| count > 1);
             let ambiguous_files = pairs.get(pair_index).is_none_or(|pair| pair.ambiguous);
             let kind = match pair_maps.get(pair_index) {
                 _ if identical.contains(edge) => LinkKind::Unchanged,
@@ -305,6 +310,9 @@ fn links_with(
                     rules,
                     &texts,
                 ),
+                Some(maps) if split && !ambiguous_files && piece(older, newer, *edge, maps, &texts) => {
+                    LinkKind::Piece
+                }
                 _ => LinkKind::Ambiguous,
             };
             Link {
@@ -1062,6 +1070,63 @@ fn classify(
         }
         _ => LinkKind::Ambiguous,
     }
+}
+
+/// Whether the newer unit of `edge` is, unchanged, a piece of the older one that a later edit
+/// split: the older change re-indents its base lines one for one, as code alignment shows a
+/// re-indented run, and the piece is the same re-indent of a run of the same base lines, its
+/// head lines the older head's at the same place in the change, which the head's line map
+/// carries over and which occur once in either head, so no other run of equal lines could be
+/// them.
+///
+/// The base lines alone would not do: a change can split where some of its replaced lines come
+/// back, and its pieces then replace other lines than the reviewed change did.
+fn piece(older: Diff<'_>, newer: Diff<'_>, edge: Edge, maps: &SideMaps, texts: &Texts) -> bool {
+    let proof = || {
+        let (older_unit, newer_unit) = (older.unit(edge.older)?, newer.unit(edge.newer)?);
+        let (older_file, newer_file) = (older.file_of(older_unit)?, newer.file_of(newer_unit)?);
+        let (UnitKind::Chunk(whole), UnitKind::Chunk(part)) = (&older_unit.kind, &newer_unit.kind)
+        else {
+            return None;
+        };
+        // The same base file, so the same base lines, and a head of the same mode.
+        if !same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
+            || !stable_head(older_file, newer_file, HeadSide::Mode)
+        {
+            return None;
+        }
+        let removed = split_lines(&whole.removed);
+        let added = split_lines(&whole.added);
+        let reindent = removed.len() == added.len()
+            && removed.iter().zip(&added).all(|(old, new)| old.trim() == new.trim());
+        let start = part.old.start.checked_sub(whole.old.start)?;
+        let run = start..start + part.old.len;
+        let reviewed = added.get(run.clone())?;
+        let same = !run.is_empty()
+            && part.new.len == run.len()
+            && part.removed == removed.get(run.clone())?.concat()
+            && part.added == reviewed.concat();
+        let head = LineRange {
+            start: whole.new.start + start,
+            len: run.len(),
+        };
+        let once = |side: Option<&EntrySide>| {
+            side.and_then(|side| texts.cache.get(&side.oid)?.as_deref())
+                .is_some_and(|text| occurs_once(&split_lines(text), reviewed))
+        };
+        (reindent
+            && same
+            && exact(maps.head.as_ref(), true, true, head, part.new)
+            && once(older_file.new.as_ref())
+            && once(newer_file.new.as_ref()))
+        .then_some(())
+    };
+    proof().is_some()
+}
+
+/// Whether `run` occurs exactly once among `lines`.
+fn occurs_once(lines: &[&str], run: &[&str]) -> bool {
+    !run.is_empty() && lines.windows(run.len()).filter(|window| *window == run).count() == 1
 }
 
 fn same_base_path_and_mode(older: &FileChange, newer: &FileChange) -> bool {

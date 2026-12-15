@@ -1969,7 +1969,8 @@ fn carried_aim(
     }
 }
 
-/// The correspondence from the old snapshot to the new one, by unit index.
+/// The correspondence from the old snapshot to the new one, by unit index: where a whole unit
+/// went, so never to one piece of a unit a later edit split.
 struct Moved {
     /// Where each old unit went, by any link that is not ambiguous.
     any: HashMap<UnitIndex, UnitIndex>,
@@ -1984,7 +1985,7 @@ impl Moved {
             unchanged: HashMap::new(),
         };
         for link in links {
-            if link.kind != LinkKind::Ambiguous {
+            if !matches!(link.kind, LinkKind::Ambiguous | LinkKind::Piece) {
                 moved.any.entry(link.older).or_insert(link.newer);
             }
             if link.kind == LinkKind::Unchanged {
@@ -2020,5 +2021,29 @@ impl Live {
     /// Whether a capture waits for the reviewer.
     pub(super) fn has_waiting(&self) -> bool {
         self.waiting.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A piece of a unit a later edit split is not where the whole unit went, so a review key
+    /// held on the unit never moves on to one piece of it.
+    #[test]
+    fn a_piece_is_not_where_a_unit_went() {
+        let index = |unit: &str| unit.parse::<UnitId>().unwrap().index();
+        let link = |newer, kind| Link {
+            older: index("u1-0000"),
+            newer: index(newer),
+            kind,
+        };
+        let moved = Moved::new(&[
+            link("u2-0000", LinkKind::Piece),
+            link("u2-0001", LinkKind::Ambiguous),
+            link("u2-0002", LinkKind::Piece),
+        ]);
+        assert_eq!(moved.any(index("u1-0000")), None);
+        assert_eq!(moved.unchanged(index("u1-0000")), None);
     }
 }

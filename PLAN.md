@@ -754,7 +754,15 @@ branch when one exists. Otherwise it is the last revision recorded.
 6. **Ambiguity reopens**: a unit with several candidate predecessors (merges), a predecessor with
    several candidate successors (splits), or no positional candidate at all has no unchanged
    correspondence. Content equality without positional correspondence, such as an identical edit
-   appearing elsewhere in the file, never carries a mark.
+   appearing elsewhere in the file, never carries a mark. One split carries: an edit inside a
+   re-indent, which code alignment shows as a run of lines each re-indented one for one, cuts
+   it into pieces, and a piece that is the same re-indent of a run of the same base lines, its
+   head lines the older head's at the same place in the change, mapped exactly and occurring
+   once in either head, is a **piece** of the older unit. It inherits the older unit's review
+   state, but it is not the whole unit, so no delta, note or held key follows it; the edit and
+   any other piece reopen. The base lines alone never prove a piece: a change that splits where
+   some of the lines it replaced come back has pieces that replace other lines than the
+   reviewed change did.
 
 Correspondences chain across revisions, so each unit knows its **last reviewed predecessor**: the
 nearest earlier unit in its chain with a mark, even if intermediate revisions were never reviewed.

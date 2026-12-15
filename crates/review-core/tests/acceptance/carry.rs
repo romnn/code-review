@@ -5,7 +5,7 @@ use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::{
     DiffLineKind, LineEnding, MarkVerdict, NoteAttachment, Reopened, Repo, Review, ReviewTarget,
-    ReviewedBaseline, SinceReviewed, UnitState, Verdict,
+    ReviewedBaseline, RevisionNumber, SinceReviewed, UnitState, Verdict,
 };
 
 use crate::common::{TestRepo, find, mark_all, refresh, rust_functions, summaries};
@@ -1415,6 +1415,250 @@ fn units_beside_an_insertion_keep_their_marks_when_the_file_changes() -> eyre::R
             .all(|unit| is_reviewed(unit.state)),
         "{units:#?}"
     );
+    Ok(())
+}
+
+/// The added text of every unit of `revision` that needs review.
+fn open_units(review: &Review, revision: RevisionNumber) -> eyre::Result<Vec<String>> {
+    Ok(summaries(&review.history()?, revision)?
+        .into_iter()
+        .filter(|unit| !is_reviewed(unit.state))
+        .map(|unit| unit.added)
+        .collect())
+}
+
+/// An edit inside an approved re-indent splits it: the pieces the same as their part of the
+/// approved change keep its mark, so only the edit needs review, and later only lines inserted
+/// inside a piece do; the removed guard's lines keep theirs throughout. The insertion stays
+/// clear of every other unit's context, which a unit needs unchanged to keep its mark.
+#[test]
+fn the_unchanged_pieces_of_a_split_keep_their_mark() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            function main(enabled) {
+              if (enabled) {
+                a1();
+                a2();
+                a3();
+                a4();
+                a5();
+                a6();
+                a7();
+                a8();
+                run(
+                  fast
+                );
+                b1();
+                b2();
+                b3();
+              }
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let flat = indoc! {"
+        function main(enabled) {
+          a1();
+          a2();
+          a3();
+          a4();
+          a5();
+          a6();
+          a7();
+          a8();
+          run(
+            fast
+          );
+          b1();
+          b2();
+          b3();
+        }
+    "};
+    repo.write("app.js", flat)?;
+    repo.commit("drop the guard")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    let joined = indoc! {"
+        function main(enabled) {
+          a1();
+          a2();
+          a3();
+          a4();
+          a5();
+          a6();
+          a7();
+          a8();
+          run(fast);
+          b1();
+          b2();
+          b3();
+        }
+    "};
+    repo.write("app.js", joined)?;
+    repo.commit("join a call")?;
+    let second = refresh(&review)?;
+    assert_that!(open_units(&review, second)?, elements_are![eq("  run(fast);\n")]);
+    let history = review.history()?;
+    let view = history.view(second)?;
+    let units = summaries(&history, second)?;
+    review.mark(&view, &[find(&units, "run(fast)")?.id], MarkVerdict::Accepted)?;
+
+    repo.write(
+        "app.js",
+        indoc! {"
+            function main(enabled) {
+              a1();
+              a2();
+              a3();
+              a4();
+              // Why a5 waits.
+              wait();
+              a5();
+              a6();
+              a7();
+              a8();
+              run(fast);
+              b1();
+              b2();
+              b3();
+            }
+        "},
+    )?;
+    repo.commit("insert inside a piece")?;
+    let third = refresh(&review)?;
+    let open = open_units(&review, third)?;
+    assert_that!(open.len(), eq(1));
+    assert!(open.iter().all(|added| added.contains("wait();")), "{open:?}");
+    Ok(())
+}
+
+/// A change split where some of the lines it replaced come back carries nothing: its pieces
+/// replace other lines than the approved change did, which no line map shows.
+#[test]
+fn a_split_that_brings_replaced_lines_back_carries_nothing() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(
+        "src/lib.rs",
+        indoc! {"
+            fn f() {
+                alpha();
+                beta();
+                gamma();
+                delta();
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(
+        "src/lib.rs",
+        indoc! {"
+            fn f() {
+                xray();
+                yankee();
+                zulu();
+                whiskey();
+            }
+        "},
+    )?;
+    repo.commit("replace")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write(
+        "src/lib.rs",
+        indoc! {"
+            fn f() {
+                xray();
+                beta();
+                gamma();
+                whiskey();
+            }
+        "},
+    )?;
+    repo.commit("bring two back")?;
+    let second = refresh(&review)?;
+    let units = summaries(&review.history()?, second)?;
+    assert_that!(units.len(), eq(2));
+    assert!(
+        units.iter().all(|unit| !is_reviewed(unit.state)),
+        "{units:#?}"
+    );
+    Ok(())
+}
+
+/// A piece of a split re-indent whose lines occur twice in the head could be either run of
+/// them, so it needs review again; a piece whose lines occur once keeps the mark.
+#[test]
+fn a_piece_of_repeated_lines_needs_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            function f(on) {
+              if (on) {
+                a();
+                a();
+                b();
+                x(
+                  y
+                );
+                a();
+                a();
+              }
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let flat = indoc! {"
+        function f(on) {
+          a();
+          a();
+          b();
+          x(
+            y
+          );
+          a();
+          a();
+        }
+    "};
+    repo.write("app.js", flat)?;
+    repo.commit("drop the guard")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write(
+        "app.js",
+        indoc! {"
+            function f(on) {
+              a();
+              a();
+              b();
+              x(y);
+              a();
+              a();
+            }
+        "},
+    )?;
+    repo.commit("join a call")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    // The call, and the piece of the two calls after it, which occur at the start too, but not
+    // the piece with b.
+    assert!(open.iter().any(|added| added.contains("x(y);")), "{open:?}");
+    assert!(
+        open.iter().any(|added| added.matches("a();").count() == 2 && !added.contains("b();")),
+        "{open:?}"
+    );
+    assert!(!open.iter().any(|added| added.contains("b();")), "{open:?}");
     Ok(())
 }
 
