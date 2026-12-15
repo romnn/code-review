@@ -31,8 +31,9 @@ diff that can align differently whenever either side changes.
   ambiguous links, a moved target and the rest still show the unit whole. A head that becomes
   equal to the baseline after a changed link shows whole as the same code reopened: equality
   never approves. A change since a whole mark proven to be only formatting is the one
-  exception where automatic approval of formatting is on: it counts as reviewed with that
-  mark's verdict and shows whole, so its runs are no stops of their own.
+  exception where automatic approval of formatting is on, as is one proven to only rewrap
+  comments where rewraps are approved too: it counts as reviewed with that mark's verdict and
+  shows whole, so its runs are no stops of their own.
 - **An approval names the change the reviewer saw.** `Review::approve_run` takes the view and
   the run as it showed it: its current lines and where they are, and the reviewed lines they
   replace. Under `review.lock`, the engine derives the unit's comparison from the log as it is

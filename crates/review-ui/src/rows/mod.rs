@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::config::{Approved, DiffLayout, DiffView};
 use crate::paint::display::display_width;
 use crate::syntax::FileSyntax;
-use review_core::analysis::{Chunk, FileUnit, UnitKind, kept_code};
+use review_core::analysis::{Chunk, FileUnit, Proof, UnitKind, kept_code};
 use review_core::scope::breadcrumb;
 use review_core::{
     Changes, Collapse, Delta, LineEnding, LineRun, MoveScript, MoveView, NoteAttachment, Reopened,
@@ -1533,6 +1533,12 @@ const REFORMATTED: &str = "reformatted only";
 /// The label of a proven formatting-only unit that no mark decides, approved automatically.
 const AUTO_APPROVED: &str = "reformatted only · auto-approved";
 
+/// The label of a unit proven formatting but for where its comments' lines break.
+const REWRAPPED: &str = "comments rewrapped";
+
+/// The label of a rewrap of comments that no mark decides, approved automatically.
+const REWRAPPED_AUTO: &str = "comments rewrapped · auto-approved";
+
 /// Pushes the rows of display hunk `index`, `hunk`, unless its unit is folded: the unit's
 /// body, or the one change of it the hunk is, and after the unit's last rows its notes.
 fn hunk_rows(
@@ -1596,10 +1602,20 @@ fn hunk_rows(
 
 /// The header's label for a change that is not an ordinary edit.
 fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
-    if let Some(UnitState::ChangedSinceReviewed { reviewed, .. }) = view.state(unit) {
+    if let Some(UnitState::ChangedSinceReviewed {
+        reviewed,
+        reformatted,
+        ..
+    }) = view.state(unit)
+    {
         let since = reviewed.revision();
         if view.standing(unit).is_some_and(Standing::is_reviewed) {
-            return Some(format!("reformatted since revision {since}"));
+            return Some(match reformatted {
+                Proof::Rewrap => format!("comments rewrapped since revision {since}"),
+                Proof::Unproven | Proof::Formatting => {
+                    format!("reformatted since revision {since}")
+                }
+            });
         }
         return Some(match view.since_reviewed(unit) {
             Some(SinceReviewed::Delta(Delta {
@@ -1633,8 +1649,12 @@ fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
         _ => {}
     }
     let record = view.unit(unit).ok()?;
+    if record.proof == Proof::Rewrap {
+        let auto = matches!(view.standing(unit), Some(Standing::AutoApproved));
+        return Some(if auto { REWRAPPED_AUTO } else { REWRAPPED }.to_owned());
+    }
     let chunk = record.chunk()?;
-    (chunk.whitespace_only && !record.formatting_only)
+    (chunk.whitespace_only && !record.formatting_only())
         .then(|| "whitespace changed · not proven equivalent".to_owned())
 }
 
@@ -2583,6 +2603,7 @@ mod tests {
     /// The apps' default policy: proven formatting-only units are approved automatically.
     const AUTO_APPROVE: review_core::ReviewPolicy = review_core::ReviewPolicy {
         auto_approve_formatting: true,
+        auto_approve_comment_rewraps: false,
     };
 
     /// Builds the demo's layout with `folds`, deciding under `policy` which units need review.

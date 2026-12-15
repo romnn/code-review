@@ -17,6 +17,7 @@
 //! Python also records the exact indentation of every logical line. Grammar acceptance is only
 //! evidence: the rules for which bytes may change come from each language's specification.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -157,6 +158,21 @@ impl Language {
                 Self::Toml => matches!(character, ' ' | '\t'),
                 Self::Markdown => false,
             }
+    }
+
+    /// How many line breaks `gap` holds, a CRLF counting once, up to 255.
+    fn breaks(self, gap: &str) -> u8 {
+        let mut count = 0_u8;
+        let mut characters = gap.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '\r' && characters.peek() == Some(&'\n') {
+                continue;
+            }
+            if self.is_break(character) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     /// Whether `character` is (part of) a line break.
@@ -556,7 +572,20 @@ pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
             gaps: Vec::new(),
         });
     }
-    Some(serialize(language, &tree, source))
+    Some(serialize(language, &tree, source, HashMap::new()))
+}
+
+/// The canonical form of `source` that takes a rewrap of comments for formatting, as
+/// [`parse`]'s does not: a group of comments that [`prose_group`] reads as prose compares by its
+/// marker, words and paragraphs, and any other comment exactly, as in [`parse`]. Markdown has no
+/// comments.
+pub(crate) fn prose_canonical(language: Language, source: &str) -> Option<Vec<u8>> {
+    if language == Language::Markdown {
+        return None;
+    }
+    let tree = tree(language, source)?;
+    let groups = prose_groups(language, &tree, source);
+    serialize(language, &tree, source, groups).canonical
 }
 
 /// Appends a length-prefixed byte string, so field boundaries are unambiguous.
@@ -585,6 +614,17 @@ struct Serializer<'a> {
     /// Where the gap before the next leaf lies: the shallowest frame whose children it separates
     /// since the last leaf, with the kind of the child before it.
     split: Option<(usize, &'a str)>,
+    /// The comments that compare as prose, by node: the first of each group with the group's
+    /// canonical form, which stands for the others; empty in [`parse`]'s form.
+    groups: HashMap<usize, Grouped>,
+}
+
+/// A comment of a group that reads as prose.
+enum Grouped {
+    /// The first, with the group's canonical form.
+    Head(Vec<u8>),
+    /// One after it.
+    Member,
 }
 
 /// One open node during the walk.
@@ -595,7 +635,12 @@ struct Frame<'a> {
     jsx_name: bool,
 }
 
-fn serialize<'a>(language: Language, tree: &'a Tree, source: &'a str) -> ParsedFile {
+fn serialize<'a>(
+    language: Language,
+    tree: &'a Tree,
+    source: &'a str,
+    groups: HashMap<usize, Grouped>,
+) -> ParsedFile {
     let root = tree.root_node();
     let mut serializer = Serializer {
         language,
@@ -608,6 +653,7 @@ fn serialize<'a>(language: Language, tree: &'a Tree, source: &'a str) -> ParsedF
         refused: false,
         frames: Vec::new(),
         split: None,
+        groups,
     };
     serializer.node(root);
     serializer.end();
@@ -630,7 +676,11 @@ impl<'a> Serializer<'a> {
         let mut cursor = root.walk();
         let mut entered = true;
         loop {
-            if entered {
+            if entered && matches!(self.groups.get(&cursor.node().id()), Some(Grouped::Member)) {
+                // The group's first comment stands for it.
+                self.previous = Some((cursor.node(), Class::Comment));
+                self.split = None;
+            } else if entered {
                 let node = cursor.node();
                 let field = cursor.field_name();
                 push_field(&mut self.canonical, b'f', field.unwrap_or("").as_bytes());
@@ -701,8 +751,11 @@ impl<'a> Serializer<'a> {
             self.python_indentation(&range);
         }
         self.gaps.push(gap_start..self.canonical.len());
-        let text = self.text(range.clone()).as_bytes().to_vec();
-        push_field(&mut self.canonical, b't', &text);
+        let text = self.text(range.clone());
+        match self.groups.get(&node.id()) {
+            Some(Grouped::Head(group)) => push_field(&mut self.canonical, b'g', group),
+            _ => push_field(&mut self.canonical, b't', text.as_bytes()),
+        }
         self.tokens.push(range);
         self.previous = Some((node, class));
         self.split = None;
@@ -891,17 +944,7 @@ impl<'a> Serializer<'a> {
 
     /// How many line breaks `gap` holds, a CRLF counting once, up to 255.
     fn breaks(&self, gap: &str) -> u8 {
-        let mut count = 0_u8;
-        let mut characters = gap.chars().peekable();
-        while let Some(character) = characters.next() {
-            if character == '\r' && characters.peek() == Some(&'\n') {
-                continue;
-            }
-            if self.language.is_break(character) {
-                count = count.saturating_add(1);
-            }
-        }
-        count
+        self.language.breaks(gap)
     }
 
     /// Gaps a language keeps byte for byte although they hold only whitespace: JSX text
@@ -973,6 +1016,270 @@ impl<'a> Serializer<'a> {
             _ => {}
         }
     }
+}
+
+/// The comments of `tree` that compare as prose in [`prose_canonical`], by node: the first of
+/// each group that [`prose_group`] reads as prose with the group's canonical form, and the others
+/// as its members. A group is every comment on the line after the one before.
+fn prose_groups(language: Language, tree: &Tree, source: &str) -> HashMap<usize, Grouped> {
+    let mut comments = Vec::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let node = cursor.node();
+        if language.class(node) == Class::Comment {
+            comments.push(node);
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    let text = |node: Node<'_>| source.get(node.byte_range()).unwrap_or("");
+    let next_line = |before: Node<'_>, after: Node<'_>| {
+        // A Rust doc comment holds the line break that ends it.
+        let end = before.start_byte() + text(before).trim_end_matches(['\n', '\r']).len();
+        let gap = source.get(end..after.start_byte()).unwrap_or("");
+        gap.chars().all(|character| language.is_trivia(character)) && language.breaks(gap) == 1
+    };
+    let mut groups = HashMap::new();
+    let mut rest = comments.as_slice();
+    while let Some(first) = rest.first() {
+        let mut length = 1;
+        let mut last = *first;
+        while let Some(&next) = rest.get(length).filter(|&&next| next_line(last, next)) {
+            last = next;
+            length += 1;
+        }
+        let (group, after) = rest.split_at(length);
+        if let Some(canonical) = prose_group(language, source, group) {
+            groups.insert(first.id(), Grouped::Head(canonical));
+            groups.extend(
+                group
+                    .iter()
+                    .skip(1)
+                    .map(|member| (member.id(), Grouped::Member)),
+            );
+        }
+        rest = after;
+    }
+    groups
+}
+
+/// The canonical form of comment `group` when it reads as prose: line comments with one marker,
+/// or one block comment, alone on their lines, whose every line is blank or reads as prose, with
+/// no `<`, which may open raw HTML that keeps its line breaks. It records the marker or opener,
+/// each paragraph's lines joined by a space, and a line break for each blank line, so only a
+/// line break that takes a space's place within a paragraph changes nothing.
+///
+/// Some places keep more:
+/// - Python reads an encoding declaration in a comment on the first two lines, so a group
+///   there reads as no prose.
+/// - A Go comment right before `import "C"` is C code, cgo's preamble, so it is no prose.
+/// - Go takes a paragraph of one line for a heading, so whether a paragraph is one line is kept.
+fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<Vec<u8>> {
+    let text = |node: &Node<'_>| source.get(node.byte_range()).unwrap_or("");
+    let alone = |range: Range<usize>| {
+        source
+            .get(range)
+            .is_some_and(|text| text.chars().all(|character| language.is_trivia(character)))
+    };
+    let line_start = |node: &Node<'_>| {
+        source
+            .get(..node.start_byte())
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |newline| newline + 1)
+    };
+    if !group
+        .iter()
+        .all(|node| alone(line_start(node)..node.start_byte()))
+    {
+        return None;
+    }
+    if language == Language::Python && group.iter().any(|node| node.start_position().row < 2) {
+        return None;
+    }
+    if language == Language::Go && in_or_before_import(group.last()?) {
+        return None;
+    }
+    if group.iter().any(|node| text(node).contains('<')) {
+        return None;
+    }
+    let (marker, lines) = match group {
+        [only] if text(only).starts_with("/*") => {
+            let line_end = source
+                .get(only.end_byte()..)?
+                .find('\n')
+                .map_or(source.len(), |newline| only.end_byte() + newline);
+            if !alone(only.end_byte()..line_end) {
+                return None;
+            }
+            prose_block(language, text(only))?
+        }
+        _ => {
+            let lines: Vec<(&str, &str)> = group
+                .iter()
+                .map(|node| prose_line(language, text(node)))
+                .collect::<Option<_>>()?;
+            let marker = lines.first()?.0;
+            if lines.iter().any(|&(other, _)| other != marker) {
+                return None;
+            }
+            (
+                marker.to_owned(),
+                lines.into_iter().map(|(_, content)| content).collect(),
+            )
+        }
+    };
+    // A blank line keeps its bytes, a block comment's margin with them; only a paragraph's
+    // breaks may move.
+    let blank = |line: &&str| {
+        line.chars()
+            .all(|character| matches!(character, ' ' | '\t' | '*'))
+    };
+    let blanks: Vec<&str> = lines.iter().copied().filter(blank).collect();
+    let paragraphs: Vec<String> = lines
+        .split(blank)
+        .map(|paragraph| {
+            let words = paragraph.join(" ");
+            if language == Language::Go && paragraph.len() == 1 {
+                format!("\u{1}{words}")
+            } else {
+                words
+            }
+        })
+        .collect();
+    let mut canonical = Vec::new();
+    push_field(&mut canonical, b'm', marker.as_bytes());
+    push_field(&mut canonical, b'r', paragraphs.join("\n").as_bytes());
+    push_field(&mut canonical, b'b', blanks.join("\n").as_bytes());
+    Some(canonical)
+}
+
+/// Words that open a comment a tool reads as an instruction rather than prose, where only its
+/// first word says so: `# noqa`, `// NOLINT`, `// istanbul ignore next`, `# endregion`. A
+/// directive that opens with any other kind of word, such as `eslint-disable-next-line` or
+/// `type:`, reads as no prose anyway.
+const DIRECTIVE_WORDS: [&str; 7] = [
+    "noqa",
+    "nosec",
+    "nolint",
+    "istanbul",
+    "lgtm",
+    "region",
+    "endregion",
+];
+
+/// The marker and what line comment `text` says, when it reads as prose: a blank line, or a
+/// space after the marker and a line that [`reads_as_prose`].
+fn prose_line(language: Language, text: &str) -> Option<(&str, &str)> {
+    let markers: &[&str] = match language {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            &["///", "//!", "//"]
+        }
+        Language::Go => &["//"],
+        Language::Python | Language::Toml => &["#"],
+        Language::Json | Language::Markdown => &[],
+    };
+    let marker = *markers.iter().find(|marker| text.starts_with(**marker))?;
+    let rest = text.get(marker.len()..)?;
+    // Only a CRLF terminator's `\r` goes.
+    let rest = match rest.strip_suffix('\n') {
+        Some(line) => line.strip_suffix('\r').unwrap_or(line),
+        None => rest,
+    };
+    if rest.is_empty() {
+        return Some((marker, rest));
+    }
+    // No space after the marker: a directive such as `//go:generate` or `//nolint`.
+    let content = rest.strip_prefix(' ')?;
+    reads_as_prose(content).then_some((marker, content))
+}
+
+/// Whether Go comment `comment` stands in an import declaration or right before one, where cgo
+/// reads a comment before `import "C"`, or before its spec, as C code.
+fn in_or_before_import(comment: &Node<'_>) -> bool {
+    let import = |node: Option<Node<'_>>| {
+        node.is_some_and(|node| matches!(node.kind(), "import_declaration" | "import_spec_list"))
+    };
+    import(comment.parent()) || import(comment.next_named_sibling())
+}
+
+/// The opener of block comment `text` with the prefix each of its lines after the first opens
+/// with, and what each of its lines says, when every line reads as prose or is blank: its
+/// opener, one space after it and its closer aside, and the prefix, its indentation and in Rust,
+/// JavaScript and TypeScript one `*`, which every such line but a blank one shares byte for
+/// byte, as tools strip a margin only where it is the same. Go reads a `*` as the line's own,
+/// such as a list item's. Only a CRLF terminator's `\r` goes; any other byte stays.
+fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
+    let starred = match language {
+        Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => true,
+        Language::Go => false,
+        Language::Python | Language::Json | Language::Toml | Language::Markdown => return None,
+    };
+    let inner = text.strip_suffix("*/")?;
+    let (opener, inner) = ["/**", "/*!", "/*"]
+        .iter()
+        .find_map(|opener| Some((*opener, inner.strip_prefix(opener)?)))?;
+    let mut lines: Vec<&str> = inner.split('\n').collect();
+    let ended = lines.len().saturating_sub(1);
+    for line in lines.iter_mut().take(ended) {
+        *line = line.strip_suffix('\r').unwrap_or(line);
+    }
+    let (first, rest) = lines.split_first_mut()?;
+    // A directive such as Go's `/*line` touches the opener.
+    if !first.is_empty() {
+        *first = first.strip_prefix(' ')?;
+    }
+    // Indentation, one `*` where tools strip it, and the spaces after it.
+    let margin = |line: &str| {
+        let indented = line.trim_start_matches([' ', '\t']);
+        let unstarred = indented
+            .strip_prefix('*')
+            .filter(|_| starred)
+            .unwrap_or(indented);
+        line.len() - unstarred.trim_start_matches([' ', '\t']).len()
+    };
+    let blank = |line: &str| margin(line) == line.len();
+    let prefix = rest
+        .iter()
+        .find(|line| !blank(line))
+        .and_then(|line| line.get(..margin(line)))
+        .unwrap_or_default();
+    // A line with a wider margin opens with what is left of it, which reads as no prose.
+    for line in rest.iter_mut().filter(|line| !blank(line)) {
+        *line = line.strip_prefix(prefix)?;
+    }
+    lines
+        .iter()
+        .all(|line| blank(line) || reads_as_prose(line))
+        .then(|| (format!("{opener}{prefix}"), lines))
+}
+
+/// Whether a comment's line `content` reads as prose whose line breaks a rewrap may move: it
+/// opens with a plain word, letters with apostrophes and a closing `.`, `,`, `;`, `!` or `?`,
+/// whose letters up to the first other character name no directive, so it starts nothing whose
+/// shape matters, as a list item, a heading, code or a tool's instruction does; and it ends in
+/// no hard line break, a backslash or two spaces.
+fn reads_as_prose(content: &str) -> bool {
+    let Some(first) = content.split_whitespace().next() else {
+        return false;
+    };
+    let word = first.trim_end_matches(['.', ',', ';', '!', '?']);
+    !content.starts_with(char::is_whitespace)
+        && !content.ends_with('\\')
+        && !content.ends_with("  ")
+        && word.starts_with(char::is_alphabetic)
+        && word
+            .chars()
+            .all(|character| character.is_alphabetic() || character == '\'')
+        && !DIRECTIVE_WORDS.iter().any(|directive| {
+            word.split(|character: char| !character.is_alphabetic())
+                .next()
+                .is_some_and(|letters| letters.eq_ignore_ascii_case(directive))
+        })
 }
 
 /// Whether a Rust token is punctuation that a procedural macro sees with its spacing: any
@@ -1104,6 +1411,707 @@ mod tests {
         let before = parse(language, before).unwrap().canonical;
         let after = parse(language, after).unwrap().canonical;
         before.is_some() && before == after
+    }
+
+    fn rewrap(language: Language, before: &str, after: &str) -> bool {
+        let before = prose_canonical(language, before);
+        before.is_some() && before == prose_canonical(language, after)
+    }
+
+    /// A comment whose lines read as prose may be rewrapped, its words in the same order, in
+    /// each language with comments; the strict form still tells the two apart.
+    #[test]
+    fn a_rewrapped_comment_is_formatting_as_prose() {
+        let cases = [
+            (
+                Language::Rust,
+                indoc! {"
+                    fn retry() {
+                        // Each retry waits twice as long as the last one. The scheduler caps
+                        // the wait at a minute, which the tests rely on.
+                        wait();
+                    }
+                "},
+                indoc! {"
+                    fn retry() {
+                        // Each retry waits twice as long as the last one.
+                        // The scheduler caps the wait at a minute, which the tests rely on.
+                        wait();
+                    }
+                "},
+            ),
+            (
+                Language::Rust,
+                indoc! {"
+                    /// Returns the wait before the next retry, which doubles each
+                    /// time.
+                    fn wait() {}
+                "},
+                indoc! {"
+                    /// Returns the wait before the next retry, which doubles each time.
+                    fn wait() {}
+                "},
+            ),
+            (
+                Language::Python,
+                indoc! {"
+                    import time
+
+
+                    def wait():
+                        # Each retry waits twice as long as
+                        # the last one.
+                        return 2
+                "},
+                indoc! {"
+                    import time
+
+
+                    def wait():
+                        # Each retry waits twice as long as the last one.
+                        return 2
+                "},
+            ),
+            (
+                Language::TypeScript,
+                indoc! {"
+                    /**
+                     * Waits twice as long as the last one,
+                     * capped at a minute.
+                     */
+                    function wait() {}
+                "},
+                indoc! {"
+                    /**
+                     * Waits twice as long as the last one, capped
+                     * at a minute.
+                     */
+                    function wait() {}
+                "},
+            ),
+            (
+                Language::Go,
+                indoc! {"
+                    package retry
+
+                    // Wait doubles each time and stops at
+                    // a minute.
+                    func Wait() {}
+                "},
+                indoc! {"
+                    package retry
+
+                    // Wait doubles each time and
+                    // stops at a minute.
+                    func Wait() {}
+                "},
+            ),
+        ];
+        for (language, before, after) in cases {
+            assert!(rewrap(language, before, after), "{language:?}: {after}");
+            assert!(
+                !equivalent(language, before, after),
+                "{language:?}: {after}"
+            );
+        }
+    }
+
+    /// Changes that are no rewrap of prose: words that change, move across a blank line or into
+    /// another kind of comment, lines whose shape means something, such as a directive, a list
+    /// item, a trailing comment or a hard line break, and bytes the comment keeps.
+    const NOT_REWRAPS: &[(Language, &str, &str)] = &[
+        // Another word.
+        (
+            Language::Rust,
+            indoc! {"
+                // Waits twice as long
+                // as the last.
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits twice as long as
+                // the first.
+                fn a() {}
+            "},
+        ),
+        // A paragraph break moved.
+        (
+            Language::Rust,
+            indoc! {"
+                // One two.
+                //
+                // Three four.
+                fn a() {}
+            "},
+            indoc! {"
+                // One two.
+                // Three four.
+                //
+                fn a() {}
+            "},
+        ),
+        // From a doc comment into an ordinary one.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Waits twice
+                /// as long.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Waits twice
+                // as long.
+                fn a() {}
+            "},
+        ),
+        // A trailing comment.
+        (
+            Language::Rust,
+            indoc! {"
+                fn a() {} // waits twice
+                // as long
+            "},
+            indoc! {"
+                fn a() {} // waits
+                // twice as long
+            "},
+        ),
+        // Directives that name themselves by their first word or touch their marker.
+        (
+            Language::TypeScript,
+            indoc! {"
+                // Skip the check here
+                // eslint-disable-next-line no-console
+                log();
+            "},
+            indoc! {"
+                // Skip the check here eslint-disable-next-line
+                // no-console
+                log();
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # Long lines are fine here
+                # noqa
+                x = 1
+            "},
+            indoc! {"
+                # Long lines are fine here noqa
+                x = 1
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # The type is checked below
+                # type: ignore
+                x = 1
+            "},
+            indoc! {"
+                # The type is checked below type:
+                # ignore
+                x = 1
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Generate the mocks
+                //go:generate mockgen
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                // Generate the mocks //go:generate
+                // mockgen
+                func A() {}
+            "},
+        ),
+        (
+            Language::TypeScript,
+            indoc! {"
+                /**
+                 * Waits for the job.
+                 * @param job the job
+                 */
+                function a(job) {}
+            "},
+            indoc! {"
+                /**
+                 * Waits for the job. @param job
+                 * the job
+                 */
+                function a(job) {}
+            "},
+        ),
+        // A list item.
+        (
+            Language::Rust,
+            indoc! {"
+                // Waits for:
+                // - the job
+                // - the lock
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits for: - the job
+                // - the lock
+                fn a() {}
+            "},
+        ),
+        // A hard line break.
+        (
+            Language::Rust,
+            indoc! {"
+                /// First line\\
+                /// second line.
+                fn a() {}
+            "},
+            indoc! {"
+                /// First line\\ second
+                /// line.
+                fn a() {}
+            "},
+        ),
+        // A block comment code shares a line with.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                func A() int {
+                \treturn /* the
+                \tlimit */ 1
+                }
+            "},
+            indoc! {"
+                package a
+
+                func A() int {
+                \treturn /* the limit */ 1
+                }
+            "},
+        ),
+        // A doc comment that becomes an ordinary one.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Waits twice
+                /// as long.
+                fn a() {}
+            "},
+            indoc! {"
+                // Waits twice as
+                // long.
+                fn a() {}
+            "},
+        ),
+        // Code fenced in the group, whose lines are literal.
+        (
+            Language::Rust,
+            indoc! {"
+                // Use it so:
+                // ```
+                // use raw bytes
+                // ```
+                fn a() {}
+            "},
+            indoc! {"
+                // Use it so:
+                // ```
+                // use raw
+                // bytes
+                // ```
+                fn a() {}
+            "},
+        ),
+        // A directive next to the group, which counts its lines.
+        (
+            Language::TypeScript,
+            indoc! {"
+                /* c8 ignore next 2 */
+                // Runs only in the browser.
+                work();
+            "},
+            indoc! {"
+                /* c8 ignore next 2 */
+                // Runs only in the
+                // browser.
+                work();
+            "},
+        ),
+        // Python reads an encoding declaration on the first two lines.
+        (
+            Language::Python,
+            indoc! {"
+                # Project notes
+                # This source uses the coding: latin-1 setting.
+                x = 1
+            "},
+            indoc! {"
+                # Project notes
+                # This source uses
+                # the coding: latin-1 setting.
+                x = 1
+            "},
+        ),
+        (
+            Language::Python,
+            indoc! {"
+                # Project notes
+                # This source uses
+                # the encoding notes.
+                x = 1
+            "},
+            indoc! {"
+                # Project notes
+                # This source uses the
+                # encoding notes.
+                x = 1
+            "},
+        ),
+        // Whitespace within a line.
+        (
+            Language::Rust,
+            indoc! {"
+                // Writes to `two  spaces.txt` each
+                // time.
+                fn a() {}
+            "},
+            indoc! {"
+                // Writes to `two spaces.txt` each
+                // time.
+                fn a() {}
+            "},
+        ),
+        // Raw HTML, which may keep its line breaks.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Keep <span>red green
+                /// blue</span> together.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Keep <span>red
+                /// green blue</span> together.
+                fn a() {}
+            "},
+        ),
+        // A folding marker the comment's first word names, whatever follows its letters.
+        (
+            Language::Python,
+            indoc! {"
+                import a
+
+
+                # Keep the marker name
+                # endregion's spelling.
+                x = 1
+            "},
+            indoc! {"
+                import a
+
+
+                # Keep the marker name endregion's
+                # spelling.
+                x = 1
+            "},
+        ),
+        // cgo's preamble is C, before `import "C"` or its spec.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Retry counts it
+                // twice and then
+                // stops.
+                import \"C\"
+            "},
+            indoc! {"
+                package a
+
+                // Retry counts it twice
+                // and then stops.
+                import \"C\"
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                import (
+                \t// Retry counts it
+                \t// twice and then
+                \t// stops.
+                \t\"C\"
+                )
+            "},
+            indoc! {"
+                package a
+
+                import (
+                \t// Retry counts it twice
+                \t// and then stops.
+                \t\"C\"
+                )
+            "},
+        ),
+        // Trailing spaces, which a code span keeps.
+        (
+            Language::Rust,
+            indoc! {"
+                /// Open `alpha 
+                /// beta file` first.
+                fn a() {}
+            "},
+            indoc! {"
+                /// Open `alpha beta file` first.
+                fn a() {}
+            "},
+        ),
+        // Two spaces end a block comment's line in a hard break.
+        (
+            Language::TypeScript,
+            indoc! {"
+                /**
+                 * Waits for it.  
+                 * Then stops.
+                 */
+                function a() {}
+            "},
+            indoc! {"
+                /**
+                 * Waits for it. Then stops.
+                 */
+                function a() {}
+            "},
+        ),
+        // Go reads a block comment's `*` as its own, here a list.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the cache.
+                  * Starts the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                  Opens the cache.
+                  Starts the timer.
+                */
+                func A() {}
+            "},
+        ),
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the
+                  * cache and the
+                  * timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                  * Opens the cache
+                  * and the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // Rustdoc strips a margin of stars only where every line has the same.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 * Opens the cache.
+                 * Starts the timer.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 * Opens the cache.
+                  * Starts the timer.
+                 */
+                fn a() {}
+            "},
+        ),
+        // A second star, which rustdoc leaves for a list item.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 ** See the
+                 ** raw bytes for details.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 ** See the raw bytes
+                 ** for details.
+                 */
+                fn a() {}
+            "},
+        ),
+        // A bare carriage return at the end of the file.
+        (
+            Language::Rust,
+            indoc! {"
+                //! Alpha beta
+                //! gamma delta.\r"},
+            "//! Alpha beta gamma delta.",
+        ),
+        // A bare carriage return, which Rust refuses in a doc comment.
+        (
+            Language::Rust,
+            indoc! {"
+                /** Open the file. */
+                fn a() {}
+            "},
+            indoc! {"
+                /** Open the file. \r*/
+                fn a() {}
+            "},
+        ),
+        (
+            Language::Rust,
+            indoc! {"
+                /// Open the\r\r
+                /// file.\r
+                fn a() {}\r
+            "},
+            indoc! {"
+                /// Open the file.\r
+                fn a() {}\r
+            "},
+        ),
+        // A blank line keeps its bytes, a margin of stars with them.
+        (
+            Language::Rust,
+            indoc! {"
+                /**
+                 * Opens the
+                 * cache.
+                 *
+                 * Then stops.
+                 */
+                fn a() {}
+            "},
+            indoc! {"
+                /**
+                 * Opens the cache.
+
+                 * Then stops.
+                 */
+                fn a() {}
+            "},
+        ),
+        // Go reads an indented paragraph as a code block.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                Opens the cache
+                and the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                 Opens the cache
+                 and the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // A margin is the comment's own, even where every line has it.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                /*
+                Waits for it.
+
+                Opens the cache
+                and the timer.
+                */
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                /*
+                 Waits for it.
+
+                 Opens the cache and
+                 the timer.
+                */
+                func A() {}
+            "},
+        ),
+        // Go takes a paragraph of one line for a heading.
+        (
+            Language::Go,
+            indoc! {"
+                package a
+
+                // Waits for it.
+                //
+                // Retry Limits
+                //
+                // Stops at a minute.
+                func A() {}
+            "},
+            indoc! {"
+                package a
+
+                // Waits for it.
+                //
+                // Retry
+                // Limits
+                //
+                // Stops at a minute.
+                func A() {}
+            "},
+        ),
+    ];
+
+    /// Only a rewrap of prose is one.
+    #[test]
+    fn only_prose_is_rewrapped() {
+        for &(language, before, after) in NOT_REWRAPS {
+            assert!(!rewrap(language, before, after), "{language:?}: {after}");
+        }
     }
 
     /// A comment ending in a backslash does not continue the line, so the next line's

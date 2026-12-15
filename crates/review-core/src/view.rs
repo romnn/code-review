@@ -515,7 +515,7 @@ impl Counts {
         self.units += 1;
         *self.slot(standing) += 1;
         self.noise += usize::from(file.is_some_and(|file| file.noise.is_some()));
-        self.formatting_only += usize::from(unit.formatting_only);
+        self.formatting_only += usize::from(unit.formatting_only());
         self.moved += usize::from(unit.moved);
     }
 
@@ -968,7 +968,7 @@ impl RevisionView<'_> {
     pub fn standing(&self, id: UnitId) -> Result<Standing, Error> {
         let state = self.state(id)?;
         let unit = self.unit(id)?;
-        Ok(Standing::of(state, unit.formatting_only, self.policy))
+        Ok(Standing::of(state, unit.proof, self.policy))
     }
 }
 
@@ -981,7 +981,7 @@ impl Changes<'_> {
     /// Returns the same errors as [`Self::unit`].
     pub fn is_collapsed(&self, id: UnitId) -> Result<bool, Error> {
         let unit = self.unit(id)?;
-        Ok(unit.formatting_only || unit.moved || self.noise(id)?.is_some())
+        Ok(unit.formatting_only() || unit.moved || self.noise(id)?.is_some())
     }
 
     /// Returns why unit `id` is collapsed by default, or `None` when it is shown in full.
@@ -997,7 +997,7 @@ impl Changes<'_> {
         if let Some(category) = self.noise(id)? {
             return Ok(Some(Collapse::Noise(category)));
         }
-        if unit.formatting_only {
+        if unit.formatting_only() {
             return Ok(Some(Collapse::FormattingOnly));
         }
         if unit.moved

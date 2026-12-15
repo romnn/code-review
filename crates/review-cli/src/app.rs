@@ -41,7 +41,7 @@ fn app_options(options: &GlobalOptions, app: AppOptions) -> eyre::Result<review_
     }
     if options.no_auto_approve {
         eyre::bail!(
-            "--no-auto-approve needs a command; the app follows `[review] auto_approve_formatting`"
+            "--no-auto-approve needs a command; the app follows `[review]` in its configuration"
         );
     }
     Ok(review_tui::Options {

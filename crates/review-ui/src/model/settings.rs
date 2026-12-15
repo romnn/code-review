@@ -50,6 +50,8 @@ pub enum Choice {
     Approved(Approved),
     /// Whether proven formatting-only hunks count as approved without a mark.
     AutoApprove(bool),
+    /// Whether, with reformatting approved, a hunk that only rewraps comments counts too.
+    AutoApproveRewraps(bool),
     /// A code size in points.
     FontSize(u8),
 }
@@ -266,6 +268,18 @@ const OPTIONS: &[(&str, &str, &str, Choice)] = &[
         "every hunk needs a mark",
         Choice::AutoApprove(false),
     ),
+    (
+        "Comment rewraps",
+        "approved automatically",
+        "with reformatting, comments only rewrapped need no mark",
+        Choice::AutoApproveRewraps(true),
+    ),
+    (
+        "Comment rewraps",
+        "need review",
+        "a comment's moved line breaks need a mark",
+        Choice::AutoApproveRewraps(false),
+    ),
 ];
 
 /// The entries of every setting but the theme and the diff style, in order.
@@ -428,12 +442,10 @@ impl Model {
                 Some(Choice::Approved(approved)) => Some(approved),
                 _ => None,
             },
-            policy: match cursor {
-                Some(Choice::AutoApprove(on)) => Some(ReviewPolicy {
-                    auto_approve_formatting: on,
-                }),
-                _ => None,
-            },
+            policy: cursor
+                .as_ref()
+                .and_then(|choice| self.policy_of(choice))
+                .map(|(policy, ..)| policy),
         };
         self.preview(preview);
     }
@@ -482,9 +494,37 @@ impl Model {
                 wrap: *on,
                 ..applied.clone()
             },
-            Choice::Approved(_) | Choice::AutoApprove(_) | Choice::FontSize(_) => return None,
+            Choice::Approved(_)
+            | Choice::AutoApprove(_)
+            | Choice::AutoApproveRewraps(_)
+            | Choice::FontSize(_) => return None,
         };
         (look != *applied).then_some(look)
+    }
+
+    /// The policy an entry chooses over the one in use, when it chooses one, with the switch it
+    /// sets and to what.
+    fn policy_of(&self, choice: &Choice) -> Option<(ReviewPolicy, &'static str, bool)> {
+        let in_use = self.policy_in_use();
+        match *choice {
+            Choice::AutoApprove(on) => Some((
+                ReviewPolicy {
+                    auto_approve_formatting: on,
+                    ..in_use
+                },
+                "auto_approve_formatting",
+                on,
+            )),
+            Choice::AutoApproveRewraps(on) => Some((
+                ReviewPolicy {
+                    auto_approve_comment_rewraps: on,
+                    ..in_use
+                },
+                "auto_approve_comment_rewraps",
+                on,
+            )),
+            _ => None,
+        }
     }
 
     /// The code size a font size entry previews, when it differs from the one in use.
@@ -594,6 +634,9 @@ impl Model {
             Choice::Wrap(on) => applied.wrap == *on,
             Choice::Approved(approved) => self.approved_in_use() == *approved,
             Choice::AutoApprove(on) => self.policy_in_use().auto_approve_formatting == *on,
+            Choice::AutoApproveRewraps(on) => {
+                self.policy_in_use().auto_approve_comment_rewraps == *on
+            }
             Choice::FontSize(size) => {
                 (look::points_of(self.code_size_in_use()) - f32::from(*size)).abs() < 0.5
             }
@@ -712,10 +755,11 @@ impl Model {
             Choice::Approved(approved) => {
                 return self.apply_approved(*approved);
             }
-            Choice::AutoApprove(on) => {
-                return self.apply_policy(ReviewPolicy {
-                    auto_approve_formatting: *on,
-                });
+            Choice::AutoApprove(_) | Choice::AutoApproveRewraps(_) => {
+                if let Some((policy, key, on)) = self.policy_of(choice) {
+                    self.apply_policy(policy, key, on);
+                }
+                return;
             }
             Choice::Emphasis(on) => (
                 Look {
@@ -1060,23 +1104,29 @@ impl Model {
     }
 
     /// Decides under `policy` which units need the reviewer, keeping the reviewer's place, and
-    /// remembers it.
-    pub(super) fn apply_policy(&mut self, policy: ReviewPolicy) {
+    /// remembers the switch `key` chosen, `on`.
+    pub(super) fn apply_policy(&mut self, policy: ReviewPolicy, key: &'static str, on: bool) {
         if let Some(panel) = &mut self.settings_panel {
             panel.policy = policy;
         }
         self.settings.policy = policy;
         self.settings_transition(|this| this.set_policy(policy));
-        let what = if policy.auto_approve_formatting {
-            "Proven formatting-only hunks approved automatically"
-        } else {
-            "Formatting-only hunks need review"
+        let what = match (
+            policy.auto_approve_formatting,
+            policy.auto_approve_comment_rewraps,
+        ) {
+            (false, _) => "Formatting-only hunks need review",
+            (true, false) => "Proven formatting-only hunks approved automatically",
+            (true, true) => {
+                "Proven formatting-only hunks and comment rewraps approved automatically"
+            }
         };
+        // Only the switch chosen, so another window's stale view of the other never lands.
         self.remember(
             &[Remembered {
                 table: "review",
-                key: "auto_approve_formatting",
-                value: policy.auto_approve_formatting.into(),
+                key,
+                value: on.into(),
             }],
             what,
         );

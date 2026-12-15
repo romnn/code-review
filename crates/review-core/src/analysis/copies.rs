@@ -152,7 +152,7 @@ impl ScannedOrigins {
             let Some(chunk) = unit.chunk() else {
                 continue;
             };
-            if unit.formatting_only {
+            if unit.formatting_only() {
                 continue;
             }
             let added = split_lines(&chunk.added);
@@ -408,7 +408,7 @@ fn collect_chunk_evidence(
             bump(&mut entry.added);
             entry.head_from_chunks = head_from_chunks;
         }
-        if !unit.formatting_only && added.len() >= MIN_LINES {
+        if !unit.formatting_only() && added.len() >= MIN_LINES {
             has_copy_anchor |= added.iter().any(|line| anchorable(line));
         }
     }
@@ -621,7 +621,7 @@ impl BaseLines {
         let checkpoints = Checkpoints::new(cancelled);
         for (index, unit) in units.iter().enumerate() {
             check_cancelled(cancelled)?;
-            let (UnitKind::Chunk(chunk), false) = (&unit.kind, unit.formatting_only) else {
+            let (UnitKind::Chunk(chunk), false) = (&unit.kind, unit.formatting_only()) else {
                 continue;
             };
             let lines = split_lines(&chunk.added);
@@ -797,7 +797,7 @@ mod tests {
     };
     use crate::analysis::base_index::SharedBaseIndex;
     use crate::analysis::build::analyze_diff;
-    use crate::analysis::{Alignment, Chunk, EntrySide, FileChange, Unit, UnitKind};
+    use crate::analysis::{Alignment, Chunk, EntrySide, FileChange, Proof, Unit, UnitKind};
     use crate::git::{ChangeStatus, MAX_TEXT_BLOB_BYTES, Repo};
     use crate::ids::ObjectId;
     use crate::testing::{committed, git, stage_mode_bytes};
@@ -814,7 +814,7 @@ mod tests {
             .map(|chunk| Unit {
                 file: 0,
                 kind: UnitKind::Chunk(chunk),
-                formatting_only: false,
+                proof: Proof::Unproven,
                 moved: false,
             })
             .collect()

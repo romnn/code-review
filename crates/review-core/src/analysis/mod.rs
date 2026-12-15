@@ -69,8 +69,9 @@ impl<'a> Checkpoints<'a> {
 /// move with edits ([`Move::edits`]), version 18 the moves chosen together, with the digest of
 /// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]). Version 19 requires
 /// a witness line for each move. Version 20 selects chains that pair a witness and counts
-/// every eligible path when checking whether a copy has one origin.
-pub const ANALYSIS_FORMAT: u32 = 21;
+/// every eligible path when checking whether a copy has one origin. Version 22 records each
+/// unit's [`Proof`], a rewrap of comments included.
+pub const ANALYSIS_FORMAT: u32 = 22;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
@@ -235,6 +236,21 @@ impl LineRange {
     }
 }
 
+/// What a change is proven to be, weakest first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof {
+    /// Nothing: an ordinary change.
+    #[default]
+    Unproven,
+    /// Formatting but for where some comments' lines break: their words stay in order, and
+    /// only comments that read as prose rewrap. A policy counts it as formatting only by opting
+    /// in, since a line break can change what a reader takes from a comment.
+    Rewrap,
+    /// Formatting only, by the syntax trees.
+    Formatting,
+}
+
 /// A review unit: the atomic unit of review state within one revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unit {
@@ -242,15 +258,21 @@ pub struct Unit {
     pub file: usize,
     /// What changed.
     pub kind: UnitKind,
-    /// Whether the change is proven formatting-only, by its file's whole-file proof or, for a
-    /// chunk, by its own.
-    pub formatting_only: bool,
+    /// What the change is proven to be: formatting-only, by its file's whole-file proof or, for
+    /// a chunk, by its own, or failing that only a rewrap of comments.
+    pub proof: Proof,
     /// Whether one plain move covers every changed line of this unit, so acknowledging that move
     /// marks it.
     pub moved: bool,
 }
 
 impl Unit {
+    /// Whether the change is proven formatting-only, not only a rewrap of comments.
+    #[must_use]
+    pub fn formatting_only(&self) -> bool {
+        self.proof == Proof::Formatting
+    }
+
     /// Returns the chunk, if this unit is one.
     #[must_use]
     pub fn chunk(&self) -> Option<&Chunk> {

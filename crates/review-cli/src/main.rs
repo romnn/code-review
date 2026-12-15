@@ -70,9 +70,10 @@ pub struct GlobalOptions {
     /// When to color text output.
     #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
     color: ColorChoice,
-    /// Count proven formatting-only units as needing review, whatever the configuration file
-    /// says; otherwise `cr` follows `[review] auto_approve_formatting` there, as the apps do,
-    /// and approves them automatically, without a mark, unless it is false.
+    /// Count proven formatting-only units and rewraps of comments as needing review, whatever
+    /// the configuration file says; otherwise `cr` follows `[review] auto_approve_formatting`
+    /// and `auto_approve_comment_rewraps` there, as the apps do, and approves them
+    /// automatically, without a mark, where they are on.
     #[arg(long, global = true)]
     no_auto_approve: bool,
     /// The configuration file the apps share with `cr`, instead of

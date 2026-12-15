@@ -4,6 +4,7 @@
 use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
+use review_core::analysis::Proof;
 use review_core::{MarkVerdict, ReviewPolicy, Standing, UnitState, Verdict};
 
 use crate::common::{TestRepo, find, mark_all, refresh, summaries};
@@ -11,6 +12,7 @@ use crate::common::{TestRepo, find, mark_all, refresh, summaries};
 /// The policy of a front end that approves proven formatting-only units automatically.
 const AUTO_APPROVE: ReviewPolicy = ReviewPolicy {
     auto_approve_formatting: true,
+    auto_approve_comment_rewraps: false,
 };
 
 /// A Rust file whose call re-wraps (proven formatting-only) beside one real edit.
@@ -188,7 +190,7 @@ fn unproven_whitespace_changes_are_not_approved() -> eyre::Result<()> {
             .chunk()
             .is_some_and(|chunk| chunk.whitespace_only)
     );
-    assert!(!dedent.unit.formatting_only);
+    assert!(!dedent.unit.formatting_only());
     assert_that!(view.standing(dedent.id)?, eq(Standing::Open));
     assert_that!(view.status().total.auto_approved, eq(0));
     Ok(())
@@ -216,7 +218,7 @@ fn a_revision_without_the_proof_needs_review() -> eyre::Result<()> {
     let view = history.view_under(second, AUTO_APPROVE)?;
     let units = summaries(&history, second)?;
     let rewrap = find(&units, "delta")?;
-    assert!(!rewrap.unit.formatting_only);
+    assert!(!rewrap.unit.formatting_only());
     assert_that!(view.standing(rewrap.id)?, eq(Standing::Open));
     assert_that!(view.status().total.auto_approved, eq(0));
     // The first revision still reads as it did.
@@ -678,5 +680,95 @@ fn the_same_reformatting_in_two_languages_follows_the_policy() -> eyre::Result<(
         .map(|unit| view.standing(unit.id))
         .collect::<Result<_, _>>()?;
     assert_eq!(standings, [Standing::Reviewed(Verdict::Accepted); 2]);
+    Ok(())
+}
+
+/// The policy of a front end that also approves rewraps of comments automatically.
+const AUTO_APPROVE_REWRAPS: ReviewPolicy = ReviewPolicy {
+    auto_approve_formatting: true,
+    auto_approve_comment_rewraps: true,
+};
+const WRAPPED_COMMENT: &str = indoc! {"
+        // Each retry waits twice as long as the last one. The scheduler caps
+        // the wait at a minute.
+"};
+const REWRAPPED_COMMENT: &str = indoc! {"
+        // Each retry waits twice as long as the last one.
+        // The scheduler caps the wait at a minute.
+"};
+
+/// Where unit `needle` of the latest revision stands where formatting-only changes are
+/// approved automatically, without and with rewraps of comments, and its state.
+fn rewrap_standings(
+    review: &review_core::Review,
+    needle: &str,
+) -> eyre::Result<(Standing, Standing, UnitState, Proof)> {
+    let history = review.history()?;
+    let latest = history
+        .current()
+        .ok_or_else(|| eyre::eyre!("no revision"))?;
+    let units = summaries(&history, latest)?;
+    let unit = find(&units, needle)?;
+    Ok((
+        history
+            .view_under(latest, AUTO_APPROVE)?
+            .standing(unit.id)?,
+        history
+            .view_under(latest, AUTO_APPROVE_REWRAPS)?
+            .standing(unit.id)?,
+        unit.state,
+        history.view(latest)?.unit(unit.id)?.proof,
+    ))
+}
+
+/// A comment only rewrapped against the base is approved automatically only where the policy
+/// opts in to rewraps; no mark is written for it.
+#[test]
+fn a_rewrapped_comment_is_approved_only_by_opting_in() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("src/main.rs", &with_call(WRAPPED_COMMENT))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/main.rs", &with_call(REWRAPPED_COMMENT))?;
+    repo.commit("rewrap the comment")?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    let (formatting, rewraps, state, proof) = rewrap_standings(&review, "scheduler")?;
+    assert_that!(proof, eq(Proof::Rewrap));
+    assert_that!(formatting, eq(Standing::Open));
+    assert_that!(rewraps, eq(Standing::AutoApproved));
+    assert_that!(state, eq(UnitState::New));
+    Ok(())
+}
+
+/// A comment only rewrapped since its review counts as reviewed with the review's verdict only
+/// where the policy opts in to rewraps.
+#[test]
+fn a_comment_rewrapped_since_review_counts_only_by_opting_in() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write("src/main.rs", BEFORE_CALL)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("src/main.rs", &with_call(WRAPPED_COMMENT))?;
+    repo.commit("add a comment")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+    repo.write("src/main.rs", &with_call(REWRAPPED_COMMENT))?;
+    repo.commit("rewrap the comment")?;
+    refresh(&review)?;
+    let (formatting, rewraps, state, _) = rewrap_standings(&review, "scheduler")?;
+    assert_that!(formatting, eq(Standing::Changed));
+    assert_that!(rewraps, eq(Standing::Reviewed(Verdict::Accepted)));
+    assert!(
+        matches!(
+            state,
+            UnitState::ChangedSinceReviewed {
+                reformatted: Proof::Rewrap,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
     Ok(())
 }

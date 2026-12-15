@@ -87,7 +87,7 @@ fn a_new_review_aligns_lines_by_code() -> eyre::Result<()> {
         })
         .collect();
     assert!(!first.is_empty());
-    assert!(first.iter().all(|unit| unit.unit.formatting_only
+    assert!(first.iter().all(|unit| unit.unit.formatting_only()
         && unit.removed.contains("The first entry")
         && unit.added.contains("The first entry")));
     assert!(
@@ -137,7 +137,7 @@ fn a_review_an_earlier_version_stored_keeps_its_chunks() -> eyre::Result<()> {
             .iter()
             .any(|unit| unit.added.contains("The first entry"))
     );
-    assert!(units.iter().all(|unit| !unit.unit.formatting_only));
+    assert!(units.iter().all(|unit| !unit.unit.formatting_only()));
     mark_all(&review, revision, MarkVerdict::Accepted)?;
     // The cache holds the analysis aligned by code again, which the review must set aside.
     std::fs::write(&analysis, aligned_by_code)?;

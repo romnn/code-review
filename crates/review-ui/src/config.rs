@@ -38,6 +38,8 @@
 //!
 //! [review]
 //! auto_approve_formatting = true  # proven formatting-only hunks count as approved, unmarked
+//! auto_approve_comment_rewraps = false  # with it, so do hunks that only move where comments'
+//!                   # lines break, their words in the same order
 //! live = true       # a review of the working tree follows it as it changes; without it, r
 //!                   # captures it again
 //!
@@ -73,6 +75,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use review_core::ReviewPolicy;
 use serde::Deserialize;
 
 use crate::panes::SidebarWidth;
@@ -83,28 +86,40 @@ const POINTS_PER_INCH: f32 = 72.0;
 const PIXELS_PER_INCH: f32 = 96.0;
 
 /// The defaults for a configuration file that cannot be read whole, keeping its
-/// `[review] auto_approve_formatting` as `cr` reads it: that section alone, so a mistake
-/// elsewhere leaves it standing, and automatic approval off when even that cannot be read.
+/// `[review] auto_approve_formatting` and `auto_approve_comment_rewraps` as `cr` reads them:
+/// that section alone, so a mistake elsewhere leaves them standing, and automatic approval off
+/// when even that cannot be read.
 ///
 /// A broken file thus never approves units the reviewer may have asked to review, and the apps
 /// and `cr`, which reads only that section, agree on which units need the reviewer.
 #[must_use]
 pub fn fallback(path: &Path) -> Config {
-    let auto_approve_formatting = std::fs::read_to_string(path)
+    let defaults = Config::default();
+    let policy = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|file| match file.get("review") {
-            None => Some(true),
-            Some(review) => match review.as_table()?.get("auto_approve_formatting") {
-                None => Some(true),
+        .and_then(|file| {
+            let Some(review) = file.get("review") else {
+                return Some(defaults.policy);
+            };
+            let review = review.as_table()?;
+            let switch = |key: &str, default: bool| match review.get(key) {
+                None => Some(default),
                 Some(value) => value.as_bool(),
-            },
+            };
+            Some(ReviewPolicy {
+                auto_approve_formatting: switch(
+                    "auto_approve_formatting",
+                    defaults.policy.auto_approve_formatting,
+                )?,
+                auto_approve_comment_rewraps: switch(
+                    "auto_approve_comment_rewraps",
+                    defaults.policy.auto_approve_comment_rewraps,
+                )?,
+            })
         })
-        .unwrap_or(false);
-    Config {
-        auto_approve_formatting,
-        ..Config::default()
-    }
+        .unwrap_or(ReviewPolicy::MARKS_ONLY);
+    Config { policy, ..defaults }
 }
 
 /// The default code size in points, matching a 13-point terminal font.
@@ -263,6 +278,7 @@ struct ThemeSection {
 #[serde(deny_unknown_fields)]
 struct ReviewSection {
     auto_approve_formatting: Option<bool>,
+    auto_approve_comment_rewraps: Option<bool>,
     live: Option<bool>,
 }
 
@@ -619,9 +635,8 @@ pub struct Config {
     pub token_emphasis: bool,
     /// Whether long lines of code wrap onto more rows of the diff rather than pan sideways.
     pub wrap: bool,
-    /// Whether proven formatting-only units count as approved without a mark; see
-    /// [`review_core::Standing`].
-    pub auto_approve_formatting: bool,
+    /// Which units count as approved without a mark; see [`review_core::Standing`].
+    pub policy: ReviewPolicy,
     /// Whether language servers may start, for go to definition; off keeps them from ever
     /// running, at the cost of that lookup.
     pub language_servers: bool,
@@ -661,7 +676,10 @@ impl Default for Config {
             theme: None,
             token_emphasis: true,
             wrap: false,
-            auto_approve_formatting: true,
+            policy: ReviewPolicy {
+                auto_approve_formatting: true,
+                auto_approve_comment_rewraps: false,
+            },
             language_servers: true,
             live: true,
             tui_mouse: Ok(Mouse::default()),
@@ -1021,10 +1039,16 @@ pub fn parse(text: &str) -> Result<Config, String> {
         theme: file.theme.name,
         token_emphasis: file.diff.token_emphasis.unwrap_or(defaults.token_emphasis),
         wrap: file.diff.wrap.unwrap_or(defaults.wrap),
-        auto_approve_formatting: file
-            .review
-            .auto_approve_formatting
-            .unwrap_or(defaults.auto_approve_formatting),
+        policy: ReviewPolicy {
+            auto_approve_formatting: file
+                .review
+                .auto_approve_formatting
+                .unwrap_or(defaults.policy.auto_approve_formatting),
+            auto_approve_comment_rewraps: file
+                .review
+                .auto_approve_comment_rewraps
+                .unwrap_or(defaults.policy.auto_approve_comment_rewraps),
+        },
         language_servers: file.lsp.enabled.unwrap_or(defaults.language_servers),
         live: file.review.live.unwrap_or(defaults.live),
         tui_mouse: parse_tui(file.tui),
@@ -1874,19 +1898,23 @@ NextHunk = [\"j\"]
         assert_eq!(path(Some(Path::new("relative")), None), None);
     }
 
-    /// Proven formatting-only hunks are approved automatically unless `[review]` turns it off;
-    /// a misspelled key is an error rather than silently keeping the default.
+    /// Proven formatting-only hunks are approved automatically unless `[review]` turns it off,
+    /// and comment rewraps only where it turns them on; a misspelled key is an error rather
+    /// than silently keeping the default.
     #[test]
     fn formatting_is_approved_automatically_by_default() {
-        assert!(parse("").unwrap().auto_approve_formatting);
-        assert!(
-            !parse(indoc! {"
-                [review]
-                auto_approve_formatting = false
-            "})
-            .unwrap()
-            .auto_approve_formatting
-        );
+        let unconfigured = parse("").unwrap().policy;
+        assert!(unconfigured.auto_approve_formatting);
+        assert!(!unconfigured.auto_approve_comment_rewraps);
+        let policy = parse(indoc! {"
+            [review]
+            auto_approve_formatting = false
+            auto_approve_comment_rewraps = true
+        "})
+        .unwrap()
+        .policy;
+        assert!(!policy.auto_approve_formatting);
+        assert!(policy.auto_approve_comment_rewraps);
         assert!(
             parse(indoc! {"
                 [review]
@@ -1896,9 +1924,9 @@ NextHunk = [\"j\"]
         );
     }
 
-    /// A file the apps cannot read whole keeps `[review] auto_approve_formatting` as `cr` reads
-    /// it: a mistake in another section leaves it standing, and a file that is not TOML turns
-    /// automatic approval off.
+    /// A file the apps cannot read whole keeps `[review]`'s switches as `cr` reads them: a
+    /// mistake in another section leaves them standing, and a file that is not TOML, or a
+    /// switch that is not one, turns automatic approval off.
     #[test]
     fn a_broken_file_keeps_the_review_setting_as_cr_reads_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1906,30 +1934,52 @@ NextHunk = [\"j\"]
         let fallback = |text: &str| {
             std::fs::write(&path, text).unwrap();
             assert!(load(&path).is_err(), "{text:?} is broken for the apps");
-            fallback(&path).auto_approve_formatting
+            fallback(&path).policy
         };
+        let on = |policy: ReviewPolicy| policy.auto_approve_formatting;
         // The misspelled keys are deliberate: an unknown key makes the apps reject the file.
         // spellcheck:ignore-start
-        assert!(!fallback(indoc! {"
+        assert!(!on(fallback(indoc! {"
             [review]
             auto_approve_formatting = false
             [diff]
             contex = 5
-        "}));
-        assert!(fallback(indoc! {"
+        "})));
+        assert!(on(fallback(indoc! {"
             [diff]
             contex = 5
-        "}));
-        assert!(!fallback(indoc! {"
+        "})));
+        assert!(!on(fallback(indoc! {"
             [review
             auto_approve_formatting = true
-        "}));
-        assert!(!fallback(indoc! {"
+        "})));
+        assert!(!on(fallback(indoc! {"
             [review]
             auto_approve_formatting = 1
             [diff]
             contex = 5
-        "}));
+        "})));
+        assert_eq!(
+            fallback(indoc! {"
+                [review]
+                auto_approve_comment_rewraps = true
+                [diff]
+                contex = 5
+            "}),
+            ReviewPolicy {
+                auto_approve_formatting: true,
+                auto_approve_comment_rewraps: true,
+            }
+        );
+        assert_eq!(
+            fallback(indoc! {"
+                [review]
+                auto_approve_comment_rewraps = \"yes\"
+                [diff]
+                contex = 5
+            "}),
+            ReviewPolicy::MARKS_ONLY
+        );
         // spellcheck:ignore-end
     }
 
