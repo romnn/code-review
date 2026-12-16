@@ -57,6 +57,12 @@
   marks, folds and updates, in both unified and side-by-side layouts.
 - Opening a review again lands at the hunk it was quit on in a large file too, rather than at
   the file's first hunk that needs review.
+- A formatter breaking a list onto several lines and adding a trailing comma, or joining it and
+  removing one, is reformatting only: in Rust parameters, arguments, arrays and struct literals,
+  JavaScript and TypeScript arguments, parameters, objects and arrays, and Python arguments,
+  lists and dictionaries. A comma that can change meaning stays a change to review: in a Rust
+  item under an attribute other than a bare `cfg`, in a macro, in a tuple or a subscript, and
+  next to a comment. Cached analyses are recomputed once.
 
 ## v0.3.0
 
