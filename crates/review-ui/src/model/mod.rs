@@ -70,6 +70,8 @@ mod preview;
 mod pulls;
 mod quit;
 mod remember;
+#[cfg(test)]
+mod scenarios;
 mod search;
 mod select;
 mod selected;

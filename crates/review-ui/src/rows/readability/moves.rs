@@ -441,9 +441,9 @@ fn adr_6_wrap_shows_once_in_seven_rows() {
         [
             "~     [item(]ThreadItem[Variant]::Reasoning(Box::new(",
             "~         ReasoningThreadItem {",
-            "~             content: Some(Vec::new()),",
-            "~             id: id.to_owned(),",
-            "~             summary: Some(summary.iter().map(|&line| line.to_owned()).collect()),",
+            "≈             content: Some(Vec::new()),",
+            "≈             id: id.to_owned(),",
+            "≈             summary: Some(summary.iter().map(|&line| line.to_owned()).collect()),",
             "~         }[,]",
             "~     [)]))",
         ]
@@ -1236,7 +1236,7 @@ fn a_bridge_never_crosses_code_that_stayed() {
         [
             "↗ moved to b.rs:3–5",
             "+     [if !]entries.[is_empty]() [{]",
-            r#"~         audit("process", entries.len());"#,
+            r#"≈         audit("process", entries.len());"#,
             "↗ moved to b.rs:7–9",
             "+     }",
         ]

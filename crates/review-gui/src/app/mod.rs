@@ -1012,7 +1012,6 @@ mod frame_tests {
             data_dir: None,
             demo: true,
             demo_dir: Some(demo_dir),
-            demo_fixture: None,
             demo_revision: None,
             xdg_data_home: None,
             config: None,

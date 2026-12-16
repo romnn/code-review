@@ -32,7 +32,7 @@ mod once;
 mod pairs;
 mod present;
 #[cfg(test)]
-mod readability;
+pub(crate) mod readability;
 mod view;
 mod words;
 mod wrap;

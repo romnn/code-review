@@ -79,7 +79,7 @@ pub fn group_by_kind(
             .bin
             .split_once(':')
             .map_or(line.bin.as_str(), |(kind, _)| kind);
-        groups.movement(kind.to_owned()).or_default().push(line);
+        groups.entry(kind.to_owned()).or_default().push(line);
     }
     groups
 }

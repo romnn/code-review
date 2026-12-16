@@ -59,11 +59,8 @@ impl Context {
                 review_core::demo::DemoPaths::in_project,
                 review_core::demo::DemoPaths::under,
             );
-            let fixture = options
-                .demo_fixture
-                .clone()
-                .unwrap_or_else(review_core::demo::fixture_dir);
-            let review = review_core::demo::prepare(&paths, &fixture, request)?;
+            let review =
+                review_core::demo::prepare(&paths, &review_core::demo::fixture_dir(), request)?;
             return Ok(Self {
                 data_dir: paths.data,
                 repo_dir: paths.repo,

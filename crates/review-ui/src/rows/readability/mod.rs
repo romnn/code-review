@@ -6,10 +6,11 @@
 //! each with the words it marks in `[]` and, on a line shown once, its deleted text in `{}`.
 //! Side by side, a row is its left line and its right line on either side of `│`, padding as
 //! `·`.
+//! A line the proof shows is only reformatted reads `≈`, as it is drawn.
 //! A move's note and a copy's read as their text.
-//! A unit's header reads as `@`, its fold and state glyphs, its scopes, its lines where it shows
-//! them and its tag, such as `@ ▾ ↻ fn apply (changed since revision 1)`, and a gap as `──` and
-//! its text; the layout laws over `tests/scenarios/` spell them, and [`spelled`] leaves them out.
+//! A unit's header reads as `@`, its state's glyph and [`header_text`], such as
+//! `@ ↻ fn apply (changed since revision 1)`, and a gap's or a folded unit's rule as `──` and
+//! its label; the layout laws spell them, and [`spelled`] leaves them out.
 
 use std::ops::Range;
 
@@ -18,11 +19,11 @@ use review_core::analysis::{Chunk, Edit, EditKind, LineRange};
 use review_core::{MoveScript, RevisionView};
 
 use super::{
-    Body, Cell, Folds, Layout, OldLines, Presentation, Pusher, Row, RowKind, build, present,
+    Body, Cell, Folds, Layout, Note, OldLines, Presentation, Pusher, Row, RowKind, build, present,
 };
 
+pub(crate) mod laws;
 mod moves;
-mod scenarios;
 use crate::config::{DiffLayout, DiffView};
 
 /// A review changing `base` to `head`, in a temporary directory that lives as long as the
@@ -113,10 +114,10 @@ fn spelled(layout: &Layout) -> Vec<String> {
         .collect()
 }
 
-/// A row spelled out: code as the readability fixtures spell it, a header as `@` with what it
-/// draws (fold, state, scope, its lines where it shows them, and its tag), a gap as `──` and its
-/// text, and any other note as its text.
-fn spelled_row(row: &Row<'_>) -> String {
+/// A row spelled out: code as the readability fixtures spell it, a header as `@`, its state's
+/// glyph and [`header_text`], a gap's or a folded unit's rule as `──` and its label, and any
+/// other note as its text.
+pub(crate) fn spelled_row(row: &Row<'_>) -> String {
     let note = match &row.body {
         Body::Code(cell) => return cell_text(cell),
         Body::Pair(pair) => {
@@ -130,36 +131,41 @@ fn spelled_row(row: &Row<'_>) -> String {
     };
     match note.kind {
         RowKind::Header => {
-            let fold = if note.folded { "▸" } else { "▾" };
-            let glyph = note.badge.map(|badge| {
+            let glyph = note.badge.map_or("", |badge| {
                 let (_, glyph) = crate::paint::annotation::badges_glyph(&[badge]);
                 glyph
             });
-            // As the header paints it: the lines only while the code is folded away or no
-            // scope names it.
-            let lines = (note.folded || note.scope.is_none()).then_some(note.text.as_str());
-            let tag = note.tag.as_ref().map(|tag| format!("({tag})"));
-            [
-                Some("@"),
-                Some(fold),
-                glyph,
-                note.scope.as_deref(),
-                lines,
-                tag.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ")
+            format!("@ {glyph} {}", header_text(note))
         }
-        RowKind::Gap => format!("── {}", note.text),
+        RowKind::Gap | RowKind::Fold => format!("── {}", note.rule_label()),
         _ => note.text.clone(),
     }
+}
+
+/// What a unit's header says, as it paints it but for its glyphs: its scopes, its lines only
+/// where no scope names it, and its tag.
+pub(crate) fn header_text(note: &Note) -> String {
+    let lines = note.scope.is_none().then_some(note.text.as_str());
+    let tag = note.tag.as_ref().map(|tag| format!("({tag})"));
+    [note.scope.as_deref(), lines, tag.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A line of code, its sign before it and its marks spelled out.
 fn cell_text(cell: &Cell) -> String {
     let sign = match cell.kind {
+        RowKind::Removed
+        | RowKind::NestedOld
+        | RowKind::Added
+        | RowKind::NestedNew
+        | RowKind::Edited
+            if cell.quiet =>
+        {
+            '≈'
+        }
         RowKind::Removed => '-',
         RowKind::Added => '+',
         RowKind::Edited => '~',

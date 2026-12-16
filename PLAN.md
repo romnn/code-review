@@ -1710,18 +1710,21 @@ it, muted, so it never reads as code.
   its color does on the editor, counted up to 3:1.
 - **Layout laws.** Three rules of the visual grammar hold for every layout, whatever the units
   the engine made, since a header follows the reviewer's reading of the code rather than the
-  engine's unit boundaries:
-  - no header row splits code whose lines are adjacent in the file;
-  - no header's text appears twice in one block (the rows between two gaps or file edges);
-  - the nearest header above every row of code belongs to that row's own unit, or there is
-    none.
+  engine's unit boundaries. A block here is the rows between two rules that leave file lines
+  out (a gap's or a folded unit's) or a file's edges; the air between rows ends none.
+  - No header row splits code whose lines are adjacent in a version of the file: the base, the
+    head, or the head as it was reviewed.
+  - No header's text, its scopes, lines and tag, appears twice in one block, whatever state its
+    glyph shows.
+  - The nearest header above every row of code in its block, unchanged context included,
+    belongs to that row's own unit, or there is none.
 
-  `rows::readability::scenarios` checks them in the hunks view, unified, with the default folds
-  and policy, over every scenario under `tests/scenarios/` at each of its revisions, and reports
-  every break with its rows. A scenario is a demo fixture (see "Demo review") of one realistic
-  change, whose manifest also says what the author did (`intent`), the edits a reviewer must
-  notice (`edits`) and how a careful reviewer would want it shown (`want`); a new scenario is
-  checked with no new test code.
+  `model::scenarios` checks them on the rows the model lays out for each changed file in the
+  hunks view, unified, with the default density, folds and policy, over every scenario under
+  `tests/scenarios/` at each of its revisions, reports every break with its rows, and pins what
+  each scenario must show. A scenario is a fixture in the demo's format (see "Demo review") of
+  one realistic change, whose manifest also says what the author did (`intent`), the edits a
+  reviewer must notice (`edits`) and how a careful reviewer would want it shown (`want`).
 - **Diff styles.** How a diff is colored is independent of the theme: a diff style is a named
   bundle of syntax colors (on or off), what changed lines are drawn on (`none`, `muted`, faded
   toward the editor background, or `bold`), and whether a change bar marks changed lines in
@@ -2350,10 +2353,10 @@ changes, changed images (pixels changed at one size, a resize, an added image, a
 that became an animation), a changed PDF (a page whose text changed, an inserted page and two
 pages that swapped), deletion-only chunks and noise. `--demo` rebuilds it and opens revision 1, and
 `--demo-revision N` advances to revision N keeping marks, in `cr`, review-gui and review-tui
-alike. It is the shared fixture for every front end. The hidden `--demo-fixture <dir>`
-(`CODE_REVIEW_DEMO_FIXTURE`) builds the demo from another fixture in the same format, such as a
-scenario under `tests/scenarios/`, where only the manifest and its trees are required: without
-`walkthrough.json`, `marks.json` or `pr.json` it has no walkthrough, no marks or no pull request.
+alike. It is the shared fixture for every front end. `review_core::demo::prepare` builds any
+fixture in this format, as the scenarios under `tests/scenarios/` are; only the manifest and its
+trees are required: without `walkthrough.json`, `marks.json` or `pr.json` a fixture has no
+walkthrough, no marks or no pull request.
 
 ### QA harness
 

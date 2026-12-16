@@ -45,10 +45,6 @@ pub struct Options {
     /// own, so other front ends' demos cannot reset theirs.
     #[arg(long, env = "CODE_REVIEW_DEMO_DIR", hide = true)]
     pub demo_dir: Option<PathBuf>,
-    /// The fixture the demo is built from, instead of the built-in one, such as a scenario
-    /// under `tests/scenarios/`.
-    #[arg(long, env = "CODE_REVIEW_DEMO_FIXTURE", hide = true)]
-    pub demo_fixture: Option<PathBuf>,
     /// Open the built-in demo, recording its revisions up to this one and keeping marks.
     #[arg(long, value_name = "N", conflicts_with_all = ["demo", "target", "worktree"])]
     pub demo_revision: Option<u32>,
@@ -303,7 +299,7 @@ fn open_review(
                 .demo_dir
                 .as_deref()
                 .map_or_else(DemoPaths::in_project, DemoPaths::under),
-            &options.demo_fixture.clone().unwrap_or_else(fixture_dir),
+            &fixture_dir(),
             request,
         )?;
         if no_prompts {
