@@ -30,7 +30,7 @@ use tree_sitter::{Node, Parser, Tree};
 mod insertion;
 mod placement;
 
-pub(crate) use insertion::Insertion;
+pub(crate) use insertion::{Insertion, takes_insertions};
 pub(crate) use placement::Pair;
 
 /// A language with a validated formatting-equivalence predicate.

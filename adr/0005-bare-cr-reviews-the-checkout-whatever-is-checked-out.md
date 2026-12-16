@@ -134,8 +134,13 @@ the work has landed.
   a JSX tag with their comments, in those lines.
   Then the units beside them keep their marks though their context changed, and so do the
   pieces of an approved change they cut, so only the inserted lines need review.
-  A comment or a Rust attribute before the run, a Rust attribute in it, a literal or macro
-  token tree around it, or a second edit anywhere in the file proves nothing.
+  The proof places those lines itself, so they need no placement key, and the construct
+  around them may now reach past them.
+  A comment or a Rust attribute before the run, a Rust attribute or a Python `global` or
+  `nonlocal` in it, a comment ending it before a retained attribute, a run that displaces or
+  joins a directive prologue or docstring, a character the language does not take for
+  whitespace beside it, a literal or macro token tree around it, or a second edit anywhere in
+  the file proves nothing.
   A parse error proves nothing about the constructs it breaks before the unit, so the unit
   reopens; one inside another statement or after the unit leaves its key alone. Languages
   without a syntax tree keep the rule of the text.

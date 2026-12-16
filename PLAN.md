@@ -849,8 +849,10 @@ branch when one exists. Otherwise it is the last revision recorded.
    Beside items inserted in one place, as item 6 proves them, a unit of a file whose base entry,
    head path, mode and language stay needs instead the same change, its base footprint mapped
    exactly, distinguishable, and head lines that are the insertion's image of its older ones:
-   the inserted lines may fall in its context, which is otherwise as it was. An insertion point
-   at the insertion's place could stand on either side of the inserted lines, so it has no image.
+   the inserted lines may fall in its context, which is otherwise as it was. The proof places
+   its head lines, so it needs no placement key: the construct around them may now reach past
+   them, as a function body does that a statement is appended to. An insertion point at the
+   insertion's place could stand on either side of the inserted lines, so it has no image.
 
    It is **changed** when the change differs and its head lines are placed alike. An equal change
    whose position or surroundings are not trusted, and any change not placed alike, is reviewed
@@ -887,17 +889,25 @@ branch when one exists. Otherwise it is the last revision recorded.
      consecutive complete children of one matched parent in the inserted lines that the
      **insertion table** lets an insertion add: statements of a block in Rust, Python,
      JavaScript and TypeScript, and a JSX tag's attributes with the comments beside them. A run
-     is never all comments, never holds a Rust attribute and never follows a comment or a Rust
-     attribute, which would then belong to the inserted code. Literals and macro token trees
-     take nothing. The rest of the inserted lines hold no token. Positions are checked on tokens
-     only, so a Python block may start at a statement inserted first in it.
+     is never all comments, never holds a Rust attribute or a Python `global` or `nonlocal`,
+     which decide where a name binds throughout the function, before them too, never follows a
+     comment or a Rust attribute, which would then belong to the inserted code, and never ends
+     in a comment right before a retained attribute, which it would then belong to, as a
+     `// @ts-ignore` does. A block's leading string statements, a JavaScript directive prologue
+     or a Python docstring, keep their number: nothing is inserted before or among them, and no
+     string statement joins them. Literals and macro token trees take nothing. The rest of the
+     inserted lines is whitespace between tokens by the language's own definition, which
+     tree-sitter's extras are wider than. Positions are checked on tokens only, so a Python
+     block may start at a statement inserted first in it.
 
    Then, where the successors cut the re-indent's base lines into ordered runs, each successor
    that is the same change of its run, its head lines the insertion's image of the older head's
-   there and its change distinguishable, is a piece, its head lines placed alike; a successor
-   that holds inserted lines is reviewed whole. The units beside the insertion carry by the
-   same proof, so only the inserted lines need review. The proof runs once per pair of heads
-   and keeps only where the lines went in and how many. Accepted needless reopens: lines that
+   there and its change distinguishable, is a piece, which the proof places without a key; a
+   successor that holds inserted lines is reviewed whole. The units beside the insertion carry
+   by the same proof, so only the inserted lines need review. The proof runs once per pair of
+   heads in each language, as two languages read the same text into different trees, keeps
+   only where the lines went in and how many, and is not tried in a language whose table names
+   no list. Accepted needless reopens: lines that
    fit two places, such as one blank line becoming a call between two blank lines; any other edit to the file in the same revision,
    however distant, which leaves no image of every line; an insertion at a deletion's insertion
    point; comments inserted alone or in a block; Go, whose statements end in tokens of their
@@ -957,7 +967,8 @@ changed its base lines in the two bases, are **placed alike**. Otherwise a one-t
 `untrusted` and a piece `ambiguous`, and the unit shows whole. Placement is checked last, only
 under the current rules, and skipped where nothing can have moved or nothing can be parsed:
 identical files, a side whose two versions are the same object, file units, and files without a
-language, which keep the rule of the text.
+language, which keep the rule of the text. A link the insertion proof grants needs no key: the
+proof's lockstep walk of the two trees is the evidence of place.
 
 A range of lines in a tree without parse errors has a **placement key**
 (`review-core/src/syntax/placement.rs`). Its **partial nodes** are the nodes that overlap it

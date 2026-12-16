@@ -21,13 +21,20 @@
 //!   with.
 //!   A run is never all comments, and never follows a child that belongs to what follows it, a
 //!   comment or a Rust attribute, which would then belong to the inserted code; a Rust attribute
-//!   is never inserted, as it would belong to the code after it.
-//!   The rest of the inserted lines hold no token.
+//!   is never inserted, as it would belong to the code after it, and neither is a Python
+//!   `global` or `nonlocal`, which decides where a name binds throughout the function.
+//!   A run never ends in a comment right before a retained item, which it would belong to, as a
+//!   `// @ts-ignore` does.
+//!   A list's leading string statements, a JavaScript directive prologue or a Python docstring,
+//!   keep their number, so nothing is inserted before or among them and no string joins them.
+//!   The rest of the inserted lines is whitespace between tokens as the language defines it:
+//!   tree-sitter takes other characters for extras too.
 //!
 //! A literal is compared by its text, so nothing is inserted inside a string, and a Rust macro's
 //! token tree is no list the table names, so nothing is inserted in it either.
 //! Positions are checked on tokens only, so a Python block may start at a statement inserted
 //! first in it.
+//! The walk shows where every retained line stands, so a link it grants needs no placement key.
 //! Neither half suffices alone: an inserted wrapper passes the first, and a second, distant edit
 //! defeats the image of every line.
 
@@ -45,20 +52,33 @@ pub(super) struct Insertable {
     /// follows them, such as Rust attributes: none of them may be inserted, and nothing may be
     /// inserted right after one.
     pub(super) attaching: &'static [&'static str],
+    /// The kinds of the items that declare how names bind throughout the body, before them
+    /// too, such as Python's `global`: none of them may be inserted.
+    pub(super) binding: &'static [&'static str],
+    /// The kinds of the strings whose statements, first in the list, have a role of their own
+    /// there: a JavaScript directive prologue, such as `"use strict";`, or a Python docstring.
+    pub(super) prologue: &'static [&'static str],
     /// Whether comments may come with the items inserted, as beside a JSX tag's attributes.
     pub(super) comments: bool,
 }
 
 impl Insertable {
-    /// Marks `child`, a child of this list of kind `kind`, as one an insertion may add, or as
-    /// one that belongs to what follows it.
-    pub(super) fn mark(&self, child: &mut Syntax, kind: &str) {
+    /// Marks `child`, the syntax of `node`, a child of this list, as one an insertion may add,
+    /// one that belongs to what follows it, or a statement of a string that would have a role
+    /// of its own first in the list.
+    pub(super) fn mark(&self, child: &mut Syntax, node: tree_sitter::Node<'_>) {
+        let kind = node.kind();
         child.attaching = child.comment || self.attaching.contains(&kind);
         child.insertable = if child.comment {
             self.comments
         } else {
-            child.item && !child.attaching
+            child.item && !child.attaching && !self.binding.contains(&kind)
         };
+        child.prologue = kind == "expression_statement"
+            && node.named_child_count() == 1
+            && node
+                .named_child(0)
+                .is_some_and(|expression| self.prologue.contains(&expression.kind()));
     }
 }
 
@@ -67,25 +87,32 @@ const RUST: &[Insertable] = &[
     Insertable {
         parent: "block",
         attaching: &["attribute_item", "inner_attribute_item"],
+        binding: &[],
+        prologue: &[],
         comments: false,
     },
 ];
 
 const PYTHON: &[Insertable] = &[
-    // The statements of a block.
+    // The statements of a block: a string first in a function's or class's is its docstring,
+    // and `global` and `nonlocal` decide where a name binds throughout the function.
     Insertable {
         parent: "block",
         attaching: &[],
+        binding: &["global_statement", "nonlocal_statement"],
+        prologue: &["string", "concatenated_string"],
         comments: false,
     },
 ];
 
 /// The lists of JavaScript, TypeScript and TSX, which the TypeScript and TSX grammars share.
 const ECMASCRIPT: &[Insertable] = &[
-    // The statements of a block.
+    // The statements of a block: strings first in a function's are its directive prologue.
     Insertable {
         parent: "statement_block",
         attaching: &[],
+        binding: &[],
+        prologue: &["string"],
         comments: false,
     },
 ];
@@ -96,11 +123,15 @@ const JSX: &[Insertable] = &[
     Insertable {
         parent: "jsx_opening_element",
         attaching: &[],
+        binding: &[],
+        prologue: &[],
         comments: true,
     },
     Insertable {
         parent: "jsx_self_closing_element",
         attaching: &[],
+        binding: &[],
+        prologue: &[],
         comments: true,
     },
 ];
@@ -119,6 +150,11 @@ pub(super) fn insertable(language: Language) -> impl Iterator<Item = &'static In
         Language::Go | Language::Json | Language::Toml | Language::Markdown => (&[], &[]),
     };
     table.iter().chain(jsx)
+}
+
+/// Whether `language`'s insertion table names any list, so an insertion proof can succeed.
+pub(crate) fn takes_insertions(language: Language) -> bool {
+    insertable(language).next().is_some()
 }
 
 /// Where lines were inserted into a file's older version to make its newer one, at a place the
@@ -252,16 +288,33 @@ fn lockstep(
                 .position(|child| insertion.holds(&child.bytes))?;
             let items = siblings.get(first..first + extra)?;
             // The run is every child in the inserted lines, each one the list takes, not all
-            // comments, and not right after a child that belongs to what follows it.
+            // comments, not right after a child that belongs to what follows it, and not ending
+            // in a comment that would belong to the retained item after it.
             let after = siblings.get(first + extra);
             let before = first.checked_sub(1).and_then(|index| siblings.get(index));
+            let ends_attached = items.last().is_some_and(|child| child.comment)
+                && after.is_some_and(|child| child.item && !child.comment);
             let eligible = items
                 .iter()
                 .all(|child| insertion.holds(&child.bytes) && child.insertable)
                 && !items.iter().all(|child| child.comment)
                 && !after.is_some_and(|child| insertion.holds(&child.bytes))
-                && !before.is_some_and(|child| child.attaching);
-            if !eligible {
+                && !before.is_some_and(|child| child.attaching)
+                && !ends_attached;
+            // A prologue keeps its statements: none displaced, none added.
+            let olds = older.nodes.get(old_children.clone())?;
+            let leading = |children: &[Syntax]| {
+                children
+                    .iter()
+                    .filter(|child| child.item && !child.comment)
+                    .take_while(|child| child.prologue)
+                    .count()
+            };
+            charge(budget, olds.len())?;
+            if !eligible
+                || leading(olds) != leading(siblings)
+                || !trivia_around(newer, items, insertion, budget)?
+            {
                 return None;
             }
             run = new_children.start + first..new_children.start + first + extra;
@@ -270,6 +323,33 @@ fn lockstep(
         pending.extend(old_children.zip(kept));
     }
     skipped.then_some(())
+}
+
+/// Whether the inserted bytes of `newer` that the run `items` leaves, before, between and after
+/// its children, are all whitespace between tokens in its language, as tree-sitter takes
+/// characters a language rejects for extras, paying `budget` a unit for each byte.
+fn trivia_around(
+    newer: &Placed<'_>,
+    items: &[Syntax],
+    insertion: &Insertion,
+    budget: &mut usize,
+) -> Option<bool> {
+    let mut gaps = Vec::with_capacity(items.len() + 1);
+    let mut start = insertion.at;
+    for item in items {
+        gaps.push(start..item.bytes.start);
+        start = item.bytes.end;
+    }
+    gaps.push(start..insertion.at + insertion.bytes);
+    let mut trivia = true;
+    for gap in gaps {
+        let text = newer.text.get(gap)?;
+        charge(budget, text.len())?;
+        trivia &= text
+            .chars()
+            .all(|character| newer.language.is_trivia(character));
+    }
+    Some(trivia)
 }
 
 #[cfg(test)]
@@ -472,6 +552,110 @@ mod tests {
         // A comment alone is no attribute.
         let comment = inserted(older, "onClick", "    // Saves.\n");
         assert!(!inserts(Language::JavaScript, older, &comment));
+    }
+
+    #[test]
+    fn a_comment_inserted_before_an_approved_attribute_belongs_to_it() {
+        let older = indoc! {"
+            const view = (
+              <Button
+                kind={1}
+                onClick={123}
+              />
+            );
+        "};
+        // A directive comment after a new attribute applies to the approved one after it.
+        let directive = inserted(
+            older,
+            "onClick",
+            indoc! {"
+                disabled={true}
+                // @ts-ignore
+        "},
+        );
+        assert!(!inserts(Language::Tsx, older, &directive));
+        // One that ends the tag belongs to nothing retained.
+        let last = inserted(
+            older,
+            "/>",
+            indoc! {"
+                disabled={true}
+                // Disabled while saving.
+        "},
+        );
+        assert!(inserts(Language::Tsx, older, &last));
+    }
+
+    #[test]
+    fn a_directive_prologue_keeps_its_statements() {
+        let plain = indoc! {"
+            function main() {
+              a();
+              b();
+            }
+        "};
+        let strict = indoc! {r#"
+            function main() {
+              "use strict";
+              a();
+            }
+        "#};
+        // A directive added first changes the mode of the approved code after it, and so does
+        // a statement that displaces one, or a string after one, which joins the prologue.
+        let added = inserted(plain, "a();", "  'use strict';\n");
+        assert!(!inserts(Language::JavaScript, plain, &added));
+        let displaced = inserted(strict, "use strict", "  audit();\n");
+        assert!(!inserts(Language::JavaScript, strict, &displaced));
+        let joined = inserted(strict, "a();", "  'use asm';\n");
+        assert!(!inserts(Language::TypeScript, strict, &joined));
+        // A statement after the prologue keeps it whole.
+        let after = inserted(strict, "a();", "  audit();\n");
+        assert!(inserts(Language::JavaScript, strict, &after));
+    }
+
+    #[test]
+    fn a_docstring_and_the_scope_of_names_keep_their_role() {
+        let documented = indoc! {r#"
+            def main():
+                """Runs the job."""
+                start()
+        "#};
+        let plain = indoc! {"
+            def main():
+                start()
+                counter = 1
+        "};
+        // A call before the docstring displaces it, and a string first in a body is one.
+        let displaced = inserted(documented, "Runs the job", "    audit()\n");
+        assert!(!inserts(Language::Python, documented, &displaced));
+        let added = inserted(plain, "start()", "    'Runs the job.'\n");
+        assert!(!inserts(Language::Python, plain, &added));
+        // `global` makes the approved assignment bind elsewhere, before it as after.
+        let global = inserted(plain, "counter", "    global counter\n");
+        assert!(!inserts(Language::Python, plain, &global));
+        // A call after the docstring keeps it.
+        let after = inserted(documented, "start()", "    audit()\n");
+        assert!(inserts(Language::Python, documented, &after));
+    }
+
+    #[test]
+    fn a_character_the_language_rejects_beside_inserted_items_proves_nothing() {
+        let older = indoc! {"
+            def main():
+                start()
+                end()
+        "};
+        // Tree-sitter takes a word joiner for an extra; Python rejects the file.
+        let newer = inserted(older, "end()", "    \u{2060}audit()\n");
+        let Some(insertion) = Insertion::between(older, &newer) else {
+            panic!("no cut in {newer:?}");
+        };
+        let mut budget = usize::MAX;
+        let Some(pair) = Pair::new(Language::Python, older, &newer, &mut budget) else {
+            panic!("no trees for {newer:?}");
+        };
+        assert!(pair.newer.clean);
+        assert!(!pair.inserts(&insertion, &mut budget));
     }
 
     #[test]

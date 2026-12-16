@@ -1429,6 +1429,27 @@ fn open_units(review: &Review, revision: RevisionNumber) -> eyre::Result<Vec<Str
         .collect())
 }
 
+/// The head of [`approved_reindent`]'s approved revision.
+const REINDENTED: &str = indoc! {"
+    const mode = 1;
+    const speed = 2;
+
+    function main(enabled) {
+      a1();
+      a2();
+      a3();
+      a4();
+      a5();
+      a6();
+      run(
+        fast
+      );
+      b1();
+      b2();
+      b3();
+    }
+"};
+
 /// A review of a feature that drops a guard around a run of calls, all approved: its one
 /// change re-indents the run, below two constants.
 fn approved_reindent(repo: &TestRepo) -> eyre::Result<Review> {
@@ -1458,28 +1479,7 @@ fn approved_reindent(repo: &TestRepo) -> eyre::Result<Review> {
     )?;
     repo.commit("base")?;
     repo.branch_at("feature", "main")?;
-    repo.write(
-        "app.js",
-        indoc! {"
-            const mode = 1;
-            const speed = 2;
-
-            function main(enabled) {
-              a1();
-              a2();
-              a3();
-              a4();
-              a5();
-              a6();
-              run(
-                fast
-              );
-              b1();
-              b2();
-              b3();
-            }
-        "},
-    )?;
+    repo.write("app.js", REINDENTED)?;
     repo.commit("drop the guard")?;
     let review = repo.review()?;
     let first = refresh(&review)?;
@@ -2841,27 +2841,6 @@ fn a_parse_error_reopens_only_the_code_it_reaches() -> eyre::Result<()> {
     Ok(())
 }
 
-/// The head of [`approved_reindent`]'s approved revision.
-const REINDENTED: &str = indoc! {"
-    const mode = 1;
-    const speed = 2;
-
-    function main(enabled) {
-      a1();
-      a2();
-      a3();
-      a4();
-      a5();
-      a6();
-      run(
-        fast
-      );
-      b1();
-      b2();
-      b3();
-    }
-"};
-
 /// `text` with the whole lines `lines` inserted before its first line that contains `before`.
 fn inserted(text: &str, before: &str, lines: &str) -> String {
     let at = text
@@ -3136,6 +3115,42 @@ fn statements_inserted_beside_approved_python_leave_only_themselves_to_review() 
             "{later}"
         );
     }
+    Ok(())
+}
+
+/// A statement appended or prepended to a function whose whole body an approved dedent is
+/// leaves the dedent approved: the body now reaches past the approved lines, which the
+/// insertion proof shows standing where they were.
+#[test]
+fn a_statement_at_the_edge_of_an_approved_python_body_leaves_it_approved() -> eyre::Result<()> {
+    let base = indoc! {"
+        def main(enabled):
+            if enabled:
+                start()
+                tick()
+                end()
+    "};
+    let dedented = indoc! {"
+        def main(enabled):
+            start()
+            tick()
+            end()
+    "};
+    let audit = "    audit()\n";
+    let appended = format!("{dedented}{audit}");
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(&repo, "app.py", [base, dedented, &appended])?;
+    assert_that!(open_units(&review, second)?, elements_are![eq(audit)]);
+
+    // Prepended, the statement takes the removed guard's place, whose removal reopens.
+    let prepended = inserted(dedented, "start()", audit);
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(&repo, "app.py", [base, dedented, &prepended])?;
+    assert!(
+        is_reviewed(state_of(&review, second, "tick()")?),
+        "{:?}",
+        open_units(&review, second)?
+    );
     Ok(())
 }
 

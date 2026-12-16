@@ -400,6 +400,9 @@ pub(super) struct Syntax {
     /// A child of such a list that belongs to what follows it, such as a comment or a Rust
     /// attribute, so nothing may be inserted right after it.
     pub(super) attaching: bool,
+    /// A statement of such a list that is only a string, which first in the list has a role of
+    /// its own, such as a directive or a docstring.
+    pub(super) prologue: bool,
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
     pub(super) opaque: bool,
     pub(super) bytes: Range<usize>,
@@ -500,6 +503,7 @@ impl Syntax {
 /// Its nodes are in breadth-first order, so each node's children follow one another and a key
 /// finds those that overlap its range by binary search.
 pub(super) struct Placed<'a> {
+    pub(super) language: Language,
     pub(super) text: &'a str,
     /// Whether the tree has no parse error.
     pub(super) clean: bool,
@@ -602,6 +606,7 @@ impl<'a> Placed<'a> {
                 item,
                 insertable: false,
                 attaching: false,
+                prologue: false,
                 opaque: literal || comment || node.child_count() == 0,
                 broken: node.is_error() || node.is_missing(),
                 broken_child: None,
@@ -637,7 +642,7 @@ impl<'a> Placed<'a> {
                     let mut child_syntax =
                         syntax(child, cursor.field_id(), omitted && child.is_named());
                     if let Some(list) = list {
-                        list.mark(&mut child_syntax, child.kind());
+                        list.mark(&mut child_syntax, child);
                     }
                     if !child_syntax.comment && !omitted {
                         own.push(found.len());
@@ -670,6 +675,7 @@ impl<'a> Placed<'a> {
         }
         charge(budget, held)?;
         Some(Self {
+            language,
             text,
             clean: !root.has_error(),
             starts,

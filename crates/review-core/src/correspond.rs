@@ -36,14 +36,15 @@
 //!
 //! Where the newer head is the older one with items inserted in one place, the code around them
 //! where it was (see [`Insertion`]), and nothing else about the file changed, a chunk whose head
-//! lines are the insertion's image of the older ones needs no context or line map of its own: the
-//! inserted lines may fall in its context.
+//! lines are the insertion's image of the older ones needs no context, line map or placement key
+//! of its own: the inserted lines may fall in its context, and the proof places its lines.
 //!
 //! A split carries its older unit's mark to the successors that are **pieces** of it: one whose
 //! lines from the first successor to the last are its own with nothing but formatting changed,
 //! where it was reviewed, or whose file only had items inserted, its successors cutting its base
 //! lines into ordered runs, gives the mark to each successor that is the same change of a run of
-//! its base lines at the same place, its head lines placed alike.
+//! its base lines at the same place, its head lines placed alike, which the insertion proof
+//! shows itself.
 //!
 //! A one-to-one link whose change differs is changed, or reformatted, only where its head lines
 //! are placed alike too, and untrusted otherwise, so a change since review never shows as a
@@ -64,7 +65,7 @@ use crate::error::Error;
 use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::markdown;
-use crate::syntax::{self, Insertion, Language, Pair, Spliced};
+use crate::syntax::{self, Insertion, Language, Pair, Spliced, takes_insertions};
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
@@ -1175,10 +1176,11 @@ struct Side<'a, 'd> {
 }
 
 /// How `newer`'s unit corresponds to `older`'s, a one-to-one link in a file pair with line maps
-/// `maps`: as the text says, or under the current rules unchanged beside lines inserted in its
-/// file, but untrusted where the current rules find a chunk that would carry or show a delta not
-/// placed alike, on the head side, and for an unchanged link on the base side too, whose
-/// replayed base lines may stand elsewhere now.
+/// `maps`: as the text says, but untrusted where the current rules find a chunk that would carry
+/// or show a delta not placed alike, on the head side, and for an unchanged link on the base side
+/// too, whose replayed base lines may stand elsewhere now.
+/// Under the current rules it is unchanged beside lines inserted in its file, whose proof
+/// places its head lines instead of their keys.
 ///
 /// Placement is checked last, as the costliest check.
 fn classify(
@@ -1209,7 +1211,7 @@ fn classify(
                 ends(older_unit, older_chunk, older_file),
                 ends(newer_unit, newer_chunk, newer_file),
             );
-            let mut kind = chunks_by_text(
+            let kind = chunks_by_text(
                 (older, older_end),
                 (newer, newer_end),
                 maps,
@@ -1217,11 +1219,12 @@ fn classify(
                 proofs,
                 texts,
             );
+            // The insertion proof places the head lines itself, and the base is the same.
             if kind == LinkKind::Untrusted
                 && rules == Rules::Current
                 && beside_insertion((older, older_end), (newer, newer_end), maps, placements)
             {
-                kind = LinkKind::Unchanged;
+                return LinkKind::Unchanged;
             }
             let gated = matches!(
                 kind,
@@ -1636,9 +1639,9 @@ struct Placements<'a> {
     texts: &'a Texts,
     budget: usize,
     pairs: HashMap<FileSide, Cached<'a>>,
-    /// The insertion each pair of heads, by their objects, differs by, or `None` where there is
-    /// no proof of one.
-    insertions: HashMap<(ObjectId, ObjectId), Option<Insertion>>,
+    /// The insertion each pair of heads, by their objects and the language they are parsed in,
+    /// differs by, or `None` where there is no proof of one.
+    insertions: HashMap<Versions, Option<Insertion>>,
 }
 
 /// The versions of a file a side asked for last, and their trees, `None` where they could not
@@ -1649,7 +1652,7 @@ struct Cached<'a> {
 }
 
 /// The objects of the older and newer version of a file, and the language they are parsed in.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Versions {
     older: ObjectId,
     newer: ObjectId,
@@ -1753,7 +1756,7 @@ impl<'a> Placements<'a> {
     /// proven, as a unit carries across an insertion only where nothing else about its file
     /// changed.
     /// The proof pays the budget for the texts its line scan reads, the trees it builds and the
-    /// walk, and runs once for each pair of heads.
+    /// walk, and runs once for each pair of heads in each language.
     fn insertion(&mut self, older_file: &FileChange, newer_file: &FileChange) -> Option<Insertion> {
         let (older, newer) = (older_file.new.as_ref()?, newer_file.new.as_ref()?);
         let language = newer_file
@@ -1765,23 +1768,31 @@ impl<'a> Placements<'a> {
         {
             return None;
         }
-        let key = (older.oid.clone(), newer.oid.clone());
-        if let Some(&found) = self.insertions.get(&key) {
-            return found;
-        }
-        let versions = Versions {
+        self.proven(Versions {
             older: older.oid.clone(),
             newer: newer.oid.clone(),
             language,
-        };
-        let found = self.prove(versions);
-        self.insertions.insert(key, found);
+        })
+    }
+
+    /// The insertion that turns the older of `versions` into the newer, proven once for each
+    /// pair of objects in each language, which tells what their trees are.
+    fn proven(&mut self, versions: Versions) -> Option<Insertion> {
+        if let Some(&found) = self.insertions.get(&versions) {
+            return found;
+        }
+        let found = self.prove(versions.clone());
+        self.insertions.insert(versions, found);
         found
     }
 
     /// The insertion that turns the older of `versions` into the newer, proven by their lines
-    /// and then their trees, or `None`.
+    /// and then their trees, or `None`, at once and for nothing in a language whose insertion
+    /// table names no list.
     fn prove(&mut self, versions: Versions) -> Option<Insertion> {
+        if !takes_insertions(versions.language) {
+            return None;
+        }
         let texts = self.texts;
         let text = |oid: &ObjectId| texts.cache.get(oid)?.as_deref();
         let (older, newer) = (text(&versions.older)?, text(&versions.newer)?);
@@ -1934,7 +1945,8 @@ fn partitions(whole: LineRange, parts: &mut [LineRange]) -> bool {
 /// head's there, the lines around them carried over, differing only in formatting: the split's
 /// proof of all its successors together shows nothing about one of them.
 /// A successor that holds inserted lines is neither.
-/// Either needs its head lines and the older head's there placed alike, checked last.
+/// Either needs its head lines and the older head's there placed alike, checked last, but for
+/// a piece across an insertion, whose proof shows the code around it in place.
 fn split_link(
     whole: &Split<'_>,
     older: &mut Side<'_, '_>,
@@ -1993,7 +2005,9 @@ fn split_link(
         }
     };
     if part.new.len == run.len() && lines(&whole.added, &part.added) && head_exact {
-        return if placed() {
+        // The insertion proof places the head lines itself.
+        let alike = matches!(whole.proof, SplitProof::Inserted(_)) || placed();
+        return if alike {
             LinkKind::Piece
         } else {
             LinkKind::Ambiguous
@@ -2260,6 +2274,90 @@ mod tests {
             dir,
             &["rev-parse", "HEAD"],
         )?)?)
+    }
+
+    /// Texts holding `older` and `newer` under made-up object IDs, and the IDs.
+    fn two_texts(older: &str, newer: &str) -> eyre::Result<(Texts, ObjectId, ObjectId)> {
+        let (older_id, newer_id) = (
+            ObjectId::parse(&"1".repeat(40))?,
+            ObjectId::parse(&"2".repeat(40))?,
+        );
+        let mut texts = Texts::default();
+        texts.cache.insert(older_id.clone(), Some(older.to_owned()));
+        texts.cache.insert(newer_id.clone(), Some(newer.to_owned()));
+        Ok((texts, older_id, newer_id))
+    }
+
+    /// The same two blobs prove an insertion in one language and not in another, as TSX reads a
+    /// TypeScript cast as an element: the proof of one is never the other's.
+    #[test]
+    fn an_insertion_is_proven_for_each_language() -> eyre::Result<()> {
+        let older = indoc! {"
+            function main(value: unknown) {
+              const count = <number>value;
+              done();
+            }
+        "};
+        let newer = indoc! {"
+            function main(value: unknown) {
+              const count = <number>value;
+              audit();
+              done();
+            }
+        "};
+        let (texts, older_id, newer_id) = two_texts(older, newer)?;
+        let versions = |language| Versions {
+            older: older_id.clone(),
+            newer: newer_id.clone(),
+            language,
+        };
+        for order in [
+            [Language::TypeScript, Language::Tsx],
+            [Language::Tsx, Language::TypeScript],
+        ] {
+            let mut placements = Placements::new(&texts);
+            for language in order {
+                assert_eq!(
+                    placements.proven(versions(language)).is_some(),
+                    language == Language::TypeScript,
+                    "{language:?} after {order:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A language whose insertion table names no list proves no insertion and spends none of
+    /// the budget the placement keys share.
+    #[test]
+    fn a_language_without_insertable_lists_spends_nothing_on_insertions() -> eyre::Result<()> {
+        let older = indoc! {"
+            package main
+
+            func main() {
+            \tstart()
+            \tdone()
+            }
+        "};
+        let newer = indoc! {"
+            package main
+
+            func main() {
+            \tstart()
+            \taudit()
+            \tdone()
+            }
+        "};
+        let (texts, older, newer) = two_texts(older, newer)?;
+        let mut placements = Placements::new(&texts);
+        let versions = Versions {
+            older,
+            newer,
+            language: Language::Go,
+        };
+        assert_eq!(placements.proven(versions), None);
+        assert_eq!(placements.budget, CHUNK_PROOF_BUDGET);
+        Ok(())
     }
 
     /// The same-entry unique-evidence fast path links untouched files without spawning a blob
