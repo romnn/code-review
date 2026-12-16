@@ -52,6 +52,7 @@ fn app_options(options: &GlobalOptions, app: AppOptions) -> eyre::Result<review_
             data_dir: options.data_dir.clone(),
             demo: options.demo,
             demo_dir: options.demo_dir.clone(),
+            demo_fixture: options.demo_fixture.clone(),
             demo_revision: options.demo_revision,
             xdg_data_home: options.xdg_data_home.clone(),
             config: options.config.clone(),
@@ -127,11 +128,23 @@ mod tests {
             opened(&["--worktree", "main"])?.review.worktree.as_deref(),
             Some("main")
         );
-        let review = opened(&["--demo-revision", "2", "--demo-dir", "/isolated/demo"])?.review;
+        let review = opened(&[
+            "--demo-revision",
+            "2",
+            "--demo-dir",
+            "/isolated/demo",
+            "--demo-fixture",
+            "/scenarios/one",
+        ])?
+        .review;
         assert_eq!(review.demo_revision, Some(2));
         assert_eq!(
             review.demo_dir.as_deref(),
             Some(Path::new("/isolated/demo"))
+        );
+        assert_eq!(
+            review.demo_fixture.as_deref(),
+            Some(Path::new("/scenarios/one"))
         );
         assert!(opened(&["--demo"])?.review.demo);
         Ok(())

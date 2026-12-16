@@ -67,6 +67,10 @@ pub struct GlobalOptions {
     /// own, so other front ends' demos cannot reset theirs.
     #[arg(long, global = true, env = "CODE_REVIEW_DEMO_DIR", hide = true)]
     demo_dir: Option<PathBuf>,
+    /// The fixture the demo is built from, instead of the built-in one, such as a scenario
+    /// under `tests/scenarios/`.
+    #[arg(long, global = true, env = "CODE_REVIEW_DEMO_FIXTURE", hide = true)]
+    demo_fixture: Option<PathBuf>,
     /// When to color text output.
     #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
     color: ColorChoice,

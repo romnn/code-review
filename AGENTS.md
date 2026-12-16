@@ -106,7 +106,9 @@ widening a related one.
 - The built-in demo review is the shared fixture for manual and scripted checks:
   `cargo run -p review-gui -- --demo`, `cargo run -p review-tui -- --demo` or `cr --demo show`
   rebuilds it under `target/demo/` and opens revision 1, and `--demo-revision N` advances it to
-  revision N, keeping marks.
+  revision N, keeping marks. `--demo-fixture tests/scenarios/<name>` (absolute, or relative to
+  where the app starts) builds a scenario instead: one realistic change whose layout the laws in
+  PLAN.md's visual grammar check in `task test`.
 - QA harness: `task qa -- scripts/qa/smoke.qa` runs review-gui with `--qa` in a headless sway
   and saves screenshots to `target/qa/`. It needs `sway`, `grim`, `bc`, `wl-paste` from wl-clipboard,
   and `flock` and `setsid` from util-linux. GUI smoke tests and interactive GUI QA pin the bundled

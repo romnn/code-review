@@ -7,6 +7,9 @@
 //! Side by side, a row is its left line and its right line on either side of `│`, padding as
 //! `·`.
 //! A move's note and a copy's read as their text.
+//! A unit's header reads as `@`, its fold and state glyphs, its scopes, its lines where it shows
+//! them and its tag, such as `@ ▾ ↻ fn apply (changed since revision 1)`, and a gap as `──` and
+//! its text; the layout laws over `tests/scenarios/` spell them, and [`spelled`] leaves them out.
 
 use std::ops::Range;
 
@@ -14,9 +17,12 @@ use indoc::{formatdoc, indoc};
 use review_core::analysis::{Chunk, Edit, EditKind, LineRange};
 use review_core::{MoveScript, RevisionView};
 
-use super::{Body, Cell, Folds, Layout, OldLines, Presentation, Pusher, RowKind, build, present};
+use super::{
+    Body, Cell, Folds, Layout, OldLines, Presentation, Pusher, Row, RowKind, build, present,
+};
 
 mod moves;
+mod scenarios;
 use crate::config::{DiffLayout, DiffView};
 
 /// A review changing `base` to `head`, in a temporary directory that lives as long as the
@@ -99,18 +105,56 @@ fn spelled(layout: &Layout) -> Vec<String> {
     layout
         .all_rows()
         .iter()
-        .filter_map(|row| match &row.body {
-            Body::Code(cell) => Some(cell_text(cell)),
-            Body::Pair(pair) => Some(format!(
+        .filter(|row| match &row.body {
+            Body::Code(_) | Body::Pair(_) => true,
+            Body::Note(note) => matches!(note.kind, RowKind::Moved | RowKind::Copied),
+        })
+        .map(spelled_row)
+        .collect()
+}
+
+/// A row spelled out: code as the readability fixtures spell it, a header as `@` with what it
+/// draws (fold, state, scope, its lines where it shows them, and its tag), a gap as `──` and its
+/// text, and any other note as its text.
+fn spelled_row(row: &Row<'_>) -> String {
+    let note = match &row.body {
+        Body::Code(cell) => return cell_text(cell),
+        Body::Pair(pair) => {
+            return format!(
                 "{} │ {}",
                 pair.left.as_ref().map_or("·".to_owned(), cell_text),
                 pair.right.as_ref().map_or("·".to_owned(), cell_text)
-            )),
-            Body::Note(note) => {
-                matches!(note.kind, RowKind::Moved | RowKind::Copied).then(|| note.text.clone())
-            }
-        })
-        .collect()
+            );
+        }
+        Body::Note(note) => note,
+    };
+    match note.kind {
+        RowKind::Header => {
+            let fold = if note.folded { "▸" } else { "▾" };
+            let glyph = note.badge.map(|badge| {
+                let (_, glyph) = crate::paint::annotation::badges_glyph(&[badge]);
+                glyph
+            });
+            // As the header paints it: the lines only while the code is folded away or no
+            // scope names it.
+            let lines = (note.folded || note.scope.is_none()).then_some(note.text.as_str());
+            let tag = note.tag.as_ref().map(|tag| format!("({tag})"));
+            [
+                Some("@"),
+                Some(fold),
+                glyph,
+                note.scope.as_deref(),
+                lines,
+                tag.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+        }
+        RowKind::Gap => format!("── {}", note.text),
+        _ => note.text.clone(),
+    }
 }
 
 /// A line of code, its sign before it and its marks spelled out.

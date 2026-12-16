@@ -77,6 +77,7 @@ const EPOCH: u64 = 946_684_800;
 #[derive(Debug, Deserialize)]
 struct Manifest {
     trees: Vec<TreeSpec>,
+    #[serde(default)]
     special: BTreeMap<String, Special>,
     revisions: Vec<RevisionSpec>,
 }
@@ -130,7 +131,7 @@ struct StepSpec {
     units: Vec<Selector>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct MarksSpec {
     marks: Vec<MarkSpec>,
     notes: Vec<NoteSpec>,
@@ -160,7 +161,22 @@ fn read_fixture<T: for<'de> Deserialize<'de>>(fixture: &Path, name: &str) -> Res
     serde_json::from_slice(&bytes).map_err(|source| Error::Decode { path, source })
 }
 
+/// Reads the fixture's file `name`, `None` when the fixture has none.
+fn read_optional<T: for<'de> Deserialize<'de>>(
+    fixture: &Path,
+    name: &str,
+) -> Result<Option<T>, Error> {
+    if !fixture.join(name).exists() {
+        return Ok(None);
+    }
+    read_fixture(fixture, name).map(Some)
+}
+
 /// Prepares the demo review described by the fixture in `fixture` under `paths`.
+///
+/// Only `manifest.json` and the trees it names are required: a fixture without
+/// `walkthrough.json`, `marks.json` or `pr.json` has no walkthrough, no marks or no pull
+/// request, and a manifest without `special` has no special entries.
 ///
 /// # Errors
 ///
@@ -178,9 +194,11 @@ pub fn prepare(paths: &DemoPaths, fixture: &Path, request: DemoRequest) -> Resul
     if let DemoRequest::UpTo(target) = request {
         advance(&review, &manifest, target)?;
     }
-    // The demo plays a pull request; refreshing a range would store its commits instead.
-    let info: crate::ReviewInfo = read_fixture(fixture, "pr.json")?;
-    review.store_info(&info)?;
+    // A fixture with `pr.json` plays a pull request; refreshing a range would store its
+    // commits instead.
+    if let Some(info) = read_optional::<crate::ReviewInfo>(fixture, "pr.json")? {
+        review.store_info(&info)?;
+    }
     Ok(review)
 }
 
@@ -233,9 +251,10 @@ fn build(paths: &DemoPaths, fixture: &Path, manifest: &Manifest) -> Result<Revie
 
     let history = review.history()?;
     let view = history.current_view()?;
-    let walkthrough: WalkthroughSpec = read_fixture(fixture, "walkthrough.json")?;
-    review.import_walkthrough(&history, &walkthrough_json(&review, &view, &walkthrough)?)?;
-    let marks: MarksSpec = read_fixture(fixture, "marks.json")?;
+    if let Some(walkthrough) = read_optional::<WalkthroughSpec>(fixture, "walkthrough.json")? {
+        review.import_walkthrough(&history, &walkthrough_json(&review, &view, &walkthrough)?)?;
+    }
+    let marks: MarksSpec = read_optional(fixture, "marks.json")?.unwrap_or_default();
     for mark in &marks.marks {
         review.mark(&view, &select(&view, &mark.selector), mark.verdict)?;
     }

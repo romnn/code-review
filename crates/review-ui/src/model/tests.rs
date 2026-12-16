@@ -1067,6 +1067,7 @@ fn a_saved_pull_request_shows_its_approvals_before_syncing() {
         data_dir: Some(data),
         demo: false,
         demo_dir: None,
+        demo_fixture: None,
         demo_revision: None,
         xdg_data_home: None,
         config: None,

@@ -1,0 +1,13 @@
+{
+  "intent": "Lower rustfmt's `max_width` from 100 to 80 and reformat the report module; no code changes.",
+  "edits": [
+    "`rustfmt.toml`: `max_width = 100` → `max_width = 80`",
+    "`src/report.rs`: three signatures, several `let` statements, a struct field, a `writeln!` argument list and a closure re-wrapped to 80 columns; nothing else"
+  ],
+  "want": "The one real edit, `max_width = 80`, stands out and needs review. `src/report.rs` says once, calmly, that it is only reformatted (proven, approved automatically): a short list of quiet folded hunks or a single file-level line, never a wall of red and green, and nothing in it reads as needing review.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Monthly report" },
+    { "name": "head-1", "parent": "base-1", "message": "Format at 80 columns" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}
