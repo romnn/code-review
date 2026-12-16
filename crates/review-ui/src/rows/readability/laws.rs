@@ -4,8 +4,8 @@
 //! or the layout's edges; air between rows ends none, and so does a gap of no line.
 //!
 //! - L1: no header row splits code whose lines are adjacent in one version of one file: its
-//!   base, its head or a head as it was reviewed, a move's source counting as the base of the
-//!   file it leaves.
+//!   base, its head or a head as it was reviewed; a line a move leaves counts in the base of the
+//!   file it leaves, whether that is the row's file or another.
 //! - L2: no header's text appears twice in one block, whatever state its glyph shows.
 //! - L3: the nearest header above every row of code in its block, context included, belongs to
 //!   that row's own unit.
@@ -17,16 +17,14 @@ use crate::config::DiffLayout;
 use crate::state::SideKey;
 
 /// A version of a file whose lines the rows show.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Version {
-    /// The base of the file section, by index.
-    Base(usize),
-    /// The base of the file a move leaves, which may be another file than the row's.
-    Source(SideKey),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Version<'a> {
+    /// The base of the file at this path there.
+    Base(&'a str),
     /// The head of the file section, by index.
     Head(usize),
     /// A head as it was reviewed at an earlier revision.
-    Reviewed(SideKey),
+    Reviewed(&'a SideKey),
 }
 
 /// Each break of a layout law in the unified `layout`, naming the law and the rows.
@@ -59,7 +57,9 @@ pub(crate) fn broken_laws(layout: &Layout) -> Vec<String> {
             }
             Body::Code(cell) => {
                 let mut split = None;
-                for (version, line) in lines(row.file, cell) {
+                let section = &layout.files[row.file];
+                let base = section.old_path.as_deref().unwrap_or(&section.path);
+                for (version, line) in lines(row.file, base, cell) {
                     if let (Some(&(before, before_line)), Some(header)) =
                         (last.get(&version), nearest)
                         && header > before
@@ -104,18 +104,19 @@ fn ends_block(note: &Note) -> bool {
     }
 }
 
-/// The lines `cell`, a row of file section `file`, shows, each in its version: a line of a
-/// move's source in the base of the file the move leaves.
-fn lines(file: usize, cell: &Cell<'_>) -> impl Iterator<Item = (Version, usize)> {
-    let base = match cell.source {
-        Some(source) => Some((Version::Source(source.side.clone()), source.line)),
-        None => cell.base.map(|line| (Version::Base(file), line)),
-    };
+/// The lines `cell`, a row of file section `file` whose base is at path `base`, shows, each in
+/// its version: a base line of a move's source in the base of the file the move leaves.
+fn lines<'a>(
+    file: usize,
+    base: &'a str,
+    cell: &Cell<'a>,
+) -> impl Iterator<Item = (Version<'a>, usize)> {
+    let base = cell.source.map_or(base, |source| source.side.path.as_str());
     [
-        base,
+        cell.base.map(|line| (Version::Base(base), line)),
         cell.head.map(|head| (Version::Head(file), head.line)),
         cell.reviewed
-            .map(|reviewed| (Version::Reviewed(reviewed.side.clone()), reviewed.line)),
+            .map(|reviewed| (Version::Reviewed(reviewed.side), reviewed.line)),
     ]
     .into_iter()
     .flatten()
@@ -125,7 +126,8 @@ fn lines(file: usize, cell: &Cell<'_>) -> impl Iterator<Item = (Version, usize)>
 mod tests {
     use super::*;
     use crate::rows::{
-        Badge, Content, Entry, HeadLine, ReviewedLine, SourceLine, code_row, note_row, plain_cell,
+        Badge, Content, Entry, FileSection, HeadLine, ReviewedLine, SourceLine, code_row, note_row,
+        plain_cell,
     };
     use review_core::{ObjectId, UnitId};
 
@@ -170,9 +172,28 @@ mod tests {
         note_row(0, unit(0), None, Note::plain(RowKind::Gap, text))
     }
 
-    /// The laws `rows` break, by law.
+    /// The laws `rows`, all of `src/apply.rs`, break, by law.
     fn broken(rows: Vec<Entry>) -> Vec<String> {
-        broken_laws(&Layout::from_rows(rows))
+        let mut layout = Layout::from_rows(rows);
+        layout.files = vec![FileSection {
+            path: "src/apply.rs".to_owned(),
+            old_path: None,
+            added: 0,
+            removed: 0,
+            reviewed: 0,
+            total: 0,
+            flagged: 0,
+            changed: 0,
+            formatting_only: false,
+            moved: false,
+            noise: None,
+            header_row: 0,
+            has_head: true,
+            lines: None,
+            units: vec![unit(0), unit(1)],
+            change: None,
+        }];
+        broken_laws(&layout)
             .into_iter()
             .map(|violation| violation.chars().take(2).collect())
             .collect()
@@ -290,5 +311,24 @@ mod tests {
         };
         assert_eq!(broken(around(gap(0))), ["L2"]);
         assert_eq!(broken(around(gap(12))), [] as [&str; 0]);
+    }
+
+    /// A line a move within the file leaves is a line of the file's own base, so a header
+    /// between its base line 21 and an ordinary base line 20 splits them.
+    #[test]
+    fn a_moves_lines_within_the_file_are_its_base() {
+        let mut moved = code(unit(0), RowKind::NestedOld, Some(21), None);
+        if let Content::Code(cell) = &mut moved.body {
+            cell.source = Some(SourceLine {
+                side: side("src/apply.rs", 'a'),
+                line: 21,
+            });
+        }
+        let rows = vec![
+            code(unit(0), RowKind::Removed, Some(20), None),
+            header(unit(0), Badge::Changed),
+            moved,
+        ];
+        assert_eq!(broken(rows), ["L1"]);
     }
 }

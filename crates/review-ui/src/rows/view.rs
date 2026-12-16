@@ -29,7 +29,8 @@ pub struct Cell<'a> {
     /// For a line of the head file, where it is.
     pub head: Option<HeadLine<&'a str>>,
     /// For a line of the base file, its zero-based line there: a removed line, or the base side
-    /// of an unchanged line.
+    /// of an unchanged line; for a line of a move's source, its line in the base `source`
+    /// names.
     pub base: Option<usize>,
     /// For a line of a formatting-only change, whether to draw it without emphasis.
     pub quiet: bool,
@@ -39,8 +40,9 @@ pub struct Cell<'a> {
     /// For a line of a change as it was reviewed, where it is in the head reviewed then, for
     /// its syntax: it has no line of the current files.
     pub reviewed: Option<ReviewedLine<&'a crate::state::SideKey>>,
-    /// For a line of a move's source that has no head line, where it is in the base file it
-    /// leaves, which may be another file than the row's, for its syntax.
+    /// For a line of a move's source, where it is in the base file it leaves, which may be
+    /// another file than the row's: its syntax when it has no head line, and the file its
+    /// `base` counts in.
     pub source: Option<&'a SourceLine>,
 }
 

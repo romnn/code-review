@@ -9,9 +9,9 @@ use std::fmt::Write as _;
 use indoc::{formatdoc, indoc};
 use review_core::{Collapse, RevisionView};
 
-use super::{borrowed, indent, review, rows, spelled};
+use super::{borrowed, indent, review, rows, shown, spelled};
 use crate::config::DiffLayout;
-use crate::rows::{Folds, build, present};
+use crate::rows::{Body, Folds, build, present};
 
 /// Each chunk unit of `view`: its ID, path, removed and added lines, and how it folds.
 pub(super) fn units(view: &RevisionView<'_>) -> Vec<String> {
@@ -520,6 +520,33 @@ fn a_moved_list_with_an_inserted_entry_is_one_move() {
             "+   ]",
         ]
     );
+}
+
+/// Where the list moved with an inserted entry arrives, each line shown once that it kept
+/// counts its base line in a.json, the base it leaves, not in the base of b.json it shows in.
+#[test]
+fn a_move_shown_once_names_the_base_its_lines_leave() {
+    let [base, head] = inserted_entry();
+    let (_dir, review) = review(&borrowed(&base), &borrowed(&head));
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let layout = shown(view, "b.json", DiffLayout::Unified);
+    let kept: Vec<_> = layout
+        .all_rows()
+        .into_iter()
+        .filter_map(|row| match row.body {
+            Body::Code(cell) if cell.moved && cell.head.is_some() && cell.base.is_some() => {
+                Some(cell)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!kept.is_empty(), "the move keeps lines it shows once");
+    for cell in kept {
+        let source = cell.source.expect("a kept line names the base it leaves");
+        assert_eq!(source.side.path, "a.json", "{}", cell.code());
+        assert_eq!(cell.base, Some(source.line), "{}", cell.code());
+    }
 }
 
 /// The list moved with an inserted entry, side by side: each kept line faces its old version,
