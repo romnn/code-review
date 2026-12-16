@@ -779,7 +779,7 @@ mod tests {
             Ok(Command::Key(vec!["z".to_owned(), "a".to_owned()]))
         );
         assert_eq!(
-            Command::parse("paste \" \""),
+            Command::parse(r#"paste " ""#),
             Ok(Command::Paste(" ".to_owned()))
         );
         assert_eq!(

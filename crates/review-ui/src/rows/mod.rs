@@ -2789,10 +2789,10 @@ mod tests {
             .map(Row::text)
             .collect();
         assert!(
-            info.contains(&"before  docs/current symlink (120000) to \"v1.md\""),
+            info.contains(&r#"before  docs/current symlink (120000) to "v1.md""#),
             "{info:?}"
         );
-        assert!(info.contains(&"after   docs/current symlink (120000) to \"v2.md\""));
+        assert!(info.contains(&r#"after   docs/current symlink (120000) to "v2.md""#));
     }
 
     /// A move with edits shows one linked row at each end, and its edits where the code

@@ -935,16 +935,16 @@ mod tests {
         assert_eq!(
             describe(UNRELEASED, RELEASED, &diff),
             [
-                "remove /unreleased/1 {\"title\": \"second\"}",
+                r#"remove /unreleased/1 {"title": "second"}"#,
                 "container new /releases",
                 "container new /releases/0",
-                "add /releases/0/version \"v0.1.0\"",
-                "add /releases/0/date \"2026-12-04\"",
+                r#"add /releases/0/version "v0.1.0""#,
+                r#"add /releases/0/date "2026-12-04""#,
                 "container new /releases/0/entries",
                 "move /unreleased/0 -> /releases/0/entries/0",
-                "add /releases/0/entries/1 {\"title\": \"second, reworded\"}",
+                r#"add /releases/0/entries/1 {"title": "second, reworded"}"#,
                 "move /unreleased/2 -> /releases/0/entries/2",
-                "add /releases/0/entries/3 {\"title\": \"sixth\"}",
+                r#"add /releases/0/entries/3 {"title": "sixth"}"#,
                 "move /unreleased/3 -> /releases/0/entries/4",
                 "move /unreleased/4 -> /releases/0/entries/5",
             ]
@@ -954,7 +954,7 @@ mod tests {
             DataEdit::Container { path, key, .. } if path.to_string() == "/releases" => key.clone(),
             _ => None,
         });
-        assert_eq!(key.and_then(|key| RELEASED.get(key)), Some("\"releases\""));
+        assert_eq!(key.and_then(|key| RELEASED.get(key)), Some(r#""releases""#));
         Ok(())
     }
 
@@ -966,17 +966,17 @@ mod tests {
             describe(RELEASED, UNRELEASED, &diff),
             [
                 "move /releases/0/entries/0 -> /unreleased/0",
-                "add /unreleased/1 {\"title\": \"second\"}",
+                r#"add /unreleased/1 {"title": "second"}"#,
                 "move /releases/0/entries/2 -> /unreleased/2",
                 "move /releases/0/entries/4 -> /unreleased/3",
                 "move /releases/0/entries/5 -> /unreleased/4",
                 "container old /releases",
                 "container old /releases/0",
-                "remove /releases/0/version \"v0.1.0\"",
-                "remove /releases/0/date \"2026-12-04\"",
+                r#"remove /releases/0/version "v0.1.0""#,
+                r#"remove /releases/0/date "2026-12-04""#,
                 "container old /releases/0/entries",
-                "remove /releases/0/entries/1 {\"title\": \"second, reworded\"}",
-                "remove /releases/0/entries/3 {\"title\": \"sixth\"}",
+                r#"remove /releases/0/entries/1 {"title": "second, reworded"}"#,
+                r#"remove /releases/0/entries/3 {"title": "sixth"}"#,
             ]
         );
         check_coverage(RELEASED, UNRELEASED, &diff)

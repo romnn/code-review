@@ -1081,7 +1081,7 @@ fn sidebar_width(key: &str, setting: Option<WidthSetting>) -> Result<SidebarWidt
     match setting {
         Some(WidthSetting::Width(width)) if width.is_finite() => Ok(SidebarWidth::Set(width)),
         Some(WidthSetting::Word(word)) if word != "fit" => Err(format!(
-            "[layout] {key} = {word:?} is neither a width nor \"fit\""
+            r#"[layout] {key} = {word:?} is neither a width nor "fit""#
         )),
         _ => Ok(SidebarWidth::Fit),
     }
@@ -1182,12 +1182,12 @@ mod tests {
 
     #[test]
     fn font_settings_parse_with_names_numbers_and_defaults() {
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [font]
-            family = \"SF Mono\"
+            family = "SF Mono"
             size = 14
-            weight = \"Semi Bold\"
-        "})
+            weight = "Semi Bold"
+        "#})
         .unwrap()
         .font;
         assert_eq!(config.family.as_deref(), Some("SF Mono"));
@@ -1214,19 +1214,19 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [font]
-                weight = \"chunky\"
-            "})
+                weight = "chunky"
+            "#})
             .is_err()
         );
         // The misspelled key is deliberate: an unknown key must make the file fail to parse.
         // spellcheck:ignore-start
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [font]
-                famliy = \"x\"
-            "})
+                famliy = "x"
+            "#})
             .is_err()
         );
         // spellcheck:ignore-end
@@ -1234,15 +1234,15 @@ mod tests {
 
     #[test]
     fn view_and_diff_settings_parse() {
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r##"
             [view]
             context = 5
             [diff]
-            style = \"plain\"
-            removed = \"#112233\"
+            style = "plain"
+            removed = "#112233"
             [theme]
-            name = \"nordfox\"
-        "})
+            name = "nordfox"
+        "##})
         .unwrap();
         assert_eq!(config.context, 5);
         assert_eq!(config.diff_style.as_deref(), Some("plain"));
@@ -1250,10 +1250,10 @@ mod tests {
         assert_eq!(config.added, None);
         assert_eq!(config.theme.as_deref(), Some("nordfox"));
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [diff]
-                added = \"green\"
-            "})
+                added = "green"
+            "#})
             .is_err()
         );
         assert!(
@@ -1287,46 +1287,46 @@ mod tests {
                 std::slice::from_ref(&plain)
             )
             .unwrap(),
-            indoc! {"
+            indoc! {r#"
                 [font]
                 size = 14
 
                 [diff]
-                style = \"plain\"
-            "}
+                style = "plain"
+            "#}
         );
         assert_eq!(
             with_values(
-                indoc! {"
+                indoc! {r##"
                     [diff]
-                    style = \"syntax\"
-                    added = \"#000000\"
+                    style = "syntax"
+                    added = "#000000"
                     [view]
-                "},
+                "##},
                 std::slice::from_ref(&plain)
             )
             .unwrap(),
-            indoc! {"
+            indoc! {r##"
                 [diff]
-                style = \"plain\"
-                added = \"#000000\"
+                style = "plain"
+                added = "#000000"
                 [view]
-            "}
+            "##}
         );
         let added = with_values(
-            indoc! {"
+            indoc! {r##"
                 [diff]
-                added = \"#000000\"
-            "},
+                added = "#000000"
+            "##},
             std::slice::from_ref(&plain),
         )
         .unwrap();
         assert_eq!(parse(&added).unwrap().diff_style.as_deref(), Some("plain"));
-        let keys = parse(indoc! {"
+        let keys = parse(indoc! {r#"
             [keys]
-            NextUnit = \"ctrl-j\"
+            NextUnit = "ctrl-j"
             ToggleOverview = []
-        "})
+        "#})
         .unwrap();
         assert_eq!(keys.keys["NextUnit"], ["ctrl-j"]);
         assert_eq!(keys.keys["ToggleOverview"], Vec::<String>::new());
@@ -1371,13 +1371,13 @@ mod tests {
         };
         let fitted = parse(&with_values(&widths, &[fit]).unwrap()).unwrap();
         assert_eq!(fitted.layout.sidebar, SidebarWidth::Fit);
-        let wide = parse(indoc! {"
+        let wide = parse(indoc! {r#"
             [layout]
-            tui_sidebar = \"wide\"
-        "});
+            tui_sidebar = "wide"
+        "#});
         assert_eq!(
             wide.err().as_deref(),
-            Some("[layout] tui_sidebar = \"wide\" is neither a width nor \"fit\"")
+            Some(r#"[layout] tui_sidebar = "wide" is neither a width nor "fit""#)
         );
     }
 
@@ -1422,9 +1422,9 @@ NextHunk = [\"j\"]
         for kept in [
             "# My review settings.",
             "[diff] # colors",
-            "style = \"plain\"  # delta's look",
-            "background = \"muted\" # a calm one",
-            "NextHunk = [\"j\"]",
+            r#"style = "plain"  # delta's look"#,
+            r#"background = "muted" # a calm one"#,
+            r#"NextHunk = ["j"]"#,
         ] {
             assert!(
                 updated.contains(kept),
@@ -1509,11 +1509,11 @@ NextHunk = [\"j\"]
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
-            indoc! {"
+            indoc! {r#"
                 # mine
                 [theme]
-                name = \"carbonfox\"
-            "},
+                name = "carbonfox"
+            "#},
         )
         .unwrap();
         // A reader that opened the old file before the write; Windows may refuse to replace a
@@ -1526,11 +1526,11 @@ NextHunk = [\"j\"]
         // The path has the new text, comments kept, and no temporary file is left.
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            indoc! {"
+            indoc! {r#"
                 # mine
                 [theme]
-                name = \"nordfox\"
-            "}
+                name = "nordfox"
+            "#}
         );
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -1546,11 +1546,11 @@ NextHunk = [\"j\"]
             std::io::Read::read_to_string(&mut reader, &mut old).unwrap();
             assert_eq!(
                 old,
-                indoc! {"
+                indoc! {r#"
                     # mine
                     [theme]
-                    name = \"carbonfox\"
-                "}
+                    name = "carbonfox"
+                "#}
             );
         }
 
@@ -1561,10 +1561,10 @@ NextHunk = [\"j\"]
             std::fs::create_dir_all(real.parent().unwrap()).unwrap();
             std::fs::write(
                 &real,
-                indoc! {"
+                indoc! {r#"
                     [theme]
-                    name = \"carbonfox\"
-                "},
+                    name = "carbonfox"
+                "#},
             )
             .unwrap();
             let link = dir.path().join("linked.toml");
@@ -1578,10 +1578,10 @@ NextHunk = [\"j\"]
             );
             assert_eq!(
                 std::fs::read_to_string(&real).unwrap(),
-                indoc! {"
+                indoc! {r#"
                     [theme]
-                    name = \"nordfox\"
-                "}
+                    name = "nordfox"
+                "#}
             );
         }
     }
@@ -1607,10 +1607,10 @@ NextHunk = [\"j\"]
         assert!(is_link("config.toml") && is_link("middle.toml"));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("dotfiles/config.toml")).unwrap(),
-            indoc! {"
+            indoc! {r#"
                 [theme]
-                name = \"nordfox\"
-            "}
+                name = "nordfox"
+            "#}
         );
     }
 
@@ -1624,10 +1624,10 @@ NextHunk = [\"j\"]
         let other = dir.path().join("kept.toml");
         std::fs::write(
             &path,
-            indoc! {"
+            indoc! {r#"
                 [theme]
-                name = \"carbonfox\"
-            "},
+                name = "carbonfox"
+            "#},
         )
         .unwrap();
         std::fs::hard_link(&path, &other).unwrap();
@@ -1637,10 +1637,10 @@ NextHunk = [\"j\"]
         for name in [&path, &other] {
             assert_eq!(
                 std::fs::read_to_string(name).unwrap(),
-                indoc! {"
+                indoc! {r#"
                     [theme]
-                    name = \"nordfox\"
-                "}
+                    name = "nordfox"
+                "#}
             );
         }
     }
@@ -1648,16 +1648,16 @@ NextHunk = [\"j\"]
     /// Layouts and styles parse by the names the file uses.
     #[test]
     fn looks_and_styles_parse() {
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            layout = \"side-by-side\"
-            style = \"calm\"
-            density = \"compact\"
+            layout = "side-by-side"
+            style = "calm"
+            density = "compact"
             [styles.calm]
             syntax = true
-            background = \"muted\"
+            background = "muted"
             change_bar = true
-        "})
+        "#})
         .unwrap();
         assert_eq!(config.diff_layout, DiffLayout::SideBySide);
         assert_eq!(config.diff_style.as_deref(), Some("calm"));
@@ -1677,14 +1677,14 @@ NextHunk = [\"j\"]
         );
         // A style is colors only; density set in one says where it belongs, and costs only
         // that style.
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            style = \"calm\"
+            style = "calm"
             [styles.calm]
-            density = \"comfortable\"
+            density = "comfortable"
             [styles.fine]
             syntax = false
-        "})
+        "#})
         .unwrap();
         assert_eq!(config.diff_style.as_deref(), Some("calm"));
         assert!(!config.styles.contains_key("calm"));
@@ -1697,10 +1697,10 @@ NextHunk = [\"j\"]
             config.problems
         );
         // Hunk headers have one look; a style that still sets headers says so.
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [styles.calm]
-            headers = \"chips\"
-        "})
+            headers = "chips"
+        "#})
         .unwrap();
         assert!(!config.styles.contains_key("calm"));
         assert!(
@@ -1709,14 +1709,14 @@ NextHunk = [\"j\"]
             config.problems
         );
         // A mistake in a style costs only that style, never the whole file.
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [font]
             size = 15
             [styles.calm]
-            background = \"loud\"
+            background = "loud"
             [styles.fine]
             syntax = false
-        "})
+        "#})
         .unwrap();
         assert_eq!(config.font.size_points, Some(15.0));
         assert!(!config.styles.contains_key("calm"));
@@ -1727,10 +1727,10 @@ NextHunk = [\"j\"]
             config.problems
         );
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [diff]
-                layout = \"split\"
-            "})
+                layout = "split"
+            "#})
             .is_err()
         );
     }
@@ -1739,14 +1739,14 @@ NextHunk = [\"j\"]
     /// however many presets it has.
     #[test]
     fn presets_are_noted_once_and_ignored() {
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            density = \"compact\"
+            density = "compact"
             [presets.mine]
-            theme = \"nordfox\"
+            theme = "nordfox"
             [presets.other]
-            colour = \"red\"
-        "})
+            colour = "red"
+        "#})
         .unwrap();
         assert_eq!(config.density, Density::Compact);
         assert_eq!(
@@ -1776,16 +1776,16 @@ NextHunk = [\"j\"]
     #[test]
     fn hunks_keep_their_margins_by_default() {
         assert_eq!(parse("").unwrap().hunk_position, HunkPosition::Margin);
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            hunk_position = \"center\"
-        "})
+            hunk_position = "center"
+        "#})
         .unwrap();
         assert_eq!(config.hunk_position, HunkPosition::Center);
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            hunk_position = \"quarter\"
-        "})
+            hunk_position = "quarter"
+        "#})
         .unwrap();
         assert_eq!(config.hunk_position, HunkPosition::Margin);
     }
@@ -1839,18 +1839,18 @@ NextHunk = [\"j\"]
     #[test]
     fn diffs_show_whole_files_by_default() {
         assert_eq!(parse("").unwrap().diff_view, DiffView::File);
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            view = \"hunks\"
-        "})
+            view = "hunks"
+        "#})
         .unwrap();
         assert_eq!(config.diff_view, DiffView::Hunks);
         assert_eq!(config.diff_view.toggled(), DiffView::File);
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [diff]
-                view = \"lines\"
-            "})
+                view = "lines"
+            "#})
             .is_err()
         );
     }
@@ -1859,18 +1859,18 @@ NextHunk = [\"j\"]
     #[test]
     fn approved_hunks_fold_by_default() {
         assert_eq!(parse("").unwrap().approved, Approved::Folded);
-        let config = parse(indoc! {"
+        let config = parse(indoc! {r#"
             [diff]
-            approved = \"shown\"
-        "})
+            approved = "shown"
+        "#})
         .unwrap();
         assert_eq!(config.approved, Approved::Shown);
         assert_eq!(config.approved.toggled(), Approved::Folded);
         assert!(
-            parse(indoc! {"
+            parse(indoc! {r#"
                 [diff]
-                approved = \"open\"
-            "})
+                approved = "open"
+            "#})
             .is_err()
         );
     }
@@ -1972,12 +1972,12 @@ NextHunk = [\"j\"]
             }
         );
         assert_eq!(
-            fallback(indoc! {"
+            fallback(indoc! {r#"
                 [review]
-                auto_approve_comment_rewraps = \"yes\"
+                auto_approve_comment_rewraps = "yes"
                 [diff]
                 contex = 5
-            "}),
+            "#}),
             ReviewPolicy::MARKS_ONLY
         );
         // spellcheck:ignore-end

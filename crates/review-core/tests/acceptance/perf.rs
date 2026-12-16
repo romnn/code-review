@@ -27,14 +27,14 @@ fn generated_file(file: usize, lines: usize, variant: bool) -> String {
         // Writing to a `String` cannot fail.
         writedoc!(
             text,
-            "
+            r#"
                 pub fn file{file}_function{function}(input: u64) -> u64 {{
                     let scaled = input * {function}{extra};
-                    let label = \"{label} {file} {function}\";
+                    let label = "{label} {file} {function}";
                     let offset = scaled + {line}{extra};
                     offset ^ label.len() as u64
                 }}
-            "
+            "#
         )
         .ok();
         line += 6;
@@ -260,12 +260,12 @@ fn record(index: usize) -> String {
     // Writing to a `String` cannot fail.
     writedoc!(
         text,
-        "
-            let record{index}_name = lookup(table, {index}, \"name\").unwrap_or_default();
-            let record{index}_size = lookup(table, {index}, \"size\").unwrap_or_default();
-            let record{index}_kind = lookup(table, {index}, \"kind\").unwrap_or_default();
+        r#"
+            let record{index}_name = lookup(table, {index}, "name").unwrap_or_default();
+            let record{index}_size = lookup(table, {index}, "size").unwrap_or_default();
+            let record{index}_kind = lookup(table, {index}, "kind").unwrap_or_default();
             entries.push(Record::new(record{index}_name, record{index}_size, record{index}_kind));
-        "
+        "#
     )
     .ok();
     text
@@ -326,10 +326,10 @@ fn duplicated_record(index: usize) -> String {
     // Writing to a `String` cannot fail.
     writedoc!(
         text,
-        "
-            let entry{index}_key = registry.lookup({index}, \"key\").unwrap_or_default();
-            let entry{index}_value = registry.lookup({index}, \"value\").unwrap_or_default();
-        "
+        r#"
+            let entry{index}_key = registry.lookup({index}, "key").unwrap_or_default();
+            let entry{index}_value = registry.lookup({index}, "value").unwrap_or_default();
+        "#
     )
     .ok();
     text

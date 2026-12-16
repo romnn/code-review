@@ -264,7 +264,7 @@ const RUST: Table = Table {
         "boolean_literal",
     ],
     odd_tokens: &["macro_rules!"],
-    unclassified_anonymous: &["\""],
+    unclassified_anonymous: &[r#"""#],
 };
 
 const PYTHON: Table = Table {
@@ -283,7 +283,7 @@ const PYTHON: Table = Table {
     ],
     // `is not` and `not in` are two tokens each, compared with their spacing.
     odd_tokens: &["is not", "not in"],
-    unclassified_anonymous: &["\\"],
+    unclassified_anonymous: &[r"\"],
 };
 
 const ECMASCRIPT: Table = Table {
@@ -322,7 +322,7 @@ const ECMASCRIPT: Table = Table {
         "meta_property",
     ],
     odd_tokens: &["unique symbol"],
-    unclassified_anonymous: &["\"", "'", "`"],
+    unclassified_anonymous: &[r#"""#, "'", "`"],
 };
 
 const GO: Table = Table {
@@ -349,7 +349,7 @@ const GO: Table = Table {
         "dot",
     ],
     odd_tokens: &[],
-    unclassified_anonymous: &["\"", "`", "\u{0}"],
+    unclassified_anonymous: &[r#"""#, "`", "\u{0}"],
 };
 
 const JSON: Table = Table {
@@ -357,7 +357,7 @@ const JSON: Table = Table {
     comments: &["comment"],
     named_tokens: &["true", "false", "null"],
     odd_tokens: &[],
-    unclassified_anonymous: &["\""],
+    unclassified_anonymous: &[r#"""#],
 };
 
 const TOML: Table = Table {
@@ -376,7 +376,7 @@ const TOML: Table = Table {
     comments: &["comment"],
     named_tokens: &[],
     odd_tokens: &[],
-    unclassified_anonymous: &["\"", "\"\"\"", "'", "\'\'\'"],
+    unclassified_anonymous: &[r#"""#, r#"""""#, "'", "\'\'\'"],
 };
 
 // Markdown uses its own paragraph proof and leaves program token classes unclassified.
@@ -1671,13 +1671,13 @@ mod tests {
         // A hard line break.
         (
             Language::Rust,
-            indoc! {"
-                /// First line\\
+            indoc! {r"
+                /// First line\
                 /// second line.
                 fn a() {}
             "},
-            indoc! {"
-                /// First line\\ second
+            indoc! {r"
+                /// First line\ second
                 /// line.
                 fn a() {}
             "},
@@ -1830,21 +1830,21 @@ mod tests {
         // cgo's preamble is C, before `import "C"` or its spec.
         (
             Language::Go,
-            indoc! {"
+            indoc! {r#"
                 package a
 
                 // Retry counts it
                 // twice and then
                 // stops.
-                import \"C\"
-            "},
-            indoc! {"
+                import "C"
+            "#},
+            indoc! {r#"
                 package a
 
                 // Retry counts it twice
                 // and then stops.
-                import \"C\"
-            "},
+                import "C"
+            "#},
         ),
         (
             Language::Go,
@@ -2124,28 +2124,28 @@ mod tests {
     fn python_continuation_is_lexical() {
         assert!(!equivalent(
             Language::Python,
-            indoc! {"
+            indoc! {r"
                 if ready:
                     a()
-                    # \\
+                    # \
                     b()
             "},
-            indoc! {"
+            indoc! {r"
                 if ready:
                     a()
-                    # \\
+                    # \
                       b()
             "},
         ));
         // An explicit continuation is exact, with the gaps around it.
         assert!(!equivalent(
             Language::Python,
-            indoc! {"
-                x = 1 + \\
+            indoc! {r"
+                x = 1 + \
                     2
             "},
-            indoc! {"
-                x = 1 + \\
+            indoc! {r"
+                x = 1 + \
                         2
             "},
         ));
@@ -2159,10 +2159,10 @@ mod tests {
 
     const ECMASCRIPT_LINE_BREAK_CASES: &[(&str, &str)] = &[
         (
-            "throw new Error(\"denied\");",
-            indoc! {"
+            r#"throw new Error("denied");"#,
+            indoc! {r#"
                 throw
-                new Error(\"denied\");"},
+                new Error("denied");"#},
         ),
         (
             "function f(x) { return x; }",
@@ -2459,16 +2459,16 @@ mod tests {
             (Python, "x = (1 + 2)\n", "x = (1\u{b}+ 2)\n"),
             (
                 Python,
-                indoc! {"
+                indoc! {r"
                     if ready:
                         a()
-                        # \\
+                        # \
                         b()
                 "},
-                indoc! {"
+                indoc! {r"
                     if ready:
                         a()
-                        # \\
+                        # \
                           b()
                 "},
             ),
@@ -2489,10 +2489,10 @@ mod tests {
             (
                 JavaScript,
                 "throw new Error(\"denied\");\n",
-                indoc! {"
+                indoc! {r#"
                     throw
-                    new Error(\"denied\");
-                "},
+                    new Error("denied");
+                "#},
             ),
             (
                 JavaScript,
@@ -2566,13 +2566,13 @@ mod tests {
                 "},
             ),
             // JSON: a vertical tab is no whitespace; a comment is no JSON.
-            (Json, "{\"a\": 1}", "{\"a\":\u{b}1}"),
+            (Json, r#"{"a": 1}"#, "{\"a\":\u{b}1}"),
             (
                 Json,
-                "{\"a\": 1}",
-                indoc! {"
-                    {\"a\": 1 // one
-                    }"},
+                r#"{"a": 1}"#,
+                indoc! {r#"
+                    {"a": 1 // one
+                    }"#},
             ),
             // TOML: quoted keys are exact.
             (Toml, "\" \" = 1\n", "\"  \" = 1\n"),
@@ -3042,18 +3042,18 @@ mod tests {
             (Python, "f( a, b )\n", "f(a, b)\n"),
             (
                 Json,
-                "{\"a\": [1, 2], \"b\": {\"c\": null}}",
-                indoc! {"
+                r#"{"a": [1, 2], "b": {"c": null}}"#,
+                indoc! {r#"
                     {
-                      \"a\": [
+                      "a": [
                         1,
                         2
                       ],
-                      \"b\": {
-                        \"c\": null
+                      "b": {
+                        "c": null
                       }
                     }
-                "},
+                "#},
             ),
         ]
     };
@@ -3094,17 +3094,17 @@ mod tests {
     fn rust_literals_and_comments_are_verbatim() {
         assert!(!equivalent(
             Language::Rust,
-            "const S: &str = \"a b\";",
-            "const S: &str = \"a  b\";"
+            r#"const S: &str = "a b";"#,
+            r#"const S: &str = "a  b";"#
         ));
         assert!(!equivalent(
             Language::Rust,
-            indoc! {"
-                const S: &str = r#\"a
-                b\"#;"},
-            indoc! {"
-                const S: &str = r#\"a
-                  b\"#;"}
+            indoc! {r##"
+                const S: &str = r#"a
+                b"#;"##},
+            indoc! {r##"
+                const S: &str = r#"a
+                  b"#;"##}
         ));
         assert!(!equivalent(
             Language::Rust,
@@ -3275,8 +3275,8 @@ mod tests {
         ));
         assert!(equivalent(
             Language::Tsx,
-            "const a = <p className=\"c\">x</p>;",
-            "const a = <p   className=\"c\">x</p>;",
+            r#"const a = <p className="c">x</p>;"#,
+            r#"const a = <p   className="c">x</p>;"#,
         ));
     }
 
@@ -3331,14 +3331,14 @@ mod tests {
         ));
         assert!(!equivalent(
             Language::Python,
-            indoc! {"
-                s = \"\"\"a
-                 b\"\"\"
-            "},
-            indoc! {"
-                s = \"\"\"a
-                  b\"\"\"
-            "}
+            indoc! {r#"
+                s = """a
+                 b"""
+            "#},
+            indoc! {r#"
+                s = """a
+                  b"""
+            "#}
         ));
     }
 
@@ -3376,16 +3376,20 @@ mod tests {
         ));
         assert!(equivalent(
             Language::Json,
-            "{\"a\": [1, 2]}",
-            indoc! {"
+            r#"{"a": [1, 2]}"#,
+            indoc! {r#"
                 {
-                  \"a\": [
+                  "a": [
                     1,
                     2
                   ]
-                }"}
+                }"#}
         ));
-        assert!(!equivalent(Language::Json, "{\"a b\": 1}", "{\"a  b\": 1}"));
+        assert!(!equivalent(
+            Language::Json,
+            r#"{"a b": 1}"#,
+            r#"{"a  b": 1}"#
+        ));
         // A trailing comma is an extra token, not formatting.
         assert!(!equivalent(
             Language::Toml,

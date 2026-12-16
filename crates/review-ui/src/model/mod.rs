@@ -2039,7 +2039,7 @@ mod opening_tests {
                 false
             )
         );
-        let problems = ["there is no theme \"x\"".to_owned(), "another".to_owned()];
+        let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
         let (status, failed) = opening_status(summary, Some(found), &problems);
         assert!(failed);
         assert!(

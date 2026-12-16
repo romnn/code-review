@@ -1098,14 +1098,14 @@ mod tests {
     fn probe_crate(root: &Path) -> &'static str {
         std::fs::write(
             root.join("Cargo.toml"),
-            indoc! {"
+            indoc! {r#"
                 [package]
-                name = \"probe\"
-                version = \"0.1.0\"
-                edition = \"2024\"
+                name = "probe"
+                version = "0.1.0"
+                edition = "2024"
 
                 [workspace]
-            "},
+            "#},
         )
         .unwrap();
         std::fs::create_dir(root.join("src")).unwrap();

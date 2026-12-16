@@ -436,12 +436,12 @@ mod tests {
     #[test]
     fn a_mistake_in_the_terminal_s_mouse_spares_the_window() {
         let configured = || Configured {
-            config: config::parse(indoc::indoc! {"
+            config: config::parse(indoc::indoc! {r#"
                 [theme]
-                name = \"one-dark\"
+                name = "one-dark"
                 [tui.mouse]
                 navigat = false
-            "})
+            "#})
             .unwrap(),
             path: None,
             problems: Vec::new(),

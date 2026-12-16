@@ -446,7 +446,7 @@ mod tests {
     fn an_approval_reads_the_prefix_of_the_complete_records() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("events.jsonl");
-        std::fs::write(&path, format!("{RECORD}{{\"event\":"))?;
+        std::fs::write(&path, format!(r#"{RECORD}{{"event":"#))?;
         let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
 
         let (writer, opened) = LogWriter::open_with_prefix(&path, &lock, &Prefix::empty())?;
@@ -471,7 +471,7 @@ mod tests {
     fn an_approval_on_a_replaced_log_touches_nothing() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("events.jsonl");
-        let replaced = format!("{RECORD}{{\"event\":");
+        let replaced = format!(r#"{RECORD}{{"event":"#);
         std::fs::write(&path, &replaced)?;
         let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
         let shown = Prefix::of(b"{\"event\":\"trust\",\"trusted\":false,\"at\":1}\n");

@@ -202,7 +202,7 @@ fn helm_templates_highlight_yaml_and_actions() {
             ("⟨apiVersion⟩:", Tone::Property),
             ("replicas⟨:⟩", Tone::Punctuation),
             ("{{ ⟨include⟩", Tone::Function),
-            ("⟨\"chart.fullname\"⟩", Tone::String),
+            (r#"⟨"chart.fullname"⟩"#, Tone::String),
             ("⟨{{⟩ .Values", Tone::Punctuation),
             (".Values.⟨replicaCount⟩", Tone::Property),
         ],
@@ -229,7 +229,7 @@ fn a_json_template_highlights_json() {
         text,
         &template("gotmpl", "json"),
         &[
-            ("⟨\"replicas\"⟩", Tone::Property),
+            (r#"⟨"replicas"⟩"#, Tone::Property),
             ("⟨3⟩", Tone::Constant),
             ("⟨false⟩", Tone::Constant),
             ("{{ .⟨name⟩", Tone::Property),
@@ -253,7 +253,7 @@ fn a_jsonc_template_highlights_jsonc() {
         &template("gotmpl", "jsonc"),
         &[
             ("⟨// Managed by chezmoi.⟩", Tone::Comment),
-            ("⟨\"editor.fontSize\"⟩", Tone::Property),
+            (r#"⟨"editor.fontSize"⟩"#, Tone::Property),
             ("⟨{{⟩ .fontSize", Tone::Punctuation),
             ("{{ .⟨fontSize⟩", Tone::Property),
         ],
@@ -278,7 +278,7 @@ fn a_chezmoi_template_takes_its_targets_language_first() {
         &template("gotmpl", "jsonc"),
         &[
             ("⟨// Managed by chezmoi.⟩", Tone::Comment),
-            ("⟨\"editor.fontSize\"⟩", Tone::Property),
+            (r#"⟨"editor.fontSize"⟩"#, Tone::Property),
             ("⟨{{⟩ .fontSize", Tone::Punctuation),
         ],
     );
@@ -338,7 +338,7 @@ fn chezmoi_shared_templates_are_go_templates() {
         json,
         &template("gotmpl", "json"),
         &[
-            ("⟨\"debug\"⟩", Tone::Property),
+            (r#"⟨"debug"⟩"#, Tone::Property),
             ("⟨false⟩", Tone::Constant),
             ("{{ .⟨model⟩", Tone::Property),
         ],
@@ -382,7 +382,7 @@ fn a_shebang_past_template_actions_picks_the_language() {
         &template("gotmpl", "python"),
         &[
             ("⟨import⟩ json", Tone::Keyword),
-            ("⟨\"done\"⟩", Tone::String),
+            (r#"⟨"done"⟩"#, Tone::String),
             ("{{- ⟨if⟩", Tone::Keyword),
         ],
     );
@@ -702,7 +702,7 @@ fn a_jinja_dockerfile_highlights_instructions() {
             ("⟨FROM⟩", Tone::Keyword),
             ("⟨ENV⟩", Tone::Keyword),
             ("⟨RUN⟩", Tone::Keyword),
-            ("APP_VERSION=\"{{ ⟨version⟩", Tone::Plain),
+            (r#"APP_VERSION="{{ ⟨version⟩"#, Tone::Plain),
         ],
     );
 }

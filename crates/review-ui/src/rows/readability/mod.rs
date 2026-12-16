@@ -798,7 +798,7 @@ fn an_oversized_block_keeps_its_anchors_and_shifts_nothing() {
         facing,
         [
             "- { │ + {",
-            "-     \"middle\": true, │ +     \"middle\": true,",
+            r#"-     "middle": true, │ +     "middle": true,"#,
             "- } │ + }"
         ]
     );

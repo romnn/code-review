@@ -107,14 +107,14 @@ fn logging_functions(count: usize) -> String {
     (0..count)
         .map(|index| {
             formatdoc!(
-                "
+                r#"
                     fn f{index}() -> u32 {{
-                        log(\"enter\");
+                        log("enter");
                         let value = {index};
                         value
                     }}
 
-                "
+                "#
             )
         })
         .collect::<Vec<_>>()

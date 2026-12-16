@@ -412,21 +412,21 @@ mod tests {
 
     #[test]
     fn json_and_toml_scopes_are_sections() {
-        let json = indoc! {"
+        let json = indoc! {r#"
             {
-              \"server\": {
-                \"port\": 1
+              "server": {
+                "port": 1
               }
             }
-        "};
+        "#};
         assert_eq!(at(Language::Json, json, 2), "server");
-        let toml = indoc! {"
+        let toml = indoc! {r#"
             [package]
-            name = \"a\"
+            name = "a"
 
             [[bin]]
-            name = \"b\"
-        "};
+            name = "b"
+        "#};
         assert_eq!(at(Language::Toml, toml, 1), "[package]");
         assert_eq!(at(Language::Toml, toml, 4), "[[bin]]");
     }
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn deep_nesting_does_not_overflow_the_stack() {
         let depth = 100_000;
-        let text = format!("{{\"deep\": {}{}}}", "[".repeat(depth), "]".repeat(depth));
+        let text = format!(r#"{{"deep": {}{}}}"#, "[".repeat(depth), "]".repeat(depth));
         let scopes = std::thread::Builder::new()
             .stack_size(2 * 1024 * 1024)
             .spawn(move || ScopeMap::new(Language::Json, &text))

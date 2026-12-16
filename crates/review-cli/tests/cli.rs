@@ -372,13 +372,13 @@ fn status_follows_the_shared_configuration() -> eyre::Result<()> {
     std::fs::create_dir_all(file.parent().unwrap_or(data))?;
     std::fs::write(
         &file,
-        indoc! {"
+        indoc! {r#"
             [theme]
-            name = \"nightfox\"
+            name = "nightfox"
 
             [review]
             auto_approve_formatting = false
-        "},
+        "#},
     )?;
     let status = cr_json_in(repo, data, &key, &["status"])?;
     assert_eq!(status["total"]["auto_approved"], 0);
@@ -628,7 +628,7 @@ fn show_json_carries_symlink_targets() -> eyre::Result<()> {
     assert_eq!(unit["new"]["link_target"], "new-target");
     assert_eq!(
         unit["description"],
-        "symlink target changed: \"old-target\" -> \"new-target\""
+        r#"symlink target changed: "old-target" -> "new-target""#
     );
     Ok(())
 }
@@ -637,8 +637,8 @@ fn show_json_carries_symlink_targets() -> eyre::Result<()> {
 #[test]
 fn show_json_escapes_undecodable_symlink_targets() -> eyre::Result<()> {
     let unit = symlink_retarget_unit(b"dir/\x80", b"dir/\x81")?;
-    assert_eq!(unit["old"]["link_target"], "dir/\\x80");
-    assert_eq!(unit["new"]["link_target"], "dir/\\x81");
+    assert_eq!(unit["old"]["link_target"], r"dir/\x80");
+    assert_eq!(unit["new"]["link_target"], r"dir/\x81");
     assert_eq!(
         unit["description"],
         r#"symlink target changed: "dir/\x80" -> "dir/\x81""#
@@ -752,7 +752,7 @@ fn commands_without_a_review_act_on_the_checkout() -> eyre::Result<()> {
     let status = cr_json(repo, data, &["status"])?;
     assert_eq!(status["revision"], 1);
     let shown = cr_json(repo, data, &["show"])?;
-    assert!(shown.to_string().contains("\"c\\n\""), "{shown}");
+    assert!(shown.to_string().contains(r#""c\n""#), "{shown}");
     Ok(())
 }
 

@@ -1717,14 +1717,14 @@ pub(super) mod tests {
     #[test]
     fn every_changed_byte_shows() {
         let spaced = chunk(&[
-            (Same, "say(\"", "say(\""),
+            (Same, r#"say(""#, r#"say(""#),
             (Changed, "hello world", "hello  world"),
             (Same, "\");\n", "\");\n"),
         ]);
-        assert_eq!(shapes(&spaced), ["~ say(\"hello{ }[  ]world\");"]);
+        assert_eq!(shapes(&spaced), [r#"~ say("hello{ }[  ]world");"#]);
         for (old, new) in [("Cafe\u{301}", "Cafe"), ("Cafe", "Cafe\u{301}")] {
             let accent = chunk(&[
-                (Same, "say(\"", "say(\""),
+                (Same, r#"say(""#, r#"say(""#),
                 (Changed, old, new),
                 (Same, "\");\n", "\");\n"),
             ]);

@@ -5737,7 +5737,7 @@ fn a_dragged_width_and_fitting_again_are_remembered() {
     assert!(
         std::fs::read_to_string(&config)
             .unwrap()
-            .contains("sidebar = \"fit\"")
+            .contains(r#"sidebar = "fit""#)
     );
 }
 
@@ -12698,7 +12698,7 @@ fn the_data_view_and_back_keep_the_search_match() {
 fn a_line_no_longer_shown_comes_back_at_its_hunk() {
     let dir = tempfile::tempdir().unwrap();
     let layout = crate::config::DiffLayout::SideBySide;
-    let mut host = data_text_at_match(dir.path(), layout, "\"a\": 1, \"b\"");
+    let mut host = data_text_at_match(dir.path(), layout, r#""a": 1, "b""#);
     let hunk = host.model().hunk().unwrap();
     let unit = host.model().rows.hunks[hunk].unit;
     assert!(matches!(host.model().cursor.on, super::cursor::On::Line(_)));

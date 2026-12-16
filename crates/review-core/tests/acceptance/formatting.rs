@@ -260,16 +260,16 @@ fn python_reindent_is_not_formatting_only() -> eyre::Result<()> {
 fn multiline_string_change_is_not_formatting_only() -> eyre::Result<()> {
     let (_repo, analysis) = analyze_change(
         "src/lib.rs",
-        indoc! {"
-            const HELP: &str = \"usage:
+        indoc! {r#"
+            const HELP: &str = "usage:
               run
-            \";
-        "},
-        indoc! {"
-            const HELP: &str = \"usage:
+            ";
+        "#},
+        indoc! {r#"
+            const HELP: &str = "usage:
                 run
-            \";
-        "},
+            ";
+        "#},
     )?;
     assert!(analysis.units.iter().all(|unit| !unit.formatting_only()));
     Ok(())

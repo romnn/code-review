@@ -317,7 +317,7 @@ pub(super) fn build_variant(row: &Row, data: &Data) -> Result<LanguageConfig, Co
         Data::Plain => PLAIN_MARKER.to_owned(),
     };
     // A query string literal escapes its quotes and backslashes, which bat's names may hold.
-    let language = language.replace('\\', "\\\\").replace('"', "\\\"");
+    let language = language.replace('\\', r"\\").replace('"', r#"\""#);
     let nodes: Vec<String> = row.data.iter().map(|node| format!("({node})")).collect();
     let nodes = nodes.join(" ");
     // The row's query may end without a line break, so the pattern starts on a line of its own.

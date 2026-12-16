@@ -242,7 +242,7 @@ mod tests {
             .iter()
             .find(|language| language.name == "markdown.inline")
             .unwrap();
-        assert_eq!(markdown.injection_regex, Some("markdown\\.inline"));
+        assert_eq!(markdown.injection_regex, Some(r"markdown\.inline"));
     }
 
     /// Helix's queries are embedded with the MPL-2.0 they are under, at the manifest's commit.

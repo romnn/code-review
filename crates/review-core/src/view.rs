@@ -1909,7 +1909,7 @@ fn describe_entry(side: &EntrySide) -> String {
 
     match side.mode.entry_type() {
         EntryType::Symlink => format!(
-            "symlink ({}) to \"{}\"",
+            r#"symlink ({}) to "{}""#,
             side.mode,
             side.link_target.as_deref().unwrap_or("")
         ),
@@ -1947,7 +1947,7 @@ pub(crate) fn describe_file_unit(kind: crate::analysis::FileUnit, file: &FileCha
     let targets = || {
         let target = |side: Option<&EntrySide>| {
             side.and_then(|side| side.link_target.as_deref())
-                .map_or_else(|| "(none)".to_owned(), |target| format!("\"{target}\""))
+                .map_or_else(|| "(none)".to_owned(), |target| format!(r#""{target}""#))
         };
         format!(
             "{} -> {}",
