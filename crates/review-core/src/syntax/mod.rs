@@ -729,10 +729,16 @@ struct Frame<'a> {
     /// Rust only: whether a run of attributes that see their target has passed among the
     /// node's children and waits for that target, the next child.
     attributes_pending: bool,
-    /// Rust only: whether an attribute or a macro sees the node's last child so far, past
-    /// comments: an attribute on a list's last element sees the separator after it too, a
-    /// trailing comma and its spacing included.
+    /// Rust only: whether an attribute sees the node's last child so far, past comments: an
+    /// attribute on a list's last element sees the separator after it too, a trailing comma
+    /// and its spacing included. A macro there sees only its own tokens.
     last_child_observed: bool,
+}
+
+/// Whether a Rust node of `kind` holds tokens a macro reads as they are: a token tree, a
+/// macro invocation or a macro definition.
+fn is_macro_tokens(kind: &str) -> bool {
+    matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
 }
 
 fn serialize<'a>(
@@ -839,7 +845,8 @@ impl<'a> Serializer<'a> {
                 && closed.node.is_named()
                 && !closed.node.is_extra()
             {
-                parent.last_child_observed = closed.observed;
+                parent.last_child_observed |=
+                    closed.observed && !is_macro_tokens(closed.node.kind());
             }
             self.canonical.push(b')');
             if cursor.node() == root {
@@ -1004,12 +1011,14 @@ impl<'a> Serializer<'a> {
                 // Any target takes the waiting run, a macro too, which sees its own tokens.
                 let child = node.is_named() && !node.is_extra();
                 let target = child && std::mem::take(&mut parent.attributes_pending);
+                let macro_tokens = is_macro_tokens(kind);
                 let observed = parent.observed
                     || target
-                    || matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
+                    || macro_tokens
                     || observed_by_inner_attribute(node, source);
                 if child {
-                    parent.last_child_observed = observed;
+                    // A macro sees its own tokens, never the separator after them.
+                    parent.last_child_observed = target || (observed && !macro_tokens);
                 }
                 observed
             }
@@ -3434,6 +3443,27 @@ mod tests {
     const TRAILING_COMMA_REFLOWS: &[(Language, &str, &str)] = {
         use Language::{JavaScript, Python, Rust, TypeScript};
         &[
+            // rustfmt at `max_width = 48`: a macro as the last argument sees only its own
+            // tokens, so the comma after it is layout.
+            (
+                Rust,
+                indoc! {r#"
+                    fn log(request_id: u32, destination: &mut Sink) {
+                        report(destination, format!("request {request_id}"));
+                    }
+                "#},
+                indoc! {r#"
+                    fn log(
+                        request_id: u32,
+                        destination: &mut Sink,
+                    ) {
+                        report(
+                            destination,
+                            format!("request {request_id}"),
+                        );
+                    }
+                "#},
+            ),
             // rustfmt: parameters, arguments and an array at `max_width = 50`.
             (
                 Rust,
@@ -3709,6 +3739,12 @@ mod tests {
     const MEANINGFUL_TRAILING_COMMAS: &[(Language, &str, &str)] = {
         use Language::{JavaScript, Python, Rust, Tsx, TypeScript};
         &[
+            // An attribute on a macro that ends the list sees the comma after it.
+            (
+                Rust,
+                "fn f() { g(#[probe] m!(x)); }\n",
+                "fn f() { g(#[probe] m!(x),); }\n",
+            ),
             // Lists without an element.
             (Rust, "fn f() { g(); }\n", "fn f() { g(,); }\n"),
             (Rust, "fn f() {}\n", "fn f(,) {}\n"),
