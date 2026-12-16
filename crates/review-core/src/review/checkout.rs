@@ -153,6 +153,14 @@ pub fn filtered_note(count: usize) -> Option<String> {
     }
 }
 
+/// Whether the ref `base` names `HEAD` or `branch`, the branch `HEAD` is on.
+fn names_head(base: &str, branch: Option<&str>) -> bool {
+    base == "HEAD"
+        || branch.is_some_and(|branch| {
+            base == branch || base.strip_prefix("refs/heads/") == Some(branch)
+        })
+}
+
 /// What a capture's base was resolved from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -373,6 +381,12 @@ impl Review {
         let mut missing_base = None;
         let mut default = None;
         let base = match &self.meta.target {
+            // `HEAD` or the branch it is on, before its first commit, is the empty tree.
+            ReviewTarget::Worktree { base }
+                if commit.is_none() && names_head(base, branch.as_deref()) =>
+            {
+                BaseRef::Empty { unrelated: None }
+            }
             ReviewTarget::Worktree { base } => BaseRef::Given {
                 name: base.clone(),
                 commit: self.repo.resolve_commit(base)?,
