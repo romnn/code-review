@@ -16,27 +16,33 @@
 //!   parent, of the same kind and field, and every token, literal and comment has the same text
 //!   at the image of its place.
 //!   The newer tree holds exactly one more run of consecutive complete children of one matched
-//!   parent, lying in the inserted lines, which the insertion table lets an insertion add to
-//!   that parent: statements of a block, or attributes of a JSX tag, which comments may come
-//!   with.
-//!   A run is never all comments, and never follows a child that belongs to what follows it, a
-//!   comment or a Rust attribute, which would then belong to the inserted code; a Rust attribute
-//!   is never inserted, as it would belong to the code after it, and neither is a Python
-//!   `global` or `nonlocal`, which decides where a name binds throughout the function.
-//!   A run never ends in a comment right before a retained item, which it would belong to, as a
-//!   `// @ts-ignore` does.
-//!   A list's leading string statements, a JavaScript directive prologue or a Python docstring,
-//!   keep their number, so nothing is inserted before or among them and no string joins them.
+//!   parent, lying in the inserted lines, of a list the insertion table names.
 //!   The rest of the inserted lines is whitespace between tokens as the language defines it:
 //!   tree-sitter takes other characters for extras too.
 //!
+//! An insertion must not change what the retained code means either, though no retained node
+//! moves: a directive, a docstring, a `yield` that makes a function a generator, a `global` that
+//! rebinds a name, a macro that defines items, or a comment such as `// @ts-ignore` that reaches
+//! the line after it.
+//! A list of such dangers never ends, so the run's members come from an allowlist instead:
+//!
+//! - in a block, statements that are each one plain call: the callee a name, other than a
+//!   direct `eval` and the like, or a chain of accesses to names, and every argument, keyword
+//!   arguments' values included, a name, such an access, a literal without code in it, or
+//!   another plain call, with nothing else anywhere in it;
+//! - in a JSX tag, attributes, each with the comments right before it, so the run never ends
+//!   in a comment.
+//!
+//! Nothing is inserted right after a retained comment or Rust attribute, which would then belong
+//! to the inserted code, nor before or among a block's leading strings, a JavaScript directive
+//! prologue or a Python docstring.
 //! A literal is compared by its text, so nothing is inserted inside a string, and a Rust macro's
 //! token tree is no list the table names, so nothing is inserted in it either.
 //! Positions are checked on tokens only, so a Python block may start at a statement inserted
 //! first in it.
-//! The walk shows where every retained line stands, so a link it grants needs no placement key.
 //! Neither half suffices alone: an inserted wrapper passes the first, and a second, distant edit
 //! defeats the image of every line.
+//! A link the proof grants still needs its lines placed alike, as every link does.
 
 use std::ops::Range;
 
@@ -48,72 +54,317 @@ use super::placement::{Pair, Placed, Syntax, charge};
 pub(super) struct Insertable {
     /// The list's kind.
     pub(super) parent: &'static str,
-    /// The kinds of the items the omission table leaves out of the list that belong to what
-    /// follows them, such as Rust attributes: none of them may be inserted, and nothing may be
-    /// inserted right after one.
-    pub(super) attaching: &'static [&'static str],
-    /// The kinds of the items that declare how names bind throughout the body, before them
-    /// too, such as Python's `global`: none of them may be inserted.
-    pub(super) binding: &'static [&'static str],
-    /// The kinds of the strings whose statements, first in the list, have a role of their own
-    /// there: a JavaScript directive prologue, such as `"use strict";`, or a Python docstring.
-    pub(super) prologue: &'static [&'static str],
-    /// Whether comments may come with the items inserted, as beside a JSX tag's attributes.
-    pub(super) comments: bool,
+    /// What an insertion may add to it.
+    members: Members,
+    /// The kinds of its children besides comments that belong to what follows them, such as
+    /// Rust attributes: nothing may be inserted right after one.
+    attaching: &'static [&'static str],
+}
+
+/// What an insertion may add to a list: an allowlist of shapes that cannot change what the
+/// code around them means.
+#[derive(Debug)]
+enum Members {
+    /// Statements that are each one plain call, in a grammar's shapes.
+    Calls(&'static Calls),
+    /// A JSX tag's attributes, each with the comments right before it.
+    Attributes,
+}
+
+/// A grammar's shapes of a statement that is one plain call, which cannot change the mode,
+/// generator-ness or binding scope of the code around it: the callee a name or a chain of
+/// accesses to names, every argument a name, such an access, a literal without code in it, or
+/// another plain call, and nothing else anywhere in it.
+#[derive(Debug)]
+struct Calls {
+    /// The call's kind; its callee is its `function` field and its arguments its `arguments`.
+    call: &'static str,
+    /// The kind of a call's argument list.
+    arguments: &'static str,
+    /// The kinds of an access, an object, `.` or `::` and a name.
+    access: &'static [&'static str],
+    /// The kinds of a name.
+    names: &'static [&'static str],
+    /// The names a callee may not be, as calling them can change what the code around means,
+    /// such as a direct `eval`.
+    forbidden: &'static [&'static str],
+    /// The kinds of a literal argument.
+    literals: &'static [&'static str],
+    /// The kinds of the code a literal may hold, such as a template's substitutions, which an
+    /// argument may not hold.
+    substitutions: &'static [&'static str],
+    /// The kind of a keyword argument, a name, `=` and a value.
+    keyword: Option<&'static str>,
+    /// The kinds of the strings whose statements, first in a block, have a role of their own: a
+    /// JavaScript directive prologue, such as `"use strict";`, or a Python docstring.
+    prologue: &'static [&'static str],
 }
 
 impl Insertable {
-    /// Marks `child`, the syntax of `node`, a child of this list, as one an insertion may add,
-    /// one that belongs to what follows it, or a statement of a string that would have a role
+    /// Marks `child`, the syntax of `node`, a child of this list in `text`, as one an insertion
+    /// may add, one that belongs to what follows it, or a statement of a string that has a role
     /// of its own first in the list.
-    pub(super) fn mark(&self, child: &mut Syntax, node: tree_sitter::Node<'_>) {
-        let kind = node.kind();
-        child.attaching = child.comment || self.attaching.contains(&kind);
-        child.insertable = if child.comment {
-            self.comments
-        } else {
-            child.item && !child.attaching && !self.binding.contains(&kind)
-        };
-        child.prologue = kind == "expression_statement"
-            && node.named_child_count() == 1
-            && node
-                .named_child(0)
-                .is_some_and(|expression| self.prologue.contains(&expression.kind()));
+    pub(super) fn mark(&self, child: &mut Syntax, node: tree_sitter::Node<'_>, text: &str) {
+        child.attaching = child.comment || self.attaching.contains(&node.kind());
+        match self.members {
+            Members::Calls(calls) => {
+                child.insertable = !child.comment && calls.plain_statement(node, text);
+                child.prologue = calls.opens_prologue(node);
+            }
+            Members::Attributes => {
+                child.insertable = child.comment || node.kind() == "jsx_attribute";
+            }
+        }
     }
 }
+
+/// What a node of a plain call must be where it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The callee of the statement's call or of a call among its arguments.
+    Callee,
+    /// The object of an access.
+    Object,
+    /// An argument, or the statement's call.
+    Argument,
+}
+
+impl Calls {
+    /// Whether `node`, in `text`, is an expression statement of one plain call.
+    ///
+    /// The walk is iterative, as the statements of retained code go through it too.
+    fn plain_statement(&self, node: tree_sitter::Node<'_>, text: &str) -> bool {
+        if node.kind() != "expression_statement" {
+            return false;
+        }
+        let mut cursor = node.walk();
+        let mut expression = None;
+        for child in node.children(&mut cursor) {
+            let lone = if child.is_named() {
+                expression.replace(child).is_none()
+            } else {
+                child.kind() == ";"
+            };
+            if !lone {
+                return false;
+            }
+        }
+        let Some(call) = expression.filter(|call| call.kind() == self.call) else {
+            return false;
+        };
+        let mut pending = vec![(call, Role::Argument)];
+        while let Some((node, role)) = pending.pop() {
+            let kind = node.kind();
+            let plain = if kind == self.call {
+                role == Role::Argument && self.push_call(node, &mut pending)
+            } else if self.names.contains(&kind) {
+                role != Role::Callee
+                    || node
+                        .utf8_text(text.as_bytes())
+                        .is_ok_and(|name| !self.forbidden.contains(&name))
+            } else if self.access.contains(&kind) {
+                self.push_access(node, &mut pending)
+            } else {
+                role == Role::Argument && self.literal(node)
+            };
+            if !plain {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether `call` has only a callee and an argument list of arguments and keyword
+    /// arguments, which go to `pending`.
+    fn push_call<'t>(
+        &self,
+        call: tree_sitter::Node<'t>,
+        pending: &mut Vec<(tree_sitter::Node<'t>, Role)>,
+    ) -> bool {
+        let (Some(callee), Some(arguments)) = (
+            call.child_by_field_name("function"),
+            call.child_by_field_name("arguments"),
+        ) else {
+            return false;
+        };
+        if call.child_count() != 2 || arguments.kind() != self.arguments {
+            return false;
+        }
+        pending.push((callee, Role::Callee));
+        let mut cursor = arguments.walk();
+        for argument in arguments.children(&mut cursor) {
+            if !argument.is_named() {
+                if !matches!(argument.kind(), "(" | ")" | ",") {
+                    return false;
+                }
+            } else if Some(argument.kind()) == self.keyword {
+                let (Some(name), Some(value)) = (argument.named_child(0), argument.named_child(1))
+                else {
+                    return false;
+                };
+                if argument.child_count() != 3 || !self.names.contains(&name.kind()) {
+                    return false;
+                }
+                pending.push((value, Role::Argument));
+            } else {
+                pending.push((argument, Role::Argument));
+            }
+        }
+        true
+    }
+
+    /// Whether `access` is an object, `.` or `::` and a name, its object going to `pending`.
+    fn push_access<'t>(
+        &self,
+        access: tree_sitter::Node<'t>,
+        pending: &mut Vec<(tree_sitter::Node<'t>, Role)>,
+    ) -> bool {
+        let (Some(object), Some(separator), Some(name)) =
+            (access.child(0), access.child(1), access.child(2))
+        else {
+            return false;
+        };
+        if access.child_count() != 3
+            || separator.is_named()
+            || !matches!(separator.kind(), "." | "::")
+            || !self.names.contains(&name.kind())
+        {
+            return false;
+        }
+        pending.push((object, Role::Object));
+        true
+    }
+
+    /// Whether `node` is a literal that holds no code.
+    fn literal(&self, node: tree_sitter::Node<'_>) -> bool {
+        if !self.literals.contains(&node.kind()) {
+            return false;
+        }
+        let mut cursor = node.walk();
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            if self.substitutions.contains(&node.kind()) {
+                return false;
+            }
+            pending.extend(node.children(&mut cursor));
+        }
+        true
+    }
+
+    /// Whether `node` is a statement of only a string, which first in a block has a role of its
+    /// own: a string, a concatenation or a parenthesized one, whatever comments are beside it.
+    fn opens_prologue(&self, node: tree_sitter::Node<'_>) -> bool {
+        let mut node = node;
+        let mut statement = true;
+        loop {
+            let mut cursor = node.walk();
+            let mut lone = node
+                .named_children(&mut cursor)
+                .filter(|child| !child.is_extra());
+            let (Some(inner), None) = (lone.next(), lone.next()) else {
+                return false;
+            };
+            let wraps = if statement {
+                node.kind() == "expression_statement"
+            } else {
+                node.kind() == "parenthesized_expression"
+            };
+            if !wraps {
+                return false;
+            }
+            if self.prologue.contains(&inner.kind()) {
+                return true;
+            }
+            node = inner;
+            statement = false;
+        }
+    }
+}
+
+const RUST_CALLS: Calls = Calls {
+    call: "call_expression",
+    arguments: "arguments",
+    access: &["field_expression", "scoped_identifier"],
+    names: &["identifier", "self", "field_identifier"],
+    forbidden: &[],
+    literals: &[
+        "string_literal",
+        "raw_string_literal",
+        "char_literal",
+        "integer_literal",
+        "float_literal",
+        "boolean_literal",
+    ],
+    substitutions: &[],
+    keyword: None,
+    prologue: &[],
+};
+
+const PYTHON_CALLS: Calls = Calls {
+    call: "call",
+    arguments: "argument_list",
+    access: &["attribute"],
+    names: &["identifier"],
+    forbidden: &["eval", "exec", "super"],
+    literals: &[
+        "string",
+        "concatenated_string",
+        "integer",
+        "float",
+        "true",
+        "false",
+        "none",
+    ],
+    substitutions: &["interpolation"],
+    keyword: Some("keyword_argument"),
+    prologue: &["string", "concatenated_string"],
+};
+
+const ECMASCRIPT_CALLS: Calls = Calls {
+    call: "call_expression",
+    arguments: "arguments",
+    access: &["member_expression"],
+    names: &["identifier", "this", "property_identifier"],
+    forbidden: &["eval"],
+    literals: &[
+        "string",
+        "template_string",
+        "number",
+        "true",
+        "false",
+        "null",
+        "undefined",
+    ],
+    substitutions: &["template_substitution"],
+    keyword: None,
+    prologue: &["string"],
+};
 
 const RUST: &[Insertable] = &[
     // The statements of a block; an attribute belongs to the statement after it.
     Insertable {
         parent: "block",
+        members: Members::Calls(&RUST_CALLS),
         attaching: &["attribute_item", "inner_attribute_item"],
-        binding: &[],
-        prologue: &[],
-        comments: false,
     },
 ];
 
 const PYTHON: &[Insertable] = &[
-    // The statements of a block: a string first in a function's or class's is its docstring,
-    // and `global` and `nonlocal` decide where a name binds throughout the function.
+    // The statements of a block, a string first in a function's or class's its docstring.
     Insertable {
         parent: "block",
+        members: Members::Calls(&PYTHON_CALLS),
         attaching: &[],
-        binding: &["global_statement", "nonlocal_statement"],
-        prologue: &["string", "concatenated_string"],
-        comments: false,
     },
 ];
 
 /// The lists of JavaScript, TypeScript and TSX, which the TypeScript and TSX grammars share.
 const ECMASCRIPT: &[Insertable] = &[
-    // The statements of a block: strings first in a function's are its directive prologue.
+    // The statements of a block, strings first in a function's its directive prologue.
     Insertable {
         parent: "statement_block",
+        members: Members::Calls(&ECMASCRIPT_CALLS),
         attaching: &[],
-        binding: &[],
-        prologue: &["string"],
-        comments: false,
     },
 ];
 
@@ -122,24 +373,20 @@ const JSX: &[Insertable] = &[
     // A tag's attributes, each with the comments that explain it.
     Insertable {
         parent: "jsx_opening_element",
+        members: Members::Attributes,
         attaching: &[],
-        binding: &[],
-        prologue: &[],
-        comments: true,
     },
     Insertable {
         parent: "jsx_self_closing_element",
+        members: Members::Attributes,
         attaching: &[],
-        binding: &[],
-        prologue: &[],
-        comments: true,
     },
 ];
 
 /// The insertion table of `language`'s grammar: the lists an insertion may add items to.
 ///
-/// It is read narrowly: every list it names is also in the omission table, whose entry decides
-/// which children are items, and a list it does not name takes no insertion.
+/// It is read narrowly: every list it names is also in the omission table, each takes only its
+/// allowlist's members, and a list it does not name takes no insertion.
 /// Go is not named, as its statements end in tokens of their list rather than of their own.
 pub(super) fn insertable(language: Language) -> impl Iterator<Item = &'static Insertable> {
     let (table, jsx): (&[Insertable], &[Insertable]) = match language {
@@ -287,21 +534,19 @@ fn lockstep(
                 .iter()
                 .position(|child| insertion.holds(&child.bytes))?;
             let items = siblings.get(first..first + extra)?;
-            // The run is every child in the inserted lines, each one the list takes, not all
-            // comments, not right after a child that belongs to what follows it, and not ending
-            // in a comment that would belong to the retained item after it.
+            // The run is every child in the inserted lines, each one the list's allowlist takes,
+            // ending in no comment, which would belong to what follows, and not right after a
+            // child that belongs to what follows it.
             let after = siblings.get(first + extra);
             let before = first.checked_sub(1).and_then(|index| siblings.get(index));
-            let ends_attached = items.last().is_some_and(|child| child.comment)
-                && after.is_some_and(|child| child.item && !child.comment);
             let eligible = items
                 .iter()
                 .all(|child| insertion.holds(&child.bytes) && child.insertable)
-                && !items.iter().all(|child| child.comment)
+                && items.last().is_some_and(|child| !child.comment)
                 && !after.is_some_and(|child| insertion.holds(&child.bytes))
-                && !before.is_some_and(|child| child.attaching)
-                && !ends_attached;
-            // A prologue keeps its statements: none displaced, none added.
+                && !before.is_some_and(|child| child.attaching);
+            // No run stands before or among a block's leading strings: as no inserted statement
+            // is a string, the newer block has as many only where the run follows them all.
             let olds = older.nodes.get(old_children.clone())?;
             let leading = |children: &[Syntax]| {
                 children
@@ -554,86 +799,169 @@ mod tests {
         assert!(!inserts(Language::JavaScript, older, &comment));
     }
 
+    /// Asserts which of `statements`, each inserted before `end(x)` in `older` indented by `by`,
+    /// carry: plain calls are the only statements an insertion adds, as a call changes nothing
+    /// of what the code around it means, but for what it does when it runs, which its line
+    /// shows.
+    fn assert_calls(language: Language, older: &str, by: &str, statements: &[(&str, bool)]) {
+        for &(statement, carries) in statements {
+            let lines: String = statement
+                .lines()
+                .flat_map(|line| [by, line, "\n"])
+                .collect();
+            let newer = inserted(older, "end(x)", &lines);
+            assert_eq!(
+                inserts(language, older, &newer),
+                carries,
+                "{language:?}: {newer}"
+            );
+        }
+    }
+
     #[test]
-    fn a_comment_inserted_before_an_approved_attribute_belongs_to_it() {
+    fn only_plain_calls_are_inserted_in_javascript() {
+        let older = indoc! {"
+            function main(x) {
+              start(x);
+              end(x);
+            }
+        "};
+        let statements = [
+            (r#"audit(state.count, "ok");"#, true),
+            ("log(fmt(x), `done`);", true),
+            ("this.audit(x);", true),
+            (r#"eval("var x");"#, false),
+            ("let y = 1;", false),
+            ("void 0;", false),
+            ("log(() => 0);", false),
+            ("log(`${x = 1}`);", false),
+            ("log(...x);", false),
+        ];
+        assert_calls(Language::JavaScript, older, "  ", &statements);
+        assert_calls(Language::TypeScript, older, "  ", &statements);
+    }
+
+    #[test]
+    fn only_plain_calls_are_inserted_in_python() {
+        let older = indoc! {"
+            def main(x):
+                start(x)
+                end(x)
+        "};
+        let guard = indoc! {"
+            if False:
+                global x
+        "};
+        let statements = [
+            (r#"audit(state.count, "ok")"#, true),
+            ("log(fmt(x), level=None)", true),
+            ("yield 1", false),
+            ("f((yield))", false),
+            ("f(x := 1)", false),
+            ("f(lambda: 0)", false),
+            (r#"f(f"{(yield)}")"#, false),
+            ("global x", false),
+            (guard, false),
+        ];
+        assert_calls(Language::Python, older, "    ", &statements);
+    }
+
+    #[test]
+    fn only_plain_calls_are_inserted_in_rust() {
+        let older = indoc! {"
+            fn main() {
+                start(x);
+                end(x);
+            }
+        "};
+        let statements = [
+            (r#"audit(state.count, "ok");"#, true),
+            ("state.log(fmt(x));", true),
+            (r#"println!("x");"#, false),
+            ("let y = 1;", false),
+            ("audit(&x);", false),
+            ("audit(|| 0);", false),
+        ];
+        assert_calls(Language::Rust, older, "    ", &statements);
+    }
+
+    /// A tag takes inserted attributes, each with the comments right before it, so no inserted
+    /// comment reaches retained code, as a `// @ts-ignore` reaches the line after it.
+    #[test]
+    fn an_inserted_jsx_run_is_attributes_each_after_its_comments() {
         let older = indoc! {"
             const view = (
               <Button
                 kind={1}
+                // Saves the form.
                 onClick={123}
               />
             );
         "};
-        // A directive comment after a new attribute applies to the approved one after it.
-        let directive = inserted(
-            older,
-            "onClick",
-            indoc! {"
+        let ignore = indoc! {"
                 disabled={true}
                 // @ts-ignore
-        "},
-        );
-        assert!(!inserts(Language::Tsx, older, &directive));
-        // One that ends the tag belongs to nothing retained.
-        let last = inserted(
+        "};
+        // Before a retained attribute, before the comment above one, and before the tag's end.
+        for before in ["onClick", "Saves", "/>"] {
+            let newer = inserted(older, before, ignore);
+            assert!(!inserts(Language::Tsx, older, &newer), "{newer}");
+        }
+        // A spread is no attribute.
+        let spread = inserted(older, "/>", "    {...rest}\n");
+        assert!(!inserts(Language::Tsx, older, &spread));
+        // An attribute after its comments carries.
+        let explained = inserted(
             older,
             "/>",
             indoc! {"
+                // @ts-ignore
                 disabled={true}
-                // Disabled while saving.
         "},
         );
-        assert!(inserts(Language::Tsx, older, &last));
+        assert!(inserts(Language::Tsx, older, &explained));
     }
 
+    /// No statement is inserted before or among a block's leading strings, whose role, a
+    /// directive or a docstring, depends on where they stand.
     #[test]
-    fn a_directive_prologue_keeps_its_statements() {
+    fn a_prologue_keeps_its_place() {
         let plain = indoc! {"
             function main() {
               a();
-              b();
             }
         "};
         let strict = indoc! {r#"
             function main() {
-              "use strict";
+              "use strict" /* for the calls */;
               a();
             }
         "#};
-        // A directive added first changes the mode of the approved code after it, and so does
-        // a statement that displaces one, or a string after one, which joins the prologue.
+        // A directive added first changes the mode of the approved code after it, and so do
+        // a statement and a string that demote one.
         let added = inserted(plain, "a();", "  'use strict';\n");
         assert!(!inserts(Language::JavaScript, plain, &added));
         let displaced = inserted(strict, "use strict", "  audit();\n");
         assert!(!inserts(Language::JavaScript, strict, &displaced));
-        let joined = inserted(strict, "a();", "  'use asm';\n");
-        assert!(!inserts(Language::TypeScript, strict, &joined));
-        // A statement after the prologue keeps it whole.
+        let demoted = inserted(
+            strict,
+            "use strict",
+            indoc! {r#"
+              "other";
+              void 0;
+        "#},
+        );
+        assert!(!inserts(Language::JavaScript, strict, &demoted));
         let after = inserted(strict, "a();", "  audit();\n");
         assert!(inserts(Language::JavaScript, strict, &after));
-    }
 
-    #[test]
-    fn a_docstring_and_the_scope_of_names_keep_their_role() {
         let documented = indoc! {r#"
             def main():
-                """Runs the job."""
+                ("Runs the job.")
                 start()
         "#};
-        let plain = indoc! {"
-            def main():
-                start()
-                counter = 1
-        "};
-        // A call before the docstring displaces it, and a string first in a body is one.
         let displaced = inserted(documented, "Runs the job", "    audit()\n");
         assert!(!inserts(Language::Python, documented, &displaced));
-        let added = inserted(plain, "start()", "    'Runs the job.'\n");
-        assert!(!inserts(Language::Python, plain, &added));
-        // `global` makes the approved assignment bind elsewhere, before it as after.
-        let global = inserted(plain, "counter", "    global counter\n");
-        assert!(!inserts(Language::Python, plain, &global));
-        // A call after the docstring keeps it.
         let after = inserted(documented, "start()", "    audit()\n");
         assert!(inserts(Language::Python, documented, &after));
     }

@@ -3118,11 +3118,11 @@ fn statements_inserted_beside_approved_python_leave_only_themselves_to_review() 
     Ok(())
 }
 
-/// A statement appended or prepended to a function whose whole body an approved dedent is
-/// leaves the dedent approved: the body now reaches past the approved lines, which the
-/// insertion proof shows standing where they were.
+/// A call appended or prepended to a function whose whole body an approved dedent is reopens
+/// the dedent, an accepted limit: the body now reaches past the approved lines, so their
+/// placement keys differ, though the insertion proof shows them in place.
 #[test]
-fn a_statement_at_the_edge_of_an_approved_python_body_leaves_it_approved() -> eyre::Result<()> {
+fn a_call_at_the_edge_of_an_approved_python_body_reopens_it() -> eyre::Result<()> {
     let base = indoc! {"
         def main(enabled):
             if enabled:
@@ -3137,20 +3137,17 @@ fn a_statement_at_the_edge_of_an_approved_python_body_leaves_it_approved() -> ey
             end()
     "};
     let audit = "    audit()\n";
-    let appended = format!("{dedented}{audit}");
-    let repo = TestRepo::new()?;
-    let (review, second) = approved_then(&repo, "app.py", [base, dedented, &appended])?;
-    assert_that!(open_units(&review, second)?, elements_are![eq(audit)]);
-
-    // Prepended, the statement takes the removed guard's place, whose removal reopens.
-    let prepended = inserted(dedented, "start()", audit);
-    let repo = TestRepo::new()?;
-    let (review, second) = approved_then(&repo, "app.py", [base, dedented, &prepended])?;
-    assert!(
-        is_reviewed(state_of(&review, second, "tick()")?),
-        "{:?}",
-        open_units(&review, second)?
-    );
+    for later in [
+        format!("{dedented}{audit}"),
+        inserted(dedented, "start()", audit),
+    ] {
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(&repo, "app.py", [base, dedented, &later])?;
+        assert!(
+            !is_reviewed(state_of(&review, second, "tick()")?),
+            "{later}"
+        );
+    }
     Ok(())
 }
 

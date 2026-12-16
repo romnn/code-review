@@ -394,8 +394,8 @@ pub(super) struct Syntax {
     /// A named child the omission table leaves out of its parent: an item beside the code, whose
     /// first token says nothing of where its parent stands.
     pub(super) item: bool,
-    /// A child that an insertion may add to its parent, a list the insertion table names: one of
-    /// the items the omission table leaves out of it, or a comment where the list takes them.
+    /// A child that an insertion may add to its parent, a list the insertion table names, as
+    /// that list's allowlist takes it: a plain call statement, or a JSX attribute or comment.
     pub(super) insertable: bool,
     /// A child of such a list that belongs to what follows it, such as a comment or a Rust
     /// attribute, so nothing may be inserted right after it.
@@ -642,7 +642,7 @@ impl<'a> Placed<'a> {
                     let mut child_syntax =
                         syntax(child, cursor.field_id(), omitted && child.is_named());
                     if let Some(list) = list {
-                        list.mark(&mut child_syntax, child);
+                        list.mark(&mut child_syntax, child, text);
                     }
                     if !child_syntax.comment && !omitted {
                         own.push(found.len());

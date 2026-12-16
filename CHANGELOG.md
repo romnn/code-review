@@ -8,8 +8,9 @@
 - Lines inserted inside an approved change, such as a JSX attribute and its comment added
   inside an approved dedent, leave only themselves to review: the code around them keeps its
   approval where the file changed only by that insertion and its syntax tree shows the lines
-  are whole statements of a block, or attributes of a JSX tag, that leave the code around them
-  in place. Lines that open or close a construct around approved code still reopen it.
+  are plain calls in a block, or attributes of a JSX tag, that leave the code around them in
+  place. Lines that open or close a construct around approved code, or hold anything else,
+  such as a declaration, still reopen it.
 - `cr --worktree`, `--worktree HEAD` or `--worktree <branch>` in a repository with no commits
   yet reviews the working tree against the empty tree, as plain `cr` does, instead of failing
   with "invalid review target".

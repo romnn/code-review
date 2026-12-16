@@ -36,15 +36,15 @@
 //!
 //! Where the newer head is the older one with items inserted in one place, the code around them
 //! where it was (see [`Insertion`]), and nothing else about the file changed, a chunk whose head
-//! lines are the insertion's image of the older ones needs no context, line map or placement key
-//! of its own: the inserted lines may fall in its context, and the proof places its lines.
+//! lines are the insertion's image of the older ones needs no context or line map of its own: the
+//! inserted lines may fall in its context.
+//! It still needs its head lines placed alike.
 //!
 //! A split carries its older unit's mark to the successors that are **pieces** of it: one whose
 //! lines from the first successor to the last are its own with nothing but formatting changed,
 //! where it was reviewed, or whose file only had items inserted, its successors cutting its base
 //! lines into ordered runs, gives the mark to each successor that is the same change of a run of
-//! its base lines at the same place, its head lines placed alike, which the insertion proof
-//! shows itself.
+//! its base lines at the same place, its head lines placed alike.
 //!
 //! A one-to-one link whose change differs is changed, or reformatted, only where its head lines
 //! are placed alike too, and untrusted otherwise, so a change since review never shows as a
@@ -1179,8 +1179,7 @@ struct Side<'a, 'd> {
 /// `maps`: as the text says, but untrusted where the current rules find a chunk that would carry
 /// or show a delta not placed alike, on the head side, and for an unchanged link on the base side
 /// too, whose replayed base lines may stand elsewhere now.
-/// Under the current rules it is unchanged beside lines inserted in its file, whose proof
-/// places its head lines instead of their keys.
+/// Under the current rules it is unchanged beside lines inserted in its file, placed alike too.
 ///
 /// Placement is checked last, as the costliest check.
 fn classify(
@@ -1211,7 +1210,7 @@ fn classify(
                 ends(older_unit, older_chunk, older_file),
                 ends(newer_unit, newer_chunk, newer_file),
             );
-            let kind = chunks_by_text(
+            let mut kind = chunks_by_text(
                 (older, older_end),
                 (newer, newer_end),
                 maps,
@@ -1219,12 +1218,11 @@ fn classify(
                 proofs,
                 texts,
             );
-            // The insertion proof places the head lines itself, and the base is the same.
             if kind == LinkKind::Untrusted
                 && rules == Rules::Current
                 && beside_insertion((older, older_end), (newer, newer_end), maps, placements)
             {
-                return LinkKind::Unchanged;
+                kind = LinkKind::Unchanged;
             }
             let gated = matches!(
                 kind,
@@ -1945,8 +1943,7 @@ fn partitions(whole: LineRange, parts: &mut [LineRange]) -> bool {
 /// head's there, the lines around them carried over, differing only in formatting: the split's
 /// proof of all its successors together shows nothing about one of them.
 /// A successor that holds inserted lines is neither.
-/// Either needs its head lines and the older head's there placed alike, checked last, but for
-/// a piece across an insertion, whose proof shows the code around it in place.
+/// Either needs its head lines and the older head's there placed alike, checked last.
 fn split_link(
     whole: &Split<'_>,
     older: &mut Side<'_, '_>,
@@ -2005,9 +2002,7 @@ fn split_link(
         }
     };
     if part.new.len == run.len() && lines(&whole.added, &part.added) && head_exact {
-        // The insertion proof places the head lines itself.
-        let alike = matches!(whole.proof, SplitProof::Inserted(_)) || placed();
-        return if alike {
+        return if placed() {
             LinkKind::Piece
         } else {
             LinkKind::Ambiguous

@@ -127,20 +127,23 @@ the work has landed.
   Code moved into another function, table or section with its context therefore reopens and
   shows whole, while edits elsewhere and a formatter's edits keep marks.
   **Lines inserted in one place leave the marks around them** where they are proven to leave
-  the code around them in place, in a file whose base, head path, mode and language stay: the
-  newer head is the older one with lines inserted at exactly one place, as exact lines tell,
-  and the two syntax trees, both without parse errors, match node for node, every token at
-  the image of its place, but for one run of complete statements of a block, or attributes of
-  a JSX tag with their comments, in those lines.
-  Then the units beside them keep their marks though their context changed, and so do the
-  pieces of an approved change they cut, so only the inserted lines need review.
-  The proof places those lines itself, so they need no placement key, and the construct
-  around them may now reach past them.
-  A comment or a Rust attribute before the run, a Rust attribute or a Python `global` or
-  `nonlocal` in it, a comment ending it before a retained attribute, a run that displaces or
-  joins a directive prologue or docstring, a character the language does not take for
-  whitespace beside it, a literal or macro token tree around it, or a second edit anywhere in
-  the file proves nothing.
+  the code around them in place and its meaning alone, in a file whose base, head path, mode
+  and language stay: the newer head is the older one with lines inserted at exactly one place,
+  as exact lines tell, and the two syntax trees, both without parse errors, match node for
+  node, every token at the image of its place, but for one run of children of a block or a JSX
+  tag in those lines.
+  The run's members come from an allowlist, as a list of what can change retained code's
+  meaning without moving it never ends (a directive, a docstring, a `yield`, a `global`, a
+  macro, a `// @ts-ignore`): in a block, statements of one plain call whose callee is a name
+  or a chain of accesses to names, never a direct `eval`, and whose arguments are names,
+  accesses, literals without code in them or other plain calls; in a JSX tag, attributes, each
+  with the comments right before it.
+  Nothing is inserted right after a retained comment or Rust attribute, nor before or among a
+  directive prologue or docstring.
+  Then the units beside the run keep their marks though their context changed, and so do the
+  pieces of an approved change it cuts, where they are placed alike as every link must be, so
+  only the inserted lines need review; what an inserted call does when it runs is its line's
+  to review.
   A parse error proves nothing about the constructs it breaks before the unit, so the unit
   reopens; one inside another statement or after the unit leaves its key alone. Languages
   without a syntax tree keep the rule of the text.
@@ -196,9 +199,10 @@ the work has landed.
   wrongly, so code moved from one to the other keeps its mark.
 - Lines inserted inside approved code reopen it when the file has another edit in the same
   revision, however distant, when they fit more than one place, as one blank line becoming a
-  call between two blank lines does, or when they are no statements of a block or attributes
-  of a JSX tag, such as Go statements, whose terminators belong to their list, comments alone
-  or object properties.
+  call between two blank lines does, when they hold anything but plain calls in a block or
+  attributes in a JSX tag, such as a declaration or an assignment, in Go, whose terminators
+  belong to their list, and when a call is appended or prepended to a body approved code fills
+  whole, whose placement key then changes.
 - A pull request into a long-lived branch, such as `release/1.2`, cut from older history of
   the default branch than the checkout has, is compared with the default branch, labeled; the
   pull request's own diff is `cr <number>`'s.
