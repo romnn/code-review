@@ -180,8 +180,8 @@ fn read_optional<T: for<'de> Deserialize<'de>>(
 ///
 /// # Errors
 ///
-/// Returns [`Error::Demo`] for a malformed fixture or a revision beyond the last one, and an
-/// error when git or the engine fails.
+/// Returns [`Error::NoDemoRevision`] for a revision beyond the last one, [`Error::Demo`] for a
+/// malformed fixture, and an error when git or the engine fails.
 pub fn prepare(paths: &DemoPaths, fixture: &Path, request: DemoRequest) -> Result<Review, Error> {
     let manifest: Manifest = read_fixture(fixture, "manifest.json")?;
     let review = match request {
@@ -269,10 +269,10 @@ fn build(paths: &DemoPaths, fixture: &Path, manifest: &Manifest) -> Result<Revie
 /// Records revisions after the current one, up to `target`.
 fn advance(review: &Review, manifest: &Manifest, target: RevisionNumber) -> Result<(), Error> {
     if target.index() >= manifest.revisions.len() {
-        return Err(demo_error(format!(
-            "the demo has {} revisions, not {target}",
-            manifest.revisions.len()
-        )));
+        return Err(Error::NoDemoRevision {
+            revisions: manifest.revisions.len(),
+            wanted: target,
+        });
     }
     let mut current = review.history()?.current().ok_or(Error::NoRevisions)?;
     while current < target {

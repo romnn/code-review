@@ -1711,9 +1711,11 @@ it, muted, so it never reads as code.
 - **Layout laws.** Three rules of the visual grammar hold for every layout, whatever the units
   the engine made, since a header follows the reviewer's reading of the code rather than the
   engine's unit boundaries. A block here is the rows between two rules that leave file lines
-  out (a gap's or a folded unit's) or a file's edges; the air between rows ends none.
-  - No header row splits code whose lines are adjacent in a version of the file: the base, the
-    head, or the head as it was reviewed.
+  out, a gap's that leaves out at least one or a folded unit's, or a file's edges; the air
+  between rows ends none.
+  - No header row splits code whose lines are adjacent in one version of one file: its base,
+    its head, or a head as it was reviewed, the lines a move leaves counting in the base of the
+    file they leave.
   - No header's text, its scopes, lines and tag, appears twice in one block, whatever state its
     glyph shows.
   - The nearest header above every row of code in its block, unchanged context included,

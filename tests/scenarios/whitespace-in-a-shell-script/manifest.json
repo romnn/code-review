@@ -1,0 +1,12 @@
+{
+  "intent": "Re-indent `prune_old_copies` in the backup script from tabs to four spaces; nothing else changes.",
+  "edits": [
+    "the body of `prune_old_copies` (five lines) is re-indented from tabs to spaces"
+  ],
+  "want": "One hunk under one header that says the change is only whitespace but is not proven equivalent, since shell is not a language the tool can prove; the lines keep their red and green so the reviewer checks that nothing else changed.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Back up the photo library" },
+    { "name": "head-1", "parent": "base-1", "message": "Indent the backup script with spaces" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

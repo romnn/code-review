@@ -1,26 +1,31 @@
 //! The layout laws of PLAN.md's visual grammar, checked on the rows of one file's diff.
 //!
 //! A block is the rows between two rules that leave file lines out, a gap's or a folded unit's,
-//! or the layout's edges; air between rows ends none.
+//! or the layout's edges; air between rows ends none, and so does a gap of no line.
 //!
-//! - L1: no header row splits code whose lines are adjacent in a version of the file, the base,
-//!   the head or the head as it was reviewed.
+//! - L1: no header row splits code whose lines are adjacent in one version of one file: its
+//!   base, its head or a head as it was reviewed, a move's source counting as the base of the
+//!   file it leaves.
 //! - L2: no header's text appears twice in one block, whatever state its glyph shows.
 //! - L3: the nearest header above every row of code in its block, context included, belongs to
 //!   that row's own unit.
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Body, Layout, RowKind, header_text, spelled_row};
+use super::{Body, Cell, Layout, Note, RowKind, header_text, spelled_row};
 use crate::config::DiffLayout;
 use crate::state::SideKey;
 
 /// A version of a file whose lines the rows show.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Version {
-    Base,
-    Head,
-    /// The head as it was reviewed at an earlier revision.
+    /// The base of the file section, by index.
+    Base(usize),
+    /// The base of the file a move leaves, which may be another file than the row's.
+    Source(SideKey),
+    /// The head of the file section, by index.
+    Head(usize),
+    /// A head as it was reviewed at an earlier revision.
     Reviewed(SideKey),
 }
 
@@ -33,50 +38,45 @@ pub(crate) fn broken_laws(layout: &Layout) -> Vec<String> {
     );
     let rows = layout.all_rows();
     let mut broken = Vec::new();
-    // The block so far: its headers' texts, its nearest header, and the last line of each
-    // version its code showed.
+    // The block so far: its headers' texts, its nearest header, and the row and line of each
+    // version's last line it showed.
     let mut texts = HashSet::new();
     let mut nearest: Option<usize> = None;
-    let mut last: HashMap<Version, usize> = HashMap::new();
-    // For each version, the first header after its last line, and that line.
-    let mut split: HashMap<Version, (usize, usize)> = HashMap::new();
+    let mut last: HashMap<Version, (usize, usize)> = HashMap::new();
     for (index, row) in rows.iter().enumerate() {
-        match (row.kind(), &row.body) {
-            (RowKind::FileHeader | RowKind::Gap | RowKind::Fold, _) => {
+        match &row.body {
+            Body::Note(note) if ends_block(note) => {
                 texts.clear();
                 nearest = None;
                 last.clear();
-                split.clear();
             }
-            (RowKind::Header, Body::Note(note)) => {
+            Body::Note(note) if note.kind == RowKind::Header => {
                 let text = header_text(note);
                 if !texts.insert(text.clone()) {
                     broken.push(format!("L2 row {index}: `{text}` again in its block"));
                 }
                 nearest = Some(index);
-                for (version, &line) in &last {
-                    split.entry(version.clone()).or_insert((index, line));
-                }
             }
-            (_, Body::Code(cell)) => {
-                let lines = [
-                    cell.base.map(|line| (Version::Base, line)),
-                    cell.head.map(|head| (Version::Head, head.line)),
-                    cell.reviewed
-                        .map(|reviewed| (Version::Reviewed(reviewed.side.clone()), reviewed.line)),
-                ];
-                for (version, line) in lines.into_iter().flatten() {
-                    if let Some((header, before)) = split.remove(&version)
-                        && line == before + 1
+            Body::Code(cell) => {
+                let mut split = None;
+                for (version, line) in lines(row.file, cell) {
+                    if let (Some(&(before, before_line)), Some(header)) =
+                        (last.get(&version), nearest)
+                        && header > before
+                        && line == before_line + 1
                     {
-                        broken.push(format!(
-                            "L1 row {header}: `{}` splits {version:?} lines {before} and {line} \
-                             (row {index}: `{}`)",
-                            spelled_row(&rows[header]),
-                            spelled_row(row),
-                        ));
+                        split.get_or_insert((header, before));
                     }
-                    last.insert(version, line);
+                    last.insert(version, (index, line));
+                }
+                if let Some((header, before)) = split {
+                    broken.push(format!(
+                        "L1 row {header}: `{}` splits rows {before} and {index}, adjacent in the \
+                         file: `{}` and `{}`",
+                        spelled_row(&rows[header]),
+                        spelled_row(&rows[before]),
+                        spelled_row(row),
+                    ));
                 }
                 if let Some(header) = nearest
                     && rows[header].unit != row.unit
@@ -88,17 +88,46 @@ pub(crate) fn broken_laws(layout: &Layout) -> Vec<String> {
                     ));
                 }
             }
-            _ => {}
+            Body::Note(_) | Body::Pair(_) => {}
         }
     }
     broken
 }
 
+/// Whether `note`'s row ends a block: a file's header, a folded unit's rule, or a gap's that
+/// leaves out a line, whose count only its text carries, such as `12 unchanged lines`.
+fn ends_block(note: &Note) -> bool {
+    match note.kind {
+        RowKind::FileHeader | RowKind::Fold => true,
+        RowKind::Gap => note.text.split(' ').next() != Some("0"),
+        _ => false,
+    }
+}
+
+/// The lines `cell`, a row of file section `file`, shows, each in its version: a line of a
+/// move's source in the base of the file the move leaves.
+fn lines(file: usize, cell: &Cell<'_>) -> impl Iterator<Item = (Version, usize)> {
+    let base = match cell.source {
+        Some(source) => Some((Version::Source(source.side.clone()), source.line)),
+        None => cell.base.map(|line| (Version::Base(file), line)),
+    };
+    [
+        base,
+        cell.head.map(|head| (Version::Head(file), head.line)),
+        cell.reviewed
+            .map(|reviewed| (Version::Reviewed(reviewed.side.clone()), reviewed.line)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::{Badge, Entry, HeadLine, Note, code_row, note_row, plain_cell};
-    use review_core::UnitId;
+    use crate::rows::{
+        Badge, Content, Entry, HeadLine, ReviewedLine, SourceLine, code_row, note_row, plain_cell,
+    };
+    use review_core::{ObjectId, UnitId};
 
     /// Unit `index` of revision 1.
     fn unit(index: usize) -> UnitId {
@@ -125,6 +154,20 @@ mod tests {
             line,
         });
         code_row(0, unit, Some(0), cell)
+    }
+
+    /// The version of `path` whose blob is all `digit`.
+    fn side(path: &str, digit: char) -> SideKey {
+        SideKey {
+            oid: ObjectId::parse(&digit.to_string().repeat(40)).unwrap(),
+            path: path.to_owned(),
+        }
+    }
+
+    /// A gap's rule leaving out `count` lines.
+    fn gap(count: usize) -> Entry {
+        let text = format!("{count} unchanged lines");
+        note_row(0, unit(0), None, Note::plain(RowKind::Gap, text))
     }
 
     /// The laws `rows` break, by law.
@@ -192,5 +235,60 @@ mod tests {
             context,
         ];
         assert_eq!(broken(rows), ["L3"]);
+    }
+
+    /// A header between lines 20 and 21 of a head as it was reviewed splits them, though the
+    /// rows show neither a base nor a current head line.
+    #[test]
+    fn reviewed_lines_are_a_version_of_their_own() {
+        let reviewed = |line| {
+            let mut row = code(unit(0), RowKind::Removed, None, None);
+            if let Content::Code(cell) = &mut row.body {
+                cell.reviewed = Some(ReviewedLine {
+                    unit: unit(0),
+                    side: side("src/apply.rs", 'a'),
+                    line,
+                });
+            }
+            row
+        };
+        let rows = vec![reviewed(20), header(unit(0), Badge::Changed), reviewed(21)];
+        assert_eq!(broken(rows), ["L1"]);
+    }
+
+    /// A move's source line 21 in another file's base is not next to base line 20 of the
+    /// file the rows show.
+    #[test]
+    fn a_moves_source_is_another_files_base() {
+        let mut moved = code(unit(0), RowKind::NestedOld, Some(21), None);
+        if let Content::Code(cell) = &mut moved.body {
+            cell.source = Some(SourceLine {
+                side: side("src/ledger.rs", 'b'),
+                line: 21,
+            });
+        }
+        let rows = vec![
+            code(unit(0), RowKind::Removed, Some(20), None),
+            header(unit(0), Badge::Changed),
+            moved,
+        ];
+        assert_eq!(broken(rows), [] as [&str; 0]);
+    }
+
+    /// A gap of no line leaves the block whole, so a header after it repeats one before; a gap
+    /// of some lines ends it.
+    #[test]
+    fn only_a_gap_of_some_lines_ends_a_block() {
+        let around = |gap| {
+            vec![
+                header(unit(0), Badge::Changed),
+                code(unit(0), RowKind::Added, None, Some(4)),
+                gap,
+                header(unit(0), Badge::Changed),
+                code(unit(0), RowKind::Added, None, Some(20)),
+            ]
+        };
+        assert_eq!(broken(around(gap(0))), ["L2"]);
+        assert_eq!(broken(around(gap(12))), [] as [&str; 0]);
     }
 }
