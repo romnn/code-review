@@ -1729,22 +1729,22 @@ mod tests {
         Fixture {
             languages: GO_ONLY,
             entry: "import_spec_list",
-            older: indoc! {"
+            older: indoc! {r#"
                 package main
 
                 import (
-                \t\"other\"
-                \t\"reviewed\"
+                    "other"
+                    "reviewed"
                 )
-            "},
-            newer: indoc! {"
+            "#},
+            newer: indoc! {r#"
                 package main
 
                 import (
-                \t\"changed\"
-                \t\"reviewed\"
+                    "changed"
+                    "reviewed"
                 )
-            "},
+            "#},
         },
         Fixture {
             languages: GO_ONLY,

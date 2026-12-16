@@ -2374,27 +2374,29 @@ fn approved_settings_moved_into_another_table_of_an_array_need_review() -> eyre:
         s5 = 5
         s6 = 6
     "};
-    let file = |head: &str, reviewed: &str| formatdoc! {"
-        {head}{settings}{reviewed}t1 = 1
-        t2 = 2
-        t3 = 3
-        t4 = 4
-        t5 = 5
-        t6 = 6
-    "};
-    let alpha = indoc! {"
+    let file = |head: &str, reviewed: &str| {
+        formatdoc! {"
+            {head}{settings}{reviewed}t1 = 1
+            t2 = 2
+            t3 = 3
+            t4 = 4
+            t5 = 5
+            t6 = 6
+        "}
+    };
+    let alpha = indoc! {r#"
         [[job]] # retired
-        name = \"retired\"
+        name = "retired"
 
         [[job]] # alpha
-        name = \"alpha\"
-    "};
-    let beta = indoc! {"
+        name = "alpha"
+    "#};
+    let beta = indoc! {r#"
         [[job]] # alpha
-        name = \"alpha\"
+        name = "alpha"
 
         [[job]] # beta
-    "};
+    "#};
     let repo = TestRepo::new()?;
     let (review, second) = approved_then(
         &repo,
@@ -2693,14 +2695,16 @@ fn approved_data_moved_into_another_table_or_object_needs_review() -> eyre::Resu
                 "d3": 7
         "#}
     };
+    let line = |text: &str| format!("    {text}\n");
+    let (other, reviewed) = (line(r#""other": 8"#), line(r#""reviewed": 4,"#));
     let repo = TestRepo::new()?;
     let (review, second) = approved_then(
         &repo,
         "data.json",
         [
-            &objects(&pairs(""), "    \"other\": 8\n"),
-            &objects(&pairs("    \"reviewed\": 4,\n"), "    \"other\": 8\n"),
-            &objects("    \"other\": 8\n", &pairs("    \"reviewed\": 4,\n")),
+            &objects(&pairs(""), &other),
+            &objects(&pairs(&reviewed), &other),
+            &objects(&other, &pairs(&reviewed)),
         ],
     )?;
     assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
@@ -2824,7 +2828,7 @@ fn a_parse_error_reopens_only_the_code_it_reaches() -> eyre::Result<()> {
         (format!("{reviewed}{broken}"), false),
         (format!("{other}{reviewed}"), false),
         (format!("{broken}{reviewed}"), true),
-        (main("  reviewed();\n", "  \"abc\n"), true),
+        (main("  reviewed();\n", "  'abc\n"), true),
     ] {
         let repo = TestRepo::new()?;
         let (review, second) = approved_then(&repo, "app.js", [&main("", ""), &reviewed, &head])?;
