@@ -239,8 +239,8 @@ be proven, and is never used as identity. Three review rounds found new holes in
 canonical form, which normalized every gap between tree nodes and then patched exceptions (a
 blacklist). This section specifies its replacement, a conservative canonical form in which every
 normalization is positively justified. It is implemented in `review-core/src/syntax/mod.rs` as
-`ANALYSIS_FORMAT` 9. Every syntax token is kept: the form normalizes whitespace only, never
-punctuation.
+`ANALYSIS_FORMAT` 9. Every syntax token is kept but optional trailing commas (see "Commas and
+other punctuation"): the form normalizes whitespace, never other punctuation.
 
 #### What equivalent means
 
@@ -263,8 +263,8 @@ detected.
   matches, never proof that the source is valid: every lexical rule the proof relies on comes from
   the language's specification, not from the grammar.
 - A **file** is formatting-only when the canonical forms (below) of both sides are equal.
-- A **chunk** of a file with real changes, whose tokens are unchanged (the `whitespace_only`
-  hint), is formatting-only when two hybrids keep the canonical forms: the old file with only
+- A **chunk** of a file with real changes, whose tokens are unchanged but for optional trailing
+  commas (the `whitespace_only` hint compares every token), is formatting-only when two hybrids keep the canonical forms: the old file with only
   this chunk applied must canonicalize like the old file, and the new file with only this chunk
   reverted like the new file. Requiring both proves the chunk a pure reformat in the old file and
   beside every other change in the new one; another chunk that opens a string around it breaks
@@ -369,6 +369,10 @@ without one stays unproven.
   any kind** is recorded everywhere, inside and outside macros. *`proc_macro::Punct::spacing` is
   `Joint` when the next character is punctuation, and attribute macros receive whole items, so
   any punctuation may reach a macro; `stringify!` prints spacing from the same information.*
+  The one exception is the closing delimiter of a list that takes an optional trailing comma
+  (see "Commas and other punctuation"): no attribute or macro sees that list or its last element,
+  and the comma may come or go before it, so `Option<usize>)` and `Option<usize>,\n)` compare
+  alike.
   This one rule replaces today's special cases for lifetimes, metavariables, `$x:frag` bindings
   and tuple-index chains. Delimiters `()[]{}` are groups, not punctuation, so `vec![\n1, 2\n]`
   still reflows. rustfmt leaves adjacency alone when it rewraps formatted code, but changes it
@@ -461,22 +465,67 @@ formats such as MDX unproven. [CommonMark soft line breaks](https://spec.commonm
 
 #### Commas and other punctuation
 
-Every syntax token is kept, so a reflow that adds or removes a comma, a semicolon or a parenthesis
-is not formatting-only. An earlier draft dropped optional trailing commas; review showed that
-macros and TypeScript observe them. Comma normalization may come later, one grammar production at
-a time and after measuring how much coverage it buys, and each production must pass these negative
-fixtures first:
+Every syntax token is kept but one: an optional trailing comma, which the canonical form leaves
+out, so a reflow that adds or removes one is formatting-only where the language guarantees the
+comma changes nothing. A semicolon, a parenthesis or any other comma is a token like the rest.
+The comma is left out with its field and kind, and the gap across it is judged as if it were not
+there: the whitespace on its two sides, joined. That gap ends at the list's closing delimiter,
+where whether the tokens touch is not recorded, even after Rust punctuation such as the `>` of
+`Option<usize>`. The comma stays in the file's tokens, with the keys its two gaps would have if
+it were kept, so the token diff shows it inserted or removed.
 
-- Rust: `S { ..s, }` is invalid while `S { ..s }` is valid; every item an attribute or derive
-  macro can see (the annotated item and everything inside it, including conditional attributes)
-  observes its commas.
-- Python: `f(x for x in xs,)` is invalid; a one-element tuple needs its comma, and in a subscript
-  `a[1,]` is a tuple.
-- JavaScript: a lone comma in an array is an elision (`[,]` has one element).
-- Go: a trailing comma disambiguates type parameters (`[T any,]`).
-- TOML: inline tables allow no trailing comma.
-- TypeScript: type arguments forbid one (`f<string,>()`, diagnostic 1009), and in TSX, `.mts`
-  and `.cts` the comma in `<T,>` decides whether a generic arrow function parses.
+A comma is left out only when all of these hold:
+
+- it is an anonymous `,` of a list production in the table below;
+- a real last element precedes it, never an opening bracket, another comma (`[a,,]`), a
+  comment (`[a, /* c */,]`) or an attribute, so `f(,)`, `[,]` and `{,}` keep theirs;
+- the list's own closing delimiter follows it;
+- only whitespace sits on either side of it: next to a comment or a Python line continuation it
+  stays, in this first pass;
+- in Rust, no attribute or macro sees it (below).
+
+| Language | Productions | Exceptions |
+|---|---|---|
+| Rust | `parameters`, `arguments`, `array_expression`, `field_initializer_list` | after a base (`S { ..s, }` is invalid) |
+| JavaScript, TypeScript, TSX | `arguments`, `formal_parameters`, `object`, `array` | after a rest parameter (`function f(...xs,) {}` is invalid); a setter's parameter (`set v(a,)` is invalid); an import's arguments: TypeScript rejects `import("dep",)` as an import type (diagnostic 1005) and accepts it as an expression, where keeping the comma is a conservative choice |
+| Python | `argument_list`, `list`, `dictionary` | none: the grammar gives `f(x for x in xs,)`, which is invalid, to the generator, not to an argument list |
+
+Rust (Reference, "Functions", "Call expressions", "Array expressions", "Struct expressions";
+the trailing comma is optional in each grammar), ECMA-262 (`Arguments`, `FormalParameters`,
+`ObjectLiteral`, `ArrayLiteral`: one comma after the last element is not an elision) and the
+Python Language Reference ("Calls", "List displays", "Dictionary displays") make a comma after the
+last element of these lists mean nothing. Patterns are other productions (`array_pattern`,
+`object_pattern`, `list_pattern`), so a destructuring `[a, ...r,] = x`, which is invalid, keeps
+its comma.
+
+Rust observers. An attribute macro or a derive receives its item's tokens, commas included, as
+every macro receives its input, so a comma any of them can see stays:
+
+- An outer attribute run binds to its target, the next node among its siblings, past comments
+  between the attributes, a macro definition or invocation included, and ends there; a match arm
+  and a field initializer hold their own attributes. Any attribute but a bare `#[cfg(...)]`
+  makes its target observed, and everything in it: `derive` of any trait (`Clone` may be an
+  imported derive macro), `test`, `tokio::main`, `instrument`, `cfg_attr`, whose condition is not
+  evaluated, and every unknown attribute. Doc comments are comments, not attributes.
+- An attribute on a list's last element sees the separator after it too: rustc hands
+  `#[probe] Id::<T>,` to the attribute with the comma, and `>` reads as `Joint` or `Alone` by
+  whether a space follows. Such a list keeps its trailing comma and the spacing before its
+  closing delimiter; an attribute on an earlier element leaves the list's end alone.
+- An inner attribute (`#![...]`) but a bare `cfg` observes its enclosing item or module: the file
+  at whose top it stands, or the function, module, `impl` or block whose body holds it.
+- Inside an attribute's payload, a macro invocation's token tree and a `macro_rules!` definition,
+  both sides of its rules, every comma stays.
+
+Kept, deferred to a later pass one production at a time, each with its negative fixtures first:
+
+- Rust: tuples and tuple patterns (`(x,)` is a tuple, `(x)` is not; `let (x,) = v`), field
+  declarations, enum variants, `use` lists, generics, closure parameters, match arms.
+- Python: tuples (`print((a,))`), subscripts (`a[1,]` is a tuple), sets, signatures and imports.
+- Go: its semicolon rules make a trailing comma required before a line break, and a trailing
+  comma disambiguates type parameters (`type A[P *C,] int`).
+- TypeScript generics: type arguments forbid one (`f<string,>()`, diagnostic 1009), and in TSX,
+  `.mts` and `.cts` the comma in `<T,>` decides whether a generic arrow function parses.
+- TOML (inline tables allow no trailing comma) and JSON (which allows none).
 
 #### Coverage
 
@@ -488,11 +537,12 @@ from the rules, without measurement on real formatter output.
 | rustfmt | Block expansion: `for entry in &entries[..take] { self.apply(entry); }` over three lines | yes, tested |
 | rustfmt | Chains broken before `.`, after `)` or an identifier, binary operators wrapped | yes, tested |
 | rustfmt | Re-indentation | yes, expected |
-| rustfmt | Breaking a list vertically when that adds a trailing comma | no |
+| rustfmt | Breaking parameters, arguments, an array or a struct literal vertically when that adds a trailing comma | yes, tested |
+| rustfmt | Breaking any other list vertically when that adds a trailing comma, or one an attribute or macro sees | no |
 | rustfmt | Breaking a list vertically without a comma change | yes, expected |
 | rustfmt | Spacing normalization of unformatted code (`b+-1`, `x=&&y`, `foo(a,b)`) | no: punctuation's spacing reaches macros |
 | rustfmt | Import sorting, brace removal in `use`, match arm commas | no |
-| prettier | Arguments, objects, arrays broken vertically when that adds a trailing comma | no |
+| prettier | Arguments, parameters, objects, arrays broken vertically when that adds a trailing comma | yes, tested |
 | prettier | Chains broken before `.` or `?.`, wraps after binary operators and `=>`, ternaries with leading `?` and `:` | yes, tested |
 | prettier | Union types reflowed with a leading `\|` | no: it adds a token |
 | prettier | JSX attributes one per line | yes, expected |
@@ -503,7 +553,8 @@ from the rules, without measurement on real formatter output.
 | black | Wrapping inside brackets without a comma change, blank lines | yes, tested |
 | black, prettier, gofmt | Spacing next to operators and commas (`f(a,b)` to `f(a, b)`, `x=y+1`) | no: touching is kept |
 | any | Spacing inside brackets (`f( a )` to `f(a)`) | yes, tested |
-| black | Magic trailing comma, added parentheses, quote normalization, numeric literal case | no |
+| black | Arguments, lists, dictionaries broken vertically when that adds a trailing comma, and the magic trailing comma's expansion of them | yes, tested |
+| black | A trailing comma in a tuple, subscript, set, signature or import, added parentheses, quote normalization, numeric literal case | no |
 | JSON | Pretty-printing | yes, tested |
 | TOML | Arrays reflowed without a comma change | yes, expected |
 | TOML | Alignment and spacing around `=` | no: touching is kept |
@@ -524,9 +575,18 @@ The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
   Go within a generous bound.
 - `common_reflows_stay_equivalent` holds the reflows that must stay proven, among them the
   `for entry in &entries[..take] { self.apply(entry); }` block expansion of the demo.
+- `formatter_trailing_commas_are_formatting` holds rustfmt, Prettier and black output that adds a
+  trailing comma to each allowed production, and black's magic trailing comma;
+  `unobserved_trailing_commas_are_formatting` the commas under a bare `cfg` or a doc comment,
+  after a macro an attribute sees and after a C variadic `...`;
+  `meaningful_trailing_commas_stay_significant` the negative fixtures of "Commas and other
+  punctuation". `a_trailing_comma_reflow_is_proven_beside_a_real_change`,
+  `a_trailing_comma_under_an_added_attribute_is_not_proven` and
+  `a_trailing_comma_after_an_edited_string_is_proven` run them through the per-chunk proof.
 - The older tests kept their verdicts, except two that flipped to not proven: `a + -b` against
   `a +-b` outside macros (Rust touching), and a re-indented explicit Python continuation (exact
-  continuation gaps). Trailing-comma cases stay unproven, as before.
+  continuation gaps). The trailing-comma cases kept their verdicts too: each is under an
+  attribute or in a production that keeps its commas.
 
 | Round | Counterexample | Rejected by |
 |---|---|---|
@@ -543,8 +603,8 @@ The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
 | 3 | TOML `" " = 1` against `"  " = 1`, and single-quoted | quoted keys are opaque |
 | 3 | A space before a JavaScript hashbang | exact prefix |
 | 3 | `const x = 1;\n--> c` against `const x = 1; --> c` | comment gaps are never wrap sites |
-| 4 | `#[probe] fn f(x: u8,)` against `fn f(x: u8)` | commas are tokens |
-| 4 | `f<string,>()` against `f<string>()`; `<T,>` against `<T>` in TSX | commas are tokens |
+| 4 | `#[probe] fn f(x: u8,)` against `fn f(x: u8)` | an attribute sees its item's commas |
+| 4 | `f<string,>()` against `f<string>()`; `<T,>` against `<T>` in TSX | type arguments and parameters keep their commas |
 | 4 | A comment in JSON | comments refuse a JSON proof |
 | 5 | Rust `probe!(1custom)` against `probe!(1 custom)`, and string, raw-string and char suffixes | touching is kept by default |
 | 5 | TypeScript `1as number`, JavaScript `1in obj` against the spaced forms | touching is kept by default |

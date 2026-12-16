@@ -70,8 +70,9 @@ impl<'a> Checkpoints<'a> {
 /// their evidence ([`Move::evidence`]), and the copies ([`Analysis::copies`]). Version 19 requires
 /// a witness line for each move. Version 20 selects chains that pair a witness and counts
 /// every eligible path when checking whether a copy has one origin. Version 22 records each
-/// unit's [`Proof`], a rewrap of comments included.
-pub const ANALYSIS_FORMAT: u32 = 22;
+/// unit's [`Proof`], a rewrap of comments included. Version 23 proves optional trailing commas
+/// formatting.
+pub const ANALYSIS_FORMAT: u32 = 23;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
