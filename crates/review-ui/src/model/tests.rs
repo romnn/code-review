@@ -15021,6 +15021,225 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     assert_eq!(file_headers(model), 2);
 }
 
+/// A statement rewritten in place, whose lines the engine cuts into units that alternate
+/// between edits and lines only re-indented, those proven formatting-only, all in one display
+/// hunk.
+const REWRITTEN_BEFORE: &str = indoc! {"
+    pub async fn claim(db_pool: &DbPool, insert: Insert) -> Result<Option<Claimed>, Status> {
+        let mut conn = connection(db_pool).await?;
+        filter(insert, writable_rows(kept, now))
+            .returning(checks::attempt_count)
+            .get_result(&mut conn)
+            .await
+            .optional()
+            .map(|attempt_count| {
+                attempt_count.map(|attempt_count| Claimed {
+                    submission_id,
+                    file_id,
+                    attempt_count,
+                })
+            })
+            .map_err(status)
+    }
+"};
+
+/// [`REWRITTEN_BEFORE`] after the rewrite.
+const REWRITTEN_AFTER: &str = indoc! {"
+    pub async fn claim(db_pool: &DbPool, insert: Insert) -> Result<Option<Claimed>, Status> {
+        let attempt_count =
+            filter(insert, writable_rows(kept, now))
+                .returning(checks::attempt_count)
+                .get_result(tx)
+                .await
+                .optional()?;
+        Ok(attempt_count.map(|attempt_count| Claimed {
+            submission_id,
+            file_id,
+            attempt_count,
+        }))
+    }
+"};
+
+/// The window over a review of the rewritten statement in `a.rs`, in the hunks view with the
+/// diff focused, its re-indented units approved automatically.
+fn rewritten_statement(dir: &Path) -> Host {
+    let review = review_of(
+        dir,
+        &[("a.rs", REWRITTEN_BEFORE)],
+        &[("a.rs", REWRITTEN_AFTER)],
+    );
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host
+}
+
+/// The hunks of units proven formatting-only, by index.
+fn reformatted_hunks(model: &Model) -> Vec<usize> {
+    let view = model.view().unwrap();
+    model
+        .rows
+        .hunks
+        .iter()
+        .enumerate()
+        .filter(|(_, hunk)| view.unit(hunk.unit).unwrap().formatting_only())
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// A statement rewritten in place reads as one diff: the lines only re-indented between its
+/// edits, approved automatically, show in place without a header row of their own, and none
+/// folds; each line's sign says what it is, `≈` for reformatting and `~` for an edit shown
+/// once, so the two read apart without color too.
+#[test]
+fn a_rewritten_statement_reads_as_one_diff() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    let dir = tempfile::tempdir().unwrap();
+    let host = rewritten_statement(dir.path());
+    let model = host.model();
+    let reformatted = reformatted_hunks(model);
+    assert_eq!(reformatted.len(), 3, "{:?}", model.rows.hunks);
+    for &hunk in &reformatted {
+        assert_eq!(model.hunk_badge(hunk), Some(rows::Badge::Auto));
+        assert!(!model.rows.hunk_notes[hunk].folded, "hunk {hunk} shows");
+    }
+    // No header row breaks the statement up, nor stands above it.
+    assert_eq!(
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == rows::RowKind::Header)
+            .count(),
+        0
+    );
+    // Each code row's sign, by the text it shows.
+    let palette = Palette::of(model);
+    let signs: Vec<(String, String)> = screen_rows(model)
+        .filter_map(|(index, row)| {
+            let cell = row.cells().next()?;
+            let at = At {
+                row: index,
+                line: &row,
+                column: Column::Whole,
+            };
+            let painted = code_cell(model, &palette, at, cell);
+            Some((painted.sign.text, cell.text.trim().to_owned()))
+        })
+        .collect();
+    let sign_of = |start: &str| {
+        signs
+            .iter()
+            .find(|(_, shown)| shown.starts_with(start))
+            .map(|(sign, _)| sign.as_str())
+    };
+    assert_eq!(sign_of(".returning("), Some("≈"), "{signs:?}");
+    assert_eq!(sign_of("file_id,"), Some("≈"), "{signs:?}");
+    // The edit between them shows once, its old and new tokens on one line.
+    assert_eq!(sign_of(".get_result("), Some("~"), "{signs:?}");
+}
+
+/// Space and Enter on a line only re-indented within a rewritten statement act on that line's
+/// own unit, never on the edits around it: Space takes its automatic approval back, and Enter
+/// folds it under a header row and Enter there shows it in place again.
+#[test]
+fn keys_on_a_reformatted_line_act_on_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = rewritten_statement(dir.path());
+    let hunk = reformatted_hunks(host.model())[1];
+    let unit = host.model().rows.hunks[hunk].unit;
+    let headers = |model: &Model| {
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == rows::RowKind::Header)
+            .map(|(_, row)| row.unit)
+            .collect::<Vec<_>>()
+    };
+
+    // Enter folds the unit alone, which the reviewer did, so its header says what it hides.
+    host.update(|model| model.select_hunk(hunk));
+    host.present_current();
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    assert!(host.model().folds.units.contains(&unit));
+    assert_eq!(headers(host.model()), [unit]);
+    assert!(host.model().rows.hunk_notes[hunk].folded);
+    // Enter on its header shows it in place again.
+    host.present_current();
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    assert_eq!(headers(host.model()), []);
+    assert!(!host.model().rows.hunk_notes[hunk].folded);
+
+    // Space marks that unit and no other.
+    let others: Vec<_> = host
+        .model()
+        .rows
+        .hunks
+        .iter()
+        .map(|hunk| hunk.unit)
+        .filter(|&other| other != unit)
+        .collect();
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    let view = host.model().view().unwrap();
+    assert_eq!(view.standing(unit).unwrap(), review_core::Standing::Open);
+    for other in others {
+        assert_eq!(
+            view.standing(other).unwrap(),
+            if view.unit(other).unwrap().formatting_only() {
+                review_core::Standing::AutoApproved
+            } else {
+                review_core::Standing::Open
+            },
+            "{other}"
+        );
+    }
+}
+
+/// Changes since review that share a display hunk read as one diff too: units flagged at one
+/// revision and changed at the next show whole, each without a header row between them, and
+/// the file's header says why for the selected one.
+#[test]
+fn changes_since_review_in_one_display_hunk_show_no_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = "a.rs";
+    let edited = [10, 12, 14];
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[(path, &statements(&[], "0"))],
+        &[(path, &statements(&edited, "1"))],
+    );
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.units_of_file(path), MarkVerdict::Flagged)
+        .unwrap();
+    std::fs::write(repo.join(path), statements(&edited, "2")).unwrap();
+    review.refresh().unwrap();
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file(path));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    assert_eq!(model.rows.hunks.len(), 3);
+    assert_eq!(
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == rows::RowKind::Header)
+            .count(),
+        0
+    );
+    for note in &model.rows.hunk_notes {
+        assert_eq!(
+            note.tag.as_deref(),
+            Some("changed since flagged in revision 1 · shown whole")
+        );
+    }
+}
+
 /// The window over a working-tree review of `path`, a 60-line function accepted at one
 /// revision whose line 16 changed at the next, showing `path`; the directory holds the
 /// repository.
@@ -21229,12 +21448,12 @@ fn enter_on_a_move_jumps_to_its_hunk() {
     let model = host.model();
     assert!(!model.shows_data());
     // The moved lines are only re-indented in the text, so their hunk is the unit that says so.
-    let rows = model
-        .rows
-        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
+    // It reads on between the changes beside it, without a header row, so its note, which the
+    // file's header shows, says where it is.
+    let note = &model.rows.hunk_notes[model.hunk().unwrap()];
     assert_eq!(
-        model.rows.row(rows.start).unwrap().text(),
-        "L10–11",
+        (note.text.as_str(), note.tag.as_deref()),
+        ("L10–11", Some("reformatted only · auto-approved")),
         "the hunk of the lines the entry went to"
     );
     assert_eq!(

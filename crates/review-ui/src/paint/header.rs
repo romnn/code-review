@@ -237,7 +237,7 @@ impl<'a> Context<'a> {
 }
 
 /// The selected hunk's context, in either view: a hunk has a header row of its own only while
-/// folded or tagged.
+/// folded, or tagged and alone in its display hunk.
 fn hunk_context(model: &Model) -> Context<'_> {
     model
         .hunk()

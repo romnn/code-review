@@ -47,7 +47,9 @@ added, and no comparison of the two heads shows that.
 ## Consequences
 
 - What changed since a review shows in no nested rows; they remain only for a move's edits.
-- A reopened hunk whose base entry changed shows whole under a header that says why.
+- A reopened hunk whose base entry changed shows whole, and says why in its header row when it
+  is alone in its display hunk, else in the diff's header while it is selected
+  ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)).
   Identical, unambiguously replayed hunks can keep their approval across a base file edit
   under [ADR 5](0005-bare-cr-reviews-the-checkout-whatever-is-checked-out.md).
 - A file unit shows its current entries; what it was when reviewed is in `cr show --json`.

@@ -502,7 +502,8 @@ pub struct Folds {
     /// Units whose bodies the reviewer folded.
     pub units: HashSet<UnitId>,
     /// Approved units the reviewer unfolded; other approved units show only their header,
-    /// unless `approved` shows them all.
+    /// unless `approved` shows them all or they read on in their display hunk
+    /// ([`Folds::is_folded`]).
     pub opened: HashSet<UnitId>,
     /// Whether approved units fold by default in the hunks view.
     pub approved: Approved,
@@ -580,7 +581,8 @@ impl Folds {
     /// Whether `unit`'s body is folded: when the reviewer folded it, or, in the hunks view, when
     /// it is approved (seen, accepted or approved automatically, and unchanged since, or by a
     /// mark still saving),
-    /// approved units fold, and the reviewer has not unfolded it. Flagged and unreviewed units
+    /// approved units fold, the reviewer has not unfolded it, and it is not reformatting that
+    /// reads on between another unit's code in its display hunk. Flagged and unreviewed units
     /// always show.
     #[must_use]
     pub fn is_folded(&self, view: &Source<'_>, unit: UnitId) -> bool {
@@ -597,7 +599,24 @@ impl Folds {
             ),
             None => view.standing(unit).is_some_and(Standing::is_approved),
         };
-        approved && !self.opened.contains(&unit)
+        approved && !self.opened.contains(&unit) && !self.reads_on(view, unit)
+    }
+
+    /// Whether `unit` is reformatting that shares its display hunk with another unit's code,
+    /// which shows: its rows then read on between that code's as one diff, where folding it
+    /// would cut the code apart with a header.
+    fn reads_on(&self, view: &Source<'_>, unit: UnitId) -> bool {
+        // A unit that is no reformatting never reads on, so checking whether a neighbour
+        // shows never comes back here.
+        let reformatting = |unit| {
+            view.unit(unit)
+                .is_ok_and(|record| record.proof != Proof::Unproven)
+        };
+        reformatting(unit)
+            && view
+                .display_hunk_of(unit)
+                .into_iter()
+                .any(|other| !reformatting(other) && !self.is_folded(view, other))
     }
 }
 
@@ -1857,7 +1876,7 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
         return;
     }
     match collapse {
-        // Reformatting shows its code, without emphasis; the header says what it is.
+        // Reformatting shows its code, without emphasis; its signs say what it is.
         Ok(Some(Collapse::FormattingOnly)) => {
             if let Some(chunk) = record.chunk() {
                 pusher.chunk(chunk, head_path);
@@ -2143,12 +2162,17 @@ fn section_rows(
             };
             emitter.gap(layout, unit, line..from, start, scope);
         }
-        // A header only where the hunk's code cannot say it: what kind of change it is, or the
-        // hunk itself while it is folded; else its code reads on from the code around it, as
-        // in the file view, and the file's header names the selected hunk's scopes. One
-        // change since review reads on from the lines the same as reviewed around it, as the
-        // unit's other changes do, so its bar runs along that change alone.
-        let headed = folded || (hunk.change.is_none() && header_tag(view, unit).is_some());
+        // A header only where the hunk's code cannot say it: the hunk itself while it is
+        // folded, or what kind of change a unit alone in its display hunk is; else its code
+        // reads on from the code around it, as in the file view, its gutter signs say what
+        // its lines are, and the file's header names the selected hunk's scopes and kind.
+        // Within a display hunk, headers would cut one diff apart. One change since review
+        // reads on from the lines the same as reviewed around it, as the unit's other changes
+        // do, so its bar runs along that change alone.
+        let headed = folded
+            || (hunk.change.is_none()
+                && header_tag(view, unit).is_some()
+                && view.display_hunk_of(unit).len() == 1);
         let index = push_hunk(layout, view, file, hunk.clone(), folds);
         if headed {
             hunk_header(layout, file, index);
@@ -2624,7 +2648,8 @@ mod tests {
 
     /// Under the apps' default policy, the engine's proven brace reflow is approved automatically: it
     /// folds to its header like an approved hunk, says so in its label, and shows its code
-    /// again when approved hunks show; nothing else in the file changes.
+    /// again when approved hunks show; nothing else in the file changes. Alone in its display
+    /// hunk, it keeps its header while it needs review too.
     #[test]
     fn formatting_only_hunks_fold_as_approved_automatically() {
         let hunk_of = |layout: &Layout| {

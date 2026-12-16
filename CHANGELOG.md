@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A rewritten statement reads as one diff: changes within three lines of each other show no
+  header rows between them, whether they are edits, lines only re-indented, rewrapped comments
+  or changes since review, and re-indented lines among edits that still show no longer fold
+  away when approved. A line proven formatting-only is signed `≈` rather than `~`, so it reads
+  apart from an edit without color too, and the diff's header names the selected hunk's kind.
 - Approved code that moves into another function, block, table or section together with the
   lines around it needs review again, and a change since review that moved shows whole rather
   than as a delta, in Rust, Python, JavaScript, TypeScript, Go, JSON, TOML and Markdown: where

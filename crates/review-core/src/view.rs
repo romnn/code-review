@@ -399,6 +399,26 @@ struct LineSpan {
     end: usize,
 }
 
+impl LineSpan {
+    /// The head-side lines of `unit`, when it is a chunk.
+    fn of(unit: &Unit) -> Option<Self> {
+        unit.chunk().map(|chunk| Self {
+            file: unit.file,
+            start: chunk.new.start,
+            end: chunk.new.end(),
+        })
+    }
+
+    /// Whether the chunk at `after`, following the one at `before`, shares a display hunk with
+    /// it: in one file, within [`crate::analysis::HUNK_MERGE_DISTANCE`] lines.
+    fn joins(before: Option<Self>, after: Option<Self>) -> bool {
+        before.zip(after).is_some_and(|(before, after)| {
+            before.file == after.file
+                && after.start <= before.end + crate::analysis::HUNK_MERGE_DISTANCE
+        })
+    }
+}
+
 /// Why a unit is collapsed by default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "reason")]
@@ -1037,22 +1057,41 @@ impl Changes<'_> {
             let Ok(unit) = self.unit(id) else {
                 continue;
             };
-            let span = unit.chunk().map(|chunk| LineSpan {
-                file: unit.file,
-                start: chunk.new.start,
-                end: chunk.new.end(),
-            });
-            let joins = previous.zip(span).is_some_and(|(before, after)| {
-                before.file == after.file
-                    && after.start <= before.end + crate::analysis::HUNK_MERGE_DISTANCE
-            });
+            let span = LineSpan::of(unit);
             match hunks.last_mut() {
-                Some(hunk) if joins => hunk.push(id),
+                Some(hunk) if LineSpan::joins(previous, span) => hunk.push(id),
                 _ => hunks.push(vec![id]),
             }
             previous = span;
         }
         hunks
+    }
+
+    /// Returns the display hunk that holds unit `id`, in position order: the hunk
+    /// [`Self::display_hunks`] puts it in when given its file's units, without grouping the
+    /// rest of the file. Empty for a unit of another revision or out of range.
+    #[must_use]
+    pub fn display_hunk_of(&self, id: UnitId) -> Vec<UnitId> {
+        if self.unit(id).is_err() {
+            return Vec::new();
+        }
+        // Units are in file and position order, so a unit's neighbours in its file are the
+        // units next to it.
+        let span = |index: usize| self.diff.unit(UnitIndex::new(index)).and_then(LineSpan::of);
+        let at = id.index().get();
+        let mut first = at;
+        while let Some(before) = first.checked_sub(1)
+            && LineSpan::joins(span(before), span(first))
+        {
+            first = before;
+        }
+        let mut last = at;
+        while LineSpan::joins(span(last), span(last + 1)) {
+            last += 1;
+        }
+        (first..=last)
+            .map(|index| self.id(UnitIndex::new(index)))
+            .collect()
     }
 
     /// Returns unit `id`'s noise category.

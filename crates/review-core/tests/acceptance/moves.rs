@@ -983,6 +983,12 @@ fn collapse_reasons_and_display_hunks() -> eyre::Result<()> {
     assert_that!(edits.len(), eq(2));
     assert_that!(view.collapse(edits[0])?, none());
     assert_that!(view.display_hunks(&edits), elements_are![eq(&edits)]);
+    // Each unit finds the same display hunk on its own, and a unit with no chunk near it is
+    // one alone.
+    for &edit in &edits {
+        assert_that!(view.display_hunk_of(edit), eq(&edits));
+    }
+    assert_that!(view.display_hunk_of(moved), elements_are![eq(&moved)]);
     Ok(())
 }
 

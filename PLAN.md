@@ -1662,9 +1662,16 @@ it, muted, so it never reads as code.
   show nothing, not even a gap rule or a blank row, so a run of folded hunks reads as a list of
   headers; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,
   and fully reviewed files then stay open too. Formatting-only hunks still show, on a neutral background without red and green,
-  labeled `reformatted only`, and once approved automatically they fold like approved hunks;
+  each line signed `≈`, labeled `reformatted only`, and once approved automatically they fold like approved hunks;
   an unproven whitespace change keeps red and green and reads
-  `whitespace changed · not proven equivalent`. The tree draws as lazygit's file tree does
+  `whitespace changed · not proven equivalent`. Units the engine's display hunk puts together
+  (changes within three lines of each other) read as one diff: a header row stands only above
+  a folded unit, or above a unit alone in its display hunk whose tag says what kind of change
+  it is, never between the units of one display hunk, whatever their tags say, changed since
+  reviewed included; the lines carry the kind, `≈` for reformatting, and the diff's header
+  names the selected unit's. Reformatting that shares its display hunk with another unit's
+  code that shows does not fold when approved, so a rewritten statement never hides its
+  re-indented lines behind headers between its edits. The tree draws as lazygit's file tree does
   (`pkg/gui/presentation/files.go`): two cells of indent per depth, then one marker cell, a
   space and the name, so a folder's children start under its name; the marker is lazygit's
   `▼`/`▶` for an open or folded folder and the change-kind letter, colored by kind, for a file,
@@ -1709,7 +1716,7 @@ it, muted, so it never reads as code.
   that changed would hide, as [ADR 6](adr/0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)
   describes, with the line colors of
   [ADR 7](adr/0007-a-hunk-shows-its-review-state-in-its-bar.md): a line changed in place has a
-  `~` and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
+  `~` (`≈` where its unit is proven formatting-only) and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
   re-indented or rewrapped or not, and marks the tokens it inserted in green and the ones it
   deleted marked in red where they stood, struck out only with `[view] strikethrough`; copying
   and find skip the deleted text. Elsewhere

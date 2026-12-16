@@ -24,6 +24,19 @@ of approved in several, such as Rosé Pine and Nightfox.
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
   nor green and softer than a removed or added line's, so open code shows wherever it is.
+- **A display hunk reads as one diff, each unit's state on its own rows.** Units the engine puts
+  in one display hunk (`Changes::display_hunk_of`, changes within three lines of each other) show
+  no header row between them, whatever kind of change each is, reformatting, a rewrap of
+  comments, an unproven whitespace change or a change since review: a rewritten statement cut
+  into edits and re-indented lines is one diff, not a run of identical headers. Each unit's rows
+  keep its own bar, band and line colors, and are its own hunk for the keys, so nothing
+  borrows a neighbour's state. A line proven formatting-only is signed `≈` in quiet ink, apart
+  from an edit's `~`, `−` and `+` without color too, by the proof for the comparison shown, never
+  by approval. The diff's header names the selected unit's kind. A header row stands only where
+  no code says it: above a folded unit, or above a unit alone in its display hunk whose kind its
+  tag says. Reformatting that shares its display hunk with another unit's code that shows does
+  not fold when approved, since its fold would put a header in the middle of that code; once
+  nothing else there shows, it folds again.
 - **Approved deleted text is gray,** not red, so nothing in an approved hunk still reads as a
   change to review; the gray tint still marks a deleted space.
 - **review-gui marks each open or flagged hunk on the diff's scrollbar track** in its state's
@@ -39,7 +52,8 @@ of approved in several, such as Rosé Pine and Nightfox.
 
 ## References
 
-- `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`)
+- `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`, `cell_ink`)
+- `crates/review-ui/src/rows/mod.rs` (`Folds::is_folded`, `section_rows`)
 - `crates/review-ui/src/paint/palette.rs` (`hunk_solid`, `selected_band`, `edited_line`)
 - `crates/review-gui/src/app/render.rs` (the ruler)
 - PLAN.md, "Views" and "Diff styles"

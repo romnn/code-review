@@ -337,9 +337,12 @@ impl Changes {
     }
 }
 
+/// The sign of a line proven formatting-only: neither removed, added nor edited.
+const REFORMATTED_SIGN: &str = "≈";
+
 /// How the diff style inks a line of code.
 struct CellInk {
-    /// `−`, `+` or blank.
+    /// `−`, `+`, `~`, [`REFORMATTED_SIGN`] or blank.
     sign: &'static str,
     sign_color: Hsla,
     /// The line's background, when the style draws one.
@@ -574,7 +577,8 @@ fn ink_at(
 /// How the diff style inks a line of code in `column`: its sign, background, text color and
 /// change bar.
 ///
-/// A formatting-only line is shown, but never as a removal or an addition.
+/// A formatting-only line is shown, but never as a removal or an addition: its sign is `≈`
+/// whichever side it is on, so it reads apart from an edit without color too.
 fn cell_ink(model: &Model, cell: &Cell, column: Column, palette: &Palette) -> CellInk {
     let style = &model.look().style;
     let line = |color: Hsla| (style.background != Background::None).then_some(color);
@@ -589,11 +593,7 @@ fn cell_ink(model: &Model, cell: &Cell, column: Column, palette: &Palette) -> Ce
             if cell.quiet =>
         {
             CellInk {
-                sign: match cell.kind {
-                    RowKind::Removed | RowKind::NestedOld => "−",
-                    RowKind::Edited => "~",
-                    _ => "+",
-                },
+                sign: REFORMATTED_SIGN,
                 sign_color: palette.faint,
                 background: line(palette.quiet_line),
                 text_color: None,
