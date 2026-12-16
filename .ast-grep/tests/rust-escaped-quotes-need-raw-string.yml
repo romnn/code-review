@@ -1,0 +1,15 @@
+id: rust-escaped-quotes-need-raw-string
+valid:
+  - |
+    fn f() { let s = r#"name = "nightfox""#; }
+  - |
+    fn f() { let s = "plain"; }
+  - |
+    fn f() { let s = "say \"hi\"\n"; }
+  - |
+    fn f() { let s = b"\"bytes\""; }
+invalid:
+  - |
+    fn f() { let s = "name = \"nightfox\""; }
+  - |
+    fn f() { let s = "a\\.b"; }

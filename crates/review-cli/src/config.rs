@@ -73,10 +73,10 @@ mod tests {
         let off = ReviewPolicy::MARKS_ONLY;
         assert_eq!(parse_review_policy("").unwrap(), UNCONFIGURED);
         assert_eq!(
-            parse_review_policy(indoc! {"
+            parse_review_policy(indoc! {r#"
                 [theme]
-                name = \"nightfox\"
-            "})
+                name = "nightfox"
+            "#})
             .unwrap(),
             UNCONFIGURED
         );
@@ -123,10 +123,10 @@ mod tests {
     #[test]
     fn rejects_what_it_cannot_read() {
         assert!(
-            parse_review_policy(indoc! {"
+            parse_review_policy(indoc! {r#"
                 [review]
-                auto_approve_formatting = \"no\"
-            "})
+                auto_approve_formatting = "no"
+            "#})
             .is_err()
         );
         assert!(

@@ -351,7 +351,7 @@ fn layout_away_from_the_changes_needs_the_text() -> eyre::Result<()> {
     "#};
     let (whole, text_only) = units_shown(old, new, all)?;
     assert_eq!(whole.len(), 1, "{whole:?}");
-    assert!(whole[0].contains("\"value\": \"new\""), "{whole:?}");
+    assert!(whole[0].contains(r#""value": "new""#), "{whole:?}");
     assert!(
         text_only.iter().any(|unit| unit.contains("[1, 2, 3]")),
         "{text_only:?}"

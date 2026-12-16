@@ -913,7 +913,7 @@ mod tests {
     fn titles_lose_control_characters() {
         assert_eq!(
             clean_title("#12 Fix\x07 it\x1b]0;evil\x1b\\"),
-            "#12 Fix it]0;evil\\"
+            r"#12 Fix it]0;evil\"
         );
         assert_eq!(clean_title("Review of x\u{9c}y"), "Review of xy");
     }

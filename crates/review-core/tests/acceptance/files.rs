@@ -483,14 +483,14 @@ fn type_change_shows_introduced_content() -> eyre::Result<()> {
     let view = history.current_view()?;
     let description = view.describe(view.unit_ids()[0])?.unwrap_or_default();
     assert!(
-        description.contains("symlink (120000) to \"target.rs\""),
+        description.contains(r#"symlink (120000) to "target.rs""#),
         "{description}"
     );
     // The entries carry every value, for front ends to show in full.
     let (old, new) = view
         .entries(view.unit_ids()[0])?
         .ok_or_else(|| eyre::eyre!("a file unit has entries"))?;
-    assert_eq!(old, "link symlink (120000) to \"target.rs\"");
+    assert_eq!(old, r#"link symlink (120000) to "target.rs""#);
     assert!(new.starts_with("link file (100644, blob "), "{new}");
     Ok(())
 }
@@ -579,7 +579,7 @@ fn symlink_and_submodule_updates_show_both_values() -> eyre::Result<()> {
     assert_that!(
         described,
         unordered_elements_are![
-            eq(&"symlink target changed: \"old-target\" -> \"new-target\"".to_owned()),
+            eq(&r#"symlink target changed: "old-target" -> "new-target""#.to_owned()),
             eq(&format!(
                 "submodule commit changed: {old_commit} -> {new_commit}"
             )),

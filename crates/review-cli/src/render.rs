@@ -551,7 +551,7 @@ fn render_diff_lines(out: &mut String, diff: &SideDiff, painter: Painter) {
 }
 
 /// Shown after a line that has no terminator, as `git diff` does.
-const NO_FINAL_NEWLINE: &str = "\\ No newline at end of file";
+const NO_FINAL_NEWLINE: &str = r"\ No newline at end of file";
 
 /// Returns the visible marker for a CRLF terminator, so CRLF and LF lines never look alike.
 fn crlf_marker(ending: LineEnding) -> &'static str {

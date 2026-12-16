@@ -234,8 +234,8 @@ fn rust_tokens() {
             ("u32", Tone::Type),
             ("String", Tone::Type),
             ("let ⟨s⟩", Tone::Plain),
-            ("\"a", Tone::String),
-            ("\\n", Tone::Escape),
+            (r#""a"#, Tone::String),
+            (r"\n", Tone::Escape),
             ("'c'", Tone::String),
             ("println!", Tone::Function),
             ("self", Tone::Special),
@@ -269,7 +269,7 @@ fn python_tokens() {
             ("scale", Tone::Function),
             ("scale(⟨value⟩", Tone::Parameter),
             ("by=⟨2⟩", Tone::Constant),
-            ("\"\"\"Doc.\"\"\"", Tone::String),
+            (r#""""Doc.""""#, Tone::String),
             ("return ⟨value⟩", Tone::Parameter),
             ("value * ⟨by⟩", Tone::Parameter),
             ("# times", Tone::Comment),
@@ -364,7 +364,7 @@ fn go_tokens() {
         &tree("go"),
         &[
             ("package", Tone::Keyword),
-            ("\"fmt\"", Tone::String),
+            (r#""fmt""#, Tone::String),
             ("func", Tone::Keyword),
             ("show", Tone::Function),
             ("show(⟨count⟩", Tone::Parameter),
@@ -385,8 +385,8 @@ fn json_tokens() {
         text,
         &tree("json"),
         &[
-            ("\"name\"", Tone::Property),
-            (": ⟨\"a\"⟩", Tone::String),
+            (r#""name""#, Tone::Property),
+            (r#": ⟨"a"⟩"#, Tone::String),
             ("1", Tone::Constant),
             ("true", Tone::Constant),
             ("null", Tone::Constant),
@@ -404,9 +404,9 @@ fn json_ld_tokens() {
         text,
         &tree("json-ld"),
         &[
-            ("\"⟨@context⟩\"", Tone::Keyword),
-            ("\"name\"", Tone::Property),
-            (": ⟨\"a\"⟩", Tone::String),
+            (r#""⟨@context⟩""#, Tone::Keyword),
+            (r#""name""#, Tone::Property),
+            (r#": ⟨"a"⟩"#, Tone::String),
         ],
     );
 }
@@ -447,7 +447,7 @@ fn toml_tokens() {
         &[
             ("[⟨package⟩", Tone::Type),
             ("name", Tone::Property),
-            ("\"a\"", Tone::String),
+            (r#""a""#, Tone::String),
             ("# the name", Tone::Comment),
             ("version = ⟨1⟩", Tone::Constant),
         ],
@@ -489,11 +489,11 @@ fn hellnah_policies_highlight_their_when_values_as_cel() {
             ("'⟨command⟩.name", Tone::Type),
             ("command.⟨name⟩", Tone::Property),
             ("⟨==⟩", Tone::Operator),
-            ("== ⟨\"git\"⟩", Tone::String),
-            ("\"--force\" ⟨in⟩", Tone::Keyword),
+            (r#"== ⟨"git"⟩"#, Tone::String),
+            (r#""--force" ⟨in⟩"#, Tone::Keyword),
             ("⟨size⟩(", Tone::Function),
             ("> ⟨2⟩", Tone::Constant),
-            ("2⟨\"\"\"⟩", Tone::String),
+            (r#"2⟨"""⟩"#, Tone::String),
             ("'⟨read_only⟩'", Tone::Property),
             ("⟨matches⟩(", Tone::Function),
             (")⟨'''⟩", Tone::String),
@@ -526,7 +526,7 @@ fn bash_tokens() {
             ("if", Tone::Keyword),
             ("-z", Tone::Operator),
             ("echo", Tone::Function),
-            ("\"hi ", Tone::String),
+            (r#""hi "#, Tone::String),
             ("hi ⟨${⟩", Tone::Punctuation),
             ("${⟨name⟩", Tone::Plain),
             ("greet", Tone::Function),
@@ -599,7 +599,7 @@ fn yaml_tokens() {
             ("key", Tone::Property),
             ("key: ⟨value⟩", Tone::String),
             ("- ⟨1⟩", Tone::Constant),
-            ("\"s\"", Tone::String),
+            (r#""s""#, Tone::String),
             (
                 indoc! {"
                     run: |
@@ -725,7 +725,7 @@ fn html_tokens() {
         &[
             ("<⟨p⟩", Tone::Tag),
             ("class", Tone::Attribute),
-            ("\"x\"", Tone::String),
+            (r#""x""#, Tone::String),
             (">⟨Hi⟩", Tone::Plain),
             ("<script>⟨let⟩", Tone::Keyword),
             ("color", Tone::Property),
@@ -776,7 +776,7 @@ fn dockerfile_tokens() {
             ("RUN", Tone::Keyword),
             ("RUN ⟨apk⟩", Tone::Function),
             ("&&", Tone::Operator),
-            ("\"x\"", Tone::String),
+            (r#""x""#, Tone::String),
         ],
     );
 }
@@ -806,12 +806,12 @@ fn make_tokens() {
 /// by default, and as the shell `set shell` names in quotes, in either tier.
 #[test]
 fn just_tokens() {
-    let text = indoc! {"
+    let text = indoc! {r#"
         set dotenv-load
         # Builds it.
         build target: lint
-            echo \"{{target}}\"
-    "};
+            echo "{{target}}"
+    "#};
     expect_tones(
         "justfile",
         text,
@@ -826,27 +826,27 @@ fn just_tokens() {
             ("{{", Tone::Punctuation),
         ],
     );
-    let text = indoc! {"
-        set shell := [\"bash\", \"-c\"]
+    let text = indoc! {r#"
+        set shell := ["bash", "-c"]
         build:
             echo hi
-    "};
+    "#};
     expect_tones(
         "justfile",
         text,
         &tree("just"),
-        &[("\"bash\"", Tone::String), ("echo", Tone::Function)],
+        &[(r#""bash""#, Tone::String), ("echo", Tone::Function)],
     );
-    let text = indoc! {"
-        set shell := [\"fish\", \"-c\"]
+    let text = indoc! {r#"
+        set shell := ["fish", "-c"]
         build:
             echo hi
-    "};
+    "#};
     expect_tones(
         "justfile",
         text,
         &tree("just"),
-        &[("\"fish\"", Tone::String), ("echo", Tone::Function)],
+        &[(r#""fish""#, Tone::String), ("echo", Tone::Function)],
     );
 }
 
@@ -868,7 +868,7 @@ fn lua_tokens() {
             ("return ⟨x⟩", Tone::Parameter),
             ("1 ⟨end⟩", Tone::Keyword),
             ("-- c", Tone::Comment),
-            ("\"s\"", Tone::String),
+            (r#""s""#, Tone::String),
         ],
     );
 }
@@ -985,7 +985,7 @@ fn hcl_tokens() {
         &bat("Terraform"),
         &[
             ("job", Tone::Type),
-            ("\"web\"", Tone::String),
+            (r#""web""#, Tone::String),
             ("count", Tone::Plain),
             ("2", Tone::Constant),
             ("# c", Tone::Comment),
@@ -1010,7 +1010,7 @@ fn kotlin_tokens() {
             ("main", Tone::Function),
             ("val", Tone::Keyword),
             ("val ⟨s⟩", Tone::Plain),
-            ("\"x\"", Tone::String),
+            (r#""x""#, Tone::String),
             ("// c", Tone::Comment),
         ],
     );
@@ -1150,7 +1150,7 @@ fn multibyte_text_and_crlf_keep_their_offsets() {
     assert_eq!(
         syntax.line(1),
         &[(0.."// é ünï".len(), Tone::Comment)],
-        "the comment ends before its \\r"
+        r"the comment ends before its \r"
     );
     let string = "let s = ".len();
     assert_eq!(
@@ -1158,7 +1158,7 @@ fn multibyte_text_and_crlf_keep_their_offsets() {
             .line(2)
             .iter()
             .find(|(range, _)| range.start == string),
-        Some(&(string..string + "\"ß\"".len(), Tone::String))
+        Some(&(string..string + r#""ß""#.len(), Tone::String))
     );
 }
 
@@ -1180,7 +1180,7 @@ fn a_bat_fence_is_highlighted_by_bat() {
             ("fun", Tone::Keyword),
             ("fun ⟨main⟩", Tone::Function),
             ("main⟨()⟩", Tone::Plain),
-            ("\"x\"", Tone::String),
+            (r#""x""#, Tone::String),
         ],
     );
 }
@@ -1203,7 +1203,7 @@ fn independent_fences_do_not_leak_into_each_other() {
         text,
         &tree("markdown"),
         &[
-            ("\"open", Tone::String),
+            (r#""open"#, Tone::String),
             (
                 indoc! {"
                     open
@@ -1286,7 +1286,7 @@ fn a_demoted_language_stays_highlighted_in_files_and_fences() {
         let fenced = indoc! {"
             ```ruby
             ⟨def⟩"};
-        for (marked, tone) in [(fenced, Tone::Keyword), ("\"hi\"", Tone::String)] {
+        for (marked, tone) in [(fenced, Tone::Keyword), (r#""hi""#, Tone::String)] {
             assert_eq!(
                 tones_of(&highlighted, fence, marked),
                 vec![tone],
@@ -1413,7 +1413,7 @@ fn a_spent_budget_leaves_the_breadcrumbs_empty() {
 #[test]
 fn deep_nesting_highlights_without_overflowing_the_stack() {
     let depth = 100_000;
-    let text = format!("{{\"cells\": {}{}}}", "[".repeat(depth), "]".repeat(depth));
+    let text = format!(r#"{{"cells": {}{}}}"#, "[".repeat(depth), "]".repeat(depth));
     let syntax = std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
         .spawn(move || analyze("deep.ipynb", &text))

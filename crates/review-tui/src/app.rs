@@ -2237,7 +2237,7 @@ mod tests {
         app.update(|model| model.pan_text(1000.0));
         settle(&mut app, &receiver, &mut terminal);
         let panned = screen(&terminal).swap_remove(row);
-        assert!(panned.trim_end().ends_with("\"v1.md\""), "{panned:?}");
+        assert!(panned.trim_end().ends_with(r#""v1.md""#), "{panned:?}");
     }
 
     /// A terminal too narrow to give the file finder's query any cells still draws it, its

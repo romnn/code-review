@@ -1130,7 +1130,7 @@ mod tests {
         let unit = view.unit_ids()[1];
         // The first mark moves, out of reach of a reader's check, and a writer died while it
         // appended the next record.
-        let restored = format!("{}{{\"event\":", mark_moved(review, 0, 1)?);
+        let restored = format!(r#"{}{{"event":"#, mark_moved(review, 0, 1)?);
         std::fs::write(review.dir.events(), &restored)?;
         assert!(review.history().is_ok());
 

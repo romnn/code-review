@@ -80,7 +80,8 @@ widening a related one.
   glibc 2.28 binaries' ELF needs, and a PDF previewed with each in tmux. The `build` workflow
   runs it on every pull request.
 - Multi-line strings are written out with `indoc!`, `formatdoc!` or `writedoc!`, never with `\n`
-  escapes or `concat!`; the ast-grep rules in `.ast-grep/rules/` check it.
+  escapes or `concat!`, and a string with quotes or backslashes is a raw string, `r#"…"#`, never
+  `\"` or `\\` escapes; the ast-grep rules in `.ast-grep/rules/` check both.
 - Tools come from `mise.toml`; on Linux, `task deps:linux` installs the system libraries gpui
   needs.
 - review-languages' build script fetches its grammars and Helix's queries with `git` into the

@@ -915,17 +915,17 @@ pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
     for chunk in bytes.utf8_chunks() {
         for character in chunk.valid().chars() {
             match character {
-                '\\' => escaped.push_str("\\\\"),
-                '"' => escaped.push_str("\\\""),
+                '\\' => escaped.push_str(r"\\"),
+                '"' => escaped.push_str(r#"\""#),
                 // Writing to a `String` cannot fail.
                 control if control.is_ascii_control() => {
-                    write!(escaped, "\\x{:02x}", u32::from(control)).ok();
+                    write!(escaped, r"\x{:02x}", u32::from(control)).ok();
                 }
                 other => escaped.push(other),
             }
         }
         for byte in chunk.invalid() {
-            write!(escaped, "\\x{byte:02x}").ok();
+            write!(escaped, r"\x{byte:02x}").ok();
         }
     }
     escaped
@@ -3874,18 +3874,18 @@ mod tests {
         let cases = [
             (
                 Language::Python,
-                indoc! {"
+                indoc! {r"
                     if ready:
                         a()
-                        # \\
+                        # \
                         b()
 
                     limit = 1
                 "},
-                indoc! {"
+                indoc! {r"
                     if ready:
                         a()
-                        # \\
+                        # \
                           b()
 
                     limit = 2
@@ -3893,21 +3893,21 @@ mod tests {
             ),
             (
                 Language::JavaScript,
-                indoc! {"
+                indoc! {r#"
                     function f() {
-                      throw new Error(\"denied\");
+                      throw new Error("denied");
                     }
                     const a = 1;
                     const b = 2;
-                "},
-                indoc! {"
+                "#},
+                indoc! {r#"
                     function f() {
                       throw
-                      new Error(\"denied\");
+                      new Error("denied");
                     }
                     const a = 1;
                     const b = 3;
-                "},
+                "#},
             ),
             (
                 Language::Rust,
@@ -4118,15 +4118,15 @@ mod tests {
                 let c = 3;
             }
         "};
-        let new = indoc! {"
+        let new = indoc! {r#"
             fn f() {
-                let a = \"
+                let a = "
                 let x = 0;
                 let b = foo( 2 );
                 let y = 0;
-                \";
+                ";
             }
-        "};
+        "#};
         let (proven, formatting_only) = proofs(Language::Rust, old, new);
         assert!(!formatting_only);
         assert!(proven.iter().all(|&proven| !proven), "{proven:?}");
@@ -4410,10 +4410,10 @@ mod tests {
 
     #[test]
     fn escaping_is_lossless_and_printable() {
-        assert_eq!(escape_bytes(b"dir/\x80"), "dir/\\x80");
-        assert_eq!(escape_bytes(b"dir/\x81"), "dir/\\x81");
+        assert_eq!(escape_bytes(b"dir/\x80"), r"dir/\x80");
+        assert_eq!(escape_bytes(b"dir/\x81"), r"dir/\x81");
         // A literal backslash cannot be confused with an escaped byte.
-        assert_eq!(escape_bytes(b"dir/\\x80"), "dir/\\\\x80");
+        assert_eq!(escape_bytes(b"dir/\\x80"), r"dir/\\x80");
         assert_eq!(escape_bytes("q\"\t\u{e9}".as_bytes()), "q\\\"\\x09\u{e9}");
     }
 }
