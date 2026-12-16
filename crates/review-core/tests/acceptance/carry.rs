@@ -9,7 +9,7 @@ use review_core::{
     ReviewTarget, ReviewedBaseline, RevisionNumber, SinceReviewed, Standing, UnitState, Verdict,
 };
 
-use crate::common::{TestRepo, find, mark_all, refresh, rust_functions, summaries};
+use crate::common::{TestRepo, find, indent, mark_all, refresh, rust_functions, summaries};
 
 fn is_reviewed(state: UnitState) -> bool {
     state.is_reviewed()
@@ -1633,6 +1633,1209 @@ fn moved_pieces_of_a_split_need_review() -> eyre::Result<()> {
         assert!(
             open.iter().any(|added| added.contains(call)),
             "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Approved code that moves into another function together with the three lines of context
+/// around it needs review again: every line of it is as approved, but it runs elsewhere.
+#[test]
+fn approved_code_moved_with_its_context_needs_review() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(
+        "app.js",
+        indoc! {"
+            function main(enabled) {
+              c1();
+              c2();
+              c3();
+              if (enabled) {
+                body1();
+                body2();
+              }
+              d1();
+              d2();
+              d3();
+            }
+        "},
+    )?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let dropped = indoc! {"
+        c1();
+        c2();
+        c3();
+        body1();
+        body2();
+        d1();
+        d2();
+        d3();
+    "};
+    let indented = |depth: usize| indent(dropped, &" ".repeat(depth));
+    repo.write(
+        "app.js",
+        &formatdoc! {"
+            function main(enabled) {{
+            {body}}}
+        ", body = indented(2)},
+    )?;
+    repo.commit("drop the guard")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    repo.write(
+        "app.js",
+        &formatdoc! {"
+            function main(enabled) {{
+              fallback();
+            }}
+
+            function extracted() {{
+            {body}}}
+        ", body = indented(2)},
+    )?;
+    repo.commit("extract the body")?;
+    let second = refresh(&review)?;
+    let open = open_units(&review, second)?;
+    assert!(
+        open.iter().any(|added| added.contains("body1();")),
+        "the moved body needs review: {open:?}"
+    );
+    // The guard's removed lines now remove it from `extracted`.
+    let units = summaries(&review.history()?, second)?;
+    let removals: Vec<_> = units.iter().filter(|unit| unit.added.is_empty()).collect();
+    assert_that!(removals.len(), eq(2));
+    for unit in removals {
+        assert!(
+            !is_reviewed(unit.state),
+            "{:?}: {:?}",
+            unit.removed,
+            unit.state
+        );
+    }
+    Ok(())
+}
+
+/// Lines that end `main` before the lines after them and open a function `extracted` around
+/// those, leaving `fallback();` in `main`.
+const EXTRACTED: &str = indoc! {"
+      fallback();
+    }
+
+    function extracted() {
+"};
+
+/// Reviews `path` changed from `base` to `feature`, approves every unit, commits `later` over
+/// it and returns the review with the later revision.
+fn approved_then(
+    repo: &TestRepo,
+    path: &str,
+    [base, feature, later]: [&str; 3],
+) -> eyre::Result<(Review, RevisionNumber)> {
+    repo.write(path, base)?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    repo.write(path, feature)?;
+    repo.commit("feature")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+    repo.write(path, later)?;
+    repo.commit("later")?;
+    let second = refresh(&review)?;
+    Ok((review, second))
+}
+
+/// The state of the one unit of `revision` that adds `needle`, or else removes it.
+fn state_of(review: &Review, revision: RevisionNumber, needle: &str) -> eyre::Result<UnitState> {
+    Ok(find(&summaries(&review.history()?, revision)?, needle)?.state)
+}
+
+/// A function's header on three lines, its name alone on the second: renaming it and adding
+/// a function of the old name below moves the approved line into another function, though every
+/// line around it, and the line each enclosing construct starts on, stays.
+#[test]
+fn approved_code_under_a_renamed_header_needs_review() -> eyre::Result<()> {
+    let body = |call: &str, name: &str, below: &str| {
+        formatdoc! {"
+            function
+            {name}()
+            {{
+              c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+            {below}"}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &body("", "main", ""),
+            &body("  reviewed();\n", "main", ""),
+            &body(
+                "  reviewed();\n",
+                "extracted",
+                indoc! {"
+                    function main() {
+                      fallback();
+                    }
+                "},
+            ),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// An approved line that ends one function and calls code after it: extracting the function's
+/// tail above the line's context moves its first call into another function, though the line,
+/// its context and the construct the whole line lies in stay.
+#[test]
+fn an_approved_line_across_a_function_end_needs_review() -> eyre::Result<()> {
+    let file = |line: &str, extracted: &str| {
+        formatdoc! {"
+            function main() {{
+            {extracted}  a1();
+              a2();
+              a3();
+            {line}
+            x1();
+            x2();
+            x3();
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &file("  old(); } outside();", ""),
+            &file("  reviewed(); } outside();", ""),
+            &file(
+                "  reviewed(); } outside();",
+                indoc! {"
+                    }
+                    function extracted() {
+                "},
+            ),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// The standing of the unit of `revision` adding `needle` where formatting-only changes are
+/// approved automatically.
+fn standing_under_automatic(
+    review: &Review,
+    revision: RevisionNumber,
+    needle: &str,
+) -> eyre::Result<Standing> {
+    let history = review.history()?;
+    let unit = find(&summaries(&history, revision)?, needle)?.id;
+    let automatic = ReviewPolicy {
+        auto_approve_formatting: true,
+        auto_approve_comment_rewraps: false,
+    };
+    Ok(history.view_under(revision, automatic)?.standing(unit)?)
+}
+
+/// A call a formatter joins while it moves with its context into another function needs the
+/// reviewer even where formatting-only changes are approved automatically, as a whole unit and
+/// as a piece of an approved re-indent: it is no longer where it was reviewed.
+#[test]
+fn approved_code_moved_and_reformatted_needs_review() -> eyre::Result<()> {
+    let file = |call: &str, extracted: &str| {
+        formatdoc! {"
+            function main() {{
+            {extracted}  c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let wrapped = indoc! {"
+          run(
+            fast
+          );
+    "};
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &file("", ""),
+            &file(wrapped, ""),
+            &file("  run(fast);\n", EXTRACTED),
+        ],
+    )?;
+    assert_that!(
+        standing_under_automatic(&review, second, "run(fast)")?,
+        eq(Standing::Changed)
+    );
+
+    // The same join inside an approved re-indent that moves with its context: the pieces it
+    // leaves as they were need review too.
+    let reindent = |guarded: bool, call: &str, extracted: &str| {
+        let body = formatdoc! {"
+              a1();
+              a2();
+              a3();
+              a4();
+            {call}  b1();
+              b2();
+              b3();
+              b4();
+        "};
+        let body = if guarded {
+            let indented = indent(&body, "  ");
+            formatdoc! {"
+                  if (enabled) {{
+                {indented}  }}
+            "}
+        } else {
+            body
+        };
+        file(&body, extracted)
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &reindent(true, wrapped, ""),
+            &reindent(false, wrapped, ""),
+            &reindent(false, "  run(fast);\n", EXTRACTED),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "a1();")?));
+    assert_that!(
+        standing_under_automatic(&review, second, "run(fast)")?,
+        not(eq(Standing::Reviewed(Verdict::Accepted)))
+    );
+    Ok(())
+}
+
+/// An approved deletion whose removed line and its context a rebase moved into another
+/// function, the head staying the same, needs review: it now removes code from that function.
+#[test]
+fn an_approved_deletion_rebased_into_another_function_needs_review() -> eyre::Result<()> {
+    let file = |removed: &str, extracted: &str| {
+        formatdoc! {"
+            function main() {{
+            {extracted}  c1();
+              c2();
+              c3();
+            {removed}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    repo.write("app.js", &file("  obsolete();\n", ""))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let head = file("", "");
+    repo.write("app.js", &head)?;
+    repo.commit("drop the call")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+
+    // The target branch extracts the body, and the feature is rebased onto it with its head as
+    // it was.
+    repo.switch("main")?;
+    repo.write("app.js", &file("  obsolete();\n", EXTRACTED))?;
+    repo.commit("extract upstream")?;
+    repo.branch_at("feature", "main")?;
+    repo.write("app.js", &head)?;
+    repo.commit("rebased")?;
+    let second = refresh(&review)?;
+    assert!(!is_reviewed(state_of(&review, second, "obsolete")?));
+    Ok(())
+}
+
+/// A change left open after an edit since its approval shows that edit on top of what was
+/// reviewed while it stays in place, and shows whole once it moves into another function, by
+/// a later revision or by the same one.
+#[test]
+fn a_changed_unit_moved_into_another_function_shows_whole() -> eyre::Result<()> {
+    let file = |amount: u32, extracted: &str| {
+        formatdoc! {"
+            function main() {{
+            {extracted}  c1();
+              c2();
+              c3();
+              authorize();
+              charge({amount});
+              d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let base = indoc! {"
+        function main() {
+          c1();
+          c2();
+          c3();
+          d1();
+          d2();
+          d3();
+        }
+    "};
+    // Whether the unit calling `authorize` shows only what changed on top of the reviewed
+    // change, or else why it shows whole.
+    let shows = |review: &Review, revision| -> eyre::Result<Result<(), Reopened>> {
+        let history = review.history()?;
+        let unit = find(&summaries(&history, revision)?, "authorize")?.id;
+        match history.view(revision)?.since_reviewed(unit)? {
+            Some(SinceReviewed::Delta(_)) => Ok(Ok(())),
+            Some(SinceReviewed::Whole(reopened)) => Ok(Err(reopened)),
+            None => Err(eyre::eyre!("the unit is not changed since reviewed")),
+        }
+    };
+
+    // Edited in place, then extracted.
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(&repo, "app.js", [base, &file(1, ""), &file(2, "")])?;
+    assert_that!(shows(&review, second)?, ok(eq(())));
+    repo.write("app.js", &file(2, EXTRACTED))?;
+    repo.commit("extract")?;
+    let third = refresh(&review)?;
+    assert_that!(shows(&review, third)?, err(eq(Reopened::Uncertain)));
+
+    // Edited and extracted in one revision.
+    let repo = TestRepo::new()?;
+    let (review, second) =
+        approved_then(&repo, "app.js", [base, &file(1, ""), &file(2, EXTRACTED)])?;
+    assert_that!(shows(&review, second)?, err(eq(Reopened::Uncertain)));
+    Ok(())
+}
+
+/// Approved code that moves with its context from one `try` block into another needs review,
+/// though both blocks open with the same line: the blocks are told apart by what is around
+/// the code outside its lines, here their `catch` clauses.
+#[test]
+fn approved_code_moved_into_another_try_needs_review() -> eyre::Result<()> {
+    let file = |first: &str, second: &str| {
+        formatdoc! {"
+            function main() {{
+              try {{
+            {first}  }} catch (parse) {{}}
+              try {{
+            {second}  }} catch (network) {{}}
+            }}
+        "}
+    };
+    let body = |call: &str| {
+        formatdoc! {"
+                c1();
+                c2();
+                c3();
+            {call}    d1();
+                d2();
+                d3();
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &file(&body(""), "    fallback();\n"),
+            &file(&body("    reviewed();\n"), "    fallback();\n"),
+            &file("    fallback();\n", &body("    reviewed();\n")),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// Approved code moved with its context out of an `if err != nil` block into another that reads
+/// the same needs review: the line map keeps the first block's opening line where it was, as
+/// a call that stays in it pins it, so the blocks are told apart by where they start.
+#[test]
+fn approved_code_moved_between_identical_guards_needs_review() -> eyre::Result<()> {
+    let body = |call: &str| {
+        formatdoc! {"
+            \t\tc1()
+            \t\tc2()
+            \t\tc3()
+            {call}\t\td1()
+            \t\td2()
+            \t\td3()
+        "}
+    };
+    let file = |first: &str, second: &str| {
+        formatdoc! {"
+            package main
+
+            func main() {{
+            \tif err != nil {{
+            \t\tsetup()
+            {first}\t}}
+            \tif err != nil {{
+            {second}\t}}
+            }}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "main.go",
+        [
+            &file(&body(""), ""),
+            &file(&body("\t\treviewed()\n"), ""),
+            &file("", &body("\t\treviewed()\n")),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// Approved code moved with its context from one bare block into the next needs review: each
+/// block binds its own `target`, and the blocks are told apart by where they open.
+/// The runs around the call are longer than the opener lines between the blocks, so the diff
+/// keeps the code's lines and moves the opener instead.
+#[test]
+fn approved_code_moved_between_bare_blocks_needs_review() -> eyre::Result<()> {
+    let body = |call: &str| {
+        formatdoc! {"
+                    c1();
+                    c2();
+                    c3();
+                    c4();
+                    c5();
+            {call}        d1();
+                    d2();
+                    d3();
+                    d4();
+                    d5();
+        "}
+    };
+    let file = |first: &str, second: &str| {
+        formatdoc! {"
+            fn main() {{
+                {{
+                    let target = first();
+            {first}    }}
+                {{
+                    let target = second();
+            {second}    }}
+            }}
+        "}
+    };
+    let call = "        reviewed(target);\n";
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "src/main.rs",
+        [
+            &file(&body(""), ""),
+            &file(&body(call), ""),
+            &file("", &body(call)),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// Approved code moved from the first of two `if (ready)` blocks into the second, which a
+/// formatter rewrote in one changed region with the first, needs review: the region holds both
+/// blocks' first lines, so it cannot tell which one the code is in.
+#[test]
+fn approved_code_moved_between_blocks_rewritten_together_needs_review() -> eyre::Result<()> {
+    let block = |header: &str, body: &str| {
+        formatdoc! {"
+              {header} {{
+            {body}  }}
+        "}
+    };
+    let calls = |call: &str| {
+        formatdoc! {"
+                c1();
+                c2();
+                c3();
+            {call}    d1();
+                d2();
+                d3();
+        "}
+    };
+    let fallback = "    fallback();\n";
+    let file = |first: &str, second: &str| {
+        formatdoc! {"
+            function main() {{
+            {first}{second}}}
+        "}
+    };
+    let call = "    reviewed();\n";
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &file(
+                &block("if (ready)", &calls("")),
+                &block("if (ready)", fallback),
+            ),
+            &file(
+                &block("if (ready)", &calls(call)),
+                &block("if (ready)", fallback),
+            ),
+            &file(
+                &block("if ( ready )", fallback),
+                &block("if ( ready )", &calls(call)),
+            ),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// Lines around approved code that stay as they are, with a construct around them that a later
+/// commit adds, changes or renames more than three lines away: the code now runs under another
+/// guard or in another function and needs review.
+#[test]
+fn approved_code_under_a_new_or_changed_construct_needs_review() -> eyre::Result<()> {
+    // Function `name` around the calls, under `guard` when there is one, which leaves the calls
+    // at their indentation.
+    let file = |name: &str, guard: Option<&str>, call: &str| {
+        let body = formatdoc! {"
+              c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+        "};
+        let body = match guard {
+            Some(condition) => formatdoc! {"
+                  if ({condition}) {{
+                {body}  }}
+            "},
+            None => body,
+        };
+        formatdoc! {"
+            function {name}() {{
+            {body}}}
+        "}
+    };
+    let call = "  reviewed();\n";
+    let cases = [
+        // Wrapped in a new guard at the same indentation.
+        (None, file("main", Some("enabled"), call)),
+        // The function renamed in place.
+        (None, file("renamed", None, call)),
+        // The guard changed in place.
+        (Some("enabled"), file("main", Some("disabled"), call)),
+    ];
+    for (guard, later) in cases {
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(
+            &repo,
+            "app.js",
+            [&file("main", guard, ""), &file("main", guard, call), &later],
+        )?;
+        assert!(
+            !is_reviewed(state_of(&review, second, "reviewed")?),
+            "{later}"
+        );
+    }
+    Ok(())
+}
+
+/// Edits elsewhere in the function, a formatter's edits to its header, a guard and a statement
+/// in it, an edit in the other branch of an `if` or in a `catch`, and a comment in the header
+/// leave approved code where it was, so it keeps its mark.
+#[test]
+fn approved_code_keeps_its_mark_across_edits_around_it() -> eyre::Result<()> {
+    /// What surrounds the approved call in `main`.
+    #[derive(Clone, Copy)]
+    struct Around {
+        header: &'static str,
+        top: &'static str,
+        guard: &'static str,
+        other: &'static str,
+    }
+    const BEFORE: Around = Around {
+        header: "main(first, second)",
+        top: "start(1);",
+        guard: "if (ready)",
+        other: "log();",
+    };
+    let file = |around: Around, call: &str| {
+        let Around {
+            header,
+            top,
+            guard,
+            other,
+        } = around;
+        formatdoc! {"
+            function {header} {{
+              {top}
+              try {{
+                {guard} {{
+                  c1();
+                  c2();
+                  c3();
+            {call}      d1();
+                  d2();
+                  d3();
+                }} else {{
+                  {other}
+                }}
+              }} catch (error) {{
+                {other}
+              }}
+            }}
+        "}
+    };
+    let call = "      reviewed();\n";
+    let cases = [
+        // Another statement of the function edited.
+        Around {
+            top: "start(2);",
+            ..BEFORE
+        },
+        // A statement of the function wrapped by a formatter.
+        Around {
+            top: indoc! {"
+                start(
+                    1,
+                  );"},
+            ..BEFORE
+        },
+        // The header wrapped, with a trailing comma.
+        Around {
+            header: indoc! {"
+                main(
+                  first,
+                  second,
+                )"},
+            ..BEFORE
+        },
+        // The guard's condition wrapped.
+        Around {
+            guard: indoc! {"
+                if (
+                      ready
+                    )"},
+            ..BEFORE
+        },
+        // The other branch and the `catch` edited.
+        Around {
+            other: "warn();",
+            ..BEFORE
+        },
+        // A comment in the header.
+        Around {
+            header: "main(first, /* both */ second)",
+            ..BEFORE
+        },
+    ];
+    for around in cases {
+        let later = file(around, call);
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(
+            &repo,
+            "app.js",
+            [&file(BEFORE, ""), &file(BEFORE, call), &later],
+        )?;
+        assert!(
+            is_reviewed(state_of(&review, second, "reviewed")?),
+            "{later}"
+        );
+    }
+    Ok(())
+}
+
+/// Approved settings that move from one `[[job]]` table into another one inserted above them
+/// need review again, though both headers read the same: where each table starts tells them
+/// apart, as nothing else in the key does.
+#[test]
+fn approved_settings_moved_into_another_table_of_an_array_need_review() -> eyre::Result<()> {
+    let settings = indoc! {"
+        s1 = 1
+        s2 = 2
+        s3 = 3
+        s4 = 4
+        s5 = 5
+        s6 = 6
+    "};
+    let file = |head: &str, reviewed: &str| {
+        formatdoc! {"
+            {head}{settings}{reviewed}t1 = 1
+            t2 = 2
+            t3 = 3
+            t4 = 4
+            t5 = 5
+            t6 = 6
+        "}
+    };
+    let alpha = indoc! {r#"
+        [[job]] # retired
+        name = "retired"
+
+        [[job]] # alpha
+        name = "alpha"
+    "#};
+    let beta = indoc! {r#"
+        [[job]] # alpha
+        name = "alpha"
+
+        [[job]] # beta
+    "#};
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "jobs.toml",
+        [
+            &file(alpha, ""),
+            &file(alpha, "reviewed = true\n"),
+            &file(beta, "reviewed = true\n"),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A formatter that rewrites a call and the `if` header after it in one changed region, as
+/// rustfmt does, leaves approved code deep in the `if` where it was, so it keeps its mark: the
+/// call and the `if` are statements of different shapes, so the region tells them apart.
+#[test]
+fn approved_code_keeps_its_mark_across_a_formatter_s_header_edits() -> eyre::Result<()> {
+    let rust = |prepare: &str, guard: &str, call: &str| {
+        formatdoc! {"
+            fn main() {{
+                {prepare}
+                {guard} {{
+                    c1();
+                    c2();
+                    c3();
+                    c4();
+            {call}        d1();
+                    d2();
+                    d3();
+                    d4();
+                }}
+                finish();
+            }}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "src/main.rs",
+        [
+            &rust("prepare( mode );", "if  ready", ""),
+            &rust("prepare( mode );", "if  ready", "        reviewed();\n"),
+            &rust("prepare(mode);", "if ready", "        reviewed();\n"),
+        ],
+    )?;
+    assert!(is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A statement inserted before the first one of a Python function, more than three lines
+/// from approved code in it, leaves the code where it was: a block starts where its first
+/// statement does, so where it stands is its function's.
+#[test]
+fn approved_python_keeps_its_mark_across_a_new_first_statement() -> eyre::Result<()> {
+    let file = |first: &str, call: &str| {
+        formatdoc! {"
+            def main():
+            {first}    start()
+                c1()
+                c2()
+                c3()
+            {call}    d1()
+                d2()
+                d3()
+        "}
+    };
+    let call = "    reviewed()\n";
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.py",
+        [
+            &file("", ""),
+            &file("", call),
+            &file("    prepare()\n", call),
+        ],
+    )?;
+    assert!(is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A language without a syntax tree keeps the rule of the text: approved code moved with its
+/// context into another function of a C file keeps its mark, which is the limit of placement.
+#[test]
+fn approved_code_moved_in_an_unsupported_language_keeps_its_mark() -> eyre::Result<()> {
+    let file = |call: &str, extracted: &str| {
+        formatdoc! {"
+            void main(void) {{
+            {extracted}  c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let extracted = indoc! {"
+          fallback();
+        }
+
+        void extracted(void) {
+    "};
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "main.c",
+        [
+            &file("", ""),
+            &file("  reviewed();\n", ""),
+            &file("  reviewed();\n", extracted),
+        ],
+    )?;
+    assert!(is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A file renamed into another language, edited elsewhere or byte for byte the same, has no
+/// placement to compare, as its two heads parse in different grammars, so its approved code
+/// needs review again.
+#[test]
+fn approved_code_in_a_file_renamed_to_another_language_needs_review() -> eyre::Result<()> {
+    let file = |first: &str, call: &str| {
+        formatdoc! {"
+            function main() {{
+              {first}
+              c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    // The name the file starts under, and its first statement after the rename.
+    for (from, first) in [("app.js", "start(2);"), ("app.jsx", "start(1);")] {
+        let repo = TestRepo::new()?;
+        repo.write(from, &file("start(1);", ""))?;
+        repo.commit("base")?;
+        repo.branch_at("feature", "main")?;
+        repo.write(from, &file("start(1);", "  reviewed();\n"))?;
+        repo.commit("feature")?;
+        let review = repo.review()?;
+        let older = refresh(&review)?;
+        mark_all(&review, older, MarkVerdict::Accepted)?;
+        repo.git(&["mv", from, "app.ts"])?;
+        repo.write("app.ts", &file(first, "  reviewed();\n"))?;
+        repo.commit("rename")?;
+        let newer = refresh(&review)?;
+        assert!(
+            !is_reviewed(state_of(&review, newer, "reviewed")?),
+            "{from} renamed to app.ts"
+        );
+    }
+    Ok(())
+}
+
+/// A Python body moved with its context under another function needs review, and so does an
+/// approved deletion at the end of a block moved with the lines above it.
+#[test]
+fn approved_python_moved_under_another_function_needs_review() -> eyre::Result<()> {
+    // The lines of `main`'s body from its first call to `tail`, in `main` or moved into a
+    // function `extracted` after what is left of `main`.
+    let file = |moved: bool, tail: &str| {
+        let head = if moved {
+            indoc! {"
+                def main():
+                    fallback()
+
+                def extracted():
+            "}
+        } else {
+            "def main():\n"
+        };
+        formatdoc! {"
+            {head}    c1()
+                c2()
+                c3()
+            {tail}
+            def after():
+                pass
+        "}
+    };
+    let body = formatdoc! {"
+        {call}    d1()
+            d2()
+            d3()
+    ", call = "    reviewed()\n"};
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.py",
+        [&file(false, ""), &file(false, &body), &file(true, &body)],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+
+    // An approved deletion at the end of `main`'s block.
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.py",
+        [
+            &file(false, "    obsolete()\n"),
+            &file(false, ""),
+            &file(true, ""),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "obsolete")?));
+    Ok(())
+}
+
+/// An approved setting moved with its context into another TOML table, or its table moved
+/// under another `[[job]]`, and an approved pair moved into a sibling JSON object need review.
+#[test]
+fn approved_data_moved_into_another_table_or_object_needs_review() -> eyre::Result<()> {
+    let settings = |value: &str| {
+        formatdoc! {"
+            c1 = 1
+            c2 = 2
+            c3 = 3
+            {value}d1 = 5
+            d2 = 6
+            d3 = 7
+        "}
+    };
+    let tables = |first: &str, second: &str| {
+        formatdoc! {"
+            [one]
+            {first}
+            [two]
+            {second}"}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "config.toml",
+        [
+            &tables(&settings(""), "other = 8\n"),
+            &tables(&settings("reviewed = 4\n"), "other = 8\n"),
+            &tables("other = 8\n", &settings("reviewed = 4\n")),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+
+    // The `[[job]]` that owns `[job.config]` changes when another moves above it.
+    let jobs = |value: &str, new_first: bool| {
+        let old = indoc! {r#"
+            [[job]]
+            name = "old"
+        "#};
+        let new = indoc! {r#"
+            [[job]]
+            name = "new"
+        "#};
+        let config = formatdoc! {"
+            [job.config]
+            {settings}", settings = settings(value)};
+        if new_first {
+            [old, new, &config].join("\n")
+        } else {
+            [old, &config, new].join("\n")
+        }
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "jobs.toml",
+        [
+            &jobs("", false),
+            &jobs("reviewed = 4\n", false),
+            &jobs("reviewed = 4\n", true),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+
+    let objects = |first: &str, second: &str| {
+        formatdoc! {r#"
+            {{
+              "one": {{
+            {first}  }},
+              "two": {{
+            {second}  }}
+            }}
+        "#}
+    };
+    let pairs = |value: &str| {
+        formatdoc! {r#"
+                "c1": 1,
+                "c2": 2,
+                "c3": 3,
+            {value}    "d1": 5,
+                "d2": 6,
+                "d3": 7
+        "#}
+    };
+    let line = |text: &str| format!("    {text}\n");
+    let (other, reviewed) = (line(r#""other": 8"#), line(r#""reviewed": 4,"#));
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "data.json",
+        [
+            &objects(&pairs(""), &other),
+            &objects(&pairs(&reviewed), &other),
+            &objects(&other, &pairs(&reviewed)),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// What names or guards approved code more than three lines away needs it reviewed again when
+/// it changes: swapped block labels a `break` leaves, a renamed parameter the code calls, and an
+/// earlier Python `elif` that wins before the approved branch.
+#[test]
+fn approved_code_whose_labels_parameters_or_branches_change_needs_review() -> eyre::Result<()> {
+    let labels = |outer: &str, inner: &str, call: &str| {
+        formatdoc! {"
+            fn main() {{
+                '{outer}: {{
+                    '{inner}: {{
+                        c1();
+                        c2();
+                        c3();
+            {call}            d1();
+                        d2();
+                        d3();
+                    }}
+                }}
+            }}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "src/lib.rs",
+        [
+            &labels("outer", "inner", ""),
+            &labels("outer", "inner", "            break 'outer;\n"),
+            &labels("inner", "outer", "            break 'outer;\n"),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "break")?));
+
+    let parameter = |name: &str, call: &str| {
+        formatdoc! {"
+            function main(
+              {name},
+            ) {{
+              c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.js",
+        [
+            &parameter("target", ""),
+            &parameter("target", "  target();\n"),
+            &parameter("other", "  target();\n"),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "target()")?));
+
+    let branches = |earlier: &str, call: &str| {
+        formatdoc! {"
+            def main(value):
+                if value == 1:
+                    first()
+            {earlier}    elif value == 2:
+                    c1()
+                    c2()
+                    c3()
+            {call}        d1()
+                    d2()
+                    d3()
+        "}
+    };
+    let winner = "    elif value > 0: winner()\n";
+    let repo = TestRepo::new()?;
+    let (review, second) = approved_then(
+        &repo,
+        "app.py",
+        [
+            &branches("", ""),
+            &branches("", "        reviewed()\n"),
+            &branches(winner, "        reviewed()\n"),
+        ],
+    )?;
+    assert!(!is_reviewed(state_of(&review, second, "reviewed")?));
+    Ok(())
+}
+
+/// A parse error that breaks the constructs around approved code before it, as a function
+/// header half written above it or a string left open above it in its block, reopens the code;
+/// one after it, or inside another function, leaves the mark alone, as an agent's edit in
+/// progress elsewhere in the file would.
+#[test]
+fn a_parse_error_reopens_only_the_code_it_reaches() -> eyre::Result<()> {
+    let main = |call: &str, open: &str| {
+        formatdoc! {"
+            function main() {{
+            {open}  c1();
+              c2();
+              c3();
+            {call}  d1();
+              d2();
+              d3();
+            }}
+        "}
+    };
+    let reviewed = main("  reviewed();\n", "");
+    let broken = "function broken( {\n";
+    let other = indoc! {"
+        function other() {
+          x(;
+        }
+    "};
+    for (head, reopens) in [
+        (format!("{reviewed}{broken}"), false),
+        (format!("{other}{reviewed}"), false),
+        (format!("{broken}{reviewed}"), true),
+        (main("  reviewed();\n", "  'abc\n"), true),
+    ] {
+        let repo = TestRepo::new()?;
+        let (review, second) = approved_then(&repo, "app.js", [&main("", ""), &reviewed, &head])?;
+        assert_eq!(
+            !is_reviewed(state_of(&review, second, "reviewed")?),
+            reopens,
+            "{head}"
         );
     }
     Ok(())

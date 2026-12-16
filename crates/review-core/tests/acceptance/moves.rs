@@ -12,7 +12,7 @@ use review_core::analysis::{EditKind, MoveKind, Unit};
 use review_core::git::MAX_TEXT_BLOB_BYTES;
 use review_core::{MoveId, UnitState};
 
-use crate::common::{GIT_ENV, TestRepo, refresh, summaries};
+use crate::common::{GIT_ENV, TestRepo, indent, refresh, summaries};
 
 const FUNCTION: &str = indoc! {"
     fn moved_function(input: u32) -> u32 {
@@ -42,17 +42,6 @@ fn setup(
     let review = repo.review()?;
     refresh(&review)?;
     Ok((repo, review))
-}
-
-/// `text` with each line indented by `by`.
-fn indent(text: &str, by: &str) -> String {
-    let mut indented = String::with_capacity(text.len());
-    for line in text.lines() {
-        indented.push_str(by);
-        indented.push_str(line);
-        indented.push('\n');
-    }
-    indented
 }
 
 /// A function moved to another file is one move, and both its units are covered.

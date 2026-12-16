@@ -238,7 +238,7 @@ Formatting-only is a claim that two pieces of code are equivalent, so it is only
 be proven, and is never used as identity. Three review rounds found new holes in the previous
 canonical form, which normalized every gap between tree nodes and then patched exceptions (a
 blacklist). This section specifies its replacement, a conservative canonical form in which every
-normalization is positively justified. It is implemented in `review-core/src/syntax.rs` as
+normalization is positively justified. It is implemented in `review-core/src/syntax/mod.rs` as
 `ANALYSIS_FORMAT` 9. Every syntax token is kept: the form normalizes whitespace only, never
 punctuation.
 
@@ -480,7 +480,7 @@ fixtures first:
 
 #### Coverage
 
-What stays proven. Rows marked *tested* have a test in `syntax.rs`; the others are expectations
+What stays proven. Rows marked *tested* have a test in `syntax/mod.rs`; the others are expectations
 from the rules, without measurement on real formatter output.
 
 | Formatter | Reflow | Proven |
@@ -510,7 +510,7 @@ from the rules, without measurement on real formatter output.
 
 #### Tests
 
-The tests in `syntax.rs` and `analysis/build.rs` pin the rules:
+The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
 
 - `every_terminal_kind_is_classified` holds every pinned grammar's terminal kinds to the lexical
   tables. It is an upgrade alarm: it cannot show that a kind is classified correctly.
@@ -597,8 +597,9 @@ This keeps the overriding safety rule:
   shows that change. Only a unit with no mark at all is approved automatically.
 - A change since a review that is only formatting counts as reviewed with that review's verdict,
   a flag still flagged, and its hunk shows whole with `reformatted since revision N`. Its link is
-  `reformatted`: everything an unchanged link asks for, but for the head lines, which the same
-  two-way splice proof shows the same as reviewed but for formatting, each head with the other's
+  `reformatted`: everything an unchanged link asks for, placement included, but for the head
+  lines, which the same two-way splice proof shows the same as reviewed but for formatting, each
+  head with the other's
   lines put in keeping its canonical form; in Markdown, a soft break moved to before an opening
   parenthesis is formatting there too. A split's part needs the same proof of its own lines. Such
   links make the unit eligible, and a proof between the revision the reviewer marked and the
@@ -782,9 +783,12 @@ branch when one exists. Otherwise it is the last revision recorded.
      end, the list started before the items, and it and the headings it stands under map; a
      document with a Setext heading, which does not enclose its section, proves nothing.
      For both cases in which the base entry changed, the head path and mode must also agree.
+   - in a language with a syntax tree, the head lines are **placed alike**, and so are the base
+     lines where the base entry changed (see "Placement" below).
 
-   It is **changed** when the change differs. An equal change whose position or surroundings are
-   not trusted is reviewed again. A file unit is unchanged only when its file's base entry is the
+   It is **changed** when the change differs and its head lines are placed alike. An equal change
+   whose position or surroundings are not trusted, and any change not placed alike, is reviewed
+   again whole. A file unit is unchanged only when its file's base entry is the
    same on both revisions and so are its head path and mode. A rename, a mode change or an empty
    file does not assert the head content, which the chunks review; a unit that does (binary,
    symlink, submodule and the like), or one of a file absent from both bases, needs the whole
@@ -799,7 +803,7 @@ branch when one exists. Otherwise it is the last revision recorded.
    own with nothing but formatting changed, by the formatting proof, each successor that is the
    same change of a run of the same base lines, its head lines the older head's at the same
    place in the change and its change distinguishable as a whole unit's must be, is a
-   **piece** of the older unit. It inherits the older unit's review state, but it is not the
+   **piece** of the older unit, its head lines placed alike. It inherits the older unit's review state, but it is not the
    whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
    Lines inserted inside the re-indent reopen it, as they can put its lines in another scope,
    unless they are blank lines, which the formatting proof counts as formatting.
@@ -845,6 +849,115 @@ last read and reads only the records appended since, applying them to it and der
 again from the earliest revision they add or mark; everything before stays shared with the history
 read before, which never changes once read. The same reducer derives a history from the start, so
 the two are always the same.
+
+#### Placement
+
+Text inside or next to a unit travels with it: its lines, its three lines of context and its
+footprint all map exactly when the code moves into another function together with its context.
+So a link that would carry a mark, show a delta or count as reformatted (`unchanged`, `piece`,
+`reformatted` and `changed`) also needs evidence from the syntax outside the unit's lines that it
+stands where it stood: its head lines in the two heads, and for an unchanged link whose base file
+changed its base lines in the two bases, are **placed alike**. Otherwise a one-to-one link is
+`untrusted` and a piece `ambiguous`, and the unit shows whole. Placement is checked last, only
+under the current rules, and skipped where nothing can have moved or nothing can be parsed:
+identical files, a side whose two versions are the same object, file units, and files without a
+language, which keep the rule of the text.
+
+A range of lines in a tree without parse errors has a **placement key**
+(`review-core/src/syntax/placement.rs`). Its **partial nodes** are the nodes that overlap it
+without lying inside it: every construct around it, and every construct that starts or ends in
+it. The key records them in pre-order, each with:
+
+- its kind and its field in its parent;
+- its **own syntax**: each child outside the range, whole, leaves by their exact text and
+  without whitespace, but for comments and the children the omission table leaves out, there and
+  in every own child;
+- where its first token stands under the line map between the two versions: on a kept line, the
+  line's image and the token's column; in a changed region, the region's index. A region tells
+  nodes apart only when no other child of the same parent starts in it with the same kind and a
+  first child of the same kind, in either version; else the range has no key. A node whose first
+  token is inside the range, or starts an item the table leaves out, such as the first statement
+  of a Python block, has no place, and neither has the root; punctuation such as a block's `{`
+  places its node. Anchoring only the items the table leaves out was not enough: two `[[job]]`
+  tables, or two callbacks among a call's arguments, are compared without their contents, so
+  only where they start tells them apart.
+
+An insertion point has the keys of the line above it and the line below it, where the file has
+them. Two ranges are placed alike when their keys are equal. So whitespace, a wrapped header,
+which starts in one changed region on both sides, a trailing comma and an edit to another
+statement of the block change no key, while a renamed function, a changed guard or a new wrapper
+around the code does.
+
+The **omission table** leaves out only children that stand beside the reviewed code without
+enclosing or naming it; every other child outside the range is own syntax, so a missing entry
+only reopens more. `Items` leaves out a node's unfielded children, but for the kinds named, and
+its anonymous unfielded leaves, which are punctuation; `Field` leaves out its children in one
+field; `Commas` leaves out its `,` leaves.
+
+| Language | Items | Field | Commas |
+| --- | --- | --- | --- |
+| Rust | `source_file`, `block` (but `label`), `declaration_list`, `field_declaration_list`, `enum_variant_list`, `match_block`, `use_list`, `field_initializer_list` | | `parameters`, `arguments`, `match_arm` |
+| Python | `module`, `block`, `dictionary`, `list` | | `parameters`, `argument_list` |
+| JavaScript, TypeScript, TSX | `program`, `statement_block`, `class_body`, `switch_body`, `object`, `array`, `object_type`, `interface_body`; in the TSX grammar `jsx_element` | `switch_case` and `switch_default` `body`; in the TSX grammar `jsx_opening_element` and `jsx_self_closing_element` `attribute` | `formal_parameters`, `arguments` |
+| Go | `source_file`, `statement_list`, `expression_switch_statement`, `type_switch_statement`, `select_statement`, `field_declaration_list`, `literal_value`, `import_spec_list` | | `parameter_list`, `argument_list` |
+| JSON | `document`, `object`, `array` | | |
+| TOML | `document` (but `table`, `table_array_element`), `table` and `table_array_element` (but `bare_key`, `dotted_key`, `quoted_key`), `array`, `inline_table` | | |
+| Markdown | `document`, `section` (but `atx_heading`), `list` | | |
+
+Each entry has a fixture that is placed alike with it and not without it, so the pinned grammar
+has the shape the entry relies on, and each kind an `Items` entry keeps has one placed alike only
+without it. A TOML unit's key holds the header of every table in the file, so moving a `[[job]]`
+header above a `[job.config]` changes it, and adding or renaming any table header reopens the
+file's table units.
+
+**No evidence fails closed.** A Markdown document with a Setext heading, which does not enclose
+its section, two languages, a side only one revision has, or a budget that cannot pay give no
+key, and the link does not carry. A parse error gives no key through a construct with a child
+the parser made up that starts before the range ends, since what it made up may hide a construct
+opened around the range, such as a function header half written above the unit or a string left
+open in its block. An error inside another statement or function, or after the range, leaves
+the key alone, so an agent's edit in progress elsewhere in a file keeps its marks on screen and
+in a revision recorded meanwhile. The revision where the file parses again is proven against
+the tree the error left, so a move that tree hid reopens there.
+
+**Bounds.** Keys pay from a budget of their own, as large as the per-chunk proofs': each parse
+pays its text's length, and each step of a key's walk and each byte of text it records one unit.
+The size of every node a tree may hold must fit in the budget before the tree is built, is
+taken only with the tree, and comes back when the tree is dropped, so the budget bounds the
+trees held as well as the work done: a six-megabyte JSON array fails closed instead of being
+copied node by node. The two trees of a file pair are built together and held both or neither,
+so a newer tree that fails gives the older tree's nodes back.
+A tree is flattened once, breadth first, so a key finds the children that overlap its range by
+binary search and a file of 5,000 items costs one pass; the walks are iterative. Only the two
+versions of one file pair per side are kept, at most four trees, since links come in unit order;
+a pair is dropped before the next is built, and line starts are built once per text.
+
+**Remaining holes**, accepted and documented:
+
+- Sibling order and sibling control flow are out of scope: blocks reordered, a statement such as
+  a `return` inserted above, a JSX spread or Python splat moved past a reviewed property, an
+  earlier match arm, `case` or Go `fallthrough`, an outer attribute or decorator the grammar
+  makes a sibling, an import, and a move between two blocks that read the same when the line map
+  aligns the opening line with the moved code, which then reads as statements inserted above it.
+- Owners inside a changed unit
+  ([#257](https://github.com/romnn/code-review/issues/257)): the gate on a changed link sees only
+  the syntax outside the unit, so code extracted within one changed unit, such as an approved new
+  file, can still show as a delta.
+- A block used as a Rust `if` guard is compared without its items, since `block` leaves them
+  out, so a changed call in the guard does not reopen the code it runs.
+- An interpolated string is compared as text, so code moved between two of its interpolations,
+  such as a list passed from one call in an f-string to another, keeps its mark.
+- Two constructs of one kind rewritten so that each changed region holds one opener can be paired
+  wrongly: a block opened above an unchanged line in one version and below it in the other.
+- Languages without a syntax tree keep the rule of the text.
+- A wrong table entry is the one unsafe polarity; each has a fixture.
+
+Accepted needless reopens: an edit to an unbraced `else` statement in JavaScript, a renamed
+function beside an unrelated deletion's insertion point, a TOML table header edit, two sibling
+items of one shape, such as two guards, reformatted in one changed region, a formatter moving a
+function's `{` onto its header across a comment, as Prettier and Biome do, a renamed function or
+changed guard reopening its body, an attribute edit on an enclosing JSX element, and an edit in
+the same macro token tree.
 
 ### Walkthroughs
 

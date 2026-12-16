@@ -115,7 +115,22 @@ the work has landed.
   An arbitrary insertion can change meaning at the edge, such as an attribute that would now
   attach to an upstream declaration.
   Whole-file units still use the full base entry as evidence.
-  See [Carrying state across revisions](../PLAN.md#carrying-state-across-revisions).
+  **Text proves no place:** a unit's lines, context and footprint travel with it, so in a
+  language with a syntax tree a chunk also keeps its mark, or shows what changed on top of it,
+  only where its lines are placed alike: the syntax outside them, which does not travel with
+  them, is the same where they stand.
+  Each construct around the lines, and each that starts or ends in them, gives its kind, its own
+  syntax outside them, which leaves out only the items a per-language table shows stand beside
+  the code, such as the other statements of its block, and where its first token stands along
+  the head's line map.
+  A unit that a rebase replayed on a changed base needs its base lines placed alike too.
+  Code moved into another function, table or section with its context therefore reopens and
+  shows whole, while edits elsewhere and a formatter's edits keep marks.
+  A parse error proves nothing about the constructs it breaks before the unit, so the unit
+  reopens; one inside another statement or after the unit leaves its key alone. Languages
+  without a syntax tree keep the rule of the text.
+  See [Carrying state across revisions](../PLAN.md#carrying-state-across-revisions) and its
+  "Placement".
 - **A capture is taken only when git is not busy** (a lock, a merge, a rebase, a cherry-pick, a
   revert, a bisect or unmerged entries), and is discarded when `HEAD`, the base or the index
   moved while it ran. A capture the watcher saw change while it ran is never markable.
@@ -149,6 +164,21 @@ the work has landed.
   Repeated context or a changed base path, mode or hunk footprint can still reopen the hunk.
   The same rule applies when finding the pull request changes the selected base.
   Units the new base already holds leave the diff, and their marks stay in the history.
+- A parse error before approved code that breaks a construct around it, such as a function
+  header half written above it, reopens the code, and a revision recorded with the error keeps
+  it open.
+  A renamed function or a changed guard reopens the code under it.
+  Moves among siblings, such as statements reordered or a `return` inserted above, stay out of
+  reach: placement proves which constructs own the code, not its order among their other
+  children.
+  Owners inside one changed unit, such as a new file approved whole and then split into
+  functions, are left to [#257](https://github.com/romnn/code-review/issues/257).
+  A block used as a Rust `if` guard is compared without its items, so a changed call in it does
+  not reopen the code the guard runs.
+  An interpolated string is compared as text, so code moved between its interpolations keeps
+  its mark.
+  Two constructs of one kind rewritten so that each changed region holds one opener can be paired
+  wrongly, so code moved from one to the other keeps its mark.
 - A pull request into a long-lived branch, such as `release/1.2`, cut from older history of
   the default branch than the checkout has, is compared with the default branch, labeled; the
   pull request's own diff is `cr <number>`'s.
@@ -176,6 +206,13 @@ the work has landed.
   the creation time only on glibc, so a reboot or a switch between builds stranded every
   checkout's review (#221). Marks carry only along correspondences, so continuing the review is
   safe; only trust needs the directory, and failing it asks for a grant again.
+
+- **Carrying on the evidence of the text alone,** a unit's lines, its context lines and its
+  footprint: all three travel with the code, so approved code extracted into another function
+  with its context kept its approval (#250).
+  Mapping the first line of each node around the unit along the line map was not enough either:
+  a function's name alone on its own line changes with every first line kept, and a line that
+  ends one function and starts the next lies in the file's root alone.
 
 - **The open pull request's base branch always wins.** It matches what GitHub shows, but a
   branch rebased onto the default branch while its pull request still targeted its old,
@@ -206,7 +243,8 @@ the work has landed.
   `crates/review-core/src/review/checkout.rs` (`Review::open_checkout`, `Review::subject`,
   `Review::choose_base`, `Ancestry`)
 - `crates/review-core/src/review/live.rs` (`Review::live_history`, `Capture`, sessions)
-- `crates/review-core/src/correspond.rs` (the carry rules)
+- `crates/review-core/src/correspond.rs` (the carry rules, `Placements`)
+- `crates/review-core/src/syntax/placement.rs` (placement keys and the omission table)
 - `crates/review-core/src/review/clone.rs` (the clone id)
 - `crates/review-core/src/git/` (the command boundary, filters, `Repo::busy`, `FetchRepo`)
 - `crates/review-core/tests/acceptance/checkout.rs`

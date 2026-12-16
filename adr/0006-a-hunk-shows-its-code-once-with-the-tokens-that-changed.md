@@ -338,7 +338,7 @@ and the front ends paint it.
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
-- `crates/review-core/src/syntax.rs` (leaf tokens, gap keys, wrap sites, the touching check)
+- `crates/review-core/src/syntax/mod.rs` (leaf tokens, gap keys, wrap sites, the touching check)
 - `crates/review-core/src/analysis/build.rs` (`move_edits`, a move's script)
 - `crates/review-ui/src/rows/once.rs` (groups, what shows once, the marks)
 - `crates/review-ui/src/rows/pairs.rs` (lines paired by how alike they are)

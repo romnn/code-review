@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Approved code that moves into another function, block, table or section together with the
+  lines around it needs review again, and a change since review that moved shows whole rather
+  than as a delta, in Rust, Python, JavaScript, TypeScript, Go, JSON, TOML and Markdown: where
+  code stands is read from the syntax around it, so edits elsewhere and a formatter's edits still
+  keep marks. In those languages a file that no longer parses keeps no marks across a change to
+  it, and a renamed function or changed condition reopens the approved code inside it.
 - `[review] auto_approve_comment_rewraps = true`, off by default and also in the settings list,
   approves a hunk that only moves where a comment's lines break, its words in the same order,
   as formatting-only hunks are, against the base and since a review. Its hunk says
