@@ -11,7 +11,7 @@ use review_core::github::{BranchPullRequest, CheckoutPullRequest, PullRequestSta
 use review_core::walkthrough::partition;
 use review_core::{
     BaseRef, Busy, Capture, Error, LiveCapture, MarkVerdict, NoteAttachment, ObjectId, Repo,
-    Review, SinceReviewed, UnitState,
+    Review, ReviewTarget, SinceReviewed, UnitState,
 };
 
 use crate::common::{GIT_ENV, TestRepo, find, summaries};
@@ -389,6 +389,34 @@ fn an_unborn_branch_is_reviewed_against_the_empty_tree() -> eyre::Result<()> {
         recorded.subject.map(|subject| subject.base),
         some(eq(&BaseRef::Empty { unrelated: None }))
     );
+    Ok(())
+}
+
+/// A working tree reviewed against `HEAD`, or the branch it is on, before the first commit
+/// shows its files against the empty tree; a ref that names nothing stays an error.
+#[gtest]
+fn a_worktree_against_an_unborn_head_is_reviewed_against_the_empty_tree() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.write("lib.rs", "fn first() {}\n")?;
+    let against = |base: &str| {
+        Review::open(
+            test.data_dir(),
+            Repo::discover(test.path())?,
+            ReviewTarget::Worktree {
+                base: base.to_owned(),
+            },
+        )?
+        .refresh()
+    };
+    for base in ["HEAD", "main", "refs/heads/main"] {
+        let recorded = against(base)?;
+        expect_that!(
+            recorded.subject.map(|subject| subject.base),
+            some(eq(&BaseRef::Empty { unrelated: None })),
+            "{base}"
+        );
+    }
+    expect_that!(against("nothing"), err(anything()));
     Ok(())
 }
 

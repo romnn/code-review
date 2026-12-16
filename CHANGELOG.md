@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `cr --worktree`, `--worktree HEAD` or `--worktree <branch>` in a repository with no commits
+  yet reviews the working tree against the empty tree, as plain `cr` does, instead of failing
+  with "invalid review target".
 - A rewritten statement reads as one diff: changes within three lines of each other show no
   header rows between them, whether they are edits, lines only re-indented, rewrapped comments
   or changes since review, and re-indented lines among edits that still show no longer fold
