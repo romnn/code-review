@@ -846,6 +846,12 @@ branch when one exists. Otherwise it is the last revision recorded.
    - in a language with a syntax tree, the head lines are **placed alike**, and so are the base
      lines where the base entry changed (see "Placement" below).
 
+   Beside items inserted in one place, as item 6 proves them, a unit of a file whose base entry,
+   head path, mode and language stay needs instead the same change, its base footprint mapped
+   exactly, distinguishable, and head lines that are the insertion's image of its older ones:
+   the inserted lines may fall in its context, which is otherwise as it was. An insertion point
+   at the insertion's place could stand on either side of the inserted lines, so it has no image.
+
    It is **changed** when the change differs and its head lines are placed alike. An equal change
    whose position or surroundings are not trusted, and any change not placed alike, is reviewed
    again whole. A file unit is unchanged only when its file's base entry is the
@@ -856,7 +862,7 @@ branch when one exists. Otherwise it is the last revision recorded.
 6. **Ambiguity reopens**: a unit with several candidate predecessors (merges), a predecessor with
    several candidate successors (splits), or no positional candidate at all has no unchanged
    correspondence. Content equality without positional correspondence, such as an identical edit
-   appearing elsewhere in the file, never carries a mark. One split carries: a formatter's edit
+   appearing elsewhere in the file, never carries a mark. Two splits carry. A formatter's edit
    inside a re-indent, which code alignment shows as a run of re-indented lines of its own,
    cuts it into pieces. When the head's context around the re-indent, mapped exactly, still
    adjoins its first and last successor, and the head lines from the first to the last are its
@@ -865,8 +871,38 @@ branch when one exists. Otherwise it is the last revision recorded.
    place in the change and its change distinguishable as a whole unit's must be, is a
    **piece** of the older unit, its head lines placed alike. It inherits the older unit's review state, but it is not the
    whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
-   Lines inserted inside the re-indent reopen it, as they can put its lines in another scope,
-   unless they are blank lines, which the formatting proof counts as formatting.
+   Blank lines inserted inside the re-indent are formatting too.
+
+   Other lines inserted inside a re-indent cut it into pieces too, and can put its lines in
+   another scope while every line keeps its text and place: `function later() {` above two
+   calls and `}` below them, or `}` and `function extracted() {` between two. So the pieces carry
+   only where the insertion is proven to leave the code around it in place
+   (`review-core/src/syntax/insertion.rs`), in a file whose base entry, head path, mode and
+   language stay:
+   - **one cut**: compared as exact lines, terminators included, the newer head is the older one
+     with lines inserted at exactly one place, so every older line has an exact image;
+   - **one run of items**: the two heads' syntax trees, both without parse errors, walked
+     together, match node for node in order under matched parents, by kind and field, every
+     token, literal and comment with its text at the image of its place, but for one run of
+     consecutive complete children of one matched parent in the inserted lines that the
+     **insertion table** lets an insertion add: statements of a block in Rust, Python,
+     JavaScript and TypeScript, and a JSX tag's attributes with the comments beside them. A run
+     is never all comments, never holds a Rust attribute and never follows a comment or a Rust
+     attribute, which would then belong to the inserted code. Literals and macro token trees
+     take nothing. The rest of the inserted lines hold no token. Positions are checked on tokens
+     only, so a Python block may start at a statement inserted first in it.
+
+   Then, where the successors cut the re-indent's base lines into ordered runs, each successor
+   that is the same change of its run, its head lines the insertion's image of the older head's
+   there and its change distinguishable, is a piece, its head lines placed alike; a successor
+   that holds inserted lines is reviewed whole. The units beside the insertion carry by the
+   same proof, so only the inserted lines need review. The proof runs once per pair of heads
+   and keeps only where the lines went in and how many. Accepted needless reopens: lines that
+   fit two places, such as one blank line becoming a call between two blank lines; any other edit to the file in the same revision,
+   however distant, which leaves no image of every line; an insertion at a deletion's insertion
+   point; comments inserted alone or in a block; Go, whose statements end in tokens of their
+   list; and lists the table does not name, such as top-level items, object properties and
+   JSX children.
 
 Correspondences chain across revisions, so each unit knows its **last reviewed predecessor**: the
 nearest earlier unit in its chain with a mark, even if intermediate revisions were never reviewed.
@@ -988,7 +1024,10 @@ trees held as well as the work done: a six-megabyte JSON array fails closed inst
 copied node by node. The two trees of a file pair are built together and held both or neither,
 so a newer tree that fails gives the older tree's nodes back.
 A tree is flattened once, breadth first, so a key finds the children that overlap its range by
-binary search and a file of 5,000 items costs one pass; the walks are iterative. Only the two
+binary search and a file of 5,000 items costs one pass; the walks are iterative.
+The insertion proofs (see "Carrying state across revisions") pay from the same budget for the
+texts their line scan reads, the trees they share with the keys, and a unit for each pair of
+nodes and each child their walk looks at and each byte it compares. Only the two
 versions of one file pair per side are kept, at most four trees, since links come in unit order;
 a pair is dropped before the next is built, and line starts are built once per text.
 

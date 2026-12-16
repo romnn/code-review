@@ -2841,43 +2841,445 @@ fn a_parse_error_reopens_only_the_code_it_reaches() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Lines inserted inside an approved re-indent reopen its pieces: they can put the pieces in
-/// another scope, as here, and no proof shows that they do not.
-#[test]
-fn a_split_by_inserted_lines_needs_review() -> eyre::Result<()> {
-    let repo = TestRepo::new()?;
-    let review = approved_reindent(&repo)?;
-    repo.write(
-        "app.js",
-        indoc! {"
-            const mode = 1;
-            const speed = 2;
+/// The head of [`approved_reindent`]'s approved revision.
+const REINDENTED: &str = indoc! {"
+    const mode = 1;
+    const speed = 2;
 
-            function main(enabled) {
-              a1();
-              a2();
-              function later() {
-              a3();
-              a4();
-              a5();
-              }
-              a6();
-              run(
-                fast
-              );
-              b1();
-              b2();
-              b3();
+    function main(enabled) {
+      a1();
+      a2();
+      a3();
+      a4();
+      a5();
+      a6();
+      run(
+        fast
+      );
+      b1();
+      b2();
+      b3();
+    }
+"};
+
+/// `text` with the whole lines `lines` inserted before its first line that contains `before`.
+fn inserted(text: &str, before: &str, lines: &str) -> String {
+    let at = text
+        .split_inclusive('\n')
+        .take_while(|line| !line.contains(before))
+        .map(str::len)
+        .sum();
+    let (head, tail) = text.split_at(at);
+    format!("{head}{lines}{tail}")
+}
+
+/// Lines inserted inside an approved re-indent leave only themselves to review where they are
+/// complete statements of the block the code around them stays in, even when the removed
+/// guard's insertion point lies in their context; they reopen the code around them where they
+/// can put it in another scope or nothing tells where they were inserted.
+#[test]
+fn a_split_by_inserted_lines_carries_only_where_they_leave_the_code_in_place() -> eyre::Result<()> {
+    let audit = "  audit();\n";
+    let carried = [
+        // An ordinary call in the same block, and one within the removed guard's context.
+        inserted(REINDENTED, "a4();", audit),
+        inserted(REINDENTED, "a2();", audit),
+    ];
+    for later in carried {
+        let repo = TestRepo::new()?;
+        let review = approved_reindent(&repo)?;
+        repo.write("app.js", &later)?;
+        repo.commit("insert a call")?;
+        let second = refresh(&review)?;
+        assert_that!(
+            open_units(&review, second)?,
+            elements_are![eq(audit)],
+            "{later}"
+        );
+    }
+    let reopened = [
+        // Three calls wrapped in a nested function: two places, so no one cut.
+        inserted(
+            &inserted(REINDENTED, "a3();", "  function later() {\n"),
+            "a6();",
+            "  }\n",
+        ),
+        // A function closed and another opened between two calls: one cut, but the calls
+        // after it now run in the other function.
+        inserted(
+            REINDENTED,
+            "a4();",
+            indoc! {"
+              fallback();
             }
+
+            function extracted() {
         "},
-    )?;
-    repo.commit("wrap three calls")?;
-    let second = refresh(&review)?;
+        ),
+        // A parse error.
+        inserted(REINDENTED, "a4();", "  audit(;\n"),
+        // A distant edit beside the insertion, an accepted limit: no image of every line.
+        inserted(REINDENTED, "a4();", audit).replace("const mode = 1;", "const mode = 2;"),
+    ];
+    for later in reopened {
+        let repo = TestRepo::new()?;
+        let review = approved_reindent(&repo)?;
+        repo.write("app.js", &later)?;
+        repo.commit("insert lines")?;
+        let second = refresh(&review)?;
+        let open = open_units(&review, second)?;
+        for call in ["a1();", "a5();"] {
+            assert!(
+                open.iter().any(|added| added.contains(call)),
+                "{call} needs review after {later}: {open:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Approves revision `revision`'s units that need review, as a reviewer who reviews only what
+/// changed would.
+fn approve_open(review: &Review, revision: RevisionNumber) -> eyre::Result<()> {
+    let history = review.history()?;
+    let open: Vec<_> = summaries(&history, revision)?
+        .into_iter()
+        .filter(|unit| !is_reviewed(unit.state))
+        .map(|unit| unit.id)
+        .collect();
+    review.mark(&history.view(revision)?, &open, MarkVerdict::Accepted)?;
+    Ok(())
+}
+
+/// A dialog whose children `children` are indented by `by`.
+fn dialog(children: &str, by: &str) -> String {
+    formatdoc! {"
+        export function Dialog({{ saving, save, close }}) {{
+          return (
+            <Frame>
+        {children}    </Frame>
+          );
+        }}
+    ", children = indent(children, by)}
+}
+
+/// The children of [`dialog`], with the hint's call on several lines.
+const CHILDREN: &str = indoc! {r#"
+    <Title text="Save changes" />
+    <Body
+      kind="primary"
+      style={{
+        margin: 0,
+      }}
+      onClick={save}
+    ></Body>
+    <Hint
+      text={describe(
+        saving
+      )}
+    />
+    <Footer close={close} />
+    <Close onClick={close} />
+    <Spacer />
+"#};
+
+/// A JSX attribute with the comment that explains it.
+const ATTRIBUTE: &str = indoc! {"
+    // Keeps the dialog open
+    // while saving.
+    disabled={saving}
+"};
+
+/// [`CHILDREN`] with the hint's call joined onto one line.
+fn joined() -> String {
+    CHILDREN.replace(
+        indoc! {"
+            text={describe(
+                saving
+              )}
+        "},
+        "text={describe(saving)}\n",
+    )
+}
+
+/// A review of a dialog whose wrapper element was dropped and its children dedented, approved
+/// whole, with the dialog's approved head.
+fn approved_dialog(repo: &TestRepo) -> eyre::Result<(Review, String)> {
+    let wrapped = formatdoc! {"
+        <Wrapper>
+        {children}</Wrapper>
+    ", children = indent(CHILDREN, "  ")};
+    repo.write("dialog.jsx", &dialog(&wrapped, "      "))?;
+    repo.commit("base")?;
+    repo.branch_at("feature", "main")?;
+    let approved = dialog(CHILDREN, "      ");
+    repo.write("dialog.jsx", &approved)?;
+    repo.commit("drop the wrapper")?;
+    let review = repo.review()?;
+    let first = refresh(&review)?;
+    mark_all(&review, first, MarkVerdict::Accepted)?;
+    Ok((review, approved))
+}
+
+/// The real case of #242: a reviewer approves a dedented run of JSX, then a formatter joins a
+/// call inside it, which only that call's approval follows, then three lines inserted inside
+/// it, an attribute and its comment, leave only themselves to review, whether the removed
+/// wrapper's insertion point or the joined call lies in their context.
+/// Where formatting-only changes are approved automatically, the joined call stays reviewed
+/// without its approval.
+#[test]
+fn lines_inserted_inside_an_approved_reindent_leave_only_themselves_to_review() -> eyre::Result<()>
+{
+    let attribute = indent(ATTRIBUTE, "        ");
+    for (before, approve) in [("kind=", true), ("></Body>", true), ("kind=", false)] {
+        let repo = TestRepo::new()?;
+        let (review, approved) = approved_dialog(&repo)?;
+        let formatted = dialog(&joined(), "      ");
+        assert_ne!(formatted, approved);
+        repo.write("dialog.jsx", &formatted)?;
+        repo.commit("join a call")?;
+        let second = refresh(&review)?;
+        assert_that!(
+            open_units(&review, second)?,
+            elements_are![contains_substring("describe(saving)")]
+        );
+        if approve {
+            approve_open(&review, second)?;
+        }
+
+        // The attribute goes in the body's tag, after its first line or before its end.
+        let later = inserted(&formatted, before, &attribute);
+        repo.write("dialog.jsx", &later)?;
+        repo.commit("add an attribute")?;
+        let third = refresh(&review)?;
+        if approve {
+            assert_that!(
+                open_units(&review, third)?,
+                elements_are![eq(&attribute)],
+                "{later}"
+            );
+        } else {
+            let history = review.history()?;
+            let units = summaries(&history, third)?;
+            let call = find(&units, "describe(saving)")?.id;
+            let automatic = ReviewPolicy {
+                auto_approve_formatting: true,
+                auto_approve_comment_rewraps: false,
+            };
+            assert_that!(
+                history.view_under(third, automatic)?.standing(call)?,
+                eq(Standing::Reviewed(Verdict::Accepted))
+            );
+            let inserted = find(&units, "disabled")?;
+            assert_that!(inserted.added, eq(&attribute));
+        }
+    }
+    Ok(())
+}
+
+/// Lines inserted in an approved dedented run of JSX that change the code around them reopen
+/// it: a line inside an attribute's object, which is no attribute of the tag, and an opening
+/// tag that would take the children after it.
+#[test]
+fn lines_inserted_inside_approved_jsx_that_change_it_need_review() -> eyre::Result<()> {
+    for (before, lines) in [
+        ("margin: 0", "          padding: 0,\n"),
+        ("<Hint", "      <Wrapper>\n"),
+    ] {
+        let repo = TestRepo::new()?;
+        let (review, approved) = approved_dialog(&repo)?;
+        let later = inserted(&approved, before, lines);
+        repo.write("dialog.jsx", &later)?;
+        repo.commit("insert lines")?;
+        let second = refresh(&review)?;
+        let open = open_units(&review, second)?;
+        for retained in ["<Title", "<Footer"] {
+            assert!(
+                open.iter().any(|added| added.contains(retained)),
+                "{retained} needs review after {lines:?}: {open:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Statements inserted in the suite an approved dedent stands in leave only themselves to
+/// review, even first in the suite, where the suite starts at the inserted statement now.
+#[test]
+fn statements_inserted_beside_approved_python_leave_only_themselves_to_review() -> eyre::Result<()>
+{
+    let base = indoc! {"
+        def main(enabled):
+            prepare()
+            if enabled:
+                start()
+                tick()
+                end()
+            finish()
+    "};
+    let dedented = indoc! {"
+        def main(enabled):
+            prepare()
+            start()
+            tick()
+            end()
+            finish()
+    "};
+    let audit = "    audit()\n";
+    for before in ["tick()", "prepare()"] {
+        let repo = TestRepo::new()?;
+        let later = inserted(dedented, before, audit);
+        let (review, second) = approved_then(&repo, "app.py", [base, dedented, &later])?;
+        assert_that!(
+            open_units(&review, second)?,
+            elements_are![eq(audit)],
+            "{later}"
+        );
+    }
+    Ok(())
+}
+
+/// A guard inserted between two approved statements, which stay indented as they were, puts
+/// the statements after it under the guard: the dedented statements reopen.
+#[test]
+fn a_guard_inserted_inside_approved_python_needs_review() -> eyre::Result<()> {
+    let base = indoc! {"
+        def main(enabled):
+            with lock:
+                if enabled:
+                    start()
+                    tick()
+                    end()
+    "};
+    let dedented = indoc! {"
+        def main(enabled):
+            with lock:
+                start()
+                tick()
+                end()
+    "};
+    let repo = TestRepo::new()?;
+    let later = inserted(dedented, "tick()", "    if auditing:\n");
+    let (review, second) = approved_then(&repo, "app.py", [base, dedented, &later])?;
     let open = open_units(&review, second)?;
-    for call in ["a1();", "a3();", "b1();"] {
+    for call in ["start()", "end()"] {
         assert!(
             open.iter().any(|added| added.contains(call)),
             "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A statement inserted in the Rust block an approved dedent stands in leaves only itself to
+/// review, but an attribute inserted above an approved statement, which it now applies to,
+/// reopens the dedent.
+#[test]
+fn lines_inserted_inside_an_approved_rust_dedent() -> eyre::Result<()> {
+    let base = indoc! {"
+        fn main() {
+            setup();
+            if enabled() {
+                load();
+                validate();
+                store();
+            }
+        }
+    "};
+    let dedented = indoc! {"
+        fn main() {
+            setup();
+            load();
+            validate();
+            store();
+        }
+    "};
+    let audit = "    audit();\n";
+    let repo = TestRepo::new()?;
+    let later = inserted(dedented, "validate();", audit);
+    let (review, second) = approved_then(&repo, "src/lib.rs", [base, dedented, &later])?;
+    assert_that!(open_units(&review, second)?, elements_are![eq(audit)]);
+
+    let repo = TestRepo::new()?;
+    let later = inserted(dedented, "validate();", "    #[cfg(test)]\n");
+    let (review, second) = approved_then(&repo, "src/lib.rs", [base, dedented, &later])?;
+    let open = open_units(&review, second)?;
+    for call in ["load();", "validate();"] {
+        assert!(
+            open.iter().any(|added| added.contains(call)),
+            "{call} needs review: {open:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Lines inserted where the two heads' lines do not tell one place reopen the code around them:
+/// a call repeated beside its copy, and a call between two blank lines where one stood, an
+/// accepted limit.
+#[test]
+fn lines_inserted_at_no_one_place_need_review() -> eyre::Result<()> {
+    let repeated = [
+        indoc! {"
+            function main(enabled) {
+              prepare();
+              if (enabled) {
+                start();
+                tick();
+                end();
+              }
+            }
+        "},
+        indoc! {"
+            function main(enabled) {
+              prepare();
+              start();
+              tick();
+              end();
+            }
+        "},
+    ];
+    let blank = [
+        indoc! {"
+            function main(enabled) {
+              prepare();
+              if (enabled) {
+                start();
+                step();
+
+                finish();
+                end();
+              }
+            }
+        "},
+        indoc! {"
+            function main(enabled) {
+              prepare();
+              start();
+              step();
+
+              finish();
+              end();
+            }
+        "},
+    ];
+    let reset = indent(
+        indoc! {"
+            reset();
+            tick();
+        "},
+        "  ",
+    );
+    for ([base, approved], before, lines) in [
+        (repeated, "end();", reset.as_str()),
+        (blank, "finish();", "  audit();\n\n"),
+    ] {
+        let repo = TestRepo::new()?;
+        let later = inserted(approved, before, lines);
+        let (review, second) = approved_then(&repo, "app.js", [base, approved, &later])?;
+        let open = open_units(&review, second)?;
+        assert!(
+            open.iter().any(|added| added.contains("start();")),
+            "the approved calls need review after {lines:?}: {open:?}"
         );
     }
     Ok(())

@@ -126,6 +126,16 @@ the work has landed.
   A unit that a rebase replayed on a changed base needs its base lines placed alike too.
   Code moved into another function, table or section with its context therefore reopens and
   shows whole, while edits elsewhere and a formatter's edits keep marks.
+  **Lines inserted in one place leave the marks around them** where they are proven to leave
+  the code around them in place, in a file whose base, head path, mode and language stay: the
+  newer head is the older one with lines inserted at exactly one place, as exact lines tell,
+  and the two syntax trees, both without parse errors, match node for node, every token at
+  the image of its place, but for one run of complete statements of a block, or attributes of
+  a JSX tag with their comments, in those lines.
+  Then the units beside them keep their marks though their context changed, and so do the
+  pieces of an approved change they cut, so only the inserted lines need review.
+  A comment or a Rust attribute before the run, a Rust attribute in it, a literal or macro
+  token tree around it, or a second edit anywhere in the file proves nothing.
   A parse error proves nothing about the constructs it breaks before the unit, so the unit
   reopens; one inside another statement or after the unit leaves its key alone. Languages
   without a syntax tree keep the rule of the text.
@@ -179,6 +189,11 @@ the work has landed.
   its mark.
   Two constructs of one kind rewritten so that each changed region holds one opener can be paired
   wrongly, so code moved from one to the other keeps its mark.
+- Lines inserted inside approved code reopen it when the file has another edit in the same
+  revision, however distant, when they fit more than one place, as one blank line becoming a
+  call between two blank lines does, or when they are no statements of a block or attributes
+  of a JSX tag, such as Go statements, whose terminators belong to their list, comments alone
+  or object properties.
 - A pull request into a long-lived branch, such as `release/1.2`, cut from older history of
   the default branch than the checkout has, is compared with the default branch, labeled; the
   pull request's own diff is `cr <number>`'s.
@@ -214,6 +229,13 @@ the work has landed.
   a function's name alone on its own line changes with every first line kept, and a line that
   ends one function and starts the next lies in the file's root alone.
 
+- **Reopening every approved change that lines are inserted inside,** as earlier versions did:
+  an attribute and its comment added inside an approved dedent made the reviewer approve the
+  whole dedent again (#246).
+  Removing the inserted lines and parsing again was rejected as the proof: it shows the rest
+  is the older head, not that the inserted lines left it in place, so it misses `}` and
+  `function extracted() {` inserted between two calls.
+
 - **The open pull request's base branch always wins.** It matches what GitHub shows, but a
   branch rebased onto the default branch while its pull request still targeted its old,
   squash-merged base was compared with where that base forked, so every commit the default
@@ -245,6 +267,7 @@ the work has landed.
 - `crates/review-core/src/review/live.rs` (`Review::live_history`, `Capture`, sessions)
 - `crates/review-core/src/correspond.rs` (the carry rules, `Placements`)
 - `crates/review-core/src/syntax/placement.rs` (placement keys and the omission table)
+- `crates/review-core/src/syntax/insertion.rs` (the insertion proof and the insertion table)
 - `crates/review-core/src/review/clone.rs` (the clone id)
 - `crates/review-core/src/git/` (the command boundary, filters, `Repo::busy`, `FetchRepo`)
 - `crates/review-core/tests/acceptance/checkout.rs`

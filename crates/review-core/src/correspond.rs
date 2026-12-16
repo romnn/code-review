@@ -34,9 +34,15 @@
 //! are its head path and mode, or its whole head entry for a unit that asserts content (binary,
 //! symlink, submodule and the like) or for a file absent from both bases.
 //!
+//! Where the newer head is the older one with items inserted in one place, the code around them
+//! where it was (see [`Insertion`]), and nothing else about the file changed, a chunk whose head
+//! lines are the insertion's image of the older ones needs no context or line map of its own: the
+//! inserted lines may fall in its context.
+//!
 //! A split carries its older unit's mark to the successors that are **pieces** of it: one whose
 //! lines from the first successor to the last are its own with nothing but formatting changed,
-//! where it was reviewed, gives the mark to each successor that is the same change of a run of
+//! where it was reviewed, or whose file only had items inserted, its successors cutting its base
+//! lines into ordered runs, gives the mark to each successor that is the same change of a run of
 //! its base lines at the same place, its head lines placed alike.
 //!
 //! A one-to-one link whose change differs is changed, or reformatted, only where its head lines
@@ -58,7 +64,7 @@ use crate::error::Error;
 use crate::git::{Blob, ChangeStatus, GitSession, LazyBlobReader, Repo};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::markdown;
-use crate::syntax::{self, Language, Pair, Spliced};
+use crate::syntax::{self, Insertion, Language, Pair, Spliced};
 use crate::text::{LineMap, split_lines};
 
 /// The version of the correspondence format and algorithm.
@@ -69,7 +75,9 @@ use crate::text::{LineMap, split_lines};
 /// change that only rewraps comments since the older revision reformatted.
 /// Version 13 links a chunk unchanged, a piece, reformatted or changed only where it is placed
 /// alike, and untrusted where code moved into another construct with its context.
-pub const CORRESPONDENCE_FORMAT: u32 = 13;
+/// Version 14 carries the pieces of a split and the units beside it across items inserted in
+/// one place, the code around them where it was.
+pub const CORRESPONDENCE_FORMAT: u32 = 14;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -443,6 +451,7 @@ fn links_with(
     let mut older_duplicates = Duplicates::new(older);
     let mut newer_duplicates = Duplicates::new(newer);
     let mut proofs = Proofs::new();
+    let mut placements = Placements::new(&texts);
     let splits = if rules == Rules::Current {
         splits(
             older,
@@ -451,12 +460,11 @@ fn links_with(
             &successors,
             &pair_maps,
             &mut proofs,
-            &texts,
+            &mut placements,
         )
     } else {
         HashMap::new()
     };
-    let mut placements = Placements::new(&texts);
     let mut links: Vec<Link> = edges
         .iter()
         .map(|(edge, &pair_index)| {
@@ -1167,9 +1175,10 @@ struct Side<'a, 'd> {
 }
 
 /// How `newer`'s unit corresponds to `older`'s, a one-to-one link in a file pair with line maps
-/// `maps`: as the text says, but untrusted where the current rules find a chunk that would carry
-/// or show a delta not placed alike, on the head side, and for an unchanged link on the base side
-/// too, whose replayed base lines may stand elsewhere now.
+/// `maps`: as the text says, or under the current rules unchanged beside lines inserted in its
+/// file, but untrusted where the current rules find a chunk that would carry or show a delta not
+/// placed alike, on the head side, and for an unchanged link on the base side too, whose
+/// replayed base lines may stand elsewhere now.
 ///
 /// Placement is checked last, as the costliest check.
 fn classify(
@@ -1196,14 +1205,24 @@ fn classify(
     match (&older_unit.kind, &newer_unit.kind) {
         (UnitKind::Chunk(older_chunk), UnitKind::Chunk(newer_chunk)) => {
             let ends = |unit, chunk, file| ChunkEnd { unit, chunk, file };
-            let kind = chunks_by_text(
-                (older, ends(older_unit, older_chunk, older_file)),
-                (newer, ends(newer_unit, newer_chunk, newer_file)),
+            let (older_end, newer_end) = (
+                ends(older_unit, older_chunk, older_file),
+                ends(newer_unit, newer_chunk, newer_file),
+            );
+            let mut kind = chunks_by_text(
+                (older, older_end),
+                (newer, newer_end),
                 maps,
                 rules,
                 proofs,
                 texts,
             );
+            if kind == LinkKind::Untrusted
+                && rules == Rules::Current
+                && beside_insertion((older, older_end), (newer, newer_end), maps, placements)
+            {
+                kind = LinkKind::Unchanged;
+            }
             let gated = matches!(
                 kind,
                 LinkKind::Unchanged | LinkKind::Reformatted | LinkKind::Changed
@@ -1325,6 +1344,54 @@ fn chunks_by_text(
     }
 }
 
+/// Whether the chunks of `older` and `newer`, a one-to-one link in a file pair with line maps
+/// `maps`, are the same change at the same place, with items inserted beside it in its file.
+///
+/// The change and its base lines are as an unchanged link asks for in a file with the same
+/// base, and the newer head lines are the insertion's image of the older ones: their context
+/// differs by nothing but the inserted lines, and the insertion proof shows that the code
+/// around them stayed where it was.
+/// An insertion point at the cut could stand on either side of the inserted lines, so it has
+/// no image.
+fn beside_insertion(
+    (older, older_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
+    (newer, newer_end): (&mut Side<'_, '_>, ChunkEnd<'_>),
+    maps: &SideMaps,
+    placements: &mut Placements<'_>,
+) -> bool {
+    let ChunkEnd {
+        unit: older_unit,
+        chunk: older_chunk,
+        file: older_file,
+    } = older_end;
+    let ChunkEnd {
+        unit: newer_unit,
+        chunk: newer_chunk,
+        file: newer_file,
+    } = newer_end;
+    older_chunk.removed == newer_chunk.removed
+        && older_chunk.added == newer_chunk.added
+        && same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
+        && exact(
+            maps.base.as_ref(),
+            older_file.old.is_some(),
+            newer_file.old.is_some(),
+            older_chunk.old,
+            newer_chunk.old,
+        )
+        && distinguishable(
+            older,
+            (older_unit, older_chunk),
+            newer,
+            (newer_unit, newer_chunk),
+        )
+        && placements
+            .insertion(older_file, newer_file)
+            .is_some_and(|insertion| {
+                insertion.project(older_chunk.new.range()) == Some(newer_chunk.new.range())
+            })
+}
+
 /// Whether the chunks of `older` and `newer`, a one-to-one link in file pair `pair`, differ only
 /// in formatting where the older one was: what an unchanged link asks for, but for the head
 /// lines, which the formatting proof shows the same but for formatting. With the same base, the
@@ -1382,23 +1449,33 @@ fn reformatted(
         ) != Proof::Unproven
 }
 
-/// An older unit that a later edit split where it was reviewed, by its removed and added lines.
-///
-/// The head's context around it, which the head's line map carries over, adjoins its first and
-/// last successor, and the head lines from the first to the last are its own with nothing but
-/// formatting changed, by the formatting proof for a change since review. So none of them
-/// moved, and none means anything else than it did.
+/// An older unit that a later edit split where it was reviewed, by its removed and added lines,
+/// and what shows that none of its lines moved or means anything else than it did.
 struct Split<'a> {
     removed: Vec<&'a str>,
     added: Vec<&'a str>,
+    proof: SplitProof,
 }
 
-/// Where the successors of a split unit are: the file pair and newer file they share, and the
-/// head lines from the first to the last, once one has any.
+/// What shows that a split unit's lines stayed where they were reviewed.
+enum SplitProof {
+    /// The head's context around it, which the head's line map carries over, adjoins its first
+    /// and last successor, and the head lines from the first to the last are its own with
+    /// nothing but formatting changed, by the formatting proof for a change since review.
+    Reformatted,
+    /// The newer head is the older one with items inserted in one place, the code around them
+    /// where it was, and the successors cut the unit's base lines into ordered runs: each older
+    /// head line has an exact image in the newer head.
+    Inserted(Insertion),
+}
+
+/// Where the successors of a split unit are: the file pair and newer file they share, the
+/// head lines from the first to the last, once one has any, and the base lines of each.
 struct Site {
     pair: usize,
     file: usize,
     place: Option<Range<usize>>,
+    bases: Vec<LineRange>,
 }
 
 /// The canonical forms of a file pair's two heads, for the formatting proof.
@@ -1552,10 +1629,16 @@ enum FileSide {
 /// back when it is dropped, so the budget bounds the trees held as well as the work done.
 /// The trees are kept for one pair of versions per side, the one asked for last: links come in
 /// unit order, so a file pair's links come together.
+///
+/// The same budget pays for the insertion proofs, which walk the heads' trees together, and
+/// each head pair keeps only the insertion it was proven to differ by.
 struct Placements<'a> {
     texts: &'a Texts,
     budget: usize,
     pairs: HashMap<FileSide, Cached<'a>>,
+    /// The insertion each pair of heads, by their objects, differs by, or `None` where there is
+    /// no proof of one.
+    insertions: HashMap<(ObjectId, ObjectId), Option<Insertion>>,
 }
 
 /// The versions of a file a side asked for last, and their trees, `None` where they could not
@@ -1579,6 +1662,7 @@ impl<'a> Placements<'a> {
             texts,
             budget: CHUNK_PROOF_BUDGET,
             pairs: HashMap::new(),
+            insertions: HashMap::new(),
         }
     }
 
@@ -1628,6 +1712,18 @@ impl<'a> Placements<'a> {
             newer: newer_entry.oid.clone(),
             language,
         };
+        self.hold(side, versions);
+        let Some(Cached {
+            pair: Some(pair), ..
+        }) = self.pairs.get_mut(&side)
+        else {
+            return false;
+        };
+        pair.alike(older.range(), newer.range(), map, &mut self.budget)
+    }
+
+    /// Holds the trees of `versions` for side `side`, built unless they were asked for last.
+    fn hold(&mut self, side: FileSide, versions: Versions) {
         let texts = self.texts;
         if self
             .pairs
@@ -1642,18 +1738,59 @@ impl<'a> Placements<'a> {
                 self.budget += stale.held();
             }
             let text = |oid: &ObjectId| texts.cache.get(oid)?.as_deref();
+            let language = versions.language;
             let pair = text(&versions.older)
                 .zip(text(&versions.newer))
                 .and_then(|(older, newer)| Pair::new(language, older, newer, &mut self.budget));
             self.pairs.insert(side, Cached { versions, pair });
         }
-        let Some(Cached {
-            pair: Some(pair), ..
-        }) = self.pairs.get_mut(&side)
-        else {
-            return false;
+    }
+
+    /// The insertion that turns `older_file`'s head into `newer_file`'s, where their lines and
+    /// trees prove one (see [`Insertion`]), or `None`.
+    ///
+    /// Only a file pair with the same base entry and the same head path, mode and language is
+    /// proven, as a unit carries across an insertion only where nothing else about its file
+    /// changed.
+    /// The proof pays the budget for the texts its line scan reads, the trees it builds and the
+    /// walk, and runs once for each pair of heads.
+    fn insertion(&mut self, older_file: &FileChange, newer_file: &FileChange) -> Option<Insertion> {
+        let (older, newer) = (older_file.new.as_ref()?, newer_file.new.as_ref()?);
+        let language = newer_file
+            .language
+            .filter(|&language| older_file.language == Some(language))?;
+        if !same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
+            || older.path != newer.path
+            || older.mode != newer.mode
+        {
+            return None;
+        }
+        let key = (older.oid.clone(), newer.oid.clone());
+        if let Some(&found) = self.insertions.get(&key) {
+            return found;
+        }
+        let versions = Versions {
+            older: older.oid.clone(),
+            newer: newer.oid.clone(),
+            language,
         };
-        pair.alike(older.range(), newer.range(), map, &mut self.budget)
+        let found = self.prove(versions);
+        self.insertions.insert(key, found);
+        found
+    }
+
+    /// The insertion that turns the older of `versions` into the newer, proven by their lines
+    /// and then their trees, or `None`.
+    fn prove(&mut self, versions: Versions) -> Option<Insertion> {
+        let texts = self.texts;
+        let text = |oid: &ObjectId| texts.cache.get(oid)?.as_deref();
+        let (older, newer) = (text(&versions.older)?, text(&versions.newer)?);
+        self.budget = self.budget.checked_sub(older.len() + newer.len())?;
+        let insertion = Insertion::between(older, newer)?;
+        self.hold(FileSide::Head, versions);
+        let pair = self.pairs.get(&FileSide::Head)?.pair.as_ref()?;
+        pair.inserts(&insertion, &mut self.budget)
+            .then_some(insertion)
     }
 }
 
@@ -1682,6 +1819,9 @@ fn distinguishable(
 }
 
 /// The older units of `edges` with several successors that are a [`Split`], by unit.
+///
+/// The formatting proof is tried first, and failing it the insertion proof, whose budget the
+/// placements share.
 fn splits<'a>(
     older: Diff<'a>,
     newer: Diff<'_>,
@@ -1689,7 +1829,7 @@ fn splits<'a>(
     successors: &HashMap<UnitIndex, usize>,
     pair_maps: &[SideMaps],
     proofs: &mut Proofs,
-    texts: &Texts,
+    placements: &mut Placements<'_>,
 ) -> HashMap<UnitIndex, Split<'a>> {
     // Each split unit's site, or none when its successors are not all chunks of one file.
     let mut sites: BTreeMap<UnitIndex, Option<Site>> = BTreeMap::new();
@@ -1704,9 +1844,11 @@ fn splits<'a>(
             pair,
             file: unit.file,
             place: None,
+            bases: Vec::new(),
         }));
         match (site.as_mut(), unit.chunk()) {
             (Some(shared), Some(chunk)) if (shared.pair, shared.file) == (pair, unit.file) => {
+                shared.bases.push(chunk.old);
                 let head = chunk.new.range();
                 if !head.is_empty() {
                     shared.place = Some(shared.place.take().map_or(head.clone(), |place| {
@@ -1720,32 +1862,64 @@ fn splits<'a>(
     sites
         .into_iter()
         .filter_map(|(unit, site)| {
-            let Site { pair, file, place } = site?;
-            let place = place?;
+            let Site {
+                pair,
+                file,
+                place,
+                mut bases,
+            } = site?;
             let older_unit = older.unit(unit)?;
             let whole = older_unit.chunk()?;
             let (older_file, newer_file) = (older.file_of(older_unit)?, newer.files.get(file)?);
             // The same base file, so the same base lines, and a head of the same mode.
-            let reformatted = same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
-                && stable_head(older_file, newer_file, HeadSide::Mode)
-                && adjoins(
-                    pair_maps.get(pair)?.head.as_ref()?,
-                    whole.new.range(),
-                    place.clone(),
-                )
-                // Pieces carry marks as they are, so only strict formatting makes them.
-                && proofs.formatting.proves(
-                    texts,
-                    (older_file, whole.new.range()),
-                    (newer_file, place),
-                );
-            reformatted.then(|| {
-                let removed = split_lines(&whole.removed);
-                let added = split_lines(&whole.added);
-                (unit, Split { removed, added })
-            })
+            let stable = same_entry(older_file.old.as_ref(), newer_file.old.as_ref())
+                && stable_head(older_file, newer_file, HeadSide::Mode);
+            let reformatted = stable
+                && place.is_some_and(|place| {
+                    pair_maps
+                        .get(pair)
+                        .and_then(|maps| maps.head.as_ref())
+                        .is_some_and(|map| adjoins(map, whole.new.range(), place.clone()))
+                        // Pieces carry marks as they are, so only strict formatting makes them.
+                        && proofs.formatting.proves(
+                            placements.texts,
+                            (older_file, whole.new.range()),
+                            (newer_file, place),
+                        )
+                });
+            let proof = if reformatted {
+                SplitProof::Reformatted
+            } else if stable && partitions(whole.old, &mut bases) {
+                SplitProof::Inserted(placements.insertion(older_file, newer_file)?)
+            } else {
+                return None;
+            };
+            let removed = split_lines(&whole.removed);
+            let added = split_lines(&whole.added);
+            Some((
+                unit,
+                Split {
+                    removed,
+                    added,
+                    proof,
+                },
+            ))
         })
         .collect()
+}
+
+/// Whether `parts`, the base lines of a unit's successors, sorted here, cut `whole`, the unit's
+/// base lines, into runs that follow one another, none empty.
+fn partitions(whole: LineRange, parts: &mut [LineRange]) -> bool {
+    parts.sort_by_key(|part| part.start);
+    let mut next = whole.start;
+    for part in parts.iter() {
+        if part.len == 0 || part.start != next {
+            return false;
+        }
+        next = part.end();
+    }
+    next == whole.end()
 }
 
 /// How `newer`'s unit corresponds to `whole`, `older`'s unit, a [`Split`] whose successor it is,
@@ -1753,11 +1927,13 @@ fn splits<'a>(
 /// change, and as for a whole unit, no other change in either file may be taken for it.
 ///
 /// It is a [`Piece`](LinkKind::Piece) when it is the same change of those lines, its head lines
-/// the older head's there, which the head's line map carries over. It is
-/// [`Reformatted`](LinkKind::Reformatted) when the older unit pairs base and head lines one for
-/// one, and its head lines take the place of the older head's there, the lines around them
-/// carried over, differing only in formatting: the split's proof of all its successors
-/// together shows nothing about one of them.
+/// the older head's there, which the head's line map carries over, or across an insertion that
+/// split the unit, the insertion's image of them.
+/// It is [`Reformatted`](LinkKind::Reformatted), only in a reformatted split, when the older
+/// unit pairs base and head lines one for one, and its head lines take the place of the older
+/// head's there, the lines around them carried over, differing only in formatting: the split's
+/// proof of all its successors together shows nothing about one of them.
+/// A successor that holds inserted lines is neither.
 /// Either needs its head lines and the older head's there placed alike, checked last.
 fn split_link(
     whole: &Split<'_>,
@@ -1810,17 +1986,21 @@ fn split_link(
             (newer_file, part.new),
         )
     };
-    if part.new.len == run.len()
-        && lines(&whole.added, &part.added)
-        && exact(maps.head.as_ref(), true, true, head, part.new)
-    {
+    let head_exact = match &whole.proof {
+        SplitProof::Reformatted => exact(maps.head.as_ref(), true, true, head, part.new),
+        SplitProof::Inserted(insertion) => {
+            insertion.project(head.range()) == Some(part.new.range())
+        }
+    };
+    if part.new.len == run.len() && lines(&whole.added, &part.added) && head_exact {
         return if placed() {
             LinkKind::Piece
         } else {
             LinkKind::Ambiguous
         };
     }
-    let reformatted = whole.removed.len() == whole.added.len()
+    let reformatted = matches!(whole.proof, SplitProof::Reformatted)
+        && whole.removed.len() == whole.added.len()
         && maps
             .head
             .as_ref()

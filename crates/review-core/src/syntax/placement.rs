@@ -36,6 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::ops::Range;
 
+use super::insertion::{Insertable, insertable};
 use super::{Language, push_field, tree};
 use crate::text::{LineMap, Place};
 
@@ -384,18 +385,24 @@ const NODE_BYTES: usize =
 
 /// A node of a [`Placed`] tree.
 #[derive(Debug)]
-struct Syntax {
-    kind: u16,
+pub(super) struct Syntax {
+    pub(super) kind: u16,
     /// Its field in its parent, or 0.
-    field: u16,
+    pub(super) field: u16,
     /// A comment, which no key holds.
-    comment: bool,
+    pub(super) comment: bool,
     /// A named child the omission table leaves out of its parent: an item beside the code, whose
     /// first token says nothing of where its parent stands.
-    item: bool,
+    pub(super) item: bool,
+    /// A child that an insertion may add to its parent, a list the insertion table names: one of
+    /// the items the omission table leaves out of it, or a comment where the list takes them.
+    pub(super) insertable: bool,
+    /// A child of such a list that belongs to what follows it, such as a comment or a Rust
+    /// attribute, so nothing may be inserted right after it.
+    pub(super) attaching: bool,
     /// Compared by its text: a leaf, or a literal, whose children are not walked.
-    opaque: bool,
-    bytes: Range<usize>,
+    pub(super) opaque: bool,
+    pub(super) bytes: Range<usize>,
     /// Whether the parser made it up to recover from an error: what is there may belong
     /// elsewhere.
     broken: bool,
@@ -404,7 +411,7 @@ struct Syntax {
     /// opened around the range. Tokens after the range cannot open one.
     broken_child: Option<usize>,
     /// Its children, which follow one another in the tree's nodes.
-    children: Range<usize>,
+    pub(super) children: Range<usize>,
     /// Where its children that are neither comments nor left out are listed in the tree's own
     /// children.
     own: Range<usize>,
@@ -419,6 +426,8 @@ struct Kind {
     comment: bool,
     /// The omission table's entries for its children.
     rules: Vec<Omission>,
+    /// The insertion table's entry for its children, if it names the kind.
+    insertable: Option<&'static Insertable>,
 }
 
 impl Kind {
@@ -445,6 +454,7 @@ impl Kind {
                         .copied()
                         .filter(|entry| entry.parent() == name)
                         .collect(),
+                    insertable: insertable(language).find(|list| list.parent == name),
                 }
             })
             .collect()
@@ -485,15 +495,17 @@ impl Syntax {
     }
 }
 
-/// A file's syntax tree, flattened for placement keys.
+/// A file's syntax tree, flattened for placement keys and the insertion proof.
 ///
 /// Its nodes are in breadth-first order, so each node's children follow one another and a key
 /// finds those that overlap its range by binary search.
-struct Placed<'a> {
-    text: &'a str,
+pub(super) struct Placed<'a> {
+    pub(super) text: &'a str,
+    /// Whether the tree has no parse error.
+    pub(super) clean: bool,
     /// Where each line starts, and then the text's end.
     starts: Vec<usize>,
-    nodes: Vec<Syntax>,
+    pub(super) nodes: Vec<Syntax>,
     /// Each node's children that are neither comments nor left out, by node.
     own: Vec<usize>,
     /// For each parent node a key has looked at, the shapes and changed regions that two or more
@@ -507,8 +519,8 @@ struct Placed<'a> {
 /// The trees of the older and newer version of a file, built together: a pair holds both trees
 /// or none.
 pub(crate) struct Pair<'a> {
-    older: Placed<'a>,
-    newer: Placed<'a>,
+    pub(super) older: Placed<'a>,
+    pub(super) newer: Placed<'a>,
 }
 
 impl<'a> Pair<'a> {
@@ -588,6 +600,8 @@ impl<'a> Placed<'a> {
                 field: field.map_or(0, NonZeroU16::get),
                 comment,
                 item,
+                insertable: false,
+                attaching: false,
                 opaque: literal || comment || node.child_count() == 0,
                 broken: node.is_error() || node.is_missing(),
                 broken_child: None,
@@ -607,6 +621,7 @@ impl<'a> Placed<'a> {
                 return None;
             }
             let rules = kind(node).map_or(&[][..], |kind| kind.rules.as_slice());
+            let list = kind(node).and_then(|kind| kind.insertable);
             let (first, first_own) = (found.len(), own.len());
             cursor.reset(node);
             let opaque = nodes.get(next).is_none_or(|parent| parent.opaque);
@@ -619,8 +634,11 @@ impl<'a> Placed<'a> {
                             .iter()
                             .any(|entry| entry.omits(child.kind(), child.is_named(), field))
                     };
-                    let child_syntax =
+                    let mut child_syntax =
                         syntax(child, cursor.field_id(), omitted && child.is_named());
+                    if let Some(list) = list {
+                        list.mark(&mut child_syntax, child.kind());
+                    }
                     if !child_syntax.comment && !omitted {
                         own.push(found.len());
                     }
@@ -653,6 +671,7 @@ impl<'a> Placed<'a> {
         charge(budget, held)?;
         Some(Self {
             text,
+            clean: !root.has_error(),
             starts,
             nodes,
             own,
@@ -908,7 +927,7 @@ impl Walk<'_, '_> {
 }
 
 /// Takes `cost` from `budget`, or `None` when it cannot pay it.
-fn charge(budget: &mut usize, cost: usize) -> Option<()> {
+pub(super) fn charge(budget: &mut usize, cost: usize) -> Option<()> {
     *budget = budget.checked_sub(cost)?;
     Some(())
 }
