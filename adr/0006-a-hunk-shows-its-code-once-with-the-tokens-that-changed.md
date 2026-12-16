@@ -94,8 +94,8 @@ and the front ends paint it.
   to a new one, where a blank line is kept whole, equal byte for byte at the same place among
   the line breaks of a step that changes no code, or where one change or whitespace change
   touches them, in groups no edit crosses. A
-  group shows once, each new line in its new layout, numbered in the head file, with a `~` and the
-  line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
+  group shows once, each new line in its new layout, numbered in the head file, with a `~`, or a
+  quiet `≈` where its unit is proven formatting-only, and the line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
   when nothing that changed in it would hide: it has no whitespace change but a re-indent, and each
   deletion was made by one change on one old line that kept some of its code, has a place on one
   of the group's new lines, is at most 32 characters, and takes no more of its line than the code

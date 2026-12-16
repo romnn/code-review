@@ -177,20 +177,6 @@ impl ReviewApp {
         )
     }
 
-    /// `content`, the text of one of the tool's own rows that never runs past its room, such as
-    /// a gap's count, clipped to the room it has; unchanged in the unified layout.
-    pub(super) fn clipped(&self, content: Div) -> Div {
-        if !self.side_by_side() {
-            return content;
-        }
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_hidden()
-            .child(content.h_full())
-    }
-
     /// A paired row: the frame bar, the base half, the divider and the head half.
     pub(super) fn pair_row(
         &self,

@@ -3816,14 +3816,14 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
 }
 
 /// A double click on one of the diff's own rows takes the value under it in the text the
-/// frame drew there, which for a hunk header is its scopes and lines rather than the note
-/// behind it; that selection lasts only while the frames draw the same text there, while the
-/// drawn text never drops a selection of code.
+/// frame drew there, which for a hunk header is what it says rather than the note behind it;
+/// that selection lasts only while the frames draw the same text there, while the drawn text
+/// never drops a selection of code.
 #[test]
 fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
-    host.update(|model| model.show_file("src/engine.rs"));
+    host.update(|model| model.show_file("src/compat.rs"));
     host.present_current();
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
@@ -3833,8 +3833,8 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         .all_rows()
         .iter()
         .position(|row| row.kind() == rows::RowKind::Header)
-        .expect("engine.rs has a hunk header");
-    let shown = "impl Ledger › fn apply_batch    L27–29    (reformatted only)";
+        .expect("the rename has a header");
+    let shown = "renamed from src/legacy.rs to src/compat.rs    (to review)";
     let mut drawn = vec![String::new(); row + 1];
     drawn[row] = shown.to_owned();
     host.update(|model| model.show_text(Pane::Diff, from_top(drawn)));
@@ -3849,9 +3849,9 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         ..text_press(row, col)
     };
     for (col, value) in [
-        (at("apply"), "apply_batch"),
-        (at("L27") + 2, "L27–29"),
-        (at("only"), "only)"),
+        (at("legacy"), "src/legacy.rs"),
+        (at("compat") + 2, "src/compat.rs"),
+        (at("review"), "review)"),
     ] {
         click_times(&mut host, &on_header(col), 2);
         assert_eq!(host.copied.last().unwrap(), value);
@@ -3868,11 +3868,11 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         host.update(|model| model.show_text(Pane::Diff, from_top(drawn)))
     };
     assert!(!redraw(&mut host, Some(shown)));
-    assert_eq!(host.model().selected_text().as_deref(), Some("only)"));
+    assert_eq!(host.model().selected_text().as_deref(), Some("review)"));
     assert!(redraw(&mut host, Some(&shown[4..])));
     assert_eq!(host.model().selected_text(), None, "a panned row drops it");
     redraw(&mut host, Some(shown));
-    click_times(&mut host, &on_header(at("only")), 2);
+    click_times(&mut host, &on_header(at("review")), 2);
     assert!(!redraw(&mut host, Some(shown)));
     host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
     assert_eq!(
@@ -3880,26 +3880,30 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         None,
         "a row scrolled away drops it"
     );
-    // `z a` unfolds the hunk, whose first line takes its header's row, and the frame then
-    // draws no text of its own there.
+    // `z a` folds the hunk, whose fold row takes its header's row, and the frame then draws
+    // other text there.
     redraw(&mut host, Some(shown));
-    click_times(&mut host, &on_header(at("only")), 2);
+    click_times(&mut host, &on_header(at("review")), 2);
     host.present_current();
     host.dispatch(Action::ToggleFold);
     lay_out(&mut host);
-    assert!(
-        host.model().rows.row(row).unwrap().is_code(),
-        "the hunk unfolded"
+    assert_eq!(
+        host.model().rows.row(row).unwrap().kind(),
+        rows::RowKind::Fold,
+        "the hunk folded"
     );
     assert!(
         host.model().selection().is_some(),
         "until the next frame, whose text drops it"
     );
-    assert!(redraw(&mut host, None));
+    assert!(redraw(
+        &mut host,
+        Some("renamed from src/legacy.rs to src/compat.rs · to review")
+    ));
     assert_eq!(
         host.model().selected_text(),
         None,
-        "a row that turned into code, as an unfolded hunk's first line, drops it"
+        "a row whose text changed, as a folded hunk's row, drops it"
     );
 
     let (code, _) = engine_line(&mut host);
@@ -6561,12 +6565,10 @@ fn enter_and_p_show_a_folded_hunk() {
     host.dispatch(Action::FocusDiff);
     host.update(|model| model.select_hunk(0));
     let folded = |model: &Model| {
-        let view = model.view().unwrap();
-        model.hunk_units().iter().all(|&unit| {
-            model
-                .folds
-                .is_folded(&crate::rows::Source::Verified(view), unit)
-        })
+        model
+            .hunk_units()
+            .iter()
+            .all(|&unit| model.rows.is_folded(unit))
     };
     assert!(
         folded(host.model()),
@@ -9545,6 +9547,38 @@ fn a_folders_diff_opens_at_what_needs_review() {
     assert_eq!(host.model().hunk(), Some(hunk));
 }
 
+/// Enter on a fold row in a folder's diff opens it in place, as `za` and a click do; on an
+/// open hunk it still opens the hunk's file.
+#[test]
+fn enter_on_a_fold_row_in_a_folders_diff_opens_it_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    let folded = (0..host.model().rows.hunks.len())
+        .find(|&hunk| !host.model().hunk_open(hunk))
+        .expect("the folder's diff folds an approved hunk");
+    let unit = host.model().rows.hunks[folded].unit;
+    host.update(|model| model.select_hunk_at_once(folded));
+    host.present_current();
+    host.dispatch(Action::Activate);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src"), "it stays in the folder's diff");
+    assert_eq!(model.diff_file(), None);
+    assert!(!model.rows.is_folded(unit), "Enter opened the fold row");
+    host.present_current();
+    host.dispatch(Action::Activate);
+    assert_eq!(
+        host.model().diff_file(),
+        Some("src/engine.rs"),
+        "Enter on the open hunk opens its file"
+    );
+}
+
 /// Tab on a folder keeps the hunk its diff opened at while it shows, even where the reading
 /// line falls on another file, as under a short first file above an approved one.
 #[test]
@@ -12363,7 +12397,7 @@ fn a_files_rows_are_the_same_under_its_folder() {
                 .position(|row| row.kind() == RowKind::Gap)
                 .unwrap();
             let before = rows.len();
-            host.update(|model| model.expand_gap(gap));
+            host.update(|model| model.open_gap(gap));
             assert!(host.model().rows.row_count() > before);
         }
         let folder = Arc::clone(&host.model().rows);
@@ -12620,7 +12654,7 @@ fn frame_boundary_gap_then_open_uses_the_shown_hunk() {
         .iter()
         .position(|row| row.kind() == rows::RowKind::Gap)
         .unwrap();
-    host.update(|model| model.expand_gap(gap));
+    host.update(|model| model.open_gap(gap));
     host.key(Action::ToggleBuffer, false);
     assert_eq!(host.model().buffer.as_ref().unwrap().title(), "src/a.rs");
 }
@@ -13504,7 +13538,7 @@ fn clicking_folder_context_names_its_file() {
         .unwrap();
     host.dispatch(Action::FirstHunk);
     assert_eq!(hunk_file(host.model()), "src/a.rs");
-    host.update(|model| model.expand_gap(at));
+    host.update(|model| model.open_gap(at));
     folder_match_frame(&mut host);
     assert_eq!(hunk_file(host.model()), "src/b.rs");
     assert_eq!(host.model().hunk(), None);
@@ -15021,6 +15055,236 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     assert_eq!(file_headers(model), 2);
 }
 
+/// The window over a review of the rewritten statement in `a.rs`, in the hunks view with the
+/// diff focused, its re-indented units approved automatically.
+fn rewritten_statement(dir: &Path) -> Host {
+    let review = review_of(
+        dir,
+        &[("a.rs", crate::testing::REWRITTEN_BEFORE)],
+        &[("a.rs", crate::testing::REWRITTEN_AFTER)],
+    );
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    host
+}
+
+/// The hunks of units proven formatting-only, by index.
+fn reformatted_hunks(model: &Model) -> Vec<usize> {
+    let view = model.view().unwrap();
+    model
+        .rows
+        .hunks
+        .iter()
+        .enumerate()
+        .filter(|(_, hunk)| view.unit(hunk.unit).unwrap().formatting_only())
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// A statement rewritten in place reads as one diff: the lines only re-indented between its
+/// edits, approved automatically, show in place without a header row of their own, and none
+/// folds; each line's sign says what it is, `≈` for reformatting and `~` for an edit shown
+/// once, so the two read apart without color too.
+#[test]
+fn a_rewritten_statement_reads_as_one_diff() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    let dir = tempfile::tempdir().unwrap();
+    let host = rewritten_statement(dir.path());
+    let model = host.model();
+    let reformatted = reformatted_hunks(model);
+    assert_eq!(reformatted.len(), 3, "{:?}", model.rows.hunks);
+    for &hunk in &reformatted {
+        assert_eq!(model.hunk_badge(hunk), Some(rows::Badge::Auto));
+        assert!(!model.rows.hunk_notes[hunk].folded, "hunk {hunk} shows");
+    }
+    // No header row breaks the statement up, nor stands above it.
+    assert_eq!(
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == rows::RowKind::Header)
+            .count(),
+        0
+    );
+    // Each code row's sign, by the text it shows.
+    let palette = Palette::of(model);
+    let signs: Vec<(String, String)> = screen_rows(model)
+        .filter_map(|(index, row)| {
+            let cell = row.cells().next()?;
+            let at = At {
+                row: index,
+                line: &row,
+                column: Column::Whole,
+            };
+            let painted = code_cell(model, &palette, at, cell);
+            Some((painted.sign.text, cell.text.trim().to_owned()))
+        })
+        .collect();
+    let sign_of = |start: &str| {
+        signs
+            .iter()
+            .find(|(_, shown)| shown.starts_with(start))
+            .map(|(sign, _)| sign.as_str())
+    };
+    assert_eq!(sign_of(".returning("), Some("≈"), "{signs:?}");
+    assert_eq!(sign_of("show_id,"), Some("≈"), "{signs:?}");
+    // The edit between them shows once, its old and new tokens on one line.
+    assert_eq!(sign_of(".fetch_one("), Some("~"), "{signs:?}");
+}
+
+/// Space, Enter and a click on a line only re-indented within a rewritten statement act on that
+/// line's own unit, never on the edits around it: Space takes its automatic approval back, and
+/// Enter folds it into a fold row that stands for its lines alone, which Enter and a click show
+/// in place again.
+#[test]
+fn keys_on_a_reformatted_line_act_on_its_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = rewritten_statement(dir.path());
+    let hunk = reformatted_hunks(host.model())[1];
+    let unit = host.model().rows.hunks[hunk].unit;
+    // The unit and screen row of each of the tool's rows for a hunk, by kind.
+    let rows_of = |model: &Model, kind: rows::RowKind| {
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == kind)
+            .map(|(index, row)| (row.unit, index))
+            .collect::<Vec<_>>()
+    };
+    let fold = |host: &mut Host| {
+        host.update(|model| model.select_hunk(hunk));
+        host.present_current();
+        host.dispatch(Action::Activate);
+        lay_out(host);
+    };
+
+    // Enter folds the unit alone, which the reviewer did, into a fold row; no header row
+    // stands for it or for anything after it.
+    fold(&mut host);
+    assert!(host.model().folds.units.contains(&unit));
+    let folded = rows_of(host.model(), rows::RowKind::Fold);
+    assert_eq!(
+        folded.iter().map(|&(unit, _)| unit).collect::<Vec<_>>(),
+        [unit]
+    );
+    assert_eq!(rows_of(host.model(), rows::RowKind::Header), []);
+    assert!(host.model().rows.hunk_notes[hunk].folded);
+    // Enter on its fold row shows it in place again.
+    host.present_current();
+    host.dispatch(Action::Activate);
+    lay_out(&mut host);
+    assert_eq!(rows_of(host.model(), rows::RowKind::Fold), []);
+    assert!(!host.model().rows.hunk_notes[hunk].folded);
+    // So does a click on it.
+    fold(&mut host);
+    let [(_, row)] = rows_of(host.model(), rows::RowKind::Fold)[..] else {
+        panic!("one fold row");
+    };
+    let row = host.model().rows.line_at(row).unwrap();
+    host.update(|model| model.open_gap(row));
+    lay_out(&mut host);
+    assert_eq!(rows_of(host.model(), rows::RowKind::Fold), []);
+
+    // Space marks that unit and no other.
+    let others: Vec<_> = host
+        .model()
+        .rows
+        .hunks
+        .iter()
+        .map(|hunk| hunk.unit)
+        .filter(|&other| other != unit)
+        .collect();
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    let view = host.model().view().unwrap();
+    assert_eq!(view.standing(unit).unwrap(), review_core::Standing::Open);
+    for other in others {
+        assert_eq!(
+            view.standing(other).unwrap(),
+            if view.unit(other).unwrap().formatting_only() {
+                review_core::Standing::AutoApproved
+            } else {
+                review_core::Standing::Open
+            },
+            "{other}"
+        );
+    }
+}
+
+/// Changes since review that share a display hunk read as one diff too: units flagged at one
+/// revision and changed at the next show whole, each without a header row between them, and
+/// the file's header says why for the selected one. Their rows keep saying they changed since
+/// review in their bar, orange, apart from a new change beside them, whose bar is the open
+/// one.
+#[test]
+fn changes_since_review_in_one_display_hunk_show_no_headers() {
+    use crate::paint::Palette;
+    use crate::paint::code::frame;
+    let dir = tempfile::tempdir().unwrap();
+    let path = "a.rs";
+    let flagged = [10, 12, 14];
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[(path, &statements(&[], "0"))],
+        &[(path, &statements(&flagged, "1"))],
+    );
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.units_of_file(path), MarkVerdict::Flagged)
+        .unwrap();
+    // The flagged lines change again, and the line after them changes for the first time.
+    std::fs::write(repo.join(path), statements(&[10, 12, 14, 16], "2")).unwrap();
+    review.refresh().unwrap();
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file(path));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    assert_eq!(model.rows.hunks.len(), 4);
+    assert_eq!(
+        screen_rows(model)
+            .filter(|(_, row)| row.kind() == rows::RowKind::Header)
+            .count(),
+        0
+    );
+    let tags: Vec<Option<&str>> = model
+        .rows
+        .hunk_notes
+        .iter()
+        .map(|note| note.tag.as_deref())
+        .collect();
+    let since = Some("changed since flagged in revision 1 · shown whole");
+    assert_eq!(tags, [since, since, since, None]);
+    // Each changed line's bar, by whether its hunk changed since review.
+    let palette = Palette::of(model);
+    let bars: Vec<(bool, Option<crate::color::Hsla>)> = screen_rows(model)
+        .filter(|(_, row)| {
+            row.cells()
+                .next()
+                .is_some_and(|cell| cell.kind == rows::RowKind::Edited)
+        })
+        .map(|(index, row)| {
+            let hunk = row.hunk.unwrap();
+            (tags[hunk].is_some(), frame(model, index).bar(&palette))
+        })
+        .collect();
+    assert_eq!(
+        bars,
+        [
+            (true, Some(palette.changed)),
+            (true, Some(palette.changed)),
+            (true, Some(palette.changed)),
+            (false, Some(palette.open)),
+        ]
+    );
+    assert_ne!(palette.changed, palette.open);
+}
+
 /// The window over a working-tree review of `path`, a 60-line function accepted at one
 /// revision whose line 16 changed at the next, showing `path`; the directory holds the
 /// repository.
@@ -15168,7 +15432,7 @@ fn a_change_since_review_shows_on_top_of_the_accepted_change() {
         .iter()
         .rposition(|row| row.kind() == rows::RowKind::Gap)
         .unwrap();
-    host.update(|model| model.expand_gap(gap));
+    host.update(|model| model.open_gap(gap));
     let all = host.model().rows.all_rows();
     let after: Vec<&str> = all
         .iter()
@@ -21229,12 +21493,12 @@ fn enter_on_a_move_jumps_to_its_hunk() {
     let model = host.model();
     assert!(!model.shows_data());
     // The moved lines are only re-indented in the text, so their hunk is the unit that says so.
-    let rows = model
-        .rows
-        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
+    // It reads on between the changes beside it, without a header row, so its note, which the
+    // file's header shows, says where it is.
+    let note = &model.rows.hunk_notes[model.hunk().unwrap()];
     assert_eq!(
-        model.rows.row(rows.start).unwrap().text(),
-        "L10–11",
+        (note.text.as_str(), note.tag.as_deref()),
+        ("L10–11", Some("reformatted only · auto-approved")),
         "the hunk of the lines the entry went to"
     );
     assert_eq!(

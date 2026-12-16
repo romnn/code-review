@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use indoc::indoc;
 use review_core::Review;
 
 /// Isolates the tests' git commands from the user's and the system's configuration, with the
@@ -76,3 +77,42 @@ pub(crate) fn review_of<C: AsRef<[u8]>>(
     review.refresh().unwrap();
     review
 }
+
+/// A statement rewritten in place, whose lines the engine cuts into units that alternate
+/// between edits and lines only re-indented, those proven formatting-only, all in one display
+/// hunk.
+pub(crate) const REWRITTEN_BEFORE: &str = indoc! {"
+    pub async fn reserve(pool: &Pool, query: Query) -> Result<Option<Booking>, Status> {
+        let mut session = open_session(pool).await?;
+        select(query, free_seats(venue, today))
+            .returning(seats::count)
+            .fetch_one(&mut session)
+            .await
+            .optional()
+            .map(|count| {
+                count.map(|count| Booking {
+                    guest_id,
+                    show_id,
+                    count,
+                })
+            })
+            .map_err(status)
+    }
+"};
+
+/// [`REWRITTEN_BEFORE`] after the rewrite.
+pub(crate) const REWRITTEN_AFTER: &str = indoc! {"
+    pub async fn reserve(pool: &Pool, query: Query) -> Result<Option<Booking>, Status> {
+        let count =
+            select(query, free_seats(venue, today))
+                .returning(seats::count)
+                .fetch_one(tx)
+                .await
+                .optional()?;
+        Ok(count.map(|count| Booking {
+            guest_id,
+            show_id,
+            count,
+        }))
+    }
+"};

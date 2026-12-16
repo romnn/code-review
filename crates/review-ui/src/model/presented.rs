@@ -352,13 +352,17 @@ impl Model {
         if self.mode != Mode::Diff || self.shows_data() {
             return DiffActivation::Hunk;
         }
-        let Some(activation) = self
-            .hunk()
-            .and_then(|hunk| self.installed_view()?.activation.get(hunk))
-        else {
+        let Some((hunk, activation)) = self.hunk().and_then(|hunk| {
+            Some((
+                self.rows.hunks.get(hunk)?,
+                self.installed_view()?.activation.get(hunk)?,
+            ))
+        }) else {
             return DiffActivation::Hunk;
         };
+        // Enter on a fold row opens it in place, in a folder's diff too.
         if matches!(activation, DiffActivation::Hunk)
+            && !self.rows.is_folded(hunk.unit)
             && self.diff_file().is_none()
             && self.folder.is_some()
             && let Some(opening) = self.folder_opening(false)

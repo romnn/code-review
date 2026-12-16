@@ -239,7 +239,7 @@ impl ReviewApp {
     }
 
     /// The rows of the diff list, built on demand by the virtualized list.
-    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>) -> Vec<AnyElement> {
         let colors = self.palette();
         let row_height = self.sizes().row_height();
         let rows: Vec<AnyElement> = range
@@ -253,7 +253,7 @@ impl ReviewApp {
                         .into_any_element(),
                     Body::Pair(pair) => self.pair_row(index, &row, pair, frame, &colors),
                     Body::Note(note) => self
-                        .annotation_row(index, &row, note, frame, &colors, cx)
+                        .annotation_row(index, &row, note, frame, &colors)
                         .h(px(row_height))
                         .into_any_element(),
                 };
@@ -395,7 +395,6 @@ impl ReviewApp {
         note: &Note,
         frame: Frame,
         colors: &Palette,
-        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let small = self.sizes().ui_size();
         // Exactly the list's width, as a code row is, so a row's text that runs past it is
@@ -420,27 +419,38 @@ impl ReviewApp {
                 let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), Some(&whole));
                 base.bg(to_gpui(background)).child(path.px(px(GRID * 3.0)))
             }
-            Annotation::Gap { label, rule } => base
-                .cursor_pointer()
-                .child(frame_bar(frame, colors))
-                .child(div().w(px(self.code_columns())).flex_none())
-                .child(
-                    self.clipped(
-                        h_flex()
-                            .flex_1()
-                            .child(div().w(px(GRID * 6.0)).h(px(1.0)).bg(to_gpui(rule)))
-                            .child(self.note_piece(at, label).px(px(GRID * 2.0)))
-                            .child(div().flex_1().h(px(1.0)).bg(to_gpui(rule))),
-                    ),
-                )
-                .hover(|row| row.bg(to_gpui(colors.band)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.update_model(window, cx, |model| {
-                        if let Some(row) = model.rows.rows_on_screen(index..index + 1).next() {
-                            model.expand_gap(row);
-                        }
-                    });
-                })),
+            Annotation::Gap {
+                label,
+                rule,
+                indent,
+            } => {
+                // The rule starts at the indentation of the code it stands for, in the code's
+                // monospace cells, and its label, in the window's font, after its lead.
+                let cell = self.sizes().code_cell();
+                let label_width =
+                    scroll::float(display_width(&label.text)) * self.sizes().ui_cell();
+                let room = (width - FRAME - self.code_columns() - GRID * 10.0 - label_width) / cell;
+                let indent = paint::annotation::gap_indent(indent, self.diff_text().offset(), room);
+                // A press on it reaches the model through the pane's own handler, as one on
+                // any row does.
+                base.cursor_pointer()
+                    .child(frame_bar(frame, colors))
+                    .child(div().w(px(self.code_columns())).flex_none())
+                    .child(
+                        self.noted(
+                            h_flex()
+                                .flex_1()
+                                .child(div().w(px(indent * cell)).flex_none())
+                                .child(div().w(px(GRID * 6.0)).h(px(1.0)).bg(to_gpui(rule)))
+                                .child(self.note_piece(at, label).px(px(GRID * 2.0)))
+                                .child(div().flex_1().h(px(1.0)).bg(to_gpui(rule))),
+                            pan,
+                            colors.background,
+                            colors,
+                        ),
+                    )
+                    .hover(|row| row.bg(to_gpui(colors.band)))
+            }
             Annotation::Header(header) => self.hunk_header(at, header, frame, pan, base, colors),
             Annotation::Note {
                 text,
@@ -488,7 +498,10 @@ impl ReviewApp {
         // Each part after the first, with the padding before it.
         let padded = |piece: Option<&Piece>| piece.map_or(0.0, |piece| GRID * 3.0 + cells(piece));
         match shown {
-            Annotation::Spacer | Annotation::Gap { .. } | Annotation::File { .. } => 0.0,
+            Annotation::Spacer | Annotation::File { .. } => 0.0,
+            // Its lead and its label, with the space around it; its indentation gives way
+            // first.
+            Annotation::Gap { label, .. } => GRID * 10.0 + cells(label),
             Annotation::Header(header) => {
                 let HunkHeader {
                     scope,
@@ -608,7 +621,6 @@ impl ReviewApp {
     ) -> Stateful<Div> {
         let HunkHeader {
             background,
-            fold,
             glyph,
             scope,
             tag,
@@ -632,15 +644,7 @@ impl ReviewApp {
             .children(asides);
         base.bg(to_gpui(background))
             .child(frame_bar(frame, colors))
-            .child(
-                div()
-                    .w(px(self.gutter_width()))
-                    .flex_none()
-                    .pr(px((self.sizes().code_cell() * 0.75).round()))
-                    .text_right()
-                    .text_color(to_gpui(fold.color))
-                    .child(fold.text),
-            )
+            .child(div().w(px(self.gutter_width())).flex_none())
             .child(
                 div()
                     .w(px(self.code_columns() - self.gutter_width()))
@@ -992,7 +996,7 @@ impl ReviewApp {
         let list = uniform_list(
             "rows",
             self.scroll_rows(List::Diff),
-            cx.processor(|this, range, _, cx| this.render_rows(range, cx)),
+            cx.processor(|this, range, _, _| this.render_rows(range)),
         )
         .track_scroll(&self.lists.handles.diff)
         .with_decoration(coverage)

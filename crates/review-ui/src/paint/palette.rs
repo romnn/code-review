@@ -25,6 +25,9 @@ pub enum HunkTone {
     Approved,
     /// Some of it is flagged: red.
     Flagged,
+    /// It changed since it was reviewed and still needs the reviewer: the changed state's
+    /// color, orange, so its rows say so where no header row does.
+    Changed,
 }
 
 impl HunkTone {
@@ -34,7 +37,8 @@ impl HunkTone {
         match super::annotation::badges_glyph(badges).0 {
             Badge::Flagged => Self::Flagged,
             Badge::Accepted | Badge::Auto => Self::Approved,
-            Badge::Unreviewed | Badge::Seen | Badge::Changed => Self::Open,
+            Badge::Changed => Self::Changed,
+            Badge::Unreviewed | Badge::Seen => Self::Open,
         }
     }
 }
@@ -967,6 +971,7 @@ impl Palette {
             HunkTone::Open => self.open,
             HunkTone::Approved => self.accepted,
             HunkTone::Flagged => self.flagged,
+            HunkTone::Changed => self.changed,
         }
     }
 }
@@ -1247,7 +1252,8 @@ mod tests {
     }
 
     /// A hunk is flagged once any of it is, approved once all of it is, by a mark or
-    /// automatically, and otherwise still needs the reviewer.
+    /// automatically, changed since reviewed while it needs the reviewer again, and otherwise
+    /// still needs the reviewer.
     #[test]
     fn a_hunk_takes_the_tone_of_what_it_asks() {
         assert_eq!(
@@ -1262,7 +1268,7 @@ mod tests {
             HunkTone::of(&[Badge::Accepted, Badge::Unreviewed]),
             HunkTone::Open
         );
-        assert_eq!(HunkTone::of(&[Badge::Changed]), HunkTone::Open);
+        assert_eq!(HunkTone::of(&[Badge::Changed]), HunkTone::Changed);
         assert_eq!(HunkTone::of(&[]), HunkTone::Open);
     }
 
@@ -1360,7 +1366,12 @@ mod tests {
                 Palette::new(theme, None, None, Background::Bold),
                 Palette::indexed(theme, None, None, Background::Bold),
             ] {
-                for tone in [HunkTone::Open, HunkTone::Approved, HunkTone::Flagged] {
+                for tone in [
+                    HunkTone::Open,
+                    HunkTone::Approved,
+                    HunkTone::Flagged,
+                    HunkTone::Changed,
+                ] {
                     let fill = palette.hunk_solid(tone);
                     let ink =
                         contrast(shown(&palette, palette.ink_on(fill)), shown(&palette, fill));

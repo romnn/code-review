@@ -1336,4 +1336,117 @@ mod frame_tests {
                 .unwrap();
         });
     }
+
+    /// The middle of screen row `screen` of the diff, in the window.
+    fn row_middle(app: &super::ReviewApp, screen: usize) -> gpui::Point<gpui::Pixels> {
+        use gpui_component::scroll::ScrollbarHandle as _;
+        let viewport = app.lists.handle(super::List::Diff).viewport_bounds();
+        let row_height = app.sizes().row_height();
+        let y = f32::from(viewport.top()) + (review_ui::scroll::float(screen) + 0.5) * row_height
+            - app.offset_px(super::List::Diff);
+        gpui::point(viewport.center().x, px(y))
+    }
+
+    /// The first screen row of the diff that shows a row of `kind`.
+    fn first_row(app: &super::ReviewApp, kind: review_ui::rows::RowKind) -> usize {
+        (0..app.rows.hunks.len() * 100)
+            .find(|&screen| {
+                app.rows
+                    .row_on_screen(screen)
+                    .is_some_and(|shown| shown.kind() == kind)
+            })
+            .expect("the diff shows the row")
+    }
+
+    /// A click acts once, through the pane's press alone, though the row under it changes
+    /// before the button comes up: a gap opens by one step, and a fold row opens its unit and
+    /// nothing at its place in the new rows, such as the gap that now leads the unit.
+    #[gpui::test]
+    fn a_click_on_a_gap_or_a_fold_row_acts_once(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, VisualTestContext};
+        use review_ui::config::DiffView;
+        use review_ui::rows::RowKind;
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        cx.simulate_window_resize(handle, size(px(1000.), px(600.)));
+        ready(cx, window, None);
+        // Its first hunk starts at line 40, after a gap of more than a step.
+        let path = "scripts/install.sh";
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file(path);
+                        model.mode = Mode::Diff;
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some(path));
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        let mut click = |cx: &mut TestAppContext, find: &dyn Fn(&super::ReviewApp) -> usize| {
+            cx.update(|cx| {
+                window
+                    .update(cx, |app, window, cx| {
+                        app.update_model(window, cx, |model| {
+                            model.diff_scroll.stop();
+                            model.diff_scroll.jump(0.);
+                        });
+                    })
+                    .unwrap();
+            });
+            for _ in 0..4 {
+                frame(cx, handle);
+            }
+            let at =
+                cx.read(|cx| row_middle(window.read(cx).unwrap(), find(window.read(cx).unwrap())));
+            visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        };
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    if app.folds.view != DiffView::Hunks {
+                        app.key(Action::ToggleView, false, window, cx);
+                    }
+                })
+                .unwrap();
+        });
+
+        click(cx, &|app| first_row(app, RowKind::Gap));
+        let once = cx.read(|cx| window.read(cx).unwrap().folds.gaps.values().sum::<usize>());
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    let gap = first_row(app, RowKind::Gap);
+                    app.update_model(window, cx, |model| {
+                        let row = model.rows.rows_on_screen(gap..gap + 1).start;
+                        model.open_gap(row);
+                    });
+                    let twice = app.folds.gaps.values().sum::<usize>();
+                    assert_eq!(twice, 2 * once, "the click opened the gap by one step");
+                    app.update_model(window, cx, |model| {
+                        model.folds.gaps.clear();
+                        model.dispatch(Action::FirstHunk);
+                    });
+                    app.key(Action::ToggleFold, false, window, cx);
+                })
+                .unwrap();
+        });
+        let unit = cx.read(|cx| window.read(cx).unwrap().rows.hunks[0].unit);
+        assert!(cx.read(|cx| window.read(cx).unwrap().rows.is_folded(unit)));
+
+        click(cx, &|app| first_row(app, RowKind::Fold));
+        cx.update(|cx| {
+            window
+                .update(cx, |app, _, _| {
+                    assert!(!app.rows.is_folded(unit), "the click opened the fold");
+                    assert!(app.folds.gaps.is_empty(), "the click opened nothing else");
+                })
+                .unwrap();
+        });
+    }
 }

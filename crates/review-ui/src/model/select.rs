@@ -719,7 +719,7 @@ impl Model {
                     self.enter_mode(Mode::Diff);
                 }
                 if self.is_gap(pos.row) {
-                    self.expand_gap(pos.row);
+                    self.open_gap(pos.row);
                     return true;
                 }
                 if !self.shows_data() {
