@@ -1,0 +1,17 @@
+{
+  "intent": "Apply a batch to the ledger its ID names rather than to the engine's single ledger: the body of `apply_batch` moves inside `if let Some(ledger) = self.ledgers.get_mut(&id)`, with an `else` for an unknown ledger.",
+  "edits": [
+    "new `if let Some(ledger) = self.ledgers.get_mut(&id) {` before the body",
+    "the whole body is re-indented one level",
+    "`self.ledger.balance(&entry.account)` → `ledger.balance(&entry.account)`",
+    "`self.ledger.post(entry)` → `ledger.post(entry)`",
+    "`Ok(self.ledger.version())` → `Ok(ledger.version())`",
+    "new `} else { Err(BatchError::UnknownLedger(id)) }` after the body"
+  ],
+  "want": "One hunk for `fn apply_batch`: the new `if let` line, then the body reading as unchanged code with only the three `self.ledger` → `ledger` edits marked, then the new `else` branch. No header rows inside it, nothing labeled reformatted or auto-approved over the lines that carry the three edits, and the re-indented lines are not drawn as removed and added.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Apply batches" },
+    { "name": "head-1", "parent": "base-1", "message": "Apply a batch to the ledger it names" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

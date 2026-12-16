@@ -1,0 +1,23 @@
+{
+  "intent": "Revision 1 makes three small edits to the loop of `daily_summary`, and the reviewer accepts them; revision 2 rewrites the loop's body around `valid_temperature()` and a `match` on the wind, and drops the mean.",
+  "edits": [
+    "revision 1: the skip condition gains `|| reading.sensor_fault`",
+    "revision 1: `>` → `>=` in the gust condition, and a new `summary.max_gust = …` line",
+    "revision 1: `reading.rain_mm` → `reading.rain_mm.max(0.0)`, and a new `summary.last_reading_at = …` line",
+    "revision 2: `Wind` is imported",
+    "revision 2: the `if … { continue; }` skip becomes `let Some(temperature) = reading.valid_temperature() else { summary.skipped += 1; continue; };`",
+    "revision 2: the three min/max/total lines become `summary.temperature.record(temperature);`",
+    "revision 2: the gust `if` becomes a `match station.classify_wind(…)` with a `Wind::Gust(speed)` arm, `max_gust` now taking `speed`",
+    "revision 2: the `if summary.count > 0 { summary.mean_temperature = … }` block after the loop is removed"
+  ],
+  "want": "At revision 2, the loop reads as one diff against what was accepted in revision 1, under at most one header that says it changed since revision 1. Lines that stayed as accepted (`summary.count += 1;`, the rain and `last_reading_at` lines, `summary.gusts += 1;`) read as unchanged; the new `let … else`, `record`, `match` and its arms and the removed mean block are marked. The import is a separate small hunk. No header repeats, and none stands between lines of the loop.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Summarize a day of readings" },
+    { "name": "head-1", "parent": "base-1", "message": "Skip faulty sensors, track the strongest gust" },
+    { "name": "head-2", "parent": "base-1", "message": "Classify the wind, record temperatures in one place" }
+  ],
+  "revisions": [
+    { "base": "base-1", "head": "head-1" },
+    { "base": "base-1", "head": "head-2" }
+  ]
+}

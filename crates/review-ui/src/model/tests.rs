@@ -74,7 +74,7 @@ fn fixed_window() -> Geometry {
 
 /// A host that runs nothing by itself: the effects of every update wait here until the test
 /// runs a job or fires a timer.
-struct Host {
+pub(super) struct Host {
     driver: Driver,
     /// The review the window opened, as another window would hold it.
     review: Review,
@@ -110,7 +110,7 @@ impl Host {
     }
 
     /// The window over `review` with `settings`, opened and settled.
-    fn open_with(review: Review, settings: Settings) -> Self {
+    pub(super) fn open_with(review: Review, settings: Settings) -> Self {
         Self::open_loaded(loaded(review), settings)
     }
 
@@ -148,12 +148,12 @@ impl Host {
         host
     }
 
-    fn model(&self) -> &Model {
+    pub(super) fn model(&self) -> &Model {
         self.driver.model()
     }
 
     /// Changes the model as a front end does, keeping the effects for the test to run.
-    fn update<R>(&mut self, change: impl FnOnce(&mut Model) -> R) -> R {
+    pub(super) fn update<R>(&mut self, change: impl FnOnce(&mut Model) -> R) -> R {
         self.try_update(change)
             .expect("the model takes no change once the app closes")
     }
@@ -247,7 +247,7 @@ impl Host {
     /// Runs every job and fires every timer, and what they start in turn, drawing a frame,
     /// which shows the opened review or a capture that waits for one, whenever none is left,
     /// until none waits.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.settle_frames(Self::draw);
     }
 
@@ -359,7 +359,7 @@ fn present_at_scroll_offset(model: &mut Model) {
 }
 
 /// The configuration's defaults, with no configuration file.
-fn settings() -> Settings {
+pub(super) fn settings() -> Settings {
     let config = crate::config::Config::default();
     let (themes, _) = crate::theme::all(None);
     let theme = themes

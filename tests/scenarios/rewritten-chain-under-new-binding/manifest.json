@@ -1,0 +1,18 @@
+{
+  "intent": "Let the caller pass the HTTP client to `find_by_isbn` instead of checking one out of the pool, and return through `?` and `Ok(…)`: the request chain moves under a new `let response =`, one level deeper.",
+  "edits": [
+    "the signature gains `http: &HttpClient` and is wrapped over several lines",
+    "the blank line and `let http = self.pool.checkout().await?;` before the chain are removed",
+    "the request chain moves under a new `let response =` binding and is re-indented one level",
+    "`.send(&http)` → `.send(http)`",
+    "`.and_then(Response::error_for_status)` gains `?;`",
+    "`.map(|response| { response.first_match().map(…) })` → `Ok(response.first_match().map(…))`, re-indented one level less",
+    "`.map_err(CatalogueError::from)` at the end of the chain is removed"
+  ],
+  "want": "One hunk for `fn find_by_isbn` (the signature may be a second one close above), reading as one diff of the rewritten statement under at most one header naming `fn find_by_isbn`. The re-indented chain lines read as unchanged code; only `let response =`, `http`, `?;`, `Ok(` and the removed lines are marked. Nothing inside the statement says reformatted or auto-approved, and no header row stands between its lines.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Look books up in the catalogue" },
+    { "name": "head-1", "parent": "base-1", "message": "Pass the HTTP client to catalogue lookups" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

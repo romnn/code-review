@@ -228,9 +228,17 @@ pub enum Error {
     /// A walkthrough failed validation.
     #[error(transparent)]
     Walkthrough(#[from] WalkthroughError),
-    /// The demo fixture is malformed or the requested demo revision does not exist.
+    /// The demo fixture is malformed.
     #[error("demo: {0}")]
     Demo(String),
+    /// The demo fixture has fewer revisions than the one asked for.
+    #[error("demo: the demo has {revisions} revisions, not {wanted}")]
+    NoDemoRevision {
+        /// How many revisions the fixture has.
+        revisions: usize,
+        /// The revision asked for.
+        wanted: RevisionNumber,
+    },
     /// A note was empty.
     #[error("a note must not be empty")]
     EmptyNote,

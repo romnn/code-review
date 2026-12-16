@@ -32,7 +32,7 @@ mod once;
 mod pairs;
 mod present;
 #[cfg(test)]
-mod readability;
+pub(crate) mod readability;
 mod view;
 mod words;
 mod wrap;
@@ -1387,6 +1387,7 @@ impl Pusher<'_> {
                     deleted,
                     head: ends.head(line),
                     base: ends.base(old),
+                    source: old.and_then(|old| ends.source(old)),
                     ..self.cell(
                         RowKind::NestedSame,
                         with_ending(&text, ends.target_line(line).ending),

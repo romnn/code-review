@@ -1,0 +1,286 @@
+//! The scenarios under `tests/scenarios/`, opened in the model as the apps open them: the rows
+//! of each changed file keep the layout laws of PLAN.md's visual grammar and show what the
+//! scenario wants shown.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use indoc::formatdoc;
+use review_core::demo::{DemoPaths, DemoRequest, prepare};
+use review_core::{Review, RevisionNumber};
+
+use super::tests::{Host, settings};
+use crate::config::{DiffLayout, DiffView};
+use crate::rows::RowKind;
+use crate::rows::readability::laws::broken_laws;
+use crate::rows::readability::spelled_row;
+
+/// The scenarios' directory, at the workspace's root.
+const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/scenarios");
+
+/// A scenario and what each of its revisions, in order, shows that its `want` asks for,
+/// beyond the laws.
+struct Scenario {
+    name: &'static str,
+    revisions: &'static [fn(&mut Shown)],
+}
+
+/// Every scenario.
+const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "format-line-width",
+        // The real edit shows; the re-wraps fold to rules that say what they hide.
+        revisions: &[|shown| {
+            shown.shows("rustfmt.toml", &["~ max_width = {100}[80]"]);
+            shown.folds("src/report.rs", "reformatted only · auto-approved");
+        }],
+    },
+    Scenario {
+        name: "function-rewritten-after-review",
+        revisions: &[
+            // Everything was accepted, so the loop's edits fold.
+            |shown| shown.folds("src/summary.rs", "accepted"),
+            // The rewritten loop shows against what was accepted.
+            |shown| {
+                shown.shows(
+                    "src/summary.rs",
+                    &["[let Some(]temperature", "[match station.classify_wind(]"],
+                );
+            },
+        ],
+    },
+    Scenario {
+        name: "move-swap-two-functions",
+        // One move, a note at each end, with its one edit where it arrives.
+        revisions: &[|shown| {
+            shown.shows(
+                "billing/store.py",
+                &["moved with edits from", "moved with edits to", "fh.flush()"],
+            );
+            shown.lacks("billing/store.py", &["- def save", "+ def save"]);
+        }],
+    },
+    Scenario {
+        name: "reindent-wrap-in-if-let",
+        // The new `if let` and the re-indented body read as one diff.
+        revisions: &[|shown| {
+            shown.shows("src/engine.rs", &["if let Some(ledger)", "≈ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "rewritten-chain-under-new-binding",
+        // The rewritten statement reads as re-indented and edited lines.
+        revisions: &[|shown| {
+            shown.shows("src/catalogue.rs", &["let [response] =", "≈ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "whitespace-in-a-shell-script",
+        // A change alone in its display hunk keeps the header that says what kind it is.
+        revisions: &[|shown| {
+            shown.heads(
+                "scripts/backup.sh",
+                "whitespace changed · not proven equivalent",
+            );
+        }],
+    },
+];
+
+/// Every revision of every scenario keeps the layout laws in every changed file and shows
+/// what the scenario asks of it; one report names every failure.
+#[test]
+fn every_scenario_keeps_the_layout_laws() {
+    let mut names: Vec<String> = std::fs::read_dir(DIRECTORY)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let listed: Vec<&str> = SCENARIOS.iter().map(|scenario| scenario.name).collect();
+    assert_eq!(names, listed, "every scenario is listed, in order");
+
+    let failures: Vec<String> = SCENARIOS.iter().flat_map(checked).collect();
+    let (count, failures) = (failures.len(), failures.join("\n\n"));
+    assert!(
+        count == 0,
+        "{}",
+        formatdoc! {"
+            {count} failures:
+
+            {failures}"}
+    );
+}
+
+/// What fails in `scenario`: each revision opened in turn on one demo, so revision 1's marks
+/// carry over as they do in the apps, and then that it has no revision more.
+fn checked(scenario: &Scenario) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = DemoPaths::under(dir.path());
+    let fixture = Path::new(DIRECTORY).join(scenario.name);
+    let mut failures = Vec::new();
+    for (index, expected) in scenario.revisions.iter().enumerate() {
+        let number = RevisionNumber::new(u32::try_from(index + 1).unwrap()).unwrap();
+        let place = format!("{} r{number}", scenario.name);
+        let request = match index {
+            0 => DemoRequest::Fresh,
+            _ => DemoRequest::UpTo(number),
+        };
+        match prepare(&paths, &fixture, request) {
+            Ok(review) => {
+                let mut shown = opened(review, place);
+                expected(&mut shown);
+                failures.extend(shown.failures);
+            }
+            Err(err) => {
+                failures.push(format!("{place} does not build: {err}"));
+                return failures;
+            }
+        }
+    }
+    let count = scenario.revisions.len();
+    let beyond = RevisionNumber::new(u32::try_from(count + 1).unwrap()).unwrap();
+    match prepare(&paths, &fixture, DemoRequest::UpTo(beyond)) {
+        Err(review_core::Error::NoDemoRevision { revisions, .. }) if revisions == count => {}
+        Ok(_) => failures.push(format!(
+            "{} has a revision {beyond} its list leaves out",
+            scenario.name
+        )),
+        Err(err) => failures.push(format!("{} r{beyond}: {err}", scenario.name)),
+    }
+    failures
+}
+
+/// A row of a file's diff: what it is, and it spelled out.
+struct ShownRow {
+    kind: RowKind,
+    text: String,
+}
+
+/// One revision of a scenario as the model shows it, file by file, and what failed in it.
+struct Shown {
+    place: String,
+    files: BTreeMap<String, Vec<ShownRow>>,
+    failures: Vec<String>,
+}
+
+/// Opens `review`, the revision `place` names, as the apps do, in the hunks view, unified, and
+/// shows each changed file's diff in turn once its texts and highlights are in, failing each
+/// file that shows no hunk or breaks a layout law.
+fn opened(review: Review, place: String) -> Shown {
+    let mut settings = settings();
+    settings.appearance.applied.view = DiffView::Hunks;
+    settings.appearance.applied.layout = DiffLayout::Unified;
+    let mut host = Host::open_with(review, settings);
+    let paths: Vec<String> = host
+        .model()
+        .view()
+        .map(|view| view.files().into_iter().map(|file| file.path).collect())
+        .unwrap_or_default();
+    let mut shown = Shown {
+        place,
+        files: BTreeMap::new(),
+        failures: Vec::new(),
+    };
+    if paths.is_empty() {
+        shown.fail("changes no file");
+    }
+    for path in paths {
+        host.update(|model| model.show_file(&path));
+        host.settle();
+        let layout = &host.model().rows;
+        let rows: Vec<ShownRow> = layout
+            .all_rows()
+            .iter()
+            .map(|row| ShownRow {
+                kind: row.kind(),
+                text: spelled_row(row),
+            })
+            .collect();
+        let showing = layout.files.first().map(|section| section.path.as_str());
+        if showing != Some(path.as_str()) || !layout.all_rows().iter().any(|row| row.hunk.is_some())
+        {
+            shown.fail(&format!("{path} shows no hunk of its own"));
+        }
+        let broken = broken_laws(layout);
+        if !broken.is_empty() {
+            let (broken, rows) = (broken.join("\n"), numbered(&rows));
+            shown.fail(&formatdoc! {"
+                {path} breaks the layout laws:
+                {broken}
+                {rows}"});
+        }
+        shown.files.insert(path, rows);
+    }
+    shown
+}
+
+impl Shown {
+    /// Records `failure` of this revision.
+    fn fail(&mut self, failure: &str) {
+        self.failures.push(format!("{}: {failure}", self.place));
+    }
+
+    /// Records a failure unless some row of `path` that `matches` accepts exists, naming the
+    /// row `wanted` for the failure.
+    fn expect(&mut self, path: &str, wanted: &str, matches: impl Fn(&ShownRow) -> bool) {
+        let failure = match self.files.get(path) {
+            Some(rows) if rows.iter().any(matches) => return,
+            Some(rows) => formatdoc! {"
+                {path} shows no {wanted}:
+                {}", numbered(rows)},
+            None => format!("{path} is not among the changed files"),
+        };
+        self.fail(&failure);
+    }
+
+    /// Expects rows of `path` holding each of `wanted`.
+    fn shows(&mut self, path: &str, wanted: &[&str]) {
+        for text in wanted {
+            self.expect(path, &format!("row holding {text:?}"), |row| {
+                row.text.contains(text)
+            });
+        }
+    }
+
+    /// Expects a folded unit's rule in `path` whose label holds `label`.
+    fn folds(&mut self, path: &str, label: &str) {
+        self.expect(path, &format!("fold row saying {label:?}"), |row| {
+            row.kind == RowKind::Fold && row.text.contains(label)
+        });
+    }
+
+    /// Expects a unit's header in `path` that holds `text`.
+    fn heads(&mut self, path: &str, text: &str) {
+        self.expect(path, &format!("header saying {text:?}"), |row| {
+            row.kind == RowKind::Header && row.text.contains(text)
+        });
+    }
+
+    /// Expects no row of `path` to start with any of `unwanted`.
+    fn lacks(&mut self, path: &str, unwanted: &[&str]) {
+        let Some(rows) = self.files.get(path) else {
+            self.fail(&format!("{path} is not among the changed files"));
+            return;
+        };
+        let failures: Vec<String> = unwanted
+            .iter()
+            .filter(|text| rows.iter().any(|row| row.text.starts_with(*text)))
+            .map(|text| {
+                formatdoc! {"
+                    {path} shows rows starting {text:?}:
+                    {}", numbered(rows)}
+            })
+            .collect();
+        for failure in failures {
+            self.fail(&failure);
+        }
+    }
+}
+
+/// `rows`, each after its index.
+fn numbered(rows: &[ShownRow]) -> String {
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| format!("{index:4} {}", row.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}

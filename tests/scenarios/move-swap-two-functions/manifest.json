@@ -1,0 +1,14 @@
+{
+  "intent": "Put `save` before `load` in the store module, and flush the file before replacing the old one.",
+  "edits": [
+    "`def save` moves from after `def load` to before it, unchanged but for one line",
+    "new `fh.flush()` inside `save`'s `with` block",
+    "`def load` itself is unchanged (it only ends up after `save`)"
+  ],
+  "want": "The swap reads as one move with a quiet line at each end that links to the other, not as `save` (or `load`) deleted and added whole. The `fh.flush()` line is marked as the only real edit, where `save` arrives. Nothing else asks for review.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Store invoices as JSON" },
+    { "name": "head-1", "parent": "base-1", "message": "Flush invoices before replacing the file" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}
