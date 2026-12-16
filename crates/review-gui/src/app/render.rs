@@ -420,27 +420,40 @@ impl ReviewApp {
                 let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), Some(&whole));
                 base.bg(to_gpui(background)).child(path.px(px(GRID * 3.0)))
             }
-            Annotation::Gap { label, rule } => base
-                .cursor_pointer()
-                .child(frame_bar(frame, colors))
-                .child(div().w(px(self.code_columns())).flex_none())
-                .child(
-                    self.clipped(
-                        h_flex()
-                            .flex_1()
-                            .child(div().w(px(GRID * 6.0)).h(px(1.0)).bg(to_gpui(rule)))
-                            .child(self.note_piece(at, label).px(px(GRID * 2.0)))
-                            .child(div().flex_1().h(px(1.0)).bg(to_gpui(rule))),
-                    ),
-                )
-                .hover(|row| row.bg(to_gpui(colors.band)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.update_model(window, cx, |model| {
-                        if let Some(row) = model.rows.rows_on_screen(index..index + 1).next() {
-                            model.expand_gap(row);
-                        }
-                    });
-                })),
+            Annotation::Gap {
+                label,
+                rule,
+                indent,
+            } => {
+                // The rule starts at the indentation of the code it stands for, in the code's
+                // monospace cells, and its label, in the window's font, after its lead.
+                let cell = self.sizes().code_cell();
+                let label_width =
+                    scroll::float(display_width(&label.text)) * self.sizes().ui_cell();
+                let room = (width - self.code_columns() - GRID * 10.0 - label_width) / cell;
+                let indent = paint::annotation::gap_indent(indent, self.diff_text().offset(), room);
+                base.cursor_pointer()
+                    .child(frame_bar(frame, colors))
+                    .child(div().w(px(self.code_columns())).flex_none())
+                    .child(
+                        self.clipped(
+                            h_flex()
+                                .flex_1()
+                                .child(div().w(px(indent * cell)).flex_none())
+                                .child(div().w(px(GRID * 6.0)).h(px(1.0)).bg(to_gpui(rule)))
+                                .child(self.note_piece(at, label).px(px(GRID * 2.0)))
+                                .child(div().flex_1().h(px(1.0)).bg(to_gpui(rule))),
+                        ),
+                    )
+                    .hover(|row| row.bg(to_gpui(colors.band)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.update_model(window, cx, |model| {
+                            if let Some(row) = model.rows.rows_on_screen(index..index + 1).next() {
+                                model.open_gap(row);
+                            }
+                        });
+                    }))
+            }
             Annotation::Header(header) => self.hunk_header(at, header, frame, pan, base, colors),
             Annotation::Note {
                 text,
@@ -608,7 +621,6 @@ impl ReviewApp {
     ) -> Stateful<Div> {
         let HunkHeader {
             background,
-            fold,
             glyph,
             scope,
             tag,
@@ -632,15 +644,7 @@ impl ReviewApp {
             .children(asides);
         base.bg(to_gpui(background))
             .child(frame_bar(frame, colors))
-            .child(
-                div()
-                    .w(px(self.gutter_width()))
-                    .flex_none()
-                    .pr(px((self.sizes().code_cell() * 0.75).round()))
-                    .text_right()
-                    .text_color(to_gpui(fold.color))
-                    .child(fold.text),
-            )
+            .child(div().w(px(self.gutter_width())).flex_none())
             .child(
                 div()
                     .w(px(self.code_columns() - self.gutter_width()))

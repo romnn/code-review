@@ -352,13 +352,7 @@ impl Model {
             line: hunk.at(),
         };
         let unit = hunk.unit;
-        let Some(laid) = self.laid_out() else {
-            return;
-        };
-        let Some(view) = laid.source() else {
-            return;
-        };
-        if self.folds.is_folded(&view, unit) {
+        if self.rows.is_folded(unit) {
             self.folds.units.remove(&unit);
             self.folds.opened.insert(unit);
         } else {
@@ -469,13 +463,26 @@ impl Model {
         }
     }
 
-    /// Expands the gap at `row` by a step of unchanged lines, as a click on it does.
-    pub fn expand_gap(&mut self, row: usize) {
+    /// Opens the gap at `row`, as a click on it does: unchanged lines by a step, or a folded
+    /// hunk's code, as Enter on it shows it.
+    pub fn open_gap(&mut self, row: usize) {
         if !self.settings.mouse.navigate {
             return;
         }
-        let Some(Fold::Gap { file, at }) = self.rows.row(row).and_then(|row| row.note()?.fold)
-        else {
+        let Some(shown) = self.rows.row(row) else {
+            return;
+        };
+        if shown.kind() == RowKind::Fold {
+            let hunk = shown
+                .hunk
+                .and_then(|hunk| self.rows.hunks.get(hunk))
+                .cloned();
+            if let Some(hunk) = hunk {
+                self.toggle_fold(&hunk);
+            }
+            return;
+        }
+        let Some(Fold::Gap { file, at }) = shown.note().and_then(|note| note.fold) else {
             return;
         };
         let Some(path) = self.rows.files.get(file).map(|file| file.path.clone()) else {
@@ -701,12 +708,12 @@ impl Model {
         }
     }
 
-    /// The row kinds a click can expand: gaps between hunks.
+    /// Whether a click on `row` opens it: a gap of unchanged lines, or a folded hunk's.
     #[must_use]
     pub(crate) fn is_gap(&self, row: usize) -> bool {
         self.rows
             .row(row)
-            .is_some_and(|row| row.kind() == RowKind::Gap)
+            .is_some_and(|row| matches!(row.kind(), RowKind::Gap | RowKind::Fold))
     }
 
     /// Goes to the next row containing `text`, wrapping around, for QA mode's `find`.

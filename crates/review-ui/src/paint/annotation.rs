@@ -1,5 +1,5 @@
-//! The tool's own rows in the diff: hunk headers, the rules of unchanged lines left out,
-//! notes, moves and one-line descriptions.
+//! The tool's own rows in the diff: hunk headers, the rules of unchanged lines left out and of
+//! folded hunks, notes, moves and one-line descriptions.
 //!
 //! They sit on the band without a gutter, in muted colors, so they never read as code.
 
@@ -16,13 +16,19 @@ use crate::state;
 pub enum Annotation {
     /// Air between hunks: nothing.
     Spacer,
-    /// Unchanged lines left out: a hairline rule interrupted by the count, such as
-    /// `15 unchanged lines`; it shows more when pressed.
+    /// Lines left out: a hairline rule interrupted by what it hides, such as
+    /// `15 unchanged lines` for unchanged lines, which show more when it is pressed, or
+    /// `2 lines reformatted only · auto-approved` for a folded hunk, which it opens when pressed.
     Gap {
-        /// The count.
+        /// What it hides.
         label: Piece,
         /// The rule's color.
         rule: Hsla,
+        /// The code cells the rule starts after where code starts: none for unchanged lines,
+        /// and for a folded hunk the indentation of the first line it hides, which the front
+        /// end reduces as far as it must to keep the label in the row and moves with the code
+        /// as it pans.
+        indent: usize,
     },
     /// A hunk's header.
     Header(HunkHeader),
@@ -61,15 +67,13 @@ pub enum Annotation {
 /// asides.
 pub const TAG_GAP_CELLS: u16 = 4;
 
-/// A hunk's header: one quiet line with its state glyph, the scopes around it, where it is when
-/// its code is folded away or no scope names it, and what kind of change it is.
+/// A hunk's header, above its code: one quiet line with its state glyph, the scopes around it,
+/// where it is when no scope names it, and what kind of change it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkHeader {
     /// The line's background: the editor's own, the same whether the hunk is selected or not,
     /// beside the bar along its left edge.
     pub background: Hsla,
-    /// `▸` when the hunk shows its header alone, `▾` when its code shows, in the gutter.
-    pub fold: Piece,
     /// The review state's glyph, in the sign column.
     pub glyph: Piece,
     /// The scopes around the hunk, such as `impl Ledger › fn apply`.
@@ -83,7 +87,7 @@ pub struct HunkHeader {
 }
 
 /// A hunk header's scopes, in bold: the outer ones faint and cut first when space runs out,
-/// the innermost bright, or dim once the hunk is approved and folded.
+/// the innermost bright.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     /// The outer scopes with the separator after them, such as `impl Ledger › `.
@@ -131,6 +135,19 @@ pub fn note_pan(model: &Model, width: f32, reach: f32) -> NotePan {
     NotePan::new(model.diff_text().offset(), overflow)
 }
 
+/// How many code cells after where code starts a gap's rule starts now, for a rule `indent`
+/// code cells deep: moved left as far as the code has moved, `offset` cells, and no further
+/// right than `room` code cells, which leave its lead and label room in the row.
+///
+/// Both front ends place a gap's rule by it, review-gui in pixels a code cell wide and
+/// review-tui in cells.
+#[must_use]
+pub fn gap_indent(indent: usize, offset: f64, room: f32) -> f32 {
+    (crate::scroll::float(indent) - crate::scroll::narrow(offset))
+        .min(room)
+        .max(0.0)
+}
+
 /// Diff row `row`, one of the tool's own rows showing `note`.
 #[must_use]
 pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Annotation {
@@ -146,6 +163,13 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
                 palette.faint,
             ),
             rule: palette.hairline,
+            indent: 0,
+        },
+        // A folded hunk stands only for the lines it hides, at their indentation.
+        RowKind::Fold => Annotation::Gap {
+            label: Piece::new(note.text.clone(), palette.faint),
+            rule: palette.hairline,
+            indent: note.indent,
         },
         RowKind::Header => Annotation::Header(hunk_header(model, palette, row, note)),
         RowKind::Note => Annotation::Note {
@@ -241,28 +265,22 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
         .unwrap_or_default();
     let badge = row.hunk.and_then(|hunk| model.hunk_badge(hunk));
     let (badge, glyph) = badges_glyph(badge.as_slice());
-    let folded = model.view().is_some_and(|view| {
-        let view = crate::rows::Source::Verified(view);
-        units.iter().all(|&unit| model.folds.is_folded(&view, unit))
-    });
     // Every header is plain, as the file view's code is, and the same whether its hunk is
     // selected or not: the glyph says its state, and the bar along its left edge marks it.
     let background = palette.background;
     // What the hunk changes leads: the scopes around it, innermost brightest.
-    // Where it is matters only when its code is folded away or no scope names it, since the
-    // gutter numbers the lines that show; a file unit's text says what changed, so it stays.
-    let receding = folded && matches!(badge, Badge::Accepted | Badge::Auto);
-    let label = if receding { palette.faint } else { palette.dim };
+    // Where it is matters only when no scope names it, since the gutter numbers the lines that
+    // show; a file unit's text says what changed, so it stays.
     let lines_only = all_chunks(model, &units);
     let scope = note
         .scope
         .as_deref()
-        .map(|scope| scope_title(scope, receding, palette));
-    let location = (scope.is_none() || folded || !lines_only).then(|| note.text.clone());
+        .map(|scope| scope_title(scope, palette));
+    let location = (scope.is_none() || !lines_only).then(|| note.text.clone());
     let location_color = if scope.is_some() && lines_only {
         palette.faint
     } else {
-        label
+        palette.dim
     };
     let location = location.map(|text| Piece::new(text, location_color));
     let tag = note
@@ -271,7 +289,6 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
         .map(|tag| Piece::new(format!("({tag})"), palette.faint).italicized());
     HunkHeader {
         background,
-        fold: Piece::new(if folded { "▸" } else { "▾" }, palette.faint),
         glyph: Piece::new(glyph, palette.badge(badge)),
         scope,
         location,
@@ -281,15 +298,14 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
 
 /// A hunk header's scopes, such as `impl Ledger › fn apply`, split so the innermost reads
 /// brightest.
-fn scope_title(scope: &str, receding: bool, palette: &Palette) -> Scope {
+fn scope_title(scope: &str, palette: &Palette) -> Scope {
     let (outer, inner) = match scope.rsplit_once(" › ") {
         Some((outer, inner)) => (Some(format!("{outer} › ")), inner),
         None => (None, scope),
     };
     Scope {
         outer: outer.map(|outer| Piece::new(outer, palette.faint).weighted(Weight::Bold)),
-        inner: Piece::new(inner, if receding { palette.dim } else { palette.text })
-            .weighted(Weight::Bold),
+        inner: Piece::new(inner, palette.text).weighted(Weight::Bold),
     }
 }
 
@@ -338,15 +354,15 @@ mod tests {
             panic!("built-in themes");
         };
         let palette = Palette::new(theme, None, None, crate::config::Background::Bold);
-        let scope = scope_title("impl Ledger › fn apply", false, &palette);
+        let scope = scope_title("impl Ledger › fn apply", &palette);
         assert_eq!(
             scope.outer.map(|outer| outer.text),
             Some("impl Ledger › ".to_owned())
         );
         assert_eq!(scope.inner.text, "fn apply");
         assert_eq!(scope.inner.color, palette.text);
-        let alone = scope_title("fn main", true, &palette);
+        let alone = scope_title("fn main", &palette);
         assert_eq!(alone.outer, None);
-        assert_eq!(alone.inner.color, palette.dim);
+        assert_eq!(alone.inner.color, palette.text);
     }
 }

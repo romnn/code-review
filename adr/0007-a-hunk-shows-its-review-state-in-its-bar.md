@@ -16,14 +16,44 @@ of approved in several, such as Rosé Pine and Nightfox.
 ## Decision
 
 - **Every hunk has a bar in its state's color,** as the files tree colors the same states: the
-  theme's neutral text color while it still needs the reviewer, green once approved, red once
-  flagged. The open color is neutral, so no theme's hues make open code read as approved. The
+  theme's neutral text color while it still needs the reviewer, orange once it changed since it
+  was reviewed and needs the reviewer again, green once approved, red once flagged. The open color is neutral, so no theme's hues make open code read as approved. The
   selected hunk's bar is solid across the frame; the others' is narrower, in the same color,
   so a flagged hunk's bar is one red whether it is selected or not.
 - **The selected hunk shows in the gutter and the band:** its line numbers are in the text color,
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
   nor green and softer than a removed or added line's, so open code shows wherever it is.
+- **A display hunk reads as one diff, each unit's state on its own rows.** Units the engine puts
+  in one display hunk (`Changes::display_hunks`, changes within three lines of each other) show
+  no header row between them, whatever kind of change each is, reformatting, a rewrap of
+  comments, an unproven whitespace change or a change since review: a rewritten statement cut
+  into edits and re-indented lines is one diff, not a run of identical headers. Each unit's rows
+  keep its own bar, band and line colors, and are its own hunk for the keys, so nothing
+  borrows a neighbour's state, and a change since review keeps its orange bar beside new
+  changes. A line proven formatting-only is signed `≈` in quiet ink, apart from an edit's `~`,
+  `−` and `+` without color too, by the proof for the comparison shown, never by approval. The
+  diff's header names the selected unit's kind and, for a change since review, why it shows as
+  it does. A header row stands only above a unit alone in its display hunk whose code shows and
+  whose kind its tag says, with or without the file's text for context. A unit that only removes
+  lines proven formatting-only shows them quietly, signed `≈`, so every unit that shows has a
+  row for the keys.
+- **A folded unit is a fold row, not a header.** It draws as the rule of unchanged lines left
+  out does, starting at the indentation of the first line it hides (its head lines, or the
+  removed ones of a unit that only removes), tabs expanded as the code shows them and moved with
+  the code as it pans, and names what it hides: `── 2 lines reformatted only · auto-approved ──`,
+  `── 3 lines accepted ──`, `── 4 lines to review ──`. It stands for those lines alone and claims
+  nothing about the code after it, so an edit below a folded approved unit never reads as
+  approved. Enter, `za` and a click open it, Space marks its unit, and the selection and the
+  pill show it as any hunk. Where its indentation leaves too little room for its label it starts
+  further left, so the label fits.
+- **Each file section decides once which units fold,** in one pass over its display hunks, and
+  the keys fold and unfold what that decision shows. A unit folds when the reviewer folded it,
+  or when it is approved and approved hunks fold, unless it is reformatting in a display hunk
+  whose code shows for its own sake: a unit that still needs the reviewer, or one the reviewer
+  opened, whose body, as the rows lay it out, holds a line of code, which a move or a noise file
+  folded into its rows does not. Its fold would put a rule in the middle of that code; once
+  nothing there shows for its own sake, it folds again.
 - **Approved deleted text is gray,** not red, so nothing in an approved hunk still reads as a
   change to review; the gray tint still marks a deleted space.
 - **review-gui marks each open or flagged hunk on the diff's scrollbar track** in its state's
@@ -39,7 +69,8 @@ of approved in several, such as Rosé Pine and Nightfox.
 
 ## References
 
-- `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`)
+- `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`, `cell_ink`)
+- `crates/review-ui/src/rows/mod.rs` (`SectionShows`, `Layout::is_folded`, `headed`)
 - `crates/review-ui/src/paint/palette.rs` (`hunk_solid`, `selected_band`, `edited_line`)
 - `crates/review-gui/src/app/render.rs` (the ruler)
 - PLAN.md, "Views" and "Diff styles"

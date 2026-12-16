@@ -3174,36 +3174,41 @@ mod tests {
         }
     }
 
-    /// The text of one of the tool's own rows cut at the pane's edge, a folded hunk's header,
+    /// The text of one of the tool's own rows cut at the pane's edge, a hunk's header,
     /// copies through its last glyph shown, whichever way the drag over it goes.
     #[test]
     fn a_drag_takes_a_cut_hunk_header_s_last_glyph() {
         let dir = tempfile::tempdir().unwrap();
         let _registry = crate::graphics::alone();
-        let code = |name: &str| {
-            indoc::formatdoc! {"
-                fn a_function_whose_name_runs_long_enough_to_cut_it() {{
-                    {name};
-                }}
-            "}
-        };
+        // Whitespace changed in a file no proof reads, a change alone whose header says so.
         let (mut app, receiver) = scratch_over(
             dir.path(),
-            &[("src/edge.rs", &code("old"))],
-            &[("src/edge.rs", &code("new"))],
+            &[(
+                "notes.txt",
+                indoc::indoc! {"
+                    alpha
+                      beta
+                "},
+            )],
+            &[(
+                "notes.txt",
+                indoc::indoc! {"
+                    alpha
+                        beta
+                "},
+            )],
         );
         let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::ToggleSidebar);
-        app.update(|model| model.show_file("src/edge.rs"));
+        app.update(|model| model.show_file("notes.txt"));
         settle(&mut app, &receiver, &mut terminal);
         app.render(&mut terminal).unwrap();
         app.dispatch(Action::FocusDiff);
+        // The hunks view, where a change alone heads its code with what kind of change it is.
+        app.dispatch(Action::ToggleView);
         settle(&mut app, &receiver, &mut terminal);
-        app.dispatch(Action::ToggleFold);
-        settle(&mut app, &receiver, &mut terminal);
-        let (x, y) = find_cell(&terminal, 0, "▸");
-        let start = x + 4;
+        let (start, y) = find_cell(&terminal, 0, "L2");
         let marker = cell_of(&terminal, y, "…");
         let row = screen(&terminal).swap_remove(usize::from(y));
         let shown: String = row
@@ -3211,7 +3216,7 @@ mod tests {
             .skip(usize::from(start))
             .take(usize::from(marker - start))
             .collect();
-        assert!(shown.starts_with("fn a_function"), "{shown:?}");
+        assert!(shown.starts_with("L2"), "{shown:?}");
         for (from, to) in [(start, marker - 1), (marker - 1, start)] {
             assert_eq!(
                 drag_and_copy(&mut app, &mut terminal, (from, y), (to, y)).as_deref(),

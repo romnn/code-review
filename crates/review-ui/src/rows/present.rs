@@ -330,7 +330,7 @@ enum Block {
     Gap,
     /// A note, however many rows long; its first row carries its tag.
     Note,
-    /// A folded hunk's header; a run of them reads as one list.
+    /// A folded hunk's fold row; a run of them reads as one list.
     Folded,
     /// A data file's entry, from its header row through its values, which read with it.
     Entry,
@@ -371,7 +371,7 @@ fn starts_block(before: Block, here: Block, row: &Entry) -> bool {
         (Block::File, here) => matches!(here, Block::Gap | Block::File),
         // Each note starts with the row that says where it comes from.
         (Block::Note, Block::Note) => row.note().is_some_and(|note| note.tag.is_some()),
-        // A run of folded headers reads as one list, and an entry's values sit right under the
+        // A run of fold rows reads as one list, and an entry's values sit right under the
         // header that names their path.
         (Block::Folded, Block::Folded) | (Block::Entry, _) => false,
         (before, here) => before != here || here == Block::Gap,
@@ -737,9 +737,9 @@ mod tests {
         blocks.join(&vec![RowKind::Spacer; air][..])
     }
 
-    /// A folded hunk's header.
+    /// A folded hunk's fold row.
     fn folded(unit: UnitId, hunk: usize) -> Entry {
-        let mut row = note(RowKind::Header, "line 1", unit, Some(hunk));
+        let mut row = note(RowKind::Fold, "1 line", unit, Some(hunk));
         if let Content::Note(note) = &mut row.body {
             note.folded = true;
         }
@@ -790,7 +790,7 @@ mod tests {
                     code(RowKind::Removed, "y", other, Some(1)),
                 ],
                 &[
-                    &[RowKind::Header],
+                    &[RowKind::Fold],
                     &[RowKind::Gap],
                     &[RowKind::Header, RowKind::Removed],
                 ],
@@ -801,7 +801,7 @@ mod tests {
                     gap(),
                     folded(other, 1),
                 ],
-                &[&[RowKind::Added], &[RowKind::Gap], &[RowKind::Header]],
+                &[&[RowKind::Added], &[RowKind::Gap], &[RowKind::Fold]],
             ),
             (
                 vec![
@@ -901,8 +901,8 @@ mod tests {
         }
     }
 
-    /// Folded hunks' headers in a row read as one list; the list stands apart from an unfolded
-    /// hunk after it and from the code after it in the file view.
+    /// Folded hunks' fold rows in a row read as one list; the list stands apart from an
+    /// unfolded hunk after it and from the code after it in the file view.
     #[test]
     fn folded_headers_read_as_a_list() {
         let (first, second, third) = (unit_id("u1-0"), unit_id("u1-1"), unit_id("u1-2"));
@@ -918,9 +918,9 @@ mod tests {
             spaced(rows, Density::Normal),
             apart(
                 &[
-                    &[RowKind::Header, RowKind::Header],
+                    &[RowKind::Fold, RowKind::Fold],
                     &[RowKind::Header, RowKind::Added],
-                    &[RowKind::Header],
+                    &[RowKind::Fold],
                     &[RowKind::Context],
                 ],
                 1
