@@ -729,6 +729,10 @@ struct Frame<'a> {
     /// Rust only: whether a run of attributes that see their target has passed among the
     /// node's children and waits for that target, the next child.
     attributes_pending: bool,
+    /// Rust only: whether an attribute or a macro sees the node's last child so far, past
+    /// comments: an attribute on a list's last element sees the separator after it too, a
+    /// trailing comma and its spacing included.
+    last_child_observed: bool,
 }
 
 fn serialize<'a>(
@@ -808,6 +812,7 @@ impl<'a> Serializer<'a> {
                         jsx_name,
                         observed,
                         attributes_pending: false,
+                        last_child_observed: false,
                     });
                     self.canonical.push(b'(');
                     continue;
@@ -827,7 +832,15 @@ impl<'a> Serializer<'a> {
             if !cursor.goto_parent() {
                 break;
             }
-            self.frames.pop();
+            // A child that turned observed after it was entered, as a match arm or a field
+            // initializer holding an attribute does, is observed for its parent's list too.
+            if let Some(closed) = self.frames.pop()
+                && let Some(parent) = self.frames.last_mut()
+                && closed.node.is_named()
+                && !closed.node.is_extra()
+            {
+                parent.last_child_observed = closed.observed;
+            }
             self.canonical.push(b')');
             if cursor.node() == root {
                 break;
@@ -925,9 +938,10 @@ impl<'a> Serializer<'a> {
 
     /// The closing delimiter of the innermost open node when it is a list whose optional
     /// trailing comma the canonical form leaves out: a production [`trailing_comma_closer`]
-    /// names, which no Rust attribute or macro sees, and neither an import's arguments
-    /// (`import("dep",)` is invalid TypeScript, in a type or an expression) nor a setter's
-    /// parameter (`set v(a,)` is invalid).
+    /// names, which no Rust attribute or macro sees, not even through its last element, and
+    /// neither an import's arguments nor a setter's parameter (`set v(a,)` is invalid).
+    /// TypeScript rejects `import("dep",)` as an import type (diagnostic 1005); as an
+    /// expression it accepts one, and keeping that comma there too is a conservative choice.
     fn comma_list_closer(&self) -> Option<&'static str> {
         let (outer, list) = match self.frames.as_slice() {
             [.., outer, list] => (Some(outer.node), list),
@@ -947,7 +961,7 @@ impl<'a> Serializer<'a> {
             }
             _ => false,
         });
-        let seen = list.observed || list.attributes_pending;
+        let seen = list.observed || list.attributes_pending || list.last_child_observed;
         (!seen && !refused).then_some(closer)
     }
 
@@ -988,13 +1002,16 @@ impl<'a> Serializer<'a> {
             "inner_attribute_item" => true,
             _ => {
                 // Any target takes the waiting run, a macro too, which sees its own tokens.
-                let target = node.is_named()
-                    && !node.is_extra()
-                    && std::mem::take(&mut parent.attributes_pending);
-                parent.observed
+                let child = node.is_named() && !node.is_extra();
+                let target = child && std::mem::take(&mut parent.attributes_pending);
+                let observed = parent.observed
                     || target
                     || matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
-                    || observed_by_inner_attribute(node, source)
+                    || observed_by_inner_attribute(node, source);
+                if child {
+                    parent.last_child_observed = observed;
+                }
+                observed
             }
         }
     }
@@ -1068,7 +1085,8 @@ impl<'a> Serializer<'a> {
     ///   - Rust (Reference, "Tokens", "Delimiters"): brackets are delimiters, which a macro
     ///     receives as a `Group` without spacing. Punctuation before a bracket still keeps its
     ///     touching, since its own `Spacing` reaches the macro, unless the bracket closes a list
-    ///     that takes an optional trailing comma, which no attribute or macro sees.
+    ///     that takes an optional trailing comma: no attribute or macro sees that list or its
+    ///     last element.
     ///   - Python (Language Reference, "Delimiters"): brackets are delimiters; inside an f-string
     ///     they belong to the opaque literal.
     ///   - JavaScript and TypeScript (ECMA-262, "Punctuators"): brackets are punctuators of one
@@ -1100,7 +1118,8 @@ impl<'a> Serializer<'a> {
         {
             // Punctuation's spacing to whatever follows reaches procedural macros. The closing
             // delimiter of a list that takes an optional trailing comma is the exception: no
-            // attribute or macro sees that list, and the comma may come or go before it.
+            // attribute or macro sees that list or its last element, and the comma may come or go
+            // before it.
             return false;
         }
         let bracket = |class: Class, text: &str| {
@@ -3599,7 +3618,7 @@ mod tests {
     }
 
     /// Trailing commas that no attribute or macro sees: under a bare `cfg` or a doc comment, in
-    /// a list whose element has an attribute of its own, after an item an attribute and a macro
+    /// a list whose earlier element has an attribute of its own, after an item an attribute and a macro
     /// see, after a C variadic `...` (rustfmt's output against its input), and after a
     /// parenthesized generator.
     #[test]
@@ -3712,7 +3731,23 @@ mod tests {
                 "fn f() { let (x) = v; }\n",
                 "fn f() { let (x,) = v; }\n",
             ),
-            // Rust: what an attribute or a macro sees.
+            // Rust: what an attribute or a macro sees, the separator after an attributed last
+            // element included.
+            (
+                Rust,
+                "fn f() { g(#[probe] Id::<T>,); }\n",
+                "fn f() { g(#[probe] Id::<T> ,); }\n",
+            ),
+            (
+                Rust,
+                "fn f() { g(#[probe] x,); }\n",
+                "fn f() { g(#[probe] x); }\n",
+            ),
+            (
+                Rust,
+                "fn f() { S { #[probe] x: 1, }; }\n",
+                "fn f() { S { #[probe] x: 1 }; }\n",
+            ),
             (
                 Rust,
                 "macro_rules! m { (($x:expr)) => {1}; (($x:expr)) => {2}; }\n",

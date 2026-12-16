@@ -370,8 +370,9 @@ without one stays unproven.
   `Joint` when the next character is punctuation, and attribute macros receive whole items, so
   any punctuation may reach a macro; `stringify!` prints spacing from the same information.*
   The one exception is the closing delimiter of a list that takes an optional trailing comma
-  (see "Commas and other punctuation"): no attribute or macro sees that list, and the comma may
-  come or go before it, so `Option<usize>)` and `Option<usize>,\n)` compare alike.
+  (see "Commas and other punctuation"): no attribute or macro sees that list or its last element,
+  and the comma may come or go before it, so `Option<usize>)` and `Option<usize>,\n)` compare
+  alike.
   This one rule replaces today's special cases for lifetimes, metavariables, `$x:frag` bindings
   and tuple-index chains. Delimiters `()[]{}` are groups, not punctuation, so `vec![\n1, 2\n]`
   still reflows. rustfmt leaves adjacency alone when it rewraps formatted code, but changes it
@@ -486,7 +487,7 @@ A comma is left out only when all of these hold:
 | Language | Productions | Exceptions |
 |---|---|---|
 | Rust | `parameters`, `arguments`, `array_expression`, `field_initializer_list` | after a base (`S { ..s, }` is invalid) |
-| JavaScript, TypeScript, TSX | `arguments`, `formal_parameters`, `object`, `array` | after a rest parameter (`function f(...xs,) {}` is invalid); a setter's parameter (`set v(a,)` is invalid); an import's arguments, in a type or an expression (TypeScript rejects `import("dep",)` with diagnostic 1005) |
+| JavaScript, TypeScript, TSX | `arguments`, `formal_parameters`, `object`, `array` | after a rest parameter (`function f(...xs,) {}` is invalid); a setter's parameter (`set v(a,)` is invalid); an import's arguments: TypeScript rejects `import("dep",)` as an import type (diagnostic 1005) and accepts it as an expression, where keeping the comma is a conservative choice |
 | Python | `argument_list`, `list`, `dictionary` | none: the grammar gives `f(x for x in xs,)`, which is invalid, to the generator, not to an argument list |
 
 Rust (Reference, "Functions", "Call expressions", "Array expressions", "Struct expressions";
@@ -502,11 +503,14 @@ every macro receives its input, so a comma any of them can see stays:
 
 - An outer attribute run binds to its target, the next node among its siblings, past comments
   between the attributes, a macro definition or invocation included, and ends there; a match arm
-  and a field initializer hold their own attributes. Any
-  attribute but a bare `#[cfg(...)]` makes its target observed, and everything in it: `derive` of
-  any trait (`Clone` may be an imported derive macro), `test`, `tokio::main`, `instrument`,
-  `cfg_attr`, whose condition is not evaluated, and every unknown attribute. Doc comments are
-  comments, not attributes.
+  and a field initializer hold their own attributes. Any attribute but a bare `#[cfg(...)]`
+  makes its target observed, and everything in it: `derive` of any trait (`Clone` may be an
+  imported derive macro), `test`, `tokio::main`, `instrument`, `cfg_attr`, whose condition is not
+  evaluated, and every unknown attribute. Doc comments are comments, not attributes.
+- An attribute on a list's last element sees the separator after it too: rustc hands
+  `#[probe] Id::<T>,` to the attribute with the comma, and `>` reads as `Joint` or `Alone` by
+  whether a space follows. Such a list keeps its trailing comma and the spacing before its
+  closing delimiter; an attribute on an earlier element leaves the list's end alone.
 - An inner attribute (`#![...]`) but a bare `cfg` observes its enclosing item or module: the file
   at whose top it stands, or the function, module, `impl` or block whose body holds it.
 - Inside an attribute's payload, a macro invocation's token tree and a `macro_rules!` definition,
