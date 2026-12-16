@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In a repository with no remote, `cr` on the default branch reviews every unpushed commit
+  against the empty tree, rather than only the changes not yet committed. Other branches still
+  compare with the default branch.
 - `cr --worktree`, `--worktree HEAD` or `--worktree <branch>` in a repository with no commits
   yet reviews the working tree against the empty tree, as plain `cr` does, instead of failing
   with "invalid review target".

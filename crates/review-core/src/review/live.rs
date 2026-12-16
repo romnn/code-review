@@ -424,7 +424,8 @@ mod tests {
     }
 
     /// A checkout whose `main` has `a.rs` with every function returning 0, and the review of
-    /// it.
+    /// it. The clone has a remote, as one that has pushed `main` does, so its working tree is
+    /// compared with `main`.
     struct Checkout {
         repo: tempfile::TempDir,
         data: tempfile::TempDir,
@@ -434,6 +435,7 @@ mod tests {
     impl Checkout {
         fn new() -> eyre::Result<Self> {
             let repo = testing::committed(&[("a.rs", &source(&[0; FUNCTIONS])?)])?;
+            testing::git(repo.path(), &["remote", "add", "origin", "../origin.git"])?;
             let data = tempfile::tempdir()?;
             let review = Review::open_checkout(data.path(), Repo::discover(repo.path())?)?;
             Ok(Self { repo, data, review })
@@ -819,6 +821,11 @@ mod tests {
             ("one.rs", &source(&[0; VALUES])?),
             ("two.rs", &source(&[1; VALUES])?),
         ])?;
+        // A clone that pushed `main`, so the working tree is compared with it.
+        testing::git(
+            rename_repo.path(),
+            &["remote", "add", "origin", "../origin.git"],
+        )?;
         let rename_data = tempfile::tempdir()?;
         std::fs::remove_file(rename_repo.path().join("one.rs"))?;
         std::fs::remove_file(rename_repo.path().join("two.rs"))?;

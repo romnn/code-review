@@ -437,6 +437,31 @@ fn no_default_branch_compares_with_the_empty_tree() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A clone without a remote has pushed nothing, so its default branch shows every commit
+/// against the empty tree, while another branch still compares with the default branch.
+#[gtest]
+fn without_a_remote_the_default_branch_shows_everything_unpushed() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.write("lib.rs", "fn first() {}\n")?;
+    test.commit("first")?;
+    test.write("more.rs", "fn second() {}\n")?;
+    let review = open(&test)?;
+    let captured = capture(&review)?;
+    expect_that!(
+        captured.subject.base,
+        eq(&BaseRef::Empty { unrelated: None })
+    );
+    expect_that!(state_of(&captured, "fn first()")?, eq(UnitState::New));
+    expect_that!(state_of(&captured, "fn second()")?, eq(UnitState::New));
+
+    test.git(&["switch", "--quiet", "--create", "feat"])?;
+    let captured = capture(&review)?;
+    expect_that!(captured.subject.base.name(), some(eq("main")));
+    expect_that!(state_of(&captured, "fn second()")?, eq(UnitState::New));
+    expect_that!(state_of(&captured, "fn first()"), err(anything()));
+    Ok(())
+}
+
 /// In a shallow clone whose history does not reach a commit shared with the default branch, a
 /// capture says the history is shallow rather than that the two are unrelated, and fetches
 /// nothing to find out.

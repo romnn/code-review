@@ -353,7 +353,9 @@ impl Review {
     ///    available locally, [`Subject::missing_base`] says so and the next rule applies;
     /// 2. the remote's default branch, as [`Repo::default_branch_ref`] finds it;
     /// 3. the local default branch;
-    /// 4. the empty tree, when `HEAD` is unborn or there is no default branch.
+    /// 4. the empty tree, when `HEAD` is unborn, when there is no default branch, or when the
+    ///    clone has no remote and the default branch is the one checked out, so that nothing
+    ///    on it has been pushed.
     ///
     /// A review of the working tree against a fixed ref compares with that ref.
     ///
@@ -410,7 +412,7 @@ impl Review {
                 };
                 match from_pull_request {
                     Some(base) => base,
-                    None => self.default_base()?,
+                    None => self.default_base(branch.as_deref())?,
                 }
             }
             ReviewTarget::PullRequest { .. } | ReviewTarget::Range { .. } => {
@@ -522,20 +524,27 @@ impl Review {
     }
 
     /// The default branch, the remote's before the local one, or the empty tree without one.
-    fn default_base(&self) -> Result<BaseRef, Error> {
+    ///
+    /// A clone without any remote has pushed nothing, so on its default branch, `branch`, all
+    /// of it is unpushed and the base is the empty tree too.
+    fn default_base(&self, branch: Option<&str>) -> Result<BaseRef, Error> {
         let Some(full) = self.repo.default_branch_ref()? else {
             return Ok(BaseRef::Empty { unrelated: None });
         };
         let commit = self.repo.resolve_commit(&full)?;
-        Ok(match full.strip_prefix("refs/remotes/") {
-            Some(name) => BaseRef::RemoteDefault {
+        if let Some(name) = full.strip_prefix("refs/remotes/") {
+            return Ok(BaseRef::RemoteDefault {
                 name: name.to_owned(),
                 commit,
-            },
-            None => BaseRef::LocalDefault {
-                name: full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned(),
-                commit,
-            },
+            });
+        }
+        let name = full.strip_prefix("refs/heads/").unwrap_or(&full);
+        if branch == Some(name) && self.repo.remotes()?.is_empty() {
+            return Ok(BaseRef::Empty { unrelated: None });
+        }
+        Ok(BaseRef::LocalDefault {
+            name: name.to_owned(),
+            commit,
         })
     }
 
