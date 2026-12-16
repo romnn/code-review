@@ -153,21 +153,10 @@ pub fn gap_indent(indent: usize, offset: f64, room: f32) -> f32 {
 pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Annotation {
     match note.kind {
         RowKind::Spacer => Annotation::Spacer,
-        // A gap names the scopes of the hunk after it, where the code's flow breaks anyway.
-        RowKind::Gap => Annotation::Gap {
-            label: Piece::new(
-                match &note.scope {
-                    Some(scope) => format!("{} · {scope}", note.text),
-                    None => note.text.clone(),
-                },
-                palette.faint,
-            ),
-            rule: palette.hairline,
-            indent: 0,
-        },
-        // A folded hunk stands only for the lines it hides, at their indentation.
-        RowKind::Fold => Annotation::Gap {
-            label: Piece::new(note.text.clone(), palette.faint),
+        // A gap names the scopes of the hunk after it, where the code's flow breaks anyway; a
+        // folded hunk stands only for the lines it hides, at their indentation.
+        RowKind::Gap | RowKind::Fold => Annotation::Gap {
+            label: Piece::new(note.rule_label(), palette.faint),
             rule: palette.hairline,
             indent: note.indent,
         },

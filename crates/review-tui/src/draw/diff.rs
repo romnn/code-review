@@ -168,9 +168,12 @@ fn text_span(shown: &Annotation, at: RowAt, pan: NotePan) -> Option<(u16, u16)> 
     let (x, end) = match shown {
         Annotation::Spacer => return None,
         Annotation::File { .. } => (area.x + 1, right),
+        // Its label, moved left as far as it pans.
         Annotation::Gap { label, indent, .. } => {
+            let shift = u16::try_from(review_ui::scroll::whole_rows(pan.shift)).unwrap_or(u16::MAX);
             let x = gap_at(label, *indent, at) + GAP_LEAD + 1;
-            (x, x.saturating_add(width(&label.text)).min(right))
+            let end = x.saturating_add(width(&label.text)).saturating_sub(shift);
+            (x.saturating_sub(shift).max(code_at), end.min(right))
         }
         // A header keeps its last cell free.
         Annotation::Header(_) => (code_at, right.saturating_sub(1)),
@@ -485,16 +488,25 @@ fn annotation_row(
         } => {
             frame_bar(painter, palette, frame, area.x, y, background);
             let brush = Brush::new(*rule, background);
-            let lead = "─".repeat(usize::from(GAP_LEAD));
-            let mut x = gap_at(label, *indent, at);
-            x += painter.text(x, y, right.saturating_sub(x), &lead, brush);
-            x += 1;
-            x += painter.piece(x, y, right.saturating_sub(x), label, background);
-            x += 1;
-            if x < right {
-                let rest = "─".repeat(usize::from(right - x));
-                painter.text(x, y, right - x, &rest, brush);
-            }
+            let x = gap_at(label, *indent, at);
+            let rule_at = NoteAt {
+                x,
+                y,
+                room: right.saturating_sub(x),
+                pan,
+                bg: background,
+            };
+            note_text(painter, palette, rule_at, |painter, right| {
+                let lead = "─".repeat(usize::from(GAP_LEAD));
+                let mut x = painter.text(0, 0, right, &lead, brush);
+                x += 1;
+                x += painter.piece(x, 0, right.saturating_sub(x), label, background);
+                x += 1;
+                if x < right {
+                    let rest = "─".repeat(usize::from(right - x));
+                    painter.text(x, 0, right - x, &rest, brush);
+                }
+            });
         }
         Annotation::Header(header) => {
             hunk_header(painter, palette, header, frame, row, pan, background);
@@ -553,7 +565,11 @@ fn annotation_row(
 /// nothing, and the cell it keeps free at the right edge counts too.
 fn reach(shown: &Annotation) -> u16 {
     match shown {
-        Annotation::Spacer | Annotation::Gap { .. } | Annotation::File { .. } => 0,
+        Annotation::Spacer | Annotation::File { .. } => 0,
+        // Its lead and its label, with a cell either side; its indentation gives way first.
+        Annotation::Gap { label, .. } => GAP_LEAD
+            .saturating_add(2)
+            .saturating_add(width(&label.text)),
         Annotation::Header(header) => header_reach(header),
         Annotation::Note { text, tag, .. } => width(&text.text).saturating_add(
             tag.as_ref()
@@ -1084,6 +1100,54 @@ mod tests {
             draw(8, 14, 0),
             "  ─── 2 lines ",
             "it makes way for its label"
+        );
+    }
+
+    /// A fold row's label too long for its room pans with the code as a note does, cut with the
+    /// clip marker until its end shows.
+    #[test]
+    fn a_fold_rows_long_label_pans_to_its_end() {
+        let (themes, _) = review_ui::theme::all(None);
+        let Some(theme) = themes.first() else {
+            panic!("built-in themes");
+        };
+        let palette = Palette::new(theme, None, None, Background::Bold);
+        let bg = opaque(palette.background);
+        let code_at = usize::from(FRAME + GUTTER + SIGN);
+        let room = 20;
+        let fold = Annotation::Gap {
+            label: Piece::new("40 lines → 1 line to review", palette.faint),
+            rule: palette.hairline,
+            indent: 4,
+        };
+        let overflow = f64::from(reach(&fold) - room);
+        let draw = |offset: usize| {
+            let area = Rect::new(0, 0, FRAME + GUTTER + SIGN + room, 1);
+            let mut buffer = Buffer::empty(area);
+            let mut painter = Painter::new(&mut buffer, Colors::TrueColor);
+            let at = RowAt {
+                index: 0,
+                y: 0,
+                area,
+                text_offset: offset,
+            };
+            let pan = NotePan::new(review_ui::scroll::rows(offset), overflow);
+            annotation_row(&mut painter, &palette, &fold, Frame::Outside, at, pan, bg);
+            let span = text_span(&fold, at, pan).map(|(x, cells)| {
+                let x = usize::from(x) - code_at;
+                x..x + usize::from(cells)
+            });
+            (row(&buffer).chars().skip(code_at).collect::<String>(), span)
+        };
+        assert_eq!(
+            draw(0),
+            ("─── 40 lines → 1 li…".to_owned(), Some(4..19)),
+            "cut at first"
+        );
+        assert_eq!(
+            draw(12),
+            (" → 1 line to review ".to_owned(), Some(0..19)),
+            "panned to its end"
         );
     }
 }

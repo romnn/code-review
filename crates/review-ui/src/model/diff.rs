@@ -365,7 +365,8 @@ impl Model {
 
     /// Enter in the diff: follows the selected hunk's move to its other end, expands a
     /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
-    /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file.
+    /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file
+    /// unless the hunk is folded.
     ///
     /// A hunk with several moves follows them in the order its rows show them: the first, and
     /// on each Enter on that hunk again, the next.

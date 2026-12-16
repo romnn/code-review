@@ -51,7 +51,7 @@ list, so the diff's keys can act on them as they act on one file's.
   ([ADR 13](0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
 - **In a multi-file diff, `=` and Enter open the selected hunk's file.** The whole file opens
   at the hunk with `=`, or its own diff opens with Enter. With no hunk selected the keys say
-  so. Enter still follows a move and expands a collapsed unit first.
+  so. Enter still follows a move, expands a collapsed unit and opens a fold row in place first.
 - **The last navigation wins.** A newer navigation replaces an earlier destination waiting
   for layout. Manual scrolling hands the cursor to the file at the reading line, selecting
   its nearest visible hunk when one shows. A rebuild resolves the existing place again.
@@ -60,7 +60,8 @@ list, so the diff's keys can act on them as they act on one file's.
 
 ## Consequences
 
-- Enter in a multi-file diff opens the file; `z a` still does.
+- Enter in a multi-file diff opens the file, except on a fold row, which it opens in place as
+  `z a` does.
 - `n` in a multi-file diff goes on to the file after the folder's files,
   and `N` to the file before the folder.
 - A folder's diff can be marked hunk by hunk under `O` or a filter, which still refuse marking

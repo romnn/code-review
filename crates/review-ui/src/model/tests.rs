@@ -9547,6 +9547,38 @@ fn a_folders_diff_opens_at_what_needs_review() {
     assert_eq!(host.model().hunk(), Some(hunk));
 }
 
+/// Enter on a fold row in a folder's diff opens it in place, as `za` and a click do; on an
+/// open hunk it still opens the hunk's file.
+#[test]
+fn enter_on_a_fold_row_in_a_folders_diff_opens_it_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::SwitchPane);
+    host.present_current();
+    let folded = (0..host.model().rows.hunks.len())
+        .find(|&hunk| !host.model().hunk_open(hunk))
+        .expect("the folder's diff folds an approved hunk");
+    let unit = host.model().rows.hunks[folded].unit;
+    host.update(|model| model.select_hunk_at_once(folded));
+    host.present_current();
+    host.dispatch(Action::Activate);
+    let model = host.model();
+    assert_eq!(model.folder(), Some("src"), "it stays in the folder's diff");
+    assert_eq!(model.diff_file(), None);
+    assert!(!model.rows.is_folded(unit), "Enter opened the fold row");
+    host.present_current();
+    host.dispatch(Action::Activate);
+    assert_eq!(
+        host.model().diff_file(),
+        Some("src/engine.rs"),
+        "Enter on the open hunk opens its file"
+    );
+}
+
 /// Tab on a folder keeps the hunk its diff opened at while it shows, even where the reading
 /// line falls on another file, as under a short first file above an approved one.
 #[test]

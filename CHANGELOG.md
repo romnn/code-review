@@ -9,8 +9,9 @@
   apart from an edit without color too, a change since review keeps an orange bar, and the
   diff's header names the selected hunk's kind. A folded hunk is no longer a header but a
   fold row like the rule of unchanged lines, at the indentation of the lines it hides, such as
-  `── 2 lines reformatted only · auto-approved ──`, so an edit after it never reads as part of
-  it; Enter, `za` or a click opens it.
+  `── 2 lines reformatted only · auto-approved ──` or `── 40 lines → 1 line to review ──`,
+  so an edit after it never reads as part of it; Enter, `za` or a click opens it in place, in a
+  folder's diff too, and a label longer than the pane pans with the code.
 - Approved code that moves into another function, block, table or section together with the
   lines around it needs review again, and a change since review that moved shows whole rather
   than as a delta, in Rust, Python, JavaScript, TypeScript, Go, JSON, TOML and Markdown: where

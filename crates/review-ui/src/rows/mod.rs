@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::config::{Approved, DiffLayout, DiffView};
 use crate::paint::display::display_width;
 use crate::syntax::FileSyntax;
-use review_core::analysis::{Chunk, FileUnit, Proof, UnitKind, kept_code};
+use review_core::analysis::{Chunk, FileUnit, NoiseCategory, Proof, UnitKind, kept_code};
 use review_core::scope::breadcrumb;
 use review_core::{
     Changes, Collapse, Delta, LineEnding, LineRun, MoveScript, MoveView, NoteAttachment, Reopened,
@@ -320,13 +320,27 @@ impl Note {
         }
     }
 
-    /// The most cells the note's row draws in from where code starts: its text, then its tag,
-    /// innermost scope and hint, each with at most three cells before it.
+    /// What a gap's or a fold row's rule says: a gap's count and the scopes of the hunk after
+    /// it, or what a folded unit hides.
+    #[must_use]
+    pub fn rule_label(&self) -> String {
+        match (self.kind, &self.scope) {
+            (RowKind::Gap, Some(scope)) => format!("{} · {scope}", self.text),
+            _ => self.text.clone(),
+        }
+    }
+
+    /// The most cells the note's row draws in from where code starts: a rule's label after at
+    /// most six cells of lead and space around it, or else its text, then its tag, innermost
+    /// scope and hint, each with at most three cells before it.
     ///
-    /// Outer scopes count for nothing, since they are cut first when room runs out; whatever
-    /// else a row says, the code pans far enough for its end to show.
+    /// Outer scopes count for nothing in a header, since they are cut first when room runs
+    /// out; whatever else a row says, the code pans far enough for its end to show.
     #[must_use]
     pub fn width(&self) -> usize {
+        if matches!(self.kind, RowKind::Gap | RowKind::Fold) {
+            return display_width(&self.rule_label()) + 6;
+        }
         let extra = |text: Option<&str>| text.map_or(0, |text| display_width(text) + 3);
         let inner = self
             .scope
@@ -587,6 +601,15 @@ pub enum PdfShows {
 }
 
 impl Folds {
+    /// Where `unit` stands as the reviewer last left it: its mark still saving, else the
+    /// engine's standing.
+    fn standing(&self, view: &Source<'_>, unit: UnitId) -> Option<Standing> {
+        match self.pending.get(&unit) {
+            Some(&verdict) => Some(crate::state::pending_standing(verdict)),
+            None => view.standing(unit),
+        }
+    }
+
     /// Whether `unit` folds as approved: in the hunks view, while approved units fold, when it
     /// is approved (seen, accepted or approved automatically, and unchanged since, or by a mark
     /// still saving) and the reviewer has not unfolded it. Flagged and unreviewed units always
@@ -595,14 +618,7 @@ impl Folds {
         if self.view == DiffView::File || self.approved == Approved::Shown {
             return false;
         }
-        let approved = match self.pending.get(&unit) {
-            Some(verdict) => matches!(
-                verdict,
-                review_core::MarkVerdict::Accepted | review_core::MarkVerdict::Seen
-            ),
-            None => view.standing(unit).is_some_and(Standing::is_approved),
-        };
-        approved && !self.opened.contains(&unit)
+        self.standing(view, unit).is_some_and(Standing::is_approved) && !self.opened.contains(&unit)
     }
 }
 
@@ -658,21 +674,6 @@ impl SectionShows {
         }
         shows
     }
-}
-
-/// Whether `unit`'s body, as [`unit_body`] lays it out under `folds`, holds a line of code
-/// rather than only the rows that stand for it, such as a move's.
-fn draws_code(view: &Source<'_>, unit: UnitId, folds: &Folds) -> bool {
-    let mut body = Layout::default();
-    unit_body(
-        &mut body_pusher(&mut body, view, 0, None, unit, folds),
-        view,
-        unit,
-        folds,
-    );
-    body.rows
-        .iter()
-        .any(|row| matches!(row.body, Content::Code(_) | Content::Pair(_)))
 }
 
 impl Default for Folds {
@@ -1103,28 +1104,8 @@ impl Pusher<'_> {
             base,
             slots,
         } = *side;
-        // Blank lines right beside a moved block fold into it rather than standing alone, unless
-        // another moved block takes them first.
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
-        let blank = |index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
-        let mut order: Vec<&MovedSpan<'_>> = moved.iter().collect();
-        order.sort_by_key(|span| span.lines.start);
-        let mut folded: Vec<(&MovedSpan<'_>, Range<usize>, usize)> = Vec::new();
-        for (at, span) in order.iter().enumerate() {
-            let floor = folded.last().map_or(0, |(_, range, _)| range.end);
-            let ceiling = order
-                .get(at + 1)
-                .map_or(lines.len(), |next| next.lines.start);
-            let (mut start, mut end) = (span.lines.start, span.lines.end);
-            while start > floor && blank(start - 1) {
-                start -= 1;
-            }
-            while end < ceiling && blank(end) {
-                end += 1;
-            }
-            let blanks = (span.lines.start - start) + (end - span.lines.end);
-            folded.push((span, start..end, blanks));
-        }
+        let folded = fold_moved(&lines, moved);
         let mut offset = 0;
         for (index, line) in lines.iter().copied().enumerate() {
             let within = folded.iter().find(|(_, range, _)| range.contains(&index));
@@ -1475,6 +1456,50 @@ impl Pusher<'_> {
     }
 }
 
+/// The lines of one side of a chunk, `lines`, that each of `moved` folds into its note, in
+/// order, with how many of them are blank lines beside its own: blank lines right beside a
+/// moved block fold into it rather than standing alone, unless another moved block takes them
+/// first.
+fn fold_moved<'s, 'm>(
+    lines: &[&str],
+    moved: &'s [MovedSpan<'m>],
+) -> Vec<(&'s MovedSpan<'m>, Range<usize>, usize)> {
+    let blank = |index: usize| lines.get(index).is_some_and(|line| line.trim().is_empty());
+    let mut order: Vec<&MovedSpan<'_>> = moved.iter().collect();
+    order.sort_by_key(|span| span.lines.start);
+    let mut folded: Vec<(&MovedSpan<'_>, Range<usize>, usize)> = Vec::new();
+    for (at, span) in order.iter().enumerate() {
+        let floor = folded.last().map_or(0, |(_, range, _)| range.end);
+        let ceiling = order
+            .get(at + 1)
+            .map_or(lines.len(), |next| next.lines.start);
+        let (mut start, mut end) = (span.lines.start, span.lines.end);
+        while start > floor && blank(start - 1) {
+            start -= 1;
+        }
+        while end < ceiling && blank(end) {
+            end += 1;
+        }
+        let blanks = (span.lines.start - start) + (end - span.lines.end);
+        folded.push((span, start..end, blanks));
+    }
+    folded
+}
+
+/// Whether one side of a chunk, its lines `text`, draws a line of code beside the lines
+/// `moved` takes or brings, as [`Pusher::side`] lays it out: a line no move folds, or one of a
+/// move the reviewer opened, which shows its lines or its edits.
+fn side_draws_code(text: &str, moved: &[MovedSpan<'_>]) -> bool {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let folded = fold_moved(&lines, moved);
+    (0..lines.len()).any(|index| {
+        folded
+            .iter()
+            .find(|(_, range, _)| range.contains(&index))
+            .is_none_or(|(span, ..)| span.expanded)
+    })
+}
+
 /// One side of a chunk as its lines show one by one.
 #[derive(Clone, Copy)]
 struct ChunkSide<'a> {
@@ -1560,8 +1585,9 @@ fn hunk_header(layout: &mut Layout, view: &Source<'_>, file: usize, hunk: usize,
 /// indentation of the first line it hides, naming how many lines it hides and what they are,
 /// so it claims nothing about the code after it, as a header would.
 ///
-/// Its lines are the unit's new ones, or the removed ones of a unit that only removes; a unit
-/// without lines, such as a rename, says what it changes.
+/// Its lines are all the unit replaces, such as `40 lines → 1 line`, or the new ones it adds
+/// or the removed ones of a unit that only removes; a unit without lines, such as a rename, says
+/// what it changes.
 fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> Note {
     let chunk = view.unit(unit).ok().and_then(|record| record.chunk());
     let count = |count: usize, removed: &str| {
@@ -1573,20 +1599,28 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
             count(chunk.old.len, "removed "),
             indentation(&chunk.removed),
         ),
-        Some(chunk) => (count(chunk.new.len, ""), indentation(&chunk.added)),
+        Some(chunk) if chunk.old.len == 0 || chunk.old.len == chunk.new.len => {
+            (count(chunk.new.len, ""), indentation(&chunk.added))
+        }
+        Some(chunk) => (
+            format!(
+                "{} → {}",
+                count(chunk.old.len, ""),
+                count(chunk.new.len, "")
+            ),
+            indentation(&chunk.added),
+        ),
         None => (header.text.clone(), 0),
     };
-    let standing = match folds.pending.get(&unit) {
-        Some(&verdict) => Some(crate::state::pending_standing(verdict)),
-        None => view.standing(unit),
-    };
-    let state = standing.map(|standing| match Badge::of(standing) {
-        Badge::Unreviewed | Badge::Changed => "to review",
-        Badge::Seen => "seen",
-        Badge::Accepted => "accepted",
-        Badge::Auto => "auto-approved",
-        Badge::Flagged => "flagged",
-    });
+    let state = folds
+        .standing(view, unit)
+        .map(|standing| match Badge::of(standing) {
+            Badge::Unreviewed | Badge::Changed => "to review",
+            Badge::Seen => "seen",
+            Badge::Accepted => "accepted",
+            Badge::Auto => "auto-approved",
+            Badge::Flagged => "flagged",
+        });
     // The tag of reformatting approved automatically says so already.
     let state = state.filter(|state| !header.tag.as_deref().is_some_and(|tag| tag.contains(state)));
     let kind = [header.tag.as_deref(), state]
@@ -1624,7 +1658,7 @@ fn hunk_note(layout: &Layout, view: &Source<'_>, file: usize, hunk: &Hunk, folds
         None => unit_scope(view, &section.path, unit, folds),
     });
     let mut text = header(view, unit, hunk.lines().as_ref());
-    let mut tag = header_tag(view, unit);
+    let mut tag = header_tag(view, unit, folds);
     match pdf_of(view, unit, folds) {
         Some(PdfShows::Page { .. }) => "PDF".clone_into(&mut text),
         Some(PdfShows::Unavailable(why)) => why.clone_into(&mut text),
@@ -1634,7 +1668,7 @@ fn hunk_note(layout: &Layout, view: &Source<'_>, file: usize, hunk: &Hunk, folds
         None => {}
     }
     Note {
-        badge: view.standing(unit).map(Badge::of),
+        badge: folds.standing(view, unit).map(Badge::of),
         tag,
         scope,
         folded: layout.is_folded(unit),
@@ -1766,8 +1800,10 @@ fn body_pusher<'l>(
     }
 }
 
-/// The header's label for a change that is not an ordinary edit.
-fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
+/// The header's label for a change that is not an ordinary edit, as `unit` stands with the
+/// reviewer's marks still saving.
+fn header_tag(view: &Source<'_>, unit: UnitId, folds: &Folds) -> Option<String> {
+    let standing = folds.standing(view, unit);
     if let Some(UnitState::ChangedSinceReviewed {
         reviewed,
         reformatted,
@@ -1775,7 +1811,7 @@ fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
     }) = view.state(unit)
     {
         let since = reviewed.revision();
-        if view.standing(unit).is_some_and(Standing::is_reviewed) {
+        if standing.is_some_and(Standing::is_reviewed) {
             return Some(match reformatted {
                 Proof::Rewrap => format!("comments rewrapped since revision {since}"),
                 Proof::Unproven | Proof::Formatting => {
@@ -1808,7 +1844,7 @@ fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
     }
     match view.collapse(unit) {
         Ok(Some(Collapse::FormattingOnly)) => {
-            let auto = matches!(view.standing(unit), Some(Standing::AutoApproved));
+            let auto = standing == Some(Standing::AutoApproved);
             return Some(if auto { AUTO_APPROVED } else { REFORMATTED }.to_owned());
         }
         Ok(Some(Collapse::Noise(category))) => return Some(category.name().to_owned()),
@@ -1816,7 +1852,7 @@ fn header_tag(view: &Source<'_>, unit: UnitId) -> Option<String> {
     }
     let record = view.unit(unit).ok()?;
     if record.proof == Proof::Rewrap {
-        let auto = matches!(view.standing(unit), Some(Standing::AutoApproved));
+        let auto = standing == Some(Standing::AutoApproved);
         return Some(if auto { REWRAPPED_AUTO } else { REWRAPPED }.to_owned());
     }
     let chunk = record.chunk()?;
@@ -2000,80 +2036,136 @@ fn link(found: &MoveView, unit: UnitId) -> Link {
     }
 }
 
+/// What [`unit_body`] lays out for a unit, decided before any of its rows is, so whether it
+/// draws code is known without laying it out.
+enum BodyPlan<'h> {
+    /// Its whole change, plainly, with what it copies and the moves touching it: it changed
+    /// since it was reviewed.
+    Changed(&'h Chunk),
+    /// Its change, quietly: it is proven formatting-only.
+    Reformatting(&'h Chunk),
+    /// The note naming the noise it is, then its code once expanded.
+    Noise(NoiseCategory, Option<&'h Chunk>),
+    /// The note of the move it is, then its code while open.
+    Moved(Box<MoveView>, Option<&'h Chunk>),
+    /// Its chunk, the lines moves take or bring folded into their notes, then the notes of the
+    /// moves that touch it.
+    Chunk(&'h Chunk),
+    /// A change without lines: its entries before and after, and a PDF's page.
+    File,
+}
+
+impl<'h> BodyPlan<'h> {
+    fn of(view: &Source<'h>, unit: UnitId, folds: &Folds) -> Option<Self> {
+        let record = view.unit(unit).ok()?;
+        let chunk = record.chunk();
+        // A chunk that changed since it was reviewed shows here when it shows its whole
+        // change, never folded into a move or shown quietly; its changes since the review show
+        // as hunks of their own (`Shown::push_run`). Noise stays folded.
+        let collapse = view.collapse(unit);
+        let since = match collapse {
+            Ok(Some(Collapse::Noise(_))) => None,
+            _ => view.since_reviewed(unit),
+        };
+        if let (Some(_), Some(chunk)) = (since, chunk) {
+            return Some(Self::Changed(chunk));
+        }
+        let expanded = folds.expanded.contains(&unit);
+        Some(match collapse {
+            Ok(Some(Collapse::FormattingOnly)) => Self::Reformatting(chunk?),
+            Ok(Some(Collapse::Noise(category))) => {
+                Self::Noise(category, chunk.filter(|_| expanded))
+            }
+            // The file view shows every line, a moved one too, under its note, unless the
+            // reviewer folds it; the hunks view folds it into the note unless they open it.
+            Ok(Some(Collapse::Moved(found))) => {
+                let open = expanded != (folds.view == DiffView::File);
+                Self::Moved(found, chunk.filter(|_| open))
+            }
+            Ok(None) | Err(_) => match &record.kind {
+                UnitKind::Chunk(chunk) => Self::Chunk(chunk),
+                UnitKind::File(_) => Self::File,
+            },
+        })
+    }
+}
+
+/// Whether `unit`'s body, as [`unit_body`] lays it out under `folds`, holds a line of code
+/// rather than only the rows that stand for it, such as a move's.
+fn draws_code(view: &Source<'_>, unit: UnitId, folds: &Folds) -> bool {
+    match BodyPlan::of(view, unit, folds) {
+        Some(BodyPlan::Changed(_) | BodyPlan::Reformatting(_)) => true,
+        Some(BodyPlan::Noise(_, chunk) | BodyPlan::Moved(_, chunk)) => chunk.is_some(),
+        Some(BodyPlan::Chunk(chunk)) => {
+            let moves = view.moves_touching(unit);
+            let spans = |source: bool| moved_spans(view, unit, chunk, &moves, source, folds);
+            side_draws_code(&chunk.removed, &spans(true))
+                || side_draws_code(&chunk.added, &spans(false))
+        }
+        Some(BodyPlan::File) => pdf_of(view, unit, folds).is_some_and(|shows| match shows {
+            PdfShows::Page { rows, .. } => match rows {
+                PageRows::Edits(chunks) => !chunks.is_empty(),
+                PageRows::Moved(passages) => !passages.is_empty(),
+            },
+            PdfShows::Binary(_) | PdfShows::Unavailable(_) => false,
+        }),
+        None => false,
+    }
+}
+
 fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &Folds) {
-    let (Ok(record), Ok(file)) = (view.unit(unit), view.file(unit)) else {
+    let (Some(plan), Ok(file)) = (BodyPlan::of(view, unit, folds), view.file(unit)) else {
         return;
     };
     let head_path = file.new.as_ref().map(|side| side.path.as_str());
-    let expanded = folds.expanded.contains(&unit);
-    // A chunk that changed since it was reviewed shows here when it shows its whole change,
-    // never folded into a move or shown quietly; its changes since the review show as hunks of
-    // their own (`Shown::push_run`). Noise stays folded.
-    let collapse = view.collapse(unit);
-    let since = match collapse {
-        Ok(Some(Collapse::Noise(_))) => None,
-        _ => view.since_reviewed(unit),
-    };
-    if let (Some(_), Some(chunk)) = (since, record.chunk()) {
-        // What changed since the review is no reformatting, even where the whole change is.
-        pusher.quiet = false;
-        copy_notes(pusher, view, unit, chunk);
-        pusher.chunk(chunk, head_path);
-        move_notes(pusher, &view.moves_touching(unit), &[]);
-        return;
-    }
-    match collapse {
-        // Reformatting shows its code, without emphasis; its signs say what it is.
-        Ok(Some(Collapse::FormattingOnly)) => {
-            if let Some(chunk) = record.chunk() {
-                pusher.chunk(chunk, head_path);
-            }
-            return;
+    match plan {
+        BodyPlan::Changed(chunk) => {
+            // What changed since the review is no reformatting, even where the whole change is.
+            pusher.quiet = false;
+            copy_notes(pusher, view, unit, chunk);
+            pusher.chunk(chunk, head_path);
+            move_notes(pusher, &view.moves_touching(unit), &[]);
         }
-        Ok(Some(Collapse::Noise(category))) => {
+        // Reformatting shows its code, without emphasis; its signs say what it is.
+        BodyPlan::Reformatting(chunk) => pusher.chunk(chunk, head_path),
+        BodyPlan::Noise(category, chunk) => {
             pusher.add_note(Note {
                 fold: Some(Fold::Expand(unit)),
                 ..Note::plain(RowKind::Collapsed, format!("{} file", category.name()))
             });
-            if expanded && let Some(chunk) = record.chunk() {
+            if let Some(chunk) = chunk {
                 pusher.chunk(chunk, head_path);
             }
-            return;
         }
-        Ok(Some(Collapse::Moved(found))) => {
+        BodyPlan::Moved(found, chunk) => {
             pusher.add_note(Note {
                 link: Some(link(&found, unit)),
                 fold: Some(Fold::Expand(unit)),
                 ..Note::plain(RowKind::Moved, move_text(&found, found.target.unit != unit))
             });
-            // The file view shows every line, a moved one too, under its note, unless the
-            // reviewer folds it; the hunks view folds it into the note unless they open it.
-            let open = expanded != (folds.view == DiffView::File);
-            if open && let Some(chunk) = record.chunk() {
+            if let Some(chunk) = chunk {
                 pusher.moved = true;
                 pusher.chunk(chunk, head_path);
                 pusher.moved = false;
             }
-            return;
         }
-        Ok(None) | Err(_) => {}
-    }
-    let moves = view.moves_touching(unit);
-    let mut described = Vec::new();
-    match &record.kind {
-        UnitKind::Chunk(chunk) => {
+        BodyPlan::Chunk(chunk) => {
             // Moved lines fold into one linked row for each move on each side, in place.
+            let moves = view.moves_touching(unit);
             let spans = |source: bool| moved_spans(view, unit, chunk, &moves, source, folds);
             let (removed, added) = (spans(true), spans(false));
-            for shown in removed.iter().chain(&added) {
-                described.push(shown.found.id);
-            }
+            let described: Vec<_> = removed
+                .iter()
+                .chain(&added)
+                .map(|shown| shown.found.id)
+                .collect();
             copy_notes(pusher, view, unit, chunk);
             pusher.chunk_with_moves(chunk, head_path, &removed, &added);
+            move_notes(pusher, &moves, &described);
         }
         // A change without lines shows its evidence in full: the entries before and after,
         // with every value, such as a symlink's target.
-        UnitKind::File(_) => {
+        BodyPlan::File => {
             if let Ok(Some((old, new))) = view.entries(unit) {
                 pusher.push(RowKind::Info, format!("before  {old}"));
                 pusher.push(RowKind::Info, format!("after   {new}"));
@@ -2082,9 +2174,9 @@ fn unit_body(pusher: &mut Pusher<'_>, view: &Source<'_>, unit: UnitId, folds: &F
             if let Some(PdfShows::Page { navigator, rows }) = pdf_of(view, unit, folds) {
                 pdf_page(pusher, navigator, rows);
             }
+            move_notes(pusher, &view.moves_touching(unit), &[]);
         }
     }
-    move_notes(pusher, &moves, &described);
 }
 
 /// Pushes a PDF page pair's navigator line and its rows, whose lines are in no file: its changes
@@ -2233,7 +2325,7 @@ fn section_rows(
     let Some(text) = text else {
         for hunk in hunks {
             let index = push_hunk(layout, view, file, hunk.clone(), folds);
-            if headed(view, &hunk, layout.is_folded(hunk.unit), grouped) {
+            if headed(view, &hunk, layout.is_folded(hunk.unit), grouped, folds) {
                 hunk_header(layout, view, file, index, folds);
             }
             layout
@@ -2326,7 +2418,7 @@ fn section_rows(
             line = end.max(start);
             continue;
         }
-        if headed(view, hunk, folded, grouped) {
+        if headed(view, hunk, folded, grouped, folds) {
             hunk_header(layout, view, file, index, folds);
         }
         emitter.lines(layout, unit, from..start);
@@ -2369,11 +2461,17 @@ fn section_rows(
 /// file's header names the selected hunk's scopes and kind: within a display hunk, headers
 /// would cut one diff apart. One change since review reads on from the lines the same as
 /// reviewed around it, as the unit's other changes do, so its bar runs along that change alone.
-fn headed(view: &Source<'_>, hunk: &Hunk, folded: bool, grouped: &HashSet<UnitId>) -> bool {
+fn headed(
+    view: &Source<'_>,
+    hunk: &Hunk,
+    folded: bool,
+    grouped: &HashSet<UnitId>,
+    folds: &Folds,
+) -> bool {
     folded
         || (hunk.change.is_none()
             && !grouped.contains(&hunk.unit)
-            && header_tag(view, hunk.unit).is_some())
+            && header_tag(view, hunk.unit, folds).is_some())
 }
 
 /// The head lines a chunk's display hunk stands at: its change's, or its unit's.
@@ -2850,7 +2948,7 @@ mod tests {
         // Folded, it is a rule standing for its lines, not a header over what follows.
         assert_eq!(
             row_of(&automatic, RowKind::Fold).as_deref(),
-            Some("3 lines reformatted only · auto-approved")
+            Some("1 line → 3 lines reformatted only · auto-approved")
         );
         assert_eq!(row_of(&automatic, RowKind::Header), None);
 
@@ -3838,7 +3936,10 @@ mod tests {
             .position(|row| row.kind() == RowKind::Fold)
             .unwrap();
         let fold = rows[at].note().unwrap();
-        assert_eq!(fold.text, "4 lines reformatted only · auto-approved");
+        assert_eq!(
+            fold.text,
+            "1 line → 4 lines reformatted only · auto-approved"
+        );
         assert_eq!(fold.indent, 4);
         // The nearest lines of code around it, by their zero-based head line.
         let head_line = |row: &Row<'_>| row.cells().next()?.head.map(|head| head.line);
@@ -3850,6 +3951,72 @@ mod tests {
             "lines 13–16 fold between 12 and 17"
         );
         assert_eq!(count(&layout, RowKind::Header), 0);
+    }
+
+    /// A folded unit that replaces many lines with few names both, so its row never claims
+    /// less than Space marks; one that only adds or keeps its line count names its lines once.
+    #[test]
+    fn a_fold_row_names_all_its_unit_replaces() {
+        use std::fmt::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = (1..=40).fold(String::new(), |mut base, line| {
+            writeln!(base, "let a{line} = {line};").unwrap();
+            base
+        });
+        let head = "let all = 40;\n";
+        let review =
+            crate::testing::review_of(dir.path(), &[("a.rs", base.as_str())], &[("a.rs", head)]);
+        let layout = lay_out_review(&review, |view| Folds {
+            units: view.unit_ids().into_iter().collect(),
+            single_file: true,
+            ..Folds::default()
+        });
+        let folds: Vec<String> = layout
+            .all_rows()
+            .iter()
+            .filter(|row| row.kind() == RowKind::Fold)
+            .filter_map(|row| Some(row.note()?.text.clone()))
+            .collect();
+        assert_eq!(folds, ["40 lines → 1 line to review"]);
+    }
+
+    /// A unit approved automatically that the reviewer folds and marks reads as the mark still
+    /// saving says throughout, its tag included, never as approved automatically and to review
+    /// at once.
+    #[test]
+    fn a_fold_row_reads_as_the_mark_still_saving() {
+        let (_dir, review) = demo_review(1);
+        let history = review.history().unwrap();
+        let view = history.current_view_under(AUTO_APPROVE).unwrap();
+        let auto = view
+            .unit_ids()
+            .into_iter()
+            .find(|&unit| view.standing(unit).ok() == Some(Standing::AutoApproved))
+            .expect("the demo approves reformatting automatically");
+        let fold_of = |pending: HashMap<UnitId, review_core::MarkVerdict>| {
+            let folds = Folds {
+                units: HashSet::from([auto]),
+                pending,
+                single_file: true,
+                ..Folds::default()
+            };
+            let layout = present(
+                build(&Source::Verified(view), &view.unit_ids(), &folds),
+                Presentation::default(),
+            );
+            layout
+                .all_rows()
+                .iter()
+                .filter(|row| row.unit == auto && row.kind() == RowKind::Fold)
+                .find_map(|row| Some(row.note()?.text.clone()))
+                .unwrap()
+        };
+        assert!(fold_of(HashMap::new()).ends_with("reformatted only · auto-approved"));
+        let unseen = fold_of(HashMap::from([(auto, review_core::MarkVerdict::Unseen)]));
+        assert!(unseen.ends_with("reformatted only · to review"), "{unseen}");
+        let seen = fold_of(HashMap::from([(auto, review_core::MarkVerdict::Seen)]));
+        assert!(seen.ends_with("reformatted only · seen"), "{seen}");
     }
 
     /// A fold row starts at the indentation of the first line it hides, tabs expanded as the
@@ -3865,7 +4032,9 @@ mod tests {
     }
 
     /// A generated file re-indented throughout is one display hunk of thousands of units, which
-    /// the layout groups in one pass, never a pass over the hunk for each of its units.
+    /// the layout groups in one pass, never a pass over the hunk for each of its units, and
+    /// never laying out a unit's body to learn whether it draws code: half of them approved by
+    /// marks still saving read on between the other half.
     #[test]
     fn thousands_of_reformatted_units_in_one_hunk_lay_out_quickly() {
         const UNITS: usize = 20_000;
@@ -3905,6 +4074,11 @@ mod tests {
         assert_eq!(units.len(), UNITS);
         let folds = Folds {
             texts: texts(&[("a.rs", &new)]),
+            pending: units
+                .iter()
+                .step_by(2)
+                .map(|&unit| (unit, review_core::MarkVerdict::Seen))
+                .collect(),
             ..Folds::default()
         };
         let started = std::time::Instant::now();
@@ -3915,6 +4089,11 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(layout.hunks.len(), UNITS);
         assert_eq!(headers(&layout), 0, "one display hunk has no header rows");
+        assert_eq!(
+            count(&layout, RowKind::Fold),
+            0,
+            "the approved half reads on"
+        );
         assert!(
             took < std::time::Duration::from_secs(10),
             "laying out took {took:?}"

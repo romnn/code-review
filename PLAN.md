@@ -1657,10 +1657,11 @@ it, muted, so it never reads as code.
   reviewer, orange once it changed since review, green once approved, red once flagged, and its header is plain, on the editor's own
   background, as the file view's code is, so each hunk's start, extent and state show at a
   glance.
-  Enter or `p` (as `za`) shows a folded hunk's code and folds it again, and a click on its
-  fold row opens it. Approved hunks fold to a fold row: a rule like a gap's, at the
-  indentation of the first line it hides, naming what it hides, such as
-  `── 2 lines reformatted only · auto-approved ──`, which stands for those lines alone and
+  Enter or `p` (as `za`) shows a folded hunk's code and folds it again, in a folder's diff
+  too, and a click on its fold row opens it. Approved hunks fold to a fold row: a rule like a
+  gap's, at the indentation of the first line it hides, naming what it hides, such as
+  `── 2 lines reformatted only · auto-approved ──` or `── 40 lines → 1 line to review ──`
+  for a unit that replaces some lines with fewer, which stands for those lines alone and
   claims nothing about the code after it. Unchanged lines between folded hunks or between one
   and the file's edge show nothing, not even a gap rule or a blank row, so a run of folded
   hunks reads as a list of fold rows; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,

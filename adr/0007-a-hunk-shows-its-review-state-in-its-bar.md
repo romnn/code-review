@@ -42,11 +42,15 @@ of approved in several, such as Rosé Pine and Nightfox.
   out does, starting at the indentation of the first line it hides (its head lines, or the
   removed ones of a unit that only removes), tabs expanded as the code shows them and moved with
   the code as it pans, and names what it hides: `── 2 lines reformatted only · auto-approved ──`,
-  `── 3 lines accepted ──`, `── 4 lines to review ──`. It stands for those lines alone and claims
-  nothing about the code after it, so an edit below a folded approved unit never reads as
-  approved. Enter, `za` and a click open it, Space marks its unit, and the selection and the
-  pill show it as any hunk. Where its indentation leaves too little room for its label it starts
-  further left, so the label fits.
+  `── 3 lines accepted ──`, or both counts of a unit that replaces some lines with fewer or
+  more, `── 40 lines → 1 line to review ──`, so it never claims less than Space marks. Its tag
+  and its state come from one standing, a mark still saving included. It stands for those lines
+  alone and claims nothing about the code after it, so an edit below a folded approved unit
+  never reads as approved. Enter, `za` and a click open it in place, in a folder's diff too,
+  Space marks its unit, and the selection and the pill show it as any hunk. Where its
+  indentation leaves too little room for its label it starts further left, so the label fits,
+  and a label longer than the pane pans with the code, cut with the clip marker, as a note
+  does.
 - **Each file section decides once which units fold,** in one pass over its display hunks, and
   the keys fold and unfold what that decision shows. A unit folds when the reviewer folded it,
   or when it is approved and approved hunks fold, unless it is reformatting in a display hunk
