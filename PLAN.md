@@ -369,6 +369,9 @@ without one stays unproven.
   any kind** is recorded everywhere, inside and outside macros. *`proc_macro::Punct::spacing` is
   `Joint` when the next character is punctuation, and attribute macros receive whole items, so
   any punctuation may reach a macro; `stringify!` prints spacing from the same information.*
+  The one exception is the closing delimiter of a list that takes an optional trailing comma
+  (see "Commas and other punctuation"): no attribute or macro sees that list, and the comma may
+  come or go before it, so `Option<usize>)` and `Option<usize>,\n)` compare alike.
   This one rule replaces today's special cases for lifetimes, metavariables, `$x:frag` bindings
   and tuple-index chains. Delimiters `()[]{}` are groups, not punctuation, so `vec![\n1, 2\n]`
   still reflows. rustfmt leaves adjacency alone when it rewraps formatted code, but changes it
@@ -465,8 +468,10 @@ Every syntax token is kept but one: an optional trailing comma, which the canoni
 out, so a reflow that adds or removes one is formatting-only where the language guarantees the
 comma changes nothing. A semicolon, a parenthesis or any other comma is a token like the rest.
 The comma is left out with its field and kind, and the gap across it is judged as if it were not
-there: the whitespace on its two sides, joined. It stays in the file's tokens, with the keys its
-two gaps would have if it were kept, so the token diff shows it inserted or removed.
+there: the whitespace on its two sides, joined. That gap ends at the list's closing delimiter,
+where whether the tokens touch is not recorded, even after Rust punctuation such as the `>` of
+`Option<usize>`. The comma stays in the file's tokens, with the keys its two gaps would have if
+it were kept, so the token diff shows it inserted or removed.
 
 A comma is left out only when all of these hold:
 
@@ -480,8 +485,8 @@ A comma is left out only when all of these hold:
 
 | Language | Productions | Exceptions |
 |---|---|---|
-| Rust | `parameters`, `arguments`, `array_expression`, `field_initializer_list` | after a base (`S { ..s, }` is invalid) or a C variadic `...` |
-| JavaScript, TypeScript, TSX | `arguments`, `formal_parameters`, `object`, `array` | after a rest parameter (`function f(...xs,) {}` is invalid); a setter's parameter (`set v(a,)` is invalid) |
+| Rust | `parameters`, `arguments`, `array_expression`, `field_initializer_list` | after a base (`S { ..s, }` is invalid) |
+| JavaScript, TypeScript, TSX | `arguments`, `formal_parameters`, `object`, `array` | after a rest parameter (`function f(...xs,) {}` is invalid); a setter's parameter (`set v(a,)` is invalid); an import's arguments, in a type or an expression (TypeScript rejects `import("dep",)` with diagnostic 1005) |
 | Python | `argument_list`, `list`, `dictionary` | none: the grammar gives `f(x for x in xs,)`, which is invalid, to the generator, not to an argument list |
 
 Rust (Reference, "Functions", "Call expressions", "Array expressions", "Struct expressions";
@@ -496,7 +501,8 @@ Rust observers. An attribute macro or a derive receives its item's tokens, comma
 every macro receives its input, so a comma any of them can see stays:
 
 - An outer attribute run binds to its target, the next node among its siblings, past comments
-  between the attributes; a match arm and a field initializer hold their own attributes. Any
+  between the attributes, a macro definition or invocation included, and ends there; a match arm
+  and a field initializer hold their own attributes. Any
   attribute but a bare `#[cfg(...)]` makes its target observed, and everything in it: `derive` of
   any trait (`Clone` may be an imported derive macro), `test`, `tokio::main`, `instrument`,
   `cfg_attr`, whose condition is not evaluated, and every unknown attribute. Doc comments are
@@ -567,10 +573,12 @@ The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
   `for entry in &entries[..take] { self.apply(entry); }` block expansion of the demo.
 - `formatter_trailing_commas_are_formatting` holds rustfmt, Prettier and black output that adds a
   trailing comma to each allowed production, and black's magic trailing comma;
-  `unobserved_trailing_commas_are_formatting` the commas under a bare `cfg` or a doc comment;
+  `unobserved_trailing_commas_are_formatting` the commas under a bare `cfg` or a doc comment,
+  after a macro an attribute sees and after a C variadic `...`;
   `meaningful_trailing_commas_stay_significant` the negative fixtures of "Commas and other
-  punctuation". `a_trailing_comma_reflow_is_proven_beside_a_real_change` and
-  `a_trailing_comma_under_an_added_attribute_is_not_proven` run them through the per-chunk proof.
+  punctuation". `a_trailing_comma_reflow_is_proven_beside_a_real_change`,
+  `a_trailing_comma_under_an_added_attribute_is_not_proven` and
+  `a_trailing_comma_after_an_edited_string_is_proven` run them through the per-chunk proof.
 - The older tests kept their verdicts, except two that flipped to not proven: `a + -b` against
   `a +-b` outside macros (Rust touching), and a re-indented explicit Python continuation (exact
   continuation gaps). The trailing-comma cases kept their verdicts too: each is under an

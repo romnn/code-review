@@ -509,24 +509,25 @@ impl ParsedFile {
         self.omitted.binary_search(&token).is_ok()
     }
 
-    /// The tokens overlapping `range` that the canonical form keeps, every token but the
-    /// trailing commas it leaves out.
+    /// The parts inside `range` of the tokens the canonical form keeps, every token but the
+    /// trailing commas it leaves out; a token that starts or ends outside `range` is clipped to
+    /// it.
     pub(crate) fn kept_tokens(
         &self,
         range: &Range<usize>,
-    ) -> impl Iterator<Item = &Range<usize>> + '_ {
+    ) -> impl Iterator<Item = Range<usize>> + '_ {
         let first = self
             .tokens
             .partition_point(|token| token.end <= range.start);
-        let end = range.end;
+        let range = range.clone();
         self.tokens
             .get(first..)
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .take_while(move |(_, token)| token.start < end)
+            .take_while(move |(_, token)| token.start < range.end)
             .filter(move |(offset, _)| !self.is_omitted(first + offset))
-            .map(|(_, token)| token)
+            .map(move |(_, token)| token.start.max(range.start)..token.end.min(range.end))
     }
 
     /// Shrinks the retained buffers to drop allocation slack before long-lived caching.
@@ -899,10 +900,7 @@ impl<'a> Serializer<'a> {
         if node.is_named() || node.kind() != "," {
             return false;
         }
-        let Some(list) = self.frames.last() else {
-            return false;
-        };
-        let Some(closer) = trailing_comma_closer(self.language, list.node.kind()) else {
+        let (Some(list), Some(closer)) = (self.frames.last(), self.comma_list_closer()) else {
             return false;
         };
         let Some((previous, previous_class)) = self.previous else {
@@ -918,18 +916,39 @@ impl<'a> Serializer<'a> {
         };
         // Only a list's last comma has nothing but whitespace up to the closing delimiter, so the
         // test of the list's children runs once per list at most.
-        !list.observed
-            && !list.attributes_pending
-            && matches!(previous_class, Class::Token | Class::Literal)
+        matches!(previous_class, Class::Token | Class::Literal)
             && self.text(closer_start..end) == closer
             && trivia(previous.end_byte()..node.start_byte())
             && trivia(node.end_byte()..closer_start)
-            && ends_list(
-                self.language,
-                list.node,
-                node,
-                self.frames.iter().rev().nth(1).map(|outer| outer.node),
-            )
+            && ends_list(self.language, list.node, node)
+    }
+
+    /// The closing delimiter of the innermost open node when it is a list whose optional
+    /// trailing comma the canonical form leaves out: a production [`trailing_comma_closer`]
+    /// names, which no Rust attribute or macro sees, and neither an import's arguments
+    /// (`import("dep",)` is invalid TypeScript, in a type or an expression) nor a setter's
+    /// parameter (`set v(a,)` is invalid).
+    fn comma_list_closer(&self) -> Option<&'static str> {
+        let (outer, list) = match self.frames.as_slice() {
+            [.., outer, list] => (Some(outer.node), list),
+            [list] => (None, list),
+            [] => return None,
+        };
+        let closer = trailing_comma_closer(self.language, list.node.kind())?;
+        let refused = outer.is_some_and(|outer| match (list.node.kind(), outer.kind()) {
+            ("arguments", "call_expression") => outer
+                .child_by_field_name("function")
+                .is_some_and(|function| function.kind() == "import"),
+            ("formal_parameters", _) => {
+                let mut cursor = outer.walk();
+                outer
+                    .children(&mut cursor)
+                    .any(|child| !child.is_named() && child.kind() == "set")
+            }
+            _ => false,
+        });
+        let seen = list.observed || list.attributes_pending;
+        (!seen && !refused).then_some(closer)
     }
 
     /// Rust: whether an attribute or a macro sees the tokens of `node`, so that every comma
@@ -950,7 +969,8 @@ impl<'a> Serializer<'a> {
         let Some(parent) = self.frames.last_mut() else {
             return observed_by_inner_attribute(node, source);
         };
-        match node.kind() {
+        let kind = node.kind();
+        match kind {
             "attribute_item" => {
                 if attribute_observes(node, source) {
                     // A match arm or field initializer holds its own attributes.
@@ -965,12 +985,16 @@ impl<'a> Serializer<'a> {
                 }
                 true
             }
-            "inner_attribute_item" | "token_tree" | "macro_invocation" | "macro_definition" => true,
+            "inner_attribute_item" => true,
             _ => {
+                // Any target takes the waiting run, a macro too, which sees its own tokens.
                 let target = node.is_named()
                     && !node.is_extra()
                     && std::mem::take(&mut parent.attributes_pending);
-                parent.observed || target || observed_by_inner_attribute(node, source)
+                parent.observed
+                    || target
+                    || matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
+                    || observed_by_inner_attribute(node, source)
             }
         }
     }
@@ -1043,7 +1067,8 @@ impl<'a> Serializer<'a> {
     ///   neighbour nor split a neighbour.
     ///   - Rust (Reference, "Tokens", "Delimiters"): brackets are delimiters, which a macro
     ///     receives as a `Group` without spacing. Punctuation before a bracket still keeps its
-    ///     touching, since its own `Spacing` reaches the macro.
+    ///     touching, since its own `Spacing` reaches the macro, unless the bracket closes a list
+    ///     that takes an optional trailing comma, which no attribute or macro sees.
     ///   - Python (Language Reference, "Delimiters"): brackets are delimiters; inside an f-string
     ///     they belong to the opaque literal.
     ///   - JavaScript and TypeScript (ECMA-262, "Punctuators"): brackets are punctuators of one
@@ -1069,8 +1094,13 @@ impl<'a> Serializer<'a> {
         if self.language == Language::Json {
             return true;
         }
-        if self.language == Language::Rust && is_rust_punctuation(before) {
-            // Punctuation's spacing to whatever follows reaches procedural macros.
+        if self.language == Language::Rust
+            && is_rust_punctuation(before)
+            && self.comma_list_closer() != Some(after)
+        {
+            // Punctuation's spacing to whatever follows reaches procedural macros. The closing
+            // delimiter of a list that takes an optional trailing comma is the exception: no
+            // attribute or macro sees that list, and the comma may come or go before it.
             return false;
         }
         let bracket = |class: Class, text: &str| {
@@ -1543,11 +1573,11 @@ fn trailing_comma_closer(language: Language, list: &str) -> Option<&'static str>
 }
 
 /// Whether `comma` ends `list` after a real last element, one a trailing comma may follow, and
-/// right before the list's closing delimiter; `outer` is the node around `list`.
+/// right before the list's closing delimiter.
 ///
 /// Python's `f(x for x in xs,)` needs no test here: the grammar makes the unparenthesized
 /// generator the call's arguments, so its comma is the generator's, never an argument list's.
-fn ends_list(language: Language, list: Node<'_>, comma: Node<'_>, outer: Option<Node<'_>>) -> bool {
+fn ends_list(language: Language, list: Node<'_>, comma: Node<'_>) -> bool {
     let count = list.child_count();
     let child = |back: u32| count.checked_sub(back).and_then(|index| list.child(index));
     let (Some(closer), Some(before_closer), Some(element)) = (child(1), child(2), child(3)) else {
@@ -1557,24 +1587,14 @@ fn ends_list(language: Language, list: Node<'_>, comma: Node<'_>, outer: Option<
         return false;
     }
     match (language, list.kind(), element.kind()) {
-        // An attribute is no element, `S { ..s, }` is invalid, and so is a comma after a C
-        // variadic `...`.
+        // An attribute is no element, and `S { ..s, }` is invalid.
         (Language::Rust, _, "attribute_item")
-        | (Language::Rust, "field_initializer_list", "base_field_initializer")
-        | (Language::Rust, "parameters", "variadic_parameter") => false,
-        // `function f(...xs,) {}` is invalid, and a setter takes exactly one parameter without
-        // a comma.
+        | (Language::Rust, "field_initializer_list", "base_field_initializer") => false,
+        // `function f(...xs,) {}` is invalid.
         (Language::JavaScript | Language::TypeScript | Language::Tsx, "formal_parameters", _) => {
-            let rest = element
+            element
                 .child_by_field_name("pattern")
-                .is_some_and(|pattern| pattern.kind() == "rest_pattern");
-            let setter = outer.is_some_and(|outer| {
-                let mut cursor = outer.walk();
-                outer
-                    .children(&mut cursor)
-                    .any(|child| !child.is_named() && child.kind() == "set")
-            });
-            !rest && !setter
+                .is_none_or(|pattern| pattern.kind() != "rest_pattern")
         }
         _ => true,
     }
@@ -3527,6 +3547,27 @@ mod tests {
                         )
                 "#},
             ),
+            // rustfmt: lists whose last element ends in `>`, at `max_width = 50`.
+            (
+                Rust,
+                indoc! {"
+                    fn measure(first_argument: usize, second_argument: Option<usize>) -> usize {
+                        consume(first_argument, second_argument, Example::<ReallyLongName>)
+                    }
+                "},
+                indoc! {"
+                    fn measure(
+                        first_argument: usize,
+                        second_argument: Option<usize>,
+                    ) -> usize {
+                        consume(
+                            first_argument,
+                            second_argument,
+                            Example::<ReallyLongName>,
+                        )
+                    }
+                "},
+            ),
             // black: the magic trailing comma, added to a list, which black then breaks.
             (
                 Python,
@@ -3558,10 +3599,51 @@ mod tests {
     }
 
     /// Trailing commas that no attribute or macro sees: under a bare `cfg` or a doc comment, in
-    /// a list whose element has an attribute of its own, and after a parenthesized generator.
+    /// a list whose element has an attribute of its own, after an item an attribute and a macro
+    /// see, after a C variadic `...` (rustfmt's output against its input), and after a
+    /// parenthesized generator.
     #[test]
     fn unobserved_trailing_commas_are_formatting() {
         let cases = [
+            (
+                Language::Rust,
+                indoc! {"
+                    #[macro_export]
+                    macro_rules! m { () => {} }
+                    pub fn f(x: u8) {}
+                "},
+                indoc! {"
+                    #[macro_export]
+                    macro_rules! m { () => {} }
+                    pub fn f(x: u8,) {}
+                "},
+            ),
+            (
+                Language::Rust,
+                indoc! {"
+                    #[observe]
+                    items! { a }
+                    pub fn f(x: u8) {}
+                "},
+                indoc! {"
+                    #[observe]
+                    items! { a }
+                    pub fn f(x: u8,) {}
+                "},
+            ),
+            (
+                Language::Rust,
+                indoc! {r#"
+                    unsafe extern "C" {
+                        fn f(x: i32, ...,);
+                    }
+                "#},
+                indoc! {r#"
+                    unsafe extern "C" {
+                        fn f(x: i32, ...);
+                    }
+                "#},
+            ),
             (
                 Language::Rust,
                 indoc! {"
@@ -3606,7 +3688,7 @@ mod tests {
     /// Trailing commas that change meaning, or whose list the language does not allow one in,
     /// each against the same code without the comma.
     const MEANINGFUL_TRAILING_COMMAS: &[(Language, &str, &str)] = {
-        use Language::{JavaScript, Python, Rust, TypeScript};
+        use Language::{JavaScript, Python, Rust, Tsx, TypeScript};
         &[
             // Lists without an element.
             (Rust, "fn f() { g(); }\n", "fn f() { g(,); }\n"),
@@ -3622,18 +3704,13 @@ mod tests {
             (Python, "f()\n", "f(,)\n"),
             (Python, "x = {}\n", "x = {,}\n"),
             (Python, "class C(): pass\n", "class C(,): pass\n"),
-            // Rust: a base, tuples, a C variadic.
+            // Rust: a base, tuples.
             (Rust, "fn f() { S { ..s } }\n", "fn f() { S { ..s, } }\n"),
             (Rust, "fn f() { g((x)); }\n", "fn f() { g((x,)); }\n"),
             (
                 Rust,
                 "fn f() { let (x) = v; }\n",
                 "fn f() { let (x,) = v; }\n",
-            ),
-            (
-                Rust,
-                r#"extern "C" { fn p(a: u8, ...); }"#,
-                r#"extern "C" { fn p(a: u8, ...,); }"#,
             ),
             // Rust: what an attribute or a macro sees.
             (
@@ -3840,6 +3917,27 @@ mod tests {
                 JavaScript,
                 "x = { set v(a) {} };\n",
                 "x = { set v(a,) {} };\n",
+            ),
+            // TypeScript: an import's arguments, in a type or an expression.
+            (
+                TypeScript,
+                r#"type T = import("dep").Item;"#,
+                r#"type T = import("dep",).Item;"#,
+            ),
+            (
+                Tsx,
+                r#"type T = import("dep").Item;"#,
+                r#"type T = import("dep",).Item;"#,
+            ),
+            (
+                TypeScript,
+                r#"type T = import("dep", { with: { "resolution-mode": "import" } }).Item;"#,
+                r#"type T = import("dep", { with: { "resolution-mode": "import" } },).Item;"#,
+            ),
+            (
+                JavaScript,
+                r#"const dep = import("dep");"#,
+                r#"const dep = import("dep",);"#,
             ),
             // Python: a tuple, a subscript, an unparenthesized generator.
             (Python, "print((a))\n", "print((a,))\n"),

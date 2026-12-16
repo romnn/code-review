@@ -2180,10 +2180,10 @@ fn prove_chunk(
             let (old, new) = (context.old, context.new);
             old_parsed
                 .kept_tokens(&old.byte_range(&hunk.before))
-                .map(|token| old.text.get(token.clone()))
+                .map(|token| old.text.get(token))
                 .eq(new_parsed
                     .kept_tokens(&new.byte_range(&hunk.after))
-                    .map(|token| new.text.get(token.clone())))
+                    .map(|token| new.text.get(token)))
         });
     let proof = if context.formatting_only
         || (same_kept_tokens
@@ -3811,19 +3811,14 @@ mod tests {
         assert_eq!(proofs(Language::Rust, old, new), (vec![true, false], false));
     }
 
-    /// A trailing comma added beside an attribute added elsewhere, which sees the comma, is no
-    /// reformat: the new file with the comma reverted loses a comma its canonical form keeps.
+    /// A trailing comma removed beside an attribute added in another hunk, which sees the comma,
+    /// is no reformat. The kept tokens of the comma's hunk are equal on both sides, since the old
+    /// file's comma is unobserved and left out, so the splice proof decides: the new file with
+    /// the comma put back keeps it under the attribute, which the new file's canonical form does
+    /// not have. With a comment added instead of the attribute, the same hunk is proven.
     #[test]
     fn a_trailing_comma_under_an_added_attribute_is_not_proven() {
         let old = indoc! {"
-            fn f() {
-                let a = 1;
-                g(first_value, second_value);
-                let b = 2;
-            }
-        "};
-        let new = indoc! {"
-            #[observe]
             fn f() {
                 let a = 1;
                 g(
@@ -3833,10 +3828,53 @@ mod tests {
                 let b = 2;
             }
         "};
+        let new = |added: &str| {
+            formatdoc! {"
+                {added}
+                fn f() {{
+                    let a = 1;
+                    g(first_value, second_value);
+                    let b = 2;
+                }}
+            "}
+        };
         assert_eq!(
-            proofs(Language::Rust, old, new),
+            proofs(Language::Rust, old, &new("#[observe]")),
             (vec![false, false], false)
         );
+        assert_eq!(
+            proofs(Language::Rust, old, &new("// Note.")),
+            (vec![false, true], false)
+        );
+    }
+
+    /// The comma hunk of a list whose last element is a raw string spanning lines compares only
+    /// the string's line inside the hunk, so an edit to the string's first line, in a hunk of its
+    /// own, leaves the comma hunk to the splice proof, which proves it.
+    #[test]
+    fn a_trailing_comma_after_an_edited_string_is_proven() {
+        let old = indoc! {r#"
+            fn f() {
+                g(
+                    first_value,
+                    r"alpha
+                    middle
+                    omega"
+                );
+            }
+        "#};
+        let new = indoc! {r#"
+            fn f() {
+                g(
+                    first_value,
+                    r"beta
+                    middle
+                    omega",
+                );
+            }
+        "#};
+        assert_eq!(hints(Language::Rust, old, new), [false, false]);
+        assert_eq!(proofs(Language::Rust, old, new), (vec![false, true], false));
     }
 
     /// A file with one reformatted chunk and one real one proves only the first.
