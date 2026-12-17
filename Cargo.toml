@@ -49,7 +49,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 # languages and bat's syntaxes for the rest. illumine links the grammar crates above at the same
 # versions, so the graph keeps one package of each, and its build script fetches and compiles the
 # other grammars it highlights with.
-illumine = { git = "https://github.com/romnn/illumine", tag = "v0.3.1" }
+illumine = { git = "https://github.com/romnn/illumine", tag = "v0.4.0" }
 
 # Front-end dependencies: gpui and gpui-component for review-gui, the rest for review-ui and
 # review-tui.

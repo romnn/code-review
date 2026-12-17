@@ -6814,6 +6814,62 @@ fn a_deleted_extensionless_script_is_highlighted_by_its_shebang() {
     assert_eq!(first_tone(&base, 1), crate::syntax::Tone::Function);
 }
 
+/// The file header says when highlighting a version the diff shows ran out of its CPU budget,
+/// and says nothing of it otherwise.
+#[test]
+fn the_file_header_says_when_highlighting_ran_out_of_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[("ledger.rs", "fn total() -> u32 { 1 }\n")],
+        &[("ledger.rs", "fn total() -> u32 { 2 }\n")],
+    );
+    let mut host = Host::open(review);
+    let details = |model: &Model| {
+        let room = crate::paint::Room {
+            budget: 200.0,
+            cell: 1.0,
+            gap: 1.0,
+        };
+        let palette = crate::paint::Palette::of(model);
+        crate::paint::header::file_header(model, &palette, room, 1.0)
+            .unwrap()
+            .details
+            .text
+    };
+    let said = details(host.model());
+    assert!(
+        !said.contains(crate::paint::header::HIGHLIGHTING_STOPPED),
+        "{said}"
+    );
+
+    // The base ran out of time, as a pathological file's would.
+    host.update(|model| {
+        let key = {
+            let view = model.view().unwrap();
+            let base = view.diff().files.iter().find_map(|file| file.old.as_ref());
+            let base = base.unwrap();
+            state::SideKey {
+                oid: base.oid.clone(),
+                path: base.path.clone(),
+            }
+        };
+        let resolved = model.blobs.resolved.get(&key).unwrap().clone();
+        let made = model.blobs.syntax.get_mut(&key.oid).unwrap();
+        let stopped = SideSyntax {
+            out_of_time: true,
+            ..SideSyntax::clone(made.get(&resolved).unwrap())
+        };
+        made.insert(resolved, Arc::new(stopped));
+        model.rebuild();
+    });
+    let said = details(host.model());
+    assert!(
+        said.contains(crate::paint::header::HIGHLIGHTING_STOPPED),
+        "{said}"
+    );
+}
+
 /// A host over `review` whose highlighting has `workers` workers, whose opening job waits to
 /// run.
 fn open_unsettled(review: Review, workers: usize) -> Host {
