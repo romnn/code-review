@@ -13832,6 +13832,54 @@ fn a_folders_header_names_the_file_at_the_top() {
     assert_eq!(header_names(host.model()), named("src/b.rs", Some("fn z")));
 }
 
+/// `j` onto a hunk that changed since review, the first of a folder's second file, while the
+/// first file's tail is at the top: the header names the file at the top, and its second row
+/// keeps the hunk's warning, after the hunk's file.
+#[test]
+fn a_hunk_below_the_top_file_keeps_its_warning_in_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = ("src/a.rs", "src/b.rs");
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[(a, &statements(&[], "0")), (b, &statements(&[], "0"))],
+        &[(a, &statements(&[58], "1")), (b, &statements(&[1], "1"))],
+    );
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.units_of_file(b), MarkVerdict::Flagged)
+        .unwrap();
+    std::fs::write(repo.join(b), statements(&[1], "2")).unwrap();
+    review.refresh().unwrap();
+    let mut host = Host::open_with(review, hunks_apart());
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    lay_out(&mut host);
+    host.dispatch(Action::SwitchPane);
+    select_shown(&mut host, 0);
+    assert_eq!(hunk_file(host.model()), a);
+
+    host.dispatch(Action::NextHunk);
+    settle_scroll(&mut host);
+    let model = host.model();
+    assert_eq!(hunk_file(model), b);
+    assert_eq!(model.top_file(), Some(0), "a.rs's tail is at the top");
+    let room = crate::paint::Room {
+        budget: 160.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let palette = crate::paint::Palette::of(model);
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+    assert_eq!(header.path, a);
+    assert_eq!(context_text(&header), None, "b.rs's scopes are not a.rs's");
+    assert_eq!(
+        header_status(&header),
+        "b.rs · changed since flagged in revision 1 · shown whole"
+    );
+}
+
 /// Tab on a folder focuses the folder's diff, with the tree cursor still on the folder; `j` and
 /// `k` step through every hunk of its files, across the file separators, and stop at either
 /// end of the folder.

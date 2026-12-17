@@ -143,7 +143,9 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
 ///
 /// In a folder's diff that is the file of the topmost row in view, whichever pane has the
 /// keys, so code whose own file header scrolled off above still says which file it is in.
-/// The second row tells of the selected hunk only while the header names the hunk's file.
+/// The second row tells of the selected hunk wherever it is: where it is in another file, it
+/// names that file before the hunk's status, and that file's details follow, without the
+/// hunk's scopes.
 ///
 /// On the first row the path comes first: when the room is narrow, the file's length makes
 /// way, then the line counts, then the meter, then the change kind, and only a path too long
@@ -159,7 +161,7 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
 ///
 /// 1. what the hunk's review status asks of the reviewer, such as `shown whole`;
 /// 2. what kind of change the hunk is, or why it needs review, such as `no sure match to
-///    revision 54`;
+///    revision 54`, and the hunk's file before it where the header names another file;
 /// 3. why side by side shows unified, `unified` before its reason;
 /// 4. the scopes, the innermost before the outer ones;
 /// 5. the file's other details, in their order.
@@ -176,15 +178,21 @@ pub fn file_header(
     // While an offloaded layout has not landed yet, the header stays blank rather than
     // reporting zero files or no selection.
     let section = model.rows.files.get(model.top_file()?)?;
-    let context = if model
-        .hunk_section()
-        .is_some_and(|hunk| hunk.path == section.path)
-    {
-        hunk_context(model)
-    } else {
-        Context::default()
+    // The second row tells of the selected hunk wherever it is, and of its file: by name
+    // where it is not the file at the top, without the scopes, which would read as that file's.
+    let (about, context) = match model.hunk().and(model.hunk_section()) {
+        Some(hunk) if hunk.path != section.path => {
+            let (_, name) = split_path(&hunk.path);
+            let context = Context {
+                scopes: "",
+                file: Some(name),
+                ..hunk_context(model)
+            };
+            (hunk, context)
+        }
+        _ => (section, hunk_context(model)),
     };
-    let said = said(model, palette, section);
+    let said = said(model, palette, section, about);
     let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
     let SecondRow { context, status } =
         second_row(palette, &said, context, row.under - reserved, room);
@@ -230,12 +238,14 @@ const LABEL: &str = " · ";
 pub(crate) const HIGHLIGHTING_STOPPED: &str = "highlighting stopped early: CPU budget";
 
 /// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
-/// says them, its tag, and its review state's badge.
+/// says them, its tag, and its review state's badge; and its file's name, where the header
+/// names another file.
 #[derive(Debug, Clone, Copy, Default)]
 struct Context<'a> {
     scopes: &'a str,
     tag: Option<&'a str>,
     badge: Option<Badge>,
+    file: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
@@ -244,6 +254,7 @@ impl<'a> Context<'a> {
             scopes: note.scope.as_deref().unwrap_or_default(),
             tag: note.tag.as_deref(),
             badge: note.badge,
+            file: None,
         }
     }
 
@@ -286,8 +297,9 @@ impl Said {
     }
 }
 
-/// What a header says of `section`.
-fn said(model: &Model, palette: &Palette, section: &FileSection) -> Said {
+/// What a header says of `section`, with the details of `about`, the file its second row tells
+/// of.
+fn said(model: &Model, palette: &Palette, section: &FileSection, about: &FileSection) -> Said {
     let (dir, name) = split_path(&section.path);
     let FileSection { added, removed, .. } = section;
     Said {
@@ -297,7 +309,7 @@ fn said(model: &Model, palette: &Palette, section: &FileSection) -> Said {
             .map(|change| (change.kind.letter(), change.tone())),
         dir: dir.to_owned(),
         name: name.to_owned(),
-        details: file_details(model, palette, section),
+        details: file_details(model, palette, about),
         lines: section.lines.map(|lines| match lines {
             1 => "1 line".to_owned(),
             lines => format!("{lines} lines"),
@@ -380,7 +392,7 @@ enum Rank {
     /// What the hunk's review status asks of the reviewer, such as `shown whole`.
     Qualifier,
     /// What kind of change the hunk is, or why it needs review, such as `no sure match to
-    /// revision 54`.
+    /// revision 54`, and before it the hunk's file where the header names another.
     Kind,
     /// That highlighting stopped early for lack of CPU budget, so plain code is not plain.
     Notice,
@@ -444,7 +456,14 @@ fn second_row(
                 rank: Rank::Qualifier,
             },
         });
+    // The hunk's file goes with what kind of change it is, before it, so a warning never shows
+    // without the file it is about.
+    let file_part = context.file.map(|name| Part {
+        piece: Piece::new(name, palette.text),
+        rank: Rank::Kind,
+    });
     let mut parts: Vec<Part> = scope_parts
+        .chain(file_part)
         .chain(tag_parts)
         .chain(said.details(context.tag).cloned())
         .collect();
@@ -852,6 +871,18 @@ mod tests {
     /// The second row of a header for a hunk tagged `tag` under `scopes`, with the status
     /// `parts` of their ranks, fitted to `width` cells, as the row draws it.
     fn ranked(tag: Option<&str>, scopes: &str, parts: &[(&str, Rank)], width: usize) -> String {
+        let context = Context {
+            scopes,
+            tag,
+            badge: Some(Badge::Changed),
+            file: None,
+        };
+        fitted(context, parts, width)
+    }
+
+    /// The second row of a header for the hunk of `context`, with the status `parts` of their
+    /// ranks, fitted to `width` cells, as the row draws it.
+    fn fitted(context: Context<'_>, parts: &[(&str, Rank)], width: usize) -> String {
         let (themes, _) = crate::theme::all(None);
         let Some(theme) = themes.first() else {
             panic!("built-in themes");
@@ -867,11 +898,6 @@ mod tests {
         let said = Said {
             details: parts,
             ..said()
-        };
-        let context = Context {
-            scopes,
-            tag,
-            badge: Some(Badge::Changed),
         };
         let SecondRow { context, status } =
             second_row(&palette, &said, context, float(width), room(0.0));
@@ -949,6 +975,26 @@ mod tests {
         assert_eq!(row(41), "same as revision 54 · reopened in between");
         assert_eq!(row(30), "same as… · reopened in between");
         assert_eq!(row(20), " reopened in between");
+    }
+
+    /// A hunk in another file than the header's names its file before its status, and the
+    /// name outlasts what kind of change the hunk is, so a warning never shows without it.
+    #[test]
+    fn a_hunk_elsewhere_names_its_file_before_its_status() {
+        let context = Context {
+            tag: Some("changed since revision 1 · shown whole"),
+            badge: Some(Badge::Changed),
+            file: Some("b.rs"),
+            ..Context::default()
+        };
+        let row = |width| fitted(context, &[("moved code", Rank::Detail)], width);
+        assert_eq!(
+            row(58),
+            "b.rs · changed since revision 1 · shown whole · moved code"
+        );
+        assert_eq!(row(45), "b.rs · changed since revision 1 · shown whole");
+        assert_eq!(row(30), "b.rs · changed … · shown whole");
+        assert_eq!(row(18), "b.rs · shown whole");
     }
 
     /// Why side by side shows unified is said as long as `unified` fits, before the scopes and

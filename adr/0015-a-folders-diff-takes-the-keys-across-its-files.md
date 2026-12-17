@@ -46,12 +46,18 @@ list, so the diff's keys can act on them as they act on one file's.
   if one exists.
 - **The header names the file whose code is at the top of the diff,** whichever pane has the
   keys: the file of the topmost row in view, so code whose own file header scrolled off above
-  still says which file it is in. Its second row tells of the selected hunk, its scope and
-  status, only while the hunk is in that file. The folder's name, file count, line counts and
+  still says which file it is in. Its second row tells of the selected hunk wherever it is: its
+  status, such as that it changed since review, and its file's details, after the hunk's file
+  name when the hunk is in another file, ranked with the status so a warning never shows
+  without it. The hunk's scopes show only while it is in the file at the top, under whose path
+  they would otherwise read as that file's. The folder's name, file count, line counts and
   meter do not show in the header; the tree marks the folder whose diff shows, with its
   progress. Naming the folder while the tree had the keys and the cursor's file once the diff
   had them was rejected: what the header named then depended on the pane with the keys rather
   than on the code under it, and left code whose file header had scrolled off without its file.
+  Leaving out a hunk in another file was rejected too: a hunk landing below the previous file's
+  tail lost its warning while it showed, ready to mark, and a change since review has no header
+  row of its own to say it.
 - **A diff mark requires the presented frame to show the selected hunk and at least one of its
   rows.** A mark key on a selected hunk outside that frame's viewport reveals it. Another press
   can mark it once presented, even if an earlier mark is still saving
