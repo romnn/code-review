@@ -6515,6 +6515,8 @@ fn the_file_header_names_a_reformatted_file_once() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/parser.rs"));
     host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
     let model = host.model();
     let room = crate::paint::Room {
         budget: 200.0,
@@ -13228,7 +13230,7 @@ fn a_folder_match_opens_its_own_file() {
             0.0,
         )
         .unwrap();
-        assert_eq!(header.name.text, "b.rs");
+        assert_eq!(header.name.text, "a.rs", "a.rs's hunk is at the top");
         assert_eq!(crate::paint::bars::hunk_place(model).unwrap().0, "hunk 2/4");
         for row in model.hunk_rows[0].clone() {
             assert!(!matches!(
@@ -13780,9 +13782,130 @@ fn select_shown(host: &mut Host, hunk: usize) {
     settle_scroll(host);
 }
 
-/// Tab on a folder focuses the folder's diff, with the tree cursor still on the folder and the
-/// header naming the selected hunk's file; `j` and `k` step through every hunk of its files,
-/// across the file separators, and stop at either end of the folder.
+/// The path the file header names, the scopes under it and its status.
+fn header_names(model: &Model) -> (String, Option<String>, String) {
+    let room = crate::paint::Room {
+        budget: 160.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let palette = crate::paint::Palette::of(model);
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+    (
+        header.path.clone(),
+        context_text(&header),
+        header_status(&header),
+    )
+}
+
+/// Puts the screen row of `file`'s first row of code at the top of the diff.
+fn scroll_to_code_of(host: &mut Host, file: usize) {
+    let model = host.model();
+    let header = model.rows.files[file].header_row;
+    let code = model.rows.first_on_screen(header + 1);
+    host.update(|model| model.diff_scroll.jump(scroll::rows(code)));
+    lay_out(host);
+    assert_eq!(scroll::whole_rows(host.model().diff_scroll.offset()), code);
+}
+
+/// In a folder's diff the header names the file whose code is at the top of the diff,
+/// whichever pane has the keys, so code whose own file header scrolled off above still says
+/// which file it is in; the selected hunk's scopes show under its own file alone, and only
+/// while the diff has the keys: with the tree's, the header tells of the file at the top alone.
+#[test]
+fn a_folders_header_names_the_file_at_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs", "src/c.rs"]);
+    let named = |path: &str, scope: Option<&str>| {
+        (path.to_owned(), scope.map(str::to_owned), String::new())
+    };
+    // The diff has the keys on a.rs's first hunk, at the top.
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert_eq!(header_names(host.model()), named("src/a.rs", Some("fn a")));
+
+    // The tree has the keys, the cursor still on a.rs's hunk.
+    host.dispatch(Action::SwitchPane);
+    assert_eq!(host.model().mode, Mode::Tree);
+    scroll_to_code_of(&mut host, 1);
+    assert_eq!(header_names(host.model()), named("src/b.rs", None));
+    host.update(|model| model.diff_scroll.jump(0.0));
+    lay_out(&mut host);
+    assert_eq!(header_names(host.model()), named("src/a.rs", None));
+
+    // The diff has the keys on b.rs's second hunk, with b.rs's code at the top.
+    host.dispatch(Action::SwitchPane);
+    host.update(|model| model.select_hunk(3));
+    lay_out(&mut host);
+    assert_eq!(hunk_file(host.model()), "src/b.rs");
+    scroll_to_code_of(&mut host, 1);
+    assert_eq!(header_names(host.model()), named("src/b.rs", Some("fn z")));
+}
+
+/// `j` onto a hunk that changed since review, the first of a folder's second file, while the
+/// first file's tail is at the top: the header names the file at the top, and its second row
+/// keeps the hunk's warning, after the hunk's path within the folder, which tells it from the
+/// file of the same name at the top.
+#[test]
+fn a_hunk_below_the_top_file_keeps_its_warning_in_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = ("src/client/mod.rs", "src/server/mod.rs");
+    let (review, repo) = worktree_review_of(
+        dir.path(),
+        &[(a, &statements(&[], "0")), (b, &statements(&[], "0"))],
+        &[(a, &statements(&[58], "1")), (b, &statements(&[1], "1"))],
+    );
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    review
+        .mark(&view, &view.units_of_file(b), MarkVerdict::Flagged)
+        .unwrap();
+    std::fs::write(repo.join(b), statements(&[1], "2")).unwrap();
+    review.refresh().unwrap();
+    let mut host = Host::open_with(review, hunks_apart());
+    let src = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(src));
+    host.settle();
+    lay_out(&mut host);
+    host.dispatch(Action::SwitchPane);
+    select_shown(&mut host, 0);
+    assert_eq!(hunk_file(host.model()), a);
+
+    host.dispatch(Action::NextHunk);
+    settle_scroll(&mut host);
+    let model = host.model();
+    assert_eq!(hunk_file(model), b);
+    assert_eq!(model.top_file(), Some(0), "a.rs's tail is at the top");
+    let room = crate::paint::Room {
+        budget: 160.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let palette = crate::paint::Palette::of(model);
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+    assert_eq!(header.path, a);
+    assert_eq!(
+        context_text(&header),
+        None,
+        "the hunk's scopes are not the top file's"
+    );
+    assert_eq!(
+        header_status(&header),
+        "server/mod.rs · changed since flagged in revision 1 · shown whole"
+    );
+
+    // With the tree's keys, no hunk is selected for the reviewer, and the header tells of the
+    // file at the top alone.
+    host.dispatch(Action::SwitchPane);
+    assert_eq!(host.model().mode, Mode::Tree);
+    assert_eq!(
+        header_names(host.model()),
+        (a.to_owned(), None, String::new())
+    );
+}
+
+/// Tab on a folder focuses the folder's diff, with the tree cursor still on the folder; `j` and
+/// `k` step through every hunk of its files, across the file separators, and stop at either
+/// end of the folder.
 #[test]
 fn tab_on_a_folder_focuses_its_diff() {
     let dir = tempfile::tempdir().unwrap();
@@ -13797,23 +13920,6 @@ fn tab_on_a_folder_focuses_its_diff() {
         (model.hunk().unwrap(), hunk_file(model).as_str()),
         (0, "src/a.rs")
     );
-    let header = |model: &Model| {
-        let room = crate::paint::Room {
-            budget: 160.0,
-            cell: 1.0,
-            gap: 1.0,
-        };
-        let palette = crate::paint::Palette::of(model);
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
-        (
-            format!("{}{}", header.dir.text, header.name.text),
-            context_text(&header),
-        )
-    };
-    assert_eq!(
-        header(model),
-        ("src/a.rs".to_owned(), Some("fn a".to_owned()))
-    );
 
     host.dispatch(Action::NextHunk);
     host.dispatch(Action::NextHunk);
@@ -13822,7 +13928,6 @@ fn tab_on_a_folder_focuses_its_diff() {
         (model.hunk().unwrap(), hunk_file(model).as_str()),
         (2, "src/b.rs")
     );
-    assert_eq!(header(model).0, "src/b.rs", "the header follows the hunk");
     assert_eq!(model.tree_node().unwrap().path, "src");
     host.dispatch(Action::PreviousHunk);
     assert_eq!(hunk_file(host.model()), "src/a.rs");
@@ -15159,7 +15264,8 @@ fn a_folder_and_its_first_file_show_the_code_on_the_same_rows() {
 }
 
 /// A folder's diff of one file shows only the file's header, as the file's own diff does,
-/// while a folder of two files keeps the folder's header with its count over their headers.
+/// while a folder of two files shows each file's header in its rows, and the diff's header
+/// names the file at its top.
 #[test]
 fn a_folder_of_one_file_shows_only_the_files_header() {
     let dir = tempfile::tempdir().unwrap();
@@ -15201,8 +15307,8 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     let model = host.model();
     assert_eq!(model.folder(), Some("android"));
     let shown = header(model);
-    assert_eq!(shown.name.text, "android/");
-    assert_eq!(header_status(&shown), "2 files");
+    assert_eq!(shown.dir.text, "android/");
+    assert_eq!(shown.name.text, "LedgerBridge.java");
     assert_eq!(file_headers(model), 2);
 }
 
@@ -22233,8 +22339,8 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
     let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0)
-        .expect("folder header shows once laid out");
-    assert_eq!(header_status(&header), "16 files");
+        .expect("the header shows once the folder is laid out");
+    assert_eq!(header.path, "many/f00.rs");
 }
 
 /// A background layout completion is rejected if ANY dimension of its full request key changed

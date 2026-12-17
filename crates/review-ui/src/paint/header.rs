@@ -88,9 +88,9 @@ pub fn meter_width(total: usize, cell: f32, gap: f32) -> f32 {
     (cell * METER_BAR_CELLS).round() + gap + float(counts) * cell
 }
 
-/// The selected file's header: on its first row its change kind, path, line counts and
-/// progress where they fit, and on its second the selected hunk's scopes under the path and
-/// the status, what kind of change the hunk is and the file's details, at the right.
+/// The header of the file at the top of the diff: on its first row its change kind, path, line
+/// counts and progress where they fit, and on its second the selected hunk's scopes under the
+/// path and the status, what kind of change the hunk is and the file's details, at the right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileHeader {
     /// The change kind's letter, in bold and colored by kind.
@@ -138,8 +138,15 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
         .unwrap_or(0)
 }
 
-/// The selected file's header, with the parts that fit `room`, or `None` with no file
-/// selected; [`no_file`] says so in [`Palette::faint`].
+/// The header of the file whose code is at the top of the diff, with the parts that fit
+/// `room`, or `None` with no file selected; [`no_file`] says so in [`Palette::faint`].
+///
+/// In a folder's diff that is the file of the topmost row in view, whichever pane has the
+/// keys, so code whose own file header scrolled off above still says which file it is in.
+/// The second row tells of the hunk selected for the reviewer while the diff has the keys,
+/// wherever it is: where it is in another file, it names that file's path within the folder
+/// before the hunk's status, and that file's details follow, without the hunk's scopes. While
+/// the tree has the keys, it tells of the file at the top alone.
 ///
 /// On the first row the path comes first: when the room is narrow, the file's length makes
 /// way, then the line counts, then the meter, then the change kind, and only a path too long
@@ -153,12 +160,13 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
 /// Where the row runs short, its pieces make way by one list of ranks ([`Rank`]), the last
 /// first, each cut where enough of it stays and dropped otherwise:
 ///
-/// 1. what the hunk's review status asks of the reviewer, such as `shown whole`;
-/// 2. what kind of change the hunk is, or why it needs review, such as `no sure match to
+/// 1. the hunk's file where the header names another, which its status is about;
+/// 2. what the hunk's review status asks of the reviewer, such as `shown whole`;
+/// 3. what kind of change the hunk is, or why it needs review, such as `no sure match to
 ///    revision 54`;
-/// 3. why side by side shows unified, `unified` before its reason;
-/// 4. the scopes, the innermost before the outer ones;
-/// 5. the file's other details, in their order.
+/// 4. why side by side shows unified, `unified` before its reason;
+/// 5. the scopes, the innermost before the outer ones;
+/// 6. the file's other details, in their order.
 ///
 /// The scopes and the status keep two gaps apart where both show.
 #[must_use]
@@ -169,30 +177,29 @@ pub fn file_header(
     meter_gap: f32,
     reserved: f32,
 ) -> Option<FileHeader> {
-    // A folder's diff names the folder while the tree has the keys, and the cursor's file
-    // once the diff has them. A folder of one file shows that file's header, as
-    // the file's own diff does. While an offloaded layout has not landed yet, keep the header
-    // blank rather than reporting zero files or no selection.
-    if model.rows.files.is_empty() {
-        return None;
-    }
-    let (shown, context) = match model.folder() {
-        Some(folder) if model.rows.files.len() != 1 => {
-            match model.hunk_section().filter(|_| model.mode == Mode::Diff) {
-                Some(section) => (Shown::File(section), hunk_context(model)),
-                None => (Shown::Folder(folder), Context::default()),
-            }
+    // While an offloaded layout has not landed yet, the header stays blank rather than
+    // reporting zero files or no selection.
+    let section = model.rows.files.get(model.top_file()?)?;
+    // The second row tells of the hunk selected for the reviewer, while the diff has the
+    // keys, wherever the hunk is: where it is not in the file at the top, it names the hunk's
+    // file without the scopes, which would read as that file's.
+    let selected = model.hunk().filter(|_| model.mode == Mode::Diff);
+    let (about, context) = match selected.and(model.hunk_section()) {
+        None => (section, Context::default()),
+        Some(hunk) if hunk.path == section.path => (section, hunk_context(model)),
+        Some(hunk) => {
+            let context = Context {
+                scopes: "",
+                file: Some(in_folder(model, &hunk.path)),
+                ..hunk_context(model)
+            };
+            (hunk, context)
         }
-        _ => (Shown::File(model.rows.files.first()?), hunk_context(model)),
     };
-    let said = said(model, palette, shown);
+    let said = said(model, palette, section, about);
     let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
     let SecondRow { context, status } =
         second_row(palette, &said, context, row.under - reserved, room);
-    let path = match shown {
-        Shown::File(section) => section.path.clone(),
-        Shown::Folder(_) => format!("{}{}", said.dir, said.name),
-    };
     let Said {
         change,
         name,
@@ -208,7 +215,7 @@ pub fn file_header(
         }),
         dir: Piece::new(row.dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
-        path,
+        path: section.path.clone(),
         context,
         status,
         lines: lines
@@ -224,6 +231,15 @@ pub fn file_header(
     })
 }
 
+/// `path` within the folder whose diff shows, which tells apart files of one name in its
+/// subfolders.
+fn in_folder<'a>(model: &Model, path: &'a str) -> &'a str {
+    model
+        .folder()
+        .and_then(|folder| path.strip_prefix(folder)?.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
 /// Between scopes.
 const SCOPE: &str = " › ";
 
@@ -234,20 +250,15 @@ const LABEL: &str = " · ";
 /// its diff shows, which left the breadcrumbs empty or some of its lines plain.
 pub(crate) const HIGHLIGHTING_STOPPED: &str = "highlighting stopped early: CPU budget";
 
-/// What a file header shows: a file or a folder.
-#[derive(Clone, Copy)]
-enum Shown<'a> {
-    File(&'a FileSection),
-    Folder(&'a str),
-}
-
 /// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
-/// says them, its tag, and its review state's badge.
+/// says them, its tag, and its review state's badge; and its file's path within the folder,
+/// where the header names another file.
 #[derive(Debug, Clone, Copy, Default)]
 struct Context<'a> {
     scopes: &'a str,
     tag: Option<&'a str>,
     badge: Option<Badge>,
+    file: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
@@ -256,6 +267,7 @@ impl<'a> Context<'a> {
             scopes: note.scope.as_deref().unwrap_or_default(),
             tag: note.tag.as_deref(),
             badge: note.badge,
+            file: None,
         }
     }
 
@@ -274,7 +286,7 @@ fn hunk_context(model: &Model) -> Context<'_> {
         .unwrap_or_default()
 }
 
-/// What a header says of a file or a folder, before the selected hunk's context.
+/// What a header says of a file, before the selected hunk's context.
 struct Said {
     change: Option<(char, review_core::FileTone)>,
     dir: String,
@@ -298,67 +310,26 @@ impl Said {
     }
 }
 
-/// What a header says of `shown`.
-fn said(model: &Model, palette: &Palette, shown: Shown<'_>) -> Said {
-    let counts = |added: usize, removed: usize| [format!("+{added}"), format!("−{removed}")];
-    let (approved, units) = approval(model, shown);
-    match shown {
-        Shown::File(section) => {
-            let (dir, name) = split_path(&section.path);
-            let lines = section.lines.map(|lines| match lines {
-                1 => "1 line".to_owned(),
-                lines => format!("{lines} lines"),
-            });
-            let counts = counts(section.added, section.removed);
-            Said {
-                change: section
-                    .change
-                    .as_ref()
-                    .map(|change| (change.kind.letter(), change.tone())),
-                dir: dir.to_owned(),
-                name: name.to_owned(),
-                details: file_details(model, palette, section),
-                lines,
-                counts,
-                approved,
-                units,
-            }
-        }
-        Shown::Folder(folder) => {
-            let (dir, name) = split_path(folder.trim_end_matches('/'));
-            let sections = &model.rows.files;
-            let sum = |count: fn(&FileSection) -> usize| sections.iter().map(count).sum::<usize>();
-            let counts = counts(sum(|section| section.added), sum(|section| section.removed));
-            Said {
-                change: None,
-                dir: dir.to_owned(),
-                name: format!("{name}/"),
-                details: vec![Part {
-                    piece: Piece::new(crate::model::plural(sections.len(), "file"), palette.faint),
-                    rank: Rank::Detail,
-                }],
-                lines: None,
-                counts,
-                approved,
-                units,
-            }
-        }
-    }
-}
-
-/// How many of the units `shown` covers are approved, and how many it covers.
-fn approval(model: &Model, shown: Shown<'_>) -> (usize, usize) {
-    match shown {
-        Shown::File(section) => (approved_units(model, &section.units), section.units.len()),
-        Shown::Folder(_) => {
-            let units: Vec<_> = model
-                .rows
-                .files
-                .iter()
-                .flat_map(|section| section.units.iter().copied())
-                .collect();
-            (approved_units(model, &units), units.len())
-        }
+/// What a header says of `section`, with the details of `about`, the file its second row tells
+/// of.
+fn said(model: &Model, palette: &Palette, section: &FileSection, about: &FileSection) -> Said {
+    let (dir, name) = split_path(&section.path);
+    let FileSection { added, removed, .. } = section;
+    Said {
+        change: section
+            .change
+            .as_ref()
+            .map(|change| (change.kind.letter(), change.tone())),
+        dir: dir.to_owned(),
+        name: name.to_owned(),
+        details: file_details(model, palette, about),
+        lines: section.lines.map(|lines| match lines {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        }),
+        counts: [format!("+{added}"), format!("−{removed}")],
+        approved: approved_units(model, &section.units),
+        units: section.units.len(),
     }
 }
 
@@ -431,6 +402,9 @@ struct SecondRow {
 /// piece of the last rank makes way first, and of pieces of one rank the last to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
+    /// The hunk's file, where the header names another, which its status is about, so the
+    /// status never shows without it.
+    File,
     /// What the hunk's review status asks of the reviewer, such as `shown whole`.
     Qualifier,
     /// What kind of change the hunk is, or why it needs review, such as `no sure match to
@@ -498,7 +472,12 @@ fn second_row(
                 rank: Rank::Qualifier,
             },
         });
+    let file_part = context.file.map(|path| Part {
+        piece: Piece::new(path, palette.text),
+        rank: Rank::File,
+    });
     let mut parts: Vec<Part> = scope_parts
+        .chain(file_part)
         .chain(tag_parts)
         .chain(said.details(context.tag).cloned())
         .collect();
@@ -525,7 +504,8 @@ fn second_row(
             parts.remove(last);
             continue;
         }
-        part.piece.text = if part.rank == Rank::Scope(0) {
+        // A path keeps its file name, and the innermost scope its end.
+        part.piece.text = if matches!(part.rank, Rank::File | Rank::Scope(0)) {
             ellipsize_start(&part.piece.text, cells)
         } else {
             ellipsize_end(&part.piece.text, cells)
@@ -906,6 +886,18 @@ mod tests {
     /// The second row of a header for a hunk tagged `tag` under `scopes`, with the status
     /// `parts` of their ranks, fitted to `width` cells, as the row draws it.
     fn ranked(tag: Option<&str>, scopes: &str, parts: &[(&str, Rank)], width: usize) -> String {
+        let context = Context {
+            scopes,
+            tag,
+            badge: Some(Badge::Changed),
+            file: None,
+        };
+        fitted(context, parts, width)
+    }
+
+    /// The second row of a header for the hunk of `context`, with the status `parts` of their
+    /// ranks, fitted to `width` cells, as the row draws it.
+    fn fitted(context: Context<'_>, parts: &[(&str, Rank)], width: usize) -> String {
         let (themes, _) = crate::theme::all(None);
         let Some(theme) = themes.first() else {
             panic!("built-in themes");
@@ -921,11 +913,6 @@ mod tests {
         let said = Said {
             details: parts,
             ..said()
-        };
-        let context = Context {
-            scopes,
-            tag,
-            badge: Some(Badge::Changed),
         };
         let SecondRow { context, status } =
             second_row(&palette, &said, context, float(width), room(0.0));
@@ -1003,6 +990,34 @@ mod tests {
         assert_eq!(row(41), "same as revision 54 · reopened in between");
         assert_eq!(row(30), "same as… · reopened in between");
         assert_eq!(row(20), " reopened in between");
+    }
+
+    /// A hunk in another file than the header's names its file's path within the folder
+    /// before its status, and the path outlasts the status, cut at its start, so the status
+    /// never shows without the file it is about.
+    #[test]
+    fn a_hunk_elsewhere_names_its_file_before_its_status() {
+        let context = Context {
+            tag: Some("changed since revision 1 · shown whole"),
+            badge: Some(Badge::Changed),
+            file: Some("server/mod.rs"),
+            ..Context::default()
+        };
+        let row = |width| fitted(context, &[("moved code", Rank::Detail)], width);
+        assert_eq!(
+            row(67),
+            "server/mod.rs · changed since revision 1 · shown whole · moved code"
+        );
+        assert_eq!(
+            row(54),
+            "server/mod.rs · changed since revision 1 · shown whole"
+        );
+        assert_eq!(row(40), "server/mod.rs · changed s… · shown whole");
+        assert_eq!(row(27), "server/mod.rs · shown whole");
+        assert_eq!(row(20), "server/mod.rs · sho…");
+        assert_eq!(row(14), " server/mod.rs");
+        assert_eq!(row(10), "…er/mod.rs");
+        assert_eq!(row(3), "…rs");
     }
 
     /// Why side by side shows unified is said as long as `unified` fits, before the scopes and
