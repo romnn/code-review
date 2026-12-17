@@ -1681,15 +1681,26 @@ it, muted, so it never reads as code.
   either view, so its bar runs along it alone; the file's header gives its label, and its
   meter counts units. A change is followed as the engine made it, its lines and bytes, so the
   selection, a file's remembered place, a view switch and a capture that moves its unit keep
-  it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes and label
-  under the path (`impl Ledger › fn apply_batch`), what its header would say.
+  it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes
+  under the path (`impl Ledger › fn apply_batch`) and its label at the right, what its header
+  would say.
   The path is how the reviewer knows which file they are in, since the tree may show it
   folded and shortened, so the header gives it a row of its own, as an editor's tab sits over
   its breadcrumbs: the file's length, the line counts, then the meter make way for it, and only
-  a path too long for its row alone shortens its middle folders. The scopes and the label take
-  the second row, under the path, the outer scopes giving way to `… ›`, outermost first, and the
-  details follow them. The header is always two rows, so the diff never moves as files and
-  hunks come and go.
+  a path too long for its row alone shortens its middle folders. The second row has the scopes
+  under the path, the outer ones faint, and at the right, ending under the meter, the status:
+  the label, then the file's details (a rename, a move, reformatting, why side by side shows
+  unified), each part in italics in the color of what it means, orange for a change since
+  review, the move's purple, the rename's cyan, the text's color for reformatting and noise,
+  with a faint ` · ` between them, the scopes and the status two gaps apart. Where the row runs
+  short, its pieces make way by one list of ranks, the last first, each cut at its end (an
+  innermost scope at its start) where two cells or more of it stay and dropped otherwise: what
+  the hunk's review status asks of the reviewer (`shown whole`, `reopened in between`), then
+  what kind of change it is (`no sure match to revision 54`), then `unified` and why, then the
+  scopes, the innermost before the outer ones, and last the file's other details. review-ui
+  fits the row once, to the width the front end leaves it, and the front ends draw its pieces
+  as they come. The header is always two rows, so the diff
+  never moves as files and hunks come and go.
   A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
   and so does a change without lines, such as a mode change. `hunks` is the view described
   under the visual grammar below: each hunk under its header with a few unchanged lines around

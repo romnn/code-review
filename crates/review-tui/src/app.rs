@@ -2882,6 +2882,17 @@ mod tests {
         base: &[(&str, &str)],
         files: &[(&str, &str)],
     ) -> (App, Receiver<Message>) {
+        scratch_moving(dir, base, &[], files)
+    }
+
+    /// The app over a review of a branch that moves `moves`' files, from and to paths, then
+    /// writes `files` over `base`'s, in a new repository under `dir`, as [`demo`] opens it.
+    fn scratch_moving(
+        dir: &std::path::Path,
+        base: &[(&str, &str)],
+        moves: &[(&str, &str)],
+        files: &[(&str, &str)],
+    ) -> (App, Receiver<Message>) {
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
@@ -2914,6 +2925,10 @@ mod tests {
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "--allow-empty", "-m", "base"]);
         git(&["checkout", "--quiet", "-b", "feature"]);
+        for &(from, to) in moves {
+            std::fs::create_dir_all(repo.join(to).parent().unwrap()).unwrap();
+            git(&["mv", from, to]);
+        }
         write(files);
         git(&["add", "--all"]);
         git(&["commit", "--quiet", "-m", "head"]);
@@ -2928,6 +2943,54 @@ mod tests {
         .unwrap();
         review.refresh().unwrap();
         app_over(review)
+    }
+
+    /// The header's second row as the terminal draws it: the status ends in the header's last
+    /// cell before its padding at every width, and a wide character its cut would split
+    /// leaves its cell blank rather than spilling past the edge.
+    #[test]
+    fn the_header_status_ends_at_the_edge_whatever_it_cuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = scratch_moving(
+            dir.path(),
+            &[("old/設計書.md", "plan\n")],
+            &[("old/設計書.md", "docs/設計書.md")],
+            &[],
+        );
+        // The cells of the header's second row at `columns`, the last its padding.
+        let mut row_at = |columns: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(columns, 20)).unwrap();
+            settle(&mut app, &receiver, &mut terminal);
+            app.update(|model| model.show_file("docs/設計書.md"));
+            settle(&mut app, &receiver, &mut terminal);
+            let header = app.panes.unwrap().header;
+            let buffer = terminal.backend().buffer();
+            (header.x..header.right())
+                .filter_map(|x| buffer.cell((x, header.y + 1)))
+                .map(|cell| cell.symbol().to_owned())
+                .collect::<Vec<_>>()
+        };
+        // The cells before the padding, ending with `end`.
+        let ends_with = |cells: &[String], end: &[&str]| {
+            let Some((padding, shown)) = cells.split_last() else {
+                return false;
+            };
+            padding == " "
+                && shown.ends_with(&end.iter().map(|&cell| cell.to_owned()).collect::<Vec<_>>())
+        };
+        // Whole, the rename ends at the edge.
+        let wide = row_at(100);
+        assert!(ends_with(&wide, &["m", "d"]), "{wide:?}");
+        assert!(wide.concat().contains("renamed from old/設"), "{wide:?}");
+        // Cut after a wide character, the `…` takes the last cell.
+        let cut = row_at(40);
+        assert!(ends_with(&cut, &["書", " ", "…"]), "{cut:?}");
+        // Cut where it would split `設`, the `…` still takes the last cell, right after the
+        // folder, and the glyph shows nowhere.
+        let split = row_at(33);
+        assert!(ends_with(&split, &["/", "…"]), "{split:?}");
+        assert!(!split.concat().contains('設'), "{split:?}");
     }
 
     /// A double click on a value that shows shortened copies it whole, and so does a drag over

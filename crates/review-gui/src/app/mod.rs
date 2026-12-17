@@ -1449,4 +1449,75 @@ mod frame_tests {
                 .unwrap();
         });
     }
+
+    /// A changed PDF's header ends its second row with the `View pages` button, and the model
+    /// fits the status to what the button leaves, wide or narrow, so the status never runs
+    /// into it.
+    #[cfg(feature = "pdf")]
+    #[gpui::test]
+    fn the_header_status_leaves_the_pages_button_its_room(cx: &mut TestAppContext) {
+        use review_ui::paint::header::file_header;
+        use review_ui::paint::{Piece, Room};
+
+        use super::render::{GRID, HeaderRoom, Pages};
+
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file("web/manual.pdf");
+                        model.mode = Mode::Diff;
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("web/manual.pdf"));
+        // The PDF's pages are read in the background before the button offers them.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !cx.read(|cx| window.read(cx).is_ok_and(|app| app.shows_pdf())) {
+            assert!(Instant::now() < deadline, "the PDF's pages are read");
+            cx.run_until_parked();
+            frame(cx, handle);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for width in [1000.0, 700.0] {
+            cx.simulate_window_resize(handle, size(px(width), px(400.)));
+            frame(cx, handle);
+            cx.update(|cx| {
+                window
+                    .update(cx, |app, _, _| {
+                        let HeaderRoom {
+                            room,
+                            pages,
+                            reserved,
+                        } = app.header_room();
+                        let Some(Pages { width: button, .. }) = pages else {
+                            panic!("a changed PDF's header offers its pages");
+                        };
+                        assert_eq!(reserved, button + room.gap);
+                        let header = file_header(app, &app.palette(), room, GRID * 2.0, reserved)
+                            .expect("the PDF's header shows");
+                        let text = |pieces: &[Piece]| {
+                            pieces
+                                .iter()
+                                .map(|piece| piece.text.as_str())
+                                .collect::<String>()
+                        };
+                        assert_eq!(text(&header.status), "PDF");
+                        let Room { budget, cell, gap } = room;
+                        let status = review_ui::scroll::float(
+                            review_ui::paint::display::display_width(&text(&header.status)),
+                        ) * cell;
+                        // The second row starts after the change kind, where the path does.
+                        assert!(status + reserved <= budget - (cell + gap));
+                    })
+                    .unwrap();
+            });
+        }
+    }
 }

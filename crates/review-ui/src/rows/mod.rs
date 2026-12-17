@@ -1838,7 +1838,7 @@ fn header_tag(view: &Source<'_>, unit: UnitId, folds: &Folds) -> Option<String> 
                 format!("changed since flagged in revision {since} · shown whole")
             }
             Some(SinceReviewed::Whole(Reopened::SameCode)) => {
-                format!("same as revision {since}, reopened in between")
+                format!("same as revision {since} · reopened in between")
             }
             _ => format!("changed since revision {since}"),
         });

@@ -195,6 +195,22 @@ fn gutter(number: Piece, bar: Option<Hsla>, width: f32) -> Div {
 /// shows.
 const TREE_ROW: &str = "tree-row";
 
+/// The room a file header lays out in; see [`ReviewApp::header_room`].
+pub(super) struct HeaderRoom {
+    /// The diff pane's width within its padding, with the window's text cell and gap.
+    pub(super) room: Room,
+    /// The `View pages` button at the second row's end, if it shows.
+    pub(super) pages: Option<Pages>,
+    /// What the button takes of the second row, its gap included.
+    pub(super) reserved: f32,
+}
+
+/// A `View pages` button and the width it takes.
+pub(super) struct Pages {
+    pub(super) label: &'static str,
+    pub(super) width: f32,
+}
+
 /// Receives the visible range from a list when it paints.
 pub(super) struct RowCoverage(Rc<FrameCell<Range<usize>>>);
 
@@ -891,19 +907,40 @@ impl ReviewApp {
             )
     }
 
-    /// The selected file's header: on its first row its change kind, path and progress, and
-    /// on its second the selected hunk's scopes and the file's details, under the path, with a
-    /// changed PDF's `View pages` button at its end, so the button never takes the path's room.
-    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = self.palette();
+    /// The room the file header lays out in, and the `View pages` button its second row ends
+    /// with while a changed PDF's text shows, from where its pages open in the viewer as `P`
+    /// opens them.
+    pub(super) fn header_room(&self) -> HeaderRoom {
         let cell = self.sizes().ui_cell();
         let gap = GRID * 3.0;
-        // The diff pane's width within its padding.
-        let room = Room {
-            budget: self.diff_width - GRID * 6.0,
-            cell,
-            gap,
-        };
+        let pages = (self.shows_pdf() && !self.viewing_pages()).then(|| Pages {
+            label: "View pages",
+            width: super::pages::view_pages_width("View pages", cell),
+        });
+        HeaderRoom {
+            // The diff pane's width within its padding.
+            room: Room {
+                budget: self.diff_width - GRID * 6.0,
+                cell,
+                gap,
+            },
+            reserved: pages.as_ref().map_or(0.0, |pages| pages.width + gap),
+            pages,
+        }
+    }
+
+    /// The selected file's header: on its first row its change kind, path and progress, and
+    /// on its second the selected hunk's scopes under the path and its status at the right,
+    /// with a changed PDF's `View pages` button at its end, so the button never takes the
+    /// path's room.
+    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = self.palette();
+        let HeaderRoom {
+            room,
+            pages,
+            reserved,
+        } = self.header_room();
+        let Room { cell, gap, .. } = room;
         let bar = self.sizes().bar();
         let piece = |row, piece| self.around_piece(Pane::Header, row, piece);
         let path = |piece, whole| self.value_piece(Pane::Header, 0, piece, Some(whole));
@@ -923,7 +960,7 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
-        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
+        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0, reserved) else {
             return header
                 .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))))
                 .child(row(1));
@@ -958,23 +995,29 @@ impl ReviewApp {
             });
         // The second row starts where the path does.
         let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
-        let second = row(1)
+        // The model fitted the second row: the scopes from under the path, then the status
+        // ending a gap before the button. Its pieces sit side by side without the rows' gaps,
+        // so nothing takes room the model did not count.
+        let pieces = |pieces: Vec<Piece>| {
+            pieces
+                .into_iter()
+                .map(|part| piece(1, ink::shown_text(part)).flex_none())
+        };
+        let second = h_flex()
+            .flex_1()
+            .min_h_0()
             .pl(px(GRID * 3.0 + indent))
-            .children(file.scope.map(|scope| {
-                piece(1, ink::shown_text(scope))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis_start()
-            }))
-            .children(
-                (!file.details.text.is_empty())
-                    .then(|| piece(1, file.details).flex_1().min_w_0().truncate()),
-            )
-            // A changed PDF's pages open in the viewer from here, as `P` opens them.
-            .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
-                super::pages::view_pages_button("View pages", &colors, cx)
-                    .ml_auto()
+            .pr(px(GRID * 3.0))
+            .whitespace_nowrap()
+            .child(self.around_row(Pane::Header, 1))
+            .children(pieces(file.context))
+            .child(div().flex_1())
+            .children(pieces(file.status))
+            .children(pages.map(|Pages { label, width }| {
+                super::pages::view_pages_button(label, &colors, cx)
                     .flex_none()
+                    .w(px(width))
+                    .ml(px(gap))
             }));
         header
             .bg(to_gpui(colors.surface))

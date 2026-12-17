@@ -65,6 +65,48 @@ pub fn display_width(text: &str) -> usize {
     cells
 }
 
+/// `text` as it shows, cut to `cells` with `…` at its end when it is wider; it keeps only whole
+/// glyphs, so a wide character that does not fit leaves its cell empty.
+#[must_use]
+pub fn ellipsize_end(text: &str, cells: usize) -> String {
+    let shown = DisplayLine::new(text);
+    if shown.width() <= cells {
+        return shown.text().to_owned();
+    }
+    let Some(room) = cells.checked_sub(1) else {
+        return String::new();
+    };
+    let mut kept: String = shown
+        .glyphs()
+        .take_while(|glyph| glyph.cell + glyph.cells <= room)
+        .map(|glyph| glyph.text)
+        .collect();
+    kept.push('…');
+    kept
+}
+
+/// `text` as it shows, cut to `cells` with `…` at its start when it is wider, as a path keeps
+/// its end; it keeps only whole glyphs, as [`ellipsize_end`] does.
+#[must_use]
+pub fn ellipsize_start(text: &str, cells: usize) -> String {
+    let shown = DisplayLine::new(text);
+    let width = shown.width();
+    if width <= cells {
+        return shown.text().to_owned();
+    }
+    let Some(room) = cells.checked_sub(1) else {
+        return String::new();
+    };
+    let mut kept = String::from("…");
+    kept.extend(
+        shown
+            .glyphs()
+            .skip_while(|glyph| glyph.cell < width - room)
+            .map(|glyph| glyph.text),
+    );
+    kept
+}
+
 /// `text` as it shows, cut to `cells` with `…` in its middle when it is wider, so both its
 /// start and its end show, as a file name keeps its extension.
 ///
@@ -673,6 +715,20 @@ mod tests {
         assert_eq!(ellipsize_middle("ab漢字cd.rs", 6), "ab…rs");
         // Control characters count as the caret notation they show as.
         assert_eq!(ellipsize_middle("a\u{1b}bcdefgh", 6), "a^[…gh");
+    }
+
+    /// Text that does not fit is cut with an ellipsis at its end, or at its start for a path,
+    /// keeping whole glyphs; no room shows nothing.
+    #[test]
+    fn text_is_cut_at_either_end() {
+        assert_eq!(ellipsize_end("src/engine.rs", 8), "src/eng…");
+        assert_eq!(ellipsize_end("short", 8), "short");
+        assert_eq!(ellipsize_start("src/engine.rs", 8), "…gine.rs");
+        assert_eq!(ellipsize_end("wide", 0), "");
+        assert_eq!(ellipsize_start("wide", 0), "");
+        // `漢` takes the third and fourth cells: past two cells it does not fit.
+        assert_eq!(ellipsize_end("ab漢字", 4), "ab…");
+        assert_eq!(ellipsize_start("漢字ab", 4), "…ab");
     }
 
     /// The rows `line` wraps onto at `cells`, as text.

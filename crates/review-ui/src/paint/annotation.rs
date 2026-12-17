@@ -76,7 +76,7 @@ pub struct HunkHeader {
     pub background: Hsla,
     /// The review state's glyph, in the sign column.
     pub glyph: Piece,
-    /// The scopes around the hunk, such as `impl Ledger › fn apply`.
+    /// The scopes around the hunk, such as `impl Ledger › fn apply`, in bold.
     pub scope: Option<Scope>,
     /// The lines it covers, such as `L27–29`: quiet text on the header's own background,
     /// [`TAG_GAP_CELLS`] apart from the scopes before it, as the tag is.
@@ -86,8 +86,8 @@ pub struct HunkHeader {
     pub tag: Option<Piece>,
 }
 
-/// A hunk header's scopes, in bold: the outer ones faint and cut first when space runs out,
-/// the innermost bright.
+/// A hunk's scopes, split so the innermost reads brightest: the outer ones faint and cut first
+/// when space runs out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scope {
     /// The outer scopes with the separator after them, such as `impl Ledger › `.

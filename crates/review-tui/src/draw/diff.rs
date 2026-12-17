@@ -727,8 +727,9 @@ fn hunk_header(
 }
 
 /// The selected file's header: its change kind, its path with the directory cut first, then
-/// its line counts and its progress meter at the right edge when they fit, and under the path
-/// the selected hunk's scopes and the details. Returns where the path shows.
+/// its line counts and its progress meter at the right edge when they fit, and on the second
+/// row the selected hunk's scopes under the path and its status at the right edge. Returns
+/// where the path shows.
 pub fn file_header(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -748,6 +749,7 @@ pub fn file_header(
             gap: f32::from(HEADER_GAP),
         },
         1.0,
+        0.0,
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;
@@ -764,8 +766,8 @@ pub fn file_header(
         dir,
         name,
         path: whole,
-        scope,
-        details,
+        context,
+        status,
         lines,
         counts,
         meter,
@@ -815,25 +817,29 @@ pub fn file_header(
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
     let cells = path_at..at;
-    // The second row, under the path: the scopes, then the details.
-    let y = y + 1;
-    if y < area.bottom() {
-        let mut at = path_at;
-        if let Some(scope) = &scope {
-            let room = right.saturating_sub(at);
-            let shown = ellipsize_start(&scope.text, room);
-            at += painter.text(at, y, room, &shown, Brush::piece(scope, surface)) + HEADER_GAP;
-        }
-        if !details.text.is_empty() && at < right {
-            let shown = ellipsize_end(&details.text, right - at);
-            painter.text(at, y, right - at, &shown, Brush::piece(&details, surface));
-        }
+    if area.height > 1 {
+        let row = Rect::new(path_at, y + 1, right.saturating_sub(path_at), 1);
+        second_row(painter, row, &context, &status, surface);
     }
     Some(ValueCells {
         y: area.y,
         cells,
         whole,
     })
+}
+
+/// The file header's second row in `row`, as the model fitted it: the scopes from its start
+/// and the status ending at its end.
+fn second_row(painter: &mut Painter<'_>, row: Rect, context: &[Piece], status: &[Piece], bg: Rgba) {
+    let status_width = status.iter().map(|piece| width(&piece.text)).sum::<u16>();
+    let mut draw = |start: u16, pieces: &[Piece]| {
+        let mut at = start;
+        for piece in pieces {
+            at += painter.piece(at, row.y, row.right().saturating_sub(at), piece, bg);
+        }
+    };
+    draw(row.x, context);
+    draw(row.right().saturating_sub(status_width).max(row.x), status);
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

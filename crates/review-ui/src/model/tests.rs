@@ -6468,7 +6468,7 @@ fn the_file_header_says_how_long_the_file_is() {
             cell: 1.0,
             gap: 1.0,
         };
-        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap()
     };
     let engine = include_str!("../../../review-core/demo/trees/head-1/src/engine.rs");
     let wide = header(200.0);
@@ -6492,6 +6492,21 @@ fn the_file_header_says_how_long_the_file_is() {
     );
 }
 
+/// What a file header's status says.
+fn header_status(header: &crate::paint::header::FileHeader) -> String {
+    header
+        .status
+        .iter()
+        .map(|piece| piece.text.as_str())
+        .collect()
+}
+
+/// What a file header's second row says under its path, its scopes.
+fn context_text(header: &crate::paint::header::FileHeader) -> Option<String> {
+    let said: String = header.context.iter().map(|piece| piece.text.as_str()).collect();
+    (!said.is_empty()).then_some(said)
+}
+
 /// The header of a file whose every hunk is reformatted only says so once, in the selected
 /// hunk's tag, not again in the file's details.
 #[test]
@@ -6507,14 +6522,13 @@ fn the_file_header_names_a_reformatted_file_once() {
         gap: 1.0,
     };
     let header =
-        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0)
+        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0, 0.0)
             .unwrap();
-    let scope = header.scope.map(|scope| scope.text).unwrap_or_default();
-    let said = format!("{scope} {}", header.details.text);
+    let said = header_status(&header);
     assert_eq!(said.matches("reformatted only").count(), 1, "{said}");
     assert!(
-        scope.ends_with("reformatted only · auto-approved"),
-        "the hunk's tag still shows: {scope}"
+        said.starts_with("reformatted only · auto-approved"),
+        "the hunk's tag still shows: {said}"
     );
 }
 
@@ -6823,10 +6837,8 @@ fn header_details(model: &Model) -> String {
         gap: 1.0,
     };
     let palette = crate::paint::Palette::of(model);
-    crate::paint::header::file_header(model, &palette, room, 1.0)
-        .unwrap()
-        .details
-        .text
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0);
+    header_status(&header.unwrap())
 }
 
 /// `completion`, a highlight job's, as if every version it highlighted ran out of its CPU
@@ -13213,6 +13225,7 @@ fn a_folder_match_opens_its_own_file() {
                 gap: 1.0,
             },
             1.0,
+            0.0,
         )
         .unwrap();
         assert_eq!(header.name.text, "b.rs");
@@ -13791,10 +13804,10 @@ fn tab_on_a_folder_focuses_its_diff() {
             gap: 1.0,
         };
         let palette = crate::paint::Palette::of(model);
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0).unwrap();
+        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
         (
             format!("{}{}", header.dir.text, header.name.text),
-            header.scope.map(|scope| scope.text),
+            context_text(&header),
         )
     };
     assert_eq!(
@@ -15158,7 +15171,7 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
             gap: 1.0,
         };
         let palette = crate::paint::Palette::of(model);
-        crate::paint::header::file_header(model, &palette, room, 1.0).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap()
     };
     let file_headers = |model: &Model| {
         model
@@ -15176,7 +15189,11 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     let shown = header(model);
     assert_eq!(shown.dir.text, "src/generated/");
     assert_eq!(shown.name.text, "schema.rs");
-    assert!(!shown.details.text.contains("file"), "{:?}", shown.details);
+    assert!(
+        !header_status(&shown).contains("file"),
+        "{:?}",
+        shown.status
+    );
     assert_eq!(file_headers(model), 0);
 
     let folder = folder_at(host.model(), "android");
@@ -15185,7 +15202,7 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
     assert_eq!(model.folder(), Some("android"));
     let shown = header(model);
     assert_eq!(shown.name.text, "android/");
-    assert_eq!(shown.details.text, "2 files");
+    assert_eq!(header_status(&shown), "2 files");
     assert_eq!(file_headers(model), 2);
 }
 
@@ -16558,7 +16575,7 @@ fn the_file_meter_counts_units_not_changes() {
             cell: 1.0,
             gap: 1.0,
         };
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0).unwrap();
+        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
         header.meter.unwrap().counts.text.trim().to_owned()
     };
     assert_eq!(meter(&host), "0/1");
@@ -16679,8 +16696,8 @@ fn a_changed_image_compares_its_versions() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
-    assert_eq!(header.details.text, "PNG");
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0).unwrap();
+    assert_eq!(header_status(&header), "PNG");
 
     // The toggle draws the head with its changed pixels tinted, and draws it plain again.
     host.dispatch(Action::ToggleChangedPixels);
@@ -17100,8 +17117,8 @@ fn a_changed_pdf_shows_its_pages() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0).unwrap();
-    assert_eq!(header.details.text, "PDF");
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0).unwrap();
+    assert_eq!(header_status(&header), "PDF");
     assert!(host.model().comparison().is_none());
     assert!(host.model().awaited_pair().is_none());
 
@@ -18975,7 +18992,7 @@ fn the_file_header_keeps_its_columns_across_promotion() {
             cell: 1.0,
             gap: 2.0,
         };
-        file_header(model, &crate::paint::Palette::of(model), room, 1.0).expect("a file shows")
+        file_header(model, &crate::paint::Palette::of(model), room, 1.0, 0.0).expect("a file shows")
     };
     // Where each part of the right side starts, counted from the right edge, as the front ends
     // lay them out: the file's length, the line counts, then the meter's bar and its counts.
@@ -22160,7 +22177,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
         gap: 1.0,
     };
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0),
         None,
         "an offloaded file stays blank in the header until its rows land"
     );
@@ -22201,7 +22218,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0),
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0),
         None,
         "an offloaded folder never reports zero files before its rows land"
     );
@@ -22215,9 +22232,9 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0)
+    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0)
         .expect("folder header shows once laid out");
-    assert_eq!(header.details.text, "16 files");
+    assert_eq!(header_status(&header), "16 files");
 }
 
 /// A background layout completion is rejected if ANY dimension of its full request key changed
