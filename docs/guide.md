@@ -88,8 +88,14 @@ cargo install --locked --git https://github.com/romnn/code-review review-cli
 ```
 
 The build fetches the tree-sitter grammars and Helix queries it highlights with from upstream, at
-the commits Helix pins, so it needs `git`, a C and C++ compiler, and network. The pinned
-[pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carries the PDF module.
+the commits Helix pins, so it needs `git`, a C and C++ compiler, and network. They come through
+[illumine](https://github.com/romnn/illumine), whose build script caches them in its checkout
+under Cargo's home, where a later build with `CARGO_NET_OFFLINE=true` finds them without network.
+For a build that never has network, prepare them with illumine's
+`task grammars:fetch -- --into <dir>` and point `ILLUMINE_GRAMMARS_DIR` at that directory, as an
+absolute path.
+
+The pinned [pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carries the PDF module.
 `--no-default-features` disables PDF support. In that build, a PDF's row says the preview is
 unavailable.
 
@@ -99,11 +105,12 @@ Wayland, a Vulkan driver, `libxkbcommon` and `fontconfig`.
 
 ## Third-party licenses
 
-Syntax highlighting embeds third-party definitions under their own licenses: tree-sitter
-grammars, the tree-sitter queries of [Helix](https://github.com/helix-editor/helix) (MPL-2.0),
-embedded unmodified at the commit `crates/review-languages/languages.toml` names, Jinja queries
-derived from the Jinja grammar's (Apache-2.0), and the syntaxes the
-[bat](https://github.com/sharkdp/bat) project curates. Their notices are collected in
+Syntax highlighting, through [illumine](https://github.com/romnn/illumine), embeds third-party
+work under its own licenses: the tree-sitter runtime and grammars, the tree-sitter queries of
+[Helix](https://github.com/helix-editor/helix) (MPL-2.0), embedded unmodified at the commit
+illumine's `languages.toml` names, tree-house (MPL-2.0), Jinja queries derived from the Jinja
+grammar's (Apache-2.0), the syntaxes the [bat](https://github.com/sharkdp/bat) project
+curates, and the palettes the built-in themes color code with. Their notices are collected in
 [THIRD-PARTY-SYNTAXES](../THIRD-PARTY-SYNTAXES), which release archives ship next to `cr`. All
 release archives also ship [THIRD-PARTY-PDFIUM](../THIRD-PARTY-PDFIUM), which holds the notices
 for the PDF sandbox, its bundled Droid Sans Fallback font and the libraries it links.

@@ -3769,6 +3769,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "illumine"
+version = "0.3.1"
+source = "git+https://github.com/romnn/illumine?tag=v0.3.1#49b81a8859ca3df1f1a8e0af91d2306fa4eda36d"
+dependencies = [
+ "cc",
+ "illumine-grammar-sources",
+ "indoc",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "ropey 1.6.1",
+ "serde",
+ "syn 3.0.10",
+ "syntect",
+ "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
+ "tree-house",
+ "tree-sitter-go",
+ "tree-sitter-json",
+ "tree-sitter-language",
+ "tree-sitter-md",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-typescript",
+ "two-face",
+]
+
+[[package]]
+name = "illumine-grammar-sources"
+version = "0.3.1"
+source = "git+https://github.com/romnn/illumine?tag=v0.3.1#49b81a8859ca3df1f1a8e0af91d2306fa4eda36d"
+dependencies = [
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "sha1_smol",
+ "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6763,20 +6806,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "review-grammar-sources"
-version = "0.3.0"
-dependencies = [
- "indoc",
- "regex",
- "rustix 1.1.6",
- "serde",
- "sha1_smol",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.1+spec-1.1.0",
-]
-
-[[package]]
 name = "review-gui"
 version = "0.3.0"
 dependencies = [
@@ -6793,22 +6822,6 @@ dependencies = [
  "serde_json",
  "wayland-client",
  "wayland-protocols-wlr",
-]
-
-[[package]]
-name = "review-languages"
-version = "0.3.0"
-dependencies = [
- "cc",
- "indoc",
- "prettyplease",
- "proc-macro2",
- "quote",
- "review-grammar-sources",
- "syn 3.0.10",
- "thiserror 2.0.21",
- "tree-sitter",
- "tree-sitter-language",
 ]
 
 [[package]]
@@ -6841,6 +6854,7 @@ version = "0.3.0"
 dependencies = [
  "clap",
  "color-eyre",
+ "illumine",
  "image",
  "indoc",
  "notify",
@@ -6848,29 +6862,15 @@ dependencies = [
  "parking_lot 0.13.0",
  "pdfium-wasm",
  "png 0.18.1",
- "regex",
  "review-core",
- "review-languages",
- "ropey 1.6.1",
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "syntect",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.1+spec-1.1.0",
  "toml_edit 0.25.19+spec-1.1.0",
  "tracing",
- "tree-house",
- "tree-sitter-go",
- "tree-sitter-json",
- "tree-sitter-language",
- "tree-sitter-md",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-typescript",
- "two-face",
  "unicode-segmentation",
  "unicode-width",
 ]

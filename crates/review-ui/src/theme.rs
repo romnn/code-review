@@ -1,6 +1,10 @@
 //! Themes as data: semantic colors for the window, the review states, change kinds, the diff and
 //! syntax, read from TOML files. The built-in themes live in `themes/`, each citing the palette
 //! it comes from; more can be dropped into `$XDG_CONFIG_HOME/code-review/themes/`.
+//!
+//! A built-in theme's code colors, its background, text, faint text and syntax colors, are
+//! those of illumine's palette of its name, and its file holds only cr's own colors.
+//! A user theme holds all of its colors.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -150,7 +154,7 @@ pub struct Theme {
     pub kind: Kind,
     /// The diff's colors.
     pub diff: Diff,
-    /// Syntax colors by highlight tone; a missing tone keeps the text color.
+    /// Syntax colors by highlight tone's key; a missing tone keeps the text color.
     pub syntax: BTreeMap<String, Hsla>,
 }
 
@@ -162,6 +166,31 @@ impl Theme {
     /// Returns a description of what is wrong: bad TOML, a missing role or a bad color.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|err| err.message().to_owned())?;
+        Self::from_file(&file)
+    }
+
+    /// Parses the file of a built-in theme, completed with the code colors of illumine's palette
+    /// of its name.
+    fn built_in(text: &str) -> Result<Self, String> {
+        let mut file: File = toml::from_str(text).map_err(|err| err.message().to_owned())?;
+        let palette = illumine::Palette::named(&file.name)
+            .ok_or_else(|| format!("illumine has no palette called {}", file.name))?;
+        for (key, color) in [
+            ("background", palette.background),
+            ("text", palette.text),
+            ("faint", palette.faint),
+        ] {
+            file.ui.insert(key.to_owned(), color.to_string());
+        }
+        file.syntax = Tone::ALL
+            .into_iter()
+            .filter_map(|tone| Some((tone.key().to_owned(), palette.color(tone)?.to_string())))
+            .collect();
+        Self::from_file(&file)
+    }
+
+    /// The theme `file` describes.
+    fn from_file(file: &File) -> Result<Self, String> {
         let get = |section: &BTreeMap<String, String>, table: &str, key: &str| {
             let value = section
                 .get(key)
@@ -248,33 +277,10 @@ impl Theme {
     /// The color of a syntax tone, or `None` for the text color.
     #[must_use]
     pub fn syntax(&self, tone: Tone) -> Option<Hsla> {
-        let key = match tone {
-            Tone::Plain => return None,
-            Tone::Keyword => "keyword",
-            Tone::Function => "function",
-            Tone::Type => "type",
-            Tone::String => "string",
-            Tone::Constant => "constant",
-            Tone::Comment => "comment",
-            Tone::Parameter => "parameter",
-            Tone::Attribute => "attribute",
-            Tone::Operator => "operator",
-            Tone::Punctuation => "punctuation",
-            Tone::Property => "property",
-            Tone::Special => "special",
-            Tone::Tag => "tag",
-            Tone::Escape => "escape",
-            Tone::Heading => "heading",
-            Tone::Emphasis => "emphasis",
-            Tone::Strong => "strong",
-            Tone::Link => "link",
-            Tone::Raw => "raw",
-            Tone::List => "list",
-            Tone::Quote => "quote",
-            Tone::Inserted => "inserted",
-            Tone::Deleted => "deleted",
-        };
-        self.syntax.get(key).copied()
+        if tone == Tone::Plain {
+            return None;
+        }
+        self.syntax.get(tone.key()).copied()
     }
 }
 
@@ -333,7 +339,7 @@ fn color(text: &str) -> Option<Hsla> {
 pub fn all(user_dir: Option<&Path>) -> (Vec<Theme>, Vec<String>) {
     let mut themes: Vec<Theme> = BUILT_IN
         .iter()
-        .filter_map(|text| Theme::parse(text).ok())
+        .filter_map(|text| Theme::built_in(text).ok())
         .collect();
     let mut problems = Vec::new();
     let mut paths: Vec<_> = user_dir
@@ -372,7 +378,7 @@ mod tests {
     /// lazygit marks a partly staged file.
     #[test]
     fn partly_reviewed_defaults_to_the_note_yellow() {
-        let carbonfox = Theme::parse(BUILT_IN[0]).unwrap();
+        let carbonfox = Theme::built_in(BUILT_IN[0]).unwrap();
         assert_eq!(carbonfox.review.partial, carbonfox.ui.note);
         let own = BUILT_IN[0].replace(
             "[review]\n",
@@ -381,7 +387,7 @@ mod tests {
                 partial = "#ff8800"
             "##},
         );
-        let own = Theme::parse(&own).unwrap();
+        let own = Theme::built_in(&own).unwrap();
         assert_eq!(own.review.partial, Hsla::from(rgb(0x00ff_8800)));
     }
 
@@ -391,7 +397,7 @@ mod tests {
     fn built_in_themes_are_complete() {
         assert_eq!(BUILT_IN.len(), 15);
         for text in BUILT_IN {
-            let theme = Theme::parse(text).unwrap();
+            let theme = Theme::built_in(text).unwrap();
             for tone in Tone::ALL.into_iter().filter(|tone| *tone != Tone::Plain) {
                 assert!(
                     theme.syntax(tone).is_some(),
@@ -419,7 +425,7 @@ mod tests {
     #[test]
     fn text_reads_on_every_surface() {
         for text in BUILT_IN {
-            let theme = Theme::parse(text).unwrap();
+            let theme = Theme::built_in(text).unwrap();
             assert!(
                 contrast(theme.ui.text, theme.ui.background) >= CODE,
                 "{} text",
@@ -457,7 +463,7 @@ mod tests {
         const CHROMA: f32 = 0.045;
         let mut strays = Vec::new();
         for text in BUILT_IN {
-            let theme = Theme::parse(text).unwrap();
+            let theme = Theme::built_in(text).unwrap();
             let (review, kind, diff) = (&theme.review, &theme.kind, &theme.diff);
             let meanings = [
                 ("note", theme.ui.note, YELLOW),
@@ -495,7 +501,7 @@ mod tests {
     fn meanings_reach_their_floors() {
         let mut short = Vec::new();
         for text in BUILT_IN {
-            let theme = Theme::parse(text).unwrap();
+            let theme = Theme::built_in(text).unwrap();
             let (ui, review, kind, diff) = (&theme.ui, &theme.review, &theme.kind, &theme.diff);
             let floors = [
                 ("note", ui.note, ui.band, LEGIBLE),
@@ -546,7 +552,7 @@ mod tests {
         assert!(small(blue, olive) < APART, "solarized's blue and olive");
         let mut close = Vec::new();
         for text in BUILT_IN {
-            let theme = Theme::parse(text).unwrap();
+            let theme = Theme::built_in(text).unwrap();
             let kind = &theme.kind;
             let letters = [
                 ("A", kind.added),
@@ -569,16 +575,66 @@ mod tests {
         assert!(close.is_empty(), "{close:#?}");
     }
 
-    /// A user theme replaces a built-in one of the same name, and a broken one is reported.
+    /// A built-in theme takes its background, text, faint text and syntax colors from illumine's
+    /// palette of its name, which its file leaves out, and keeps its own colors for the rest.
+    #[test]
+    fn built_in_themes_take_illumines_code_colors() {
+        let shared = |color: illumine::Color| Hsla::from(rgb(color.rgb()));
+        for text in BUILT_IN {
+            let file: File = toml::from_str(text).unwrap();
+            assert!(
+                ["background", "text", "faint"]
+                    .iter()
+                    .all(|key| !file.ui.contains_key(*key))
+                    && file.syntax.is_empty(),
+                "{} holds code colors of its own",
+                file.name
+            );
+            let theme = Theme::built_in(text).unwrap();
+            let palette = illumine::Palette::named(&theme.name).unwrap();
+            assert_eq!(theme.ui.background, shared(palette.background));
+            assert_eq!(theme.ui.text, shared(palette.text));
+            assert_eq!(theme.ui.faint, shared(palette.faint));
+            for tone in Tone::ALL {
+                assert_eq!(
+                    theme.syntax(tone),
+                    palette.color(tone).map(shared),
+                    "{} {tone:?}",
+                    theme.name
+                );
+            }
+        }
+        let carbonfox = Theme::built_in(BUILT_IN[0]).unwrap();
+        assert_eq!(carbonfox.ui.panel, Hsla::from(rgb(0x000c_0c0c)));
+    }
+
+    /// A user theme's copy of the default built-in theme, with the code colors a user theme
+    /// holds itself, a black background among them, and no syntax colors.
+    fn user_copy() -> String {
+        BUILT_IN[0].replace(
+            "[ui]\n",
+            indoc::indoc! {r##"
+                [ui]
+                background = "#000000"
+                text = "#f2f4f8"
+                faint = "#7b7c7e"
+            "##},
+        )
+    }
+
+    /// A user theme replaces a built-in one of the same name and holds all of its colors, so
+    /// without a `[syntax]` section of its own its code stays plain, and a broken one is
+    /// reported.
     #[test]
     fn user_themes_replace_and_report() {
         let dir = tempfile::tempdir().unwrap();
-        let carbon = BUILT_IN[0].replace("#161616", "#000000");
-        std::fs::write(dir.path().join("mine.toml"), carbon).unwrap();
+        std::fs::write(dir.path().join("mine.toml"), user_copy()).unwrap();
         std::fs::write(dir.path().join("broken.toml"), "name = \"x\"\n").unwrap();
         let (themes, problems) = all(Some(dir.path()));
         assert_eq!(themes.len(), 15);
+        assert_eq!(themes[0].name, DEFAULT);
         assert_eq!(themes[0].ui.background, rgb(0x0000_0000).into());
+        assert_eq!(themes[0].syntax(Tone::Keyword), None);
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 }

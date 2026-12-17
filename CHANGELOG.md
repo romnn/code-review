@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** highlighting comes from [illumine](https://github.com/romnn/illumine), the library
+  it was extracted into, with the same languages, tones and theme colors. A build from prepared
+  grammar sources now reads them from `ILLUMINE_GRAMMARS_DIR`, an absolute path, in place of
+  `CODE_REVIEW_GRAMMARS_DIR`, and prepares them with illumine's `task grammars:fetch -- --into
+  <dir>`, as code-review's own `grammars:*` tasks are gone. A language name written in quotes
+  is no longer read as that language: a Justfile's recipes under `set shell := ["bash", …]` stay
+  plain, as does a Markdown fence labelled `'sql'`; without a `set shell` line recipes are still
+  highlighted as Bash.
 - In a repository with no remote, `cr` on the default branch reviews every unpushed commit
   against the empty tree, rather than only the changes not yet committed. Other branches still
   compare with the default branch.
