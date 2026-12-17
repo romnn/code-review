@@ -892,8 +892,9 @@ impl ReviewApp {
     }
 
     /// The selected file's header: on its first row its change kind, path and progress, and
-    /// on its second the selected hunk's scopes and the file's details, under the path, with a
-    /// changed PDF's `View pages` button at its end, so the button never takes the path's room.
+    /// on its second the selected hunk's scopes under the path and its status at the right,
+    /// with a changed PDF's `View pages` button at its end, so the button never takes the
+    /// path's room.
     fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let cell = self.sizes().ui_cell();
@@ -958,18 +959,38 @@ impl ReviewApp {
             });
         // The second row starts where the path does.
         let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
+        // The scopes take what the status leaves, cut from their start, so the innermost stays,
+        // two gaps apart from it, as the model leaves room for them.
+        let mut context = h_flex().flex_1().min_w_0().overflow_hidden().pr(px(gap));
+        if let Some(Scope { outer, inner }) = file.context {
+            context = context
+                .children(outer.map(|outer| {
+                    piece(1, ink::shown_text(outer))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis_start()
+                }))
+                .child(
+                    piece(1, ink::shown_text(inner))
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .overflow_hidden()
+                        .text_ellipsis_start(),
+                );
+        }
+        // Only the status's first part can be too wide for the row; it truncates at its end.
+        let status = file.status.into_iter().enumerate().map(|(index, part)| {
+            let part = piece(1, ink::shown_text(part));
+            if index == 0 {
+                part.min_w_0().truncate()
+            } else {
+                part.flex_none()
+            }
+        });
         let second = row(1)
             .pl(px(GRID * 3.0 + indent))
-            .children(file.scope.map(|scope| {
-                piece(1, ink::shown_text(scope))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis_start()
-            }))
-            .children(
-                (!file.details.text.is_empty())
-                    .then(|| piece(1, file.details).flex_1().min_w_0().truncate()),
-            )
+            .child(context)
+            .child(h_flex().min_w_0().overflow_hidden().children(status))
             // A changed PDF's pages open in the viewer from here, as `P` opens them.
             .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
                 super::pages::view_pages_button("View pages", &colors, cx)

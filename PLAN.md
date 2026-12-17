@@ -1681,14 +1681,20 @@ it, muted, so it never reads as code.
   either view, so its bar runs along it alone; the file's header gives its label, and its
   meter counts units. A change is followed as the engine made it, its lines and bytes, so the
   selection, a file's remembered place, a view switch and a capture that moves its unit keep
-  it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes and label
-  under the path (`impl Ledger › fn apply_batch`), what its header would say.
+  it. Space moves on at once, the change showing approved alone until it is saved. The file's header names the selected hunk's scopes
+  under the path (`impl Ledger › fn apply_batch`) and its label at the right, what its header
+  would say.
   The path is how the reviewer knows which file they are in, since the tree may show it
   folded and shortened, so the header gives it a row of its own, as an editor's tab sits over
   its breadcrumbs: the file's length, the line counts, then the meter make way for it, and only
-  a path too long for its row alone shortens its middle folders. The scopes and the label take
-  the second row, under the path, the outer scopes giving way to `… ›`, outermost first, and the
-  details follow them. The header is always two rows, so the diff never moves as files and
+  a path too long for its row alone shortens its middle folders. The second row has the scopes
+  under the path, the outer ones faint, and at the right, ending under the meter, the status:
+  the label, then the file's details (a rename, a move, reformatting, why side by side shows
+  unified), each part in italics in the color of what it means, orange for a change since
+  review, the move's purple, the rename's cyan, the quiet gray of reformatting and noise, with
+  a faint ` · ` between them. Where the row is short, the label's first part stays, then the
+  scopes, the outer ones giving way to `… ›`, outermost first, and only beside all of them the
+  status's other parts. The header is always two rows, so the diff never moves as files and
   hunks come and go.
   A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
   and so does a change without lines, such as a mode change. `hunks` is the view described

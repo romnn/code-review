@@ -6,12 +6,13 @@ use review_core::analysis::FileUnit;
 
 use crate::images::Version;
 
+use super::annotation::Scope;
 use super::display::display_width;
 use super::{Bar, Palette, Piece, Room, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
 use crate::model::{Mode, Model, Phase, Replaced};
-use crate::rows::FileSection;
+use crate::rows::{Badge, FileSection};
 use crate::scroll::float;
 use crate::state;
 
@@ -19,8 +20,9 @@ use crate::state;
 pub const METER_BAR_CELLS: f32 = 5.0;
 
 /// The rows of the diff's file header: the path on the first, with the file's length, line
-/// counts and meter at the right, and what the selected hunk is in on the second. It never
-/// takes more or fewer, so the diff under it keeps its place as files and hunks come and go.
+/// counts and meter at the right, and on the second what the selected hunk is in, under the
+/// path, and its status at the right. It never takes more or fewer, so the diff under it keeps
+/// its place as files and hunks come and go.
 pub const FILE_HEADER_ROWS: u16 = 2;
 
 /// A reviewed/total meter: a short bar and the counts, padded to the width of `total/total` so
@@ -88,8 +90,8 @@ pub fn meter_width(total: usize, cell: f32, gap: f32) -> f32 {
 }
 
 /// The selected file's header: on its first row its change kind, path, line counts and
-/// progress where they fit, and on its second the selected hunk's scopes and the file's
-/// details.
+/// progress where they fit, and on its second the selected hunk's scopes under the path and
+/// the status, what kind of change the hunk is and the file's details, at the right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileHeader {
     /// The change kind's letter, in bold and colored by kind.
@@ -102,15 +104,19 @@ pub struct FileHeader {
     /// shows shortened; a front end hands it over with the row, so a double click on the path
     /// copies it.
     pub path: String,
-    /// On the second row, the scopes around the selected hunk, as the buffer's header names the
-    /// scopes around its cursor, the outer ones making way to `… ›` where they do not fit,
-    /// and what kind of change it is after ` · `; it truncates from its start, so the
-    /// innermost scope and the kind stay.
-    pub scope: Option<Piece>,
-    /// On the second row after the scopes, a rename, entry changes, what kind of change it is
-    /// where the scope's tag does not say it, and why side by side shows unified, joined with
-    /// ` · `.
-    pub details: Piece,
+    /// On the second row under the path, the scopes around the selected hunk, as the buffer's
+    /// header names the scopes around its cursor: the outer ones faint, making way to `… ›`
+    /// where they do not fit beside the status, and the innermost brighter.
+    /// An innermost scope too wide for its room truncates from its start.
+    pub context: Option<Scope>,
+    /// On the second row, ending where the first row does: what kind of change the selected
+    /// hunk is, then a rename, entry changes, what kind of change the file is where the hunk's
+    /// tag does not say it, and why side by side shows unified, each part in italics in the
+    /// color of what it means, with a faint ` · ` between them.
+    /// The parts that do not fit the row beside all the scopes, two gaps apart from them, are
+    /// left out from the last, though the first always shows and truncates at its end where it
+    /// is too wide alone.
+    pub status: Vec<Piece>,
     /// The file's length, such as `142 lines`, before the line counts, when it fits.
     pub lines: Option<Piece>,
     /// The added and removed line counts, `+12` and `−3`, when they fit.
@@ -163,10 +169,21 @@ pub fn file_header(
         }
         _ => (Shown::File(model.rows.files.first()?), hunk_context(model)),
     };
-    let said = said(model, shown);
+    let said = said(model, palette, shown);
     let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
-    let scope = scope_row(context, row.under, room);
-    let details = said.details(context.tag).collect::<Vec<_>>().join(LABEL);
+    let scopes: Vec<&str> = context.scopes().collect();
+    let status = status_row(
+        status_parts(palette, &said, context),
+        &scopes,
+        row.under,
+        room,
+    );
+    let status = separated(palette, status);
+    let status_room = status
+        .iter()
+        .map(|piece| text_width(&piece.text, room))
+        .sum::<f32>();
+    let context_room = row.under - status_room - if status.is_empty() { 0.0 } else { apart(room) };
     let path = match shown {
         Shown::File(section) => section.path.clone(),
         Shown::Folder(_) => format!("{}{}", said.dir, said.name),
@@ -187,8 +204,8 @@ pub fn file_header(
         dir: Piece::new(row.dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
         path,
-        scope: (!scope.is_empty()).then(|| Piece::new(scope, palette.dim)),
-        details: Piece::new(details, palette.faint),
+        context: context_title(&scope_row(&scopes, context_room, room), palette),
+        status,
         lines: lines
             .filter(|_| row.lines)
             .map(|lines| Piece::new(lines, palette.faint)),
@@ -220,11 +237,12 @@ enum Shown<'a> {
 }
 
 /// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
-/// says them, and its tag.
+/// says them, its tag, and its review state's badge.
 #[derive(Debug, Clone, Copy, Default)]
 struct Context<'a> {
     scopes: &'a str,
     tag: Option<&'a str>,
+    badge: Option<Badge>,
 }
 
 impl<'a> Context<'a> {
@@ -232,6 +250,7 @@ impl<'a> Context<'a> {
         Self {
             scopes: note.scope.as_deref().unwrap_or_default(),
             tag: note.tag.as_deref(),
+            badge: note.badge,
         }
     }
 
@@ -255,8 +274,8 @@ struct Said {
     change: Option<(char, review_core::FileTone)>,
     dir: String,
     name: String,
-    /// The details, apart.
-    details: Vec<String>,
+    /// The details, apart, each in the color of what it means.
+    details: Vec<Piece>,
     lines: Option<String>,
     counts: [String; 2],
     /// How many of the units it covers are approved, and how many it covers, for its meter.
@@ -267,18 +286,15 @@ struct Said {
 impl Said {
     /// The details beside a hunk tagged `tag`: in a file all of one kind, such as reformatted
     /// only, the tag names the file's kind too, so the details leave out what it says.
-    fn details<'s>(&'s self, tag: Option<&'s str>) -> impl Iterator<Item = &'s str> {
-        self.details
-            .iter()
-            .map(String::as_str)
-            .filter(move |detail| {
-                !tag.is_some_and(|tag| tag.split(LABEL).any(|named| named == *detail))
-            })
+    fn details<'s>(&'s self, tag: Option<&'s str>) -> impl Iterator<Item = &'s Piece> {
+        self.details.iter().filter(move |detail| {
+            !tag.is_some_and(|tag| tag.split(LABEL).any(|named| named == detail.text))
+        })
     }
 }
 
 /// What a header says of `shown`.
-fn said(model: &Model, shown: Shown<'_>) -> Said {
+fn said(model: &Model, palette: &Palette, shown: Shown<'_>) -> Said {
     let counts = |added: usize, removed: usize| [format!("+{added}"), format!("−{removed}")];
     let (approved, units) = approval(model, shown);
     match shown {
@@ -296,7 +312,7 @@ fn said(model: &Model, shown: Shown<'_>) -> Said {
                     .map(|change| (change.kind.letter(), change.tone())),
                 dir: dir.to_owned(),
                 name: name.to_owned(),
-                details: file_details(model, section),
+                details: file_details(model, palette, section),
                 lines,
                 counts,
                 approved,
@@ -312,7 +328,10 @@ fn said(model: &Model, shown: Shown<'_>) -> Said {
                 change: None,
                 dir: dir.to_owned(),
                 name: format!("{name}/"),
-                details: vec![crate::model::plural(sections.len(), "file")],
+                details: vec![Piece::new(
+                    crate::model::plural(sections.len(), "file"),
+                    palette.faint,
+                )],
                 lines: None,
                 counts,
                 approved,
@@ -396,31 +415,111 @@ fn path_row(said: &Said, room: Room, meter_gap: f32, shorten: bool) -> PathRow {
     }
 }
 
-/// The selected hunk's scopes and tag as the second row says them in `width`: the outer scopes
-/// make way to `… ›`, outermost first, while the rest and the tag do not fit, and `… ›` too
-/// where they fit only without it; empty with neither.
-fn scope_row(context: Context<'_>, width: f32, room: Room) -> String {
-    let scopes: Vec<&str> = context.scopes().collect();
+/// The selected hunk's `scopes` as the second row says them in `width`: the outer scopes make
+/// way to `… ›`, outermost first, while the rest do not fit, and `… ›` too where the innermost
+/// fits only without it; empty without scopes.
+fn scope_row(scopes: &[&str], width: f32, room: Room) -> String {
     let said = |dropped: usize, prefixed: bool| {
-        let joined = prefixed
+        prefixed
             .then_some("…")
             .into_iter()
             .chain(scopes.iter().skip(dropped).copied())
             .collect::<Vec<_>>()
-            .join(SCOPE);
-        match context.tag {
-            Some(tag) if joined.is_empty() => tag.to_owned(),
-            Some(tag) => format!("{joined}{LABEL}{tag}"),
-            None => joined,
-        }
+            .join(SCOPE)
     };
-    let fits = |said: &str| float(display_width(said)) * room.cell <= width;
+    let fits = |said: &str| text_width(said, room) <= width;
     let mut dropped = 0;
     while dropped + 1 < scopes.len() && !fits(&said(dropped, dropped > 0)) {
         dropped += 1;
     }
     let prefixed = dropped > 0 && (fits(&said(dropped, true)) || !fits(&said(dropped, false)));
     said(dropped, prefixed)
+}
+
+/// The second row's scopes, `said`, the outer ones with the separator after them faint and the
+/// innermost in the text's color; `None` when it says none.
+fn context_title(said: &str, palette: &Palette) -> Option<Scope> {
+    if said.is_empty() {
+        return None;
+    }
+    let (outer, inner) = match said.rsplit_once(SCOPE) {
+        Some((outer, inner)) => (Some(format!("{outer}{SCOPE}")), inner),
+        None => (None, said),
+    };
+    Some(Scope {
+        outer: outer.map(|outer| Piece::new(outer, palette.faint)),
+        inner: Piece::new(inner, palette.text),
+    })
+}
+
+/// The status's parts: the parts of the selected hunk's tag, the first in the orange of a
+/// change since review where the hunk needs review again for it and else in the text's color,
+/// the rest, such as `shown whole`, faint, then the file's details the tag does not name; all
+/// in italics, as asides about the code.
+fn status_parts(palette: &Palette, said: &Said, context: Context<'_>) -> Vec<Piece> {
+    let tone = if context.badge == Some(Badge::Changed) {
+        palette.badge(Badge::Changed)
+    } else {
+        palette.text
+    };
+    let tagged = context.tag.into_iter().flat_map(|tag| tag.split(LABEL));
+    let tagged = tagged
+        .enumerate()
+        .map(|(index, part)| Piece::new(part, if index == 0 { tone } else { palette.faint }));
+    tagged
+        .chain(said.details(context.tag).cloned())
+        .map(Piece::italicized)
+        .collect()
+}
+
+/// The status `parts` the second row has room for at its right, in `width`: the first part
+/// always, then each next one while it fits beside all of `scopes`, so the scopes come before
+/// all but the first.
+fn status_row(parts: Vec<Piece>, scopes: &[&str], width: f32, room: Room) -> Vec<Piece> {
+    let beside = if scopes.is_empty() {
+        0.0
+    } else {
+        text_width(&scopes.join(SCOPE), room) + apart(room)
+    };
+    let separator = text_width(LABEL, room);
+    let mut taken = 0.0;
+    let mut kept = Vec::new();
+    for part in parts {
+        let part_width = text_width(&part.text, room);
+        let wanted = if kept.is_empty() {
+            part_width
+        } else {
+            taken + separator + part_width
+        };
+        if !kept.is_empty() && beside + wanted > width {
+            break;
+        }
+        taken = wanted;
+        kept.push(part);
+    }
+    kept
+}
+
+/// `parts` with a faint [`LABEL`] between each two.
+fn separated(palette: &Palette, parts: Vec<Piece>) -> Vec<Piece> {
+    let mut pieces = Vec::with_capacity(parts.len() * 2);
+    for part in parts {
+        if !pieces.is_empty() {
+            pieces.push(Piece::new(LABEL, palette.faint));
+        }
+        pieces.push(part);
+    }
+    pieces
+}
+
+/// The space between the scopes and the status: two gaps, so the two never read as one line.
+fn apart(room: Room) -> f32 {
+    2.0 * room.gap
+}
+
+/// The width `text` takes in `room`'s unit.
+fn text_width(text: &str, room: Room) -> f32 {
+    float(display_width(text)) * room.cell
 }
 
 /// The meter of a header over `units` units, `approved` of them approved, or its place while
@@ -468,43 +567,52 @@ fn image_format(model: &Model) -> Option<String> {
         })
 }
 
-/// What the file header says about `section` after its path: a rename, entry changes, what
-/// kind of change it is, and why side by side shows unified.
-fn file_details(model: &Model, section: &FileSection) -> Vec<String> {
-    let mut details: Vec<String> = Vec::new();
+/// What the file header says about `section` in its status, each in the color of what it
+/// means: a rename, entry changes, what kind of change it is, and why side by side shows
+/// unified.
+fn file_details(model: &Model, palette: &Palette, section: &FileSection) -> Vec<Piece> {
+    let mut details: Vec<Piece> = Vec::new();
     if let Some(old) = &section.old_path {
-        details.push(format!("renamed from {old}"));
+        details.push(Piece::new(
+            format!("renamed from {old}"),
+            palette.kind_renamed,
+        ));
     }
     if let Some(change) = &section.change {
         // A PDF whose pages were read is a PDF, and an image its comparison decoded is its
         // format, whatever unit its bytes made it.
         let format = image_format(model);
-        details.extend(change.entry_changes.iter().map(|unit| match unit {
-            FileUnit::Binary | FileUnit::NotUtf8 | FileUnit::Oversized if model.shows_pdf() => {
-                "PDF".to_owned()
-            }
-            FileUnit::Binary | FileUnit::NotUtf8 | FileUnit::Oversized if format.is_some() => {
-                format.clone().unwrap_or_default()
-            }
-            unit => format!("{unit:?}").to_lowercase(),
+        details.extend(change.entry_changes.iter().map(|unit| {
+            let entry = match unit {
+                FileUnit::Binary | FileUnit::NotUtf8 | FileUnit::Oversized if model.shows_pdf() => {
+                    "PDF".to_owned()
+                }
+                FileUnit::Binary | FileUnit::NotUtf8 | FileUnit::Oversized if format.is_some() => {
+                    format.clone().unwrap_or_default()
+                }
+                unit => format!("{unit:?}").to_lowercase(),
+            };
+            Piece::new(entry, palette.dim)
         }));
         if change.formatting_only {
-            details.push("reformatted only".to_owned());
+            details.push(Piece::new("reformatted only", palette.dim));
         }
         if let Some(noise) = change.noise {
-            details.push(noise.name().to_owned());
+            details.push(Piece::new(noise.name(), palette.dim));
         }
         if change.moves {
-            details.push("moved code".to_owned());
+            details.push(Piece::new("moved code", palette.moved));
         }
     }
+    // How the diff shows is about the view, not the change, so it reads quietest.
+    let mut view = |detail: String| details.push(Piece::new(detail, palette.faint));
     if model.look().layout == DiffLayout::SideBySide && !model.side_by_side() {
-        details.push("unified · too narrow for side by side".to_owned());
+        view("unified · too narrow for side by side".to_owned());
     }
     if model.shows_data() {
-        details.push("data view".to_owned());
+        view("data view".to_owned());
     } else if let Some(why) = model.data_fallback() {
-        details.push(format!("no data view: {why}"));
+        view(format!("no data view: {why}"));
     }
     if model
         .folds
@@ -657,22 +765,20 @@ mod tests {
         assert_eq!(meter_width(12, 1.0, 1.0), 5.0 + 1.0 + 5.0);
     }
 
-    /// A header of a 30-cell path with a kind and `details`, and at its right, in cells of one
-    /// and with gaps of one, a 9-cell length, 9 cells of counts and a 10-cell meter, gaps
-    /// included.
-    fn said(details: &[&str]) -> Said {
+    /// A header of a 30-cell path with a kind, and at its right, in cells of one and with gaps
+    /// of one, a 9-cell length, 9 cells of counts and a 10-cell meter, gaps included.
+    fn said() -> Said {
         Said {
             change: Some(('M', review_core::FileTone::Modified)),
             dir: "packages/runtime/src/".to_owned(),
             name: "fields.rs".to_owned(),
-            details: details.iter().map(|&detail| detail.to_owned()).collect(),
+            details: Vec::new(),
             lines: Some("56 lines".to_owned()),
             counts: ["+11".to_owned(), "-999".to_owned()],
             approved: 0,
             units: 5,
         }
     }
-
 
     fn room(budget: f32) -> Room {
         Room {
@@ -686,7 +792,7 @@ mod tests {
     /// then the meter; then the kind, and only a path too long for its row alone shortens.
     #[test]
     fn the_path_keeps_its_row_before_anything_else() {
-        let said = said(&[]);
+        let said = said();
         let shown = |budget: f32| {
             let row = path_row(&said, room(budget), 1.0, true);
             (row.lines, row.counts, row.meter, row.kind, row.dir)
@@ -706,25 +812,47 @@ mod tests {
         assert_eq!(shown(29.0), short);
     }
 
-    /// The second row names the selected hunk's scopes and tag: the outer scopes make way to
-    /// `… ›` where they do not fit with the rest, and `… ›` too where the innermost fits only
-    /// without it.
+    /// The second row names the selected hunk's scopes: the outer scopes make way to `… ›`
+    /// where they do not fit with the rest, and `… ›` too where the innermost fits only without
+    /// it.
     #[test]
-    fn the_second_row_keeps_the_innermost_scope_and_the_tag() {
-        let context = |scopes, tag| Context { scopes, tag };
-        let row = |context, width: f32| scope_row(context, width, room(0.0));
-        let scoped = context("impl Search › fn wider_search", None);
-        assert_eq!(row(scoped, 29.0), "impl Search › fn wider_search");
-        assert_eq!(row(scoped, 28.0), "… › fn wider_search");
-        assert_eq!(row(scoped, 18.0), "fn wider_search");
-        let tagged = context("impl Search › fn wider_search", Some("auto-approved"));
-        assert_eq!(
-            row(tagged, 45.0),
-            "impl Search › fn wider_search · auto-approved"
-        );
-        assert_eq!(row(tagged, 44.0), "… › fn wider_search · auto-approved");
-        assert_eq!(row(context("", Some("changed")), 1.0), "changed");
-        assert_eq!(row(Context::default(), 10.0), "");
+    fn the_second_row_keeps_the_innermost_scope() {
+        let scopes = ["impl Search", "fn wider_search"];
+        let row = |width: f32| scope_row(&scopes, width, room(0.0));
+        assert_eq!(row(29.0), "impl Search › fn wider_search");
+        assert_eq!(row(28.0), "… › fn wider_search");
+        assert_eq!(row(18.0), "fn wider_search");
+        assert_eq!(scope_row(&[], 10.0, room(0.0)), "");
+    }
+
+    /// The status keeps its first part whatever the room; the parts after it make way, from
+    /// the last, for all the scopes, which keep their place beside them.
+    #[test]
+    fn the_status_makes_way_for_the_scopes_after_its_first_part() {
+        let (themes, _) = crate::theme::all(None);
+        let Some(theme) = themes.first() else {
+            panic!("built-in themes");
+        };
+        let palette = Palette::new(theme, None, None, crate::config::Background::Bold);
+        let parts = || {
+            ["no sure match to revision 54", "shown whole", "moved code"]
+                .map(|part| Piece::new(part, palette.dim))
+                .to_vec()
+        };
+        // The parts take 28, 3 + 11 and 3 + 10 cells, the 24-cell scopes and two gaps 26.
+        let kept = |width: f32| {
+            status_row(parts(), &["impl Renewals", "fn renew"], width, room(0.0))
+                .into_iter()
+                .map(|part| part.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(81.0).len(), 3);
+        assert_eq!(kept(80.0), ["no sure match to revision 54", "shown whole"]);
+        assert_eq!(kept(68.0).len(), 2);
+        assert_eq!(kept(67.0).len(), 1);
+        assert_eq!(kept(10.0), ["no sure match to revision 54"]);
+        // Without scopes, the status has the row to itself.
+        assert_eq!(status_row(parts(), &[], 55.0, room(0.0)).len(), 3);
     }
 
     /// The path counts the cells it shows in: a wide character takes two.
@@ -733,7 +861,7 @@ mod tests {
         let said = Said {
             dir: "文書/".to_owned(),
             name: "設計.md".to_owned(),
-            ..said(&[])
+            ..said()
         };
         let kind = |budget: f32| path_row(&said, room(budget), 1.0, true).kind;
         assert!(

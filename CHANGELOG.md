@@ -10,6 +10,10 @@
   is no longer read as that language: a Justfile's recipes under `set shell := ["bash", …]` stay
   plain, as does a Markdown fence labelled `'sql'`; without a `set shell` line recipes are still
   highlighted as Bash.
+- The diff's header shows the selected hunk's status at the right of its second row, under
+  the line counts, with the scopes alone under the path: what kind of change the hunk is and
+  the file's details, each in italics in the color of what it means, such as orange for
+  `changed since revision 1`, purple for `moved code` and cyan for a rename.
 - In a repository with no remote, `cr` on the default branch reviews every unpushed commit
   against the empty tree, rather than only the changes not yet committed. Other branches still
   compare with the default branch.

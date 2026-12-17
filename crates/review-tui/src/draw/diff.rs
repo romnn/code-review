@@ -727,8 +727,9 @@ fn hunk_header(
 }
 
 /// The selected file's header: its change kind, its path with the directory cut first, then
-/// its line counts and its progress meter at the right edge when they fit, and under the path
-/// the selected hunk's scopes and the details. Returns where the path shows.
+/// its line counts and its progress meter at the right edge when they fit, and on the second
+/// row the selected hunk's scopes under the path and its status at the right edge. Returns
+/// where the path shows.
 pub fn file_header(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -764,8 +765,8 @@ pub fn file_header(
         dir,
         name,
         path: whole,
-        scope,
-        details,
+        context,
+        status,
         lines,
         counts,
         meter,
@@ -815,25 +816,69 @@ pub fn file_header(
     let shown = ellipsize_end(&name.text, name_width);
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
     let cells = path_at..at;
-    // The second row, under the path: the scopes, then the details.
-    let y = y + 1;
-    if y < area.bottom() {
-        let mut at = path_at;
-        if let Some(scope) = &scope {
-            let room = right.saturating_sub(at);
-            let shown = ellipsize_start(&scope.text, room);
-            at += painter.text(at, y, room, &shown, Brush::piece(scope, surface)) + HEADER_GAP;
-        }
-        if !details.text.is_empty() && at < right {
-            let shown = ellipsize_end(&details.text, right - at);
-            painter.text(at, y, right - at, &shown, Brush::piece(&details, surface));
-        }
+    if area.height > 1 {
+        let row = SecondRow {
+            y: y + 1,
+            left: path_at,
+            right,
+        };
+        second_row(painter, &row, context.as_ref(), &status, surface);
     }
     Some(ValueCells {
         y: area.y,
         cells,
         whole,
     })
+}
+
+/// Where the file header's second row draws: on row `y`, from under the path at `left` to the
+/// right edge at `right`.
+struct SecondRow {
+    y: u16,
+    left: u16,
+    right: u16,
+}
+
+/// The file header's second row: the status at the right edge, then the scopes under the path
+/// in what is left, two gaps apart, as the model leaves room for them.
+fn second_row(
+    painter: &mut Painter<'_>,
+    row: &SecondRow,
+    context: Option<&Scope>,
+    status: &[Piece],
+    surface: Rgba,
+) {
+    let &SecondRow { y, left, right } = row;
+    let status_width = status.iter().map(|piece| width(&piece.text)).sum::<u16>();
+    let status_at = right.saturating_sub(status_width).max(left);
+    let mut at = status_at;
+    for piece in status {
+        if at >= right {
+            break;
+        }
+        let shown = ellipsize_end(&piece.text, right - at);
+        at += painter.text(at, y, right - at, &shown, Brush::piece(piece, surface));
+    }
+    let Some(Scope { outer, inner }) = context else {
+        return;
+    };
+    let context_end = if status.is_empty() {
+        right
+    } else {
+        status_at.saturating_sub(2 * HEADER_GAP)
+    };
+    let room = context_end.saturating_sub(left);
+    let inner_width = width(&inner.text).min(room);
+    let outer_room = room - inner_width;
+    let mut at = left;
+    if let Some(outer) = outer.as_ref().filter(|_| outer_room > 0) {
+        let shown = ellipsize_start(&outer.text, outer_room);
+        at += painter.text(at, y, outer_room, &shown, Brush::piece(outer, surface));
+    }
+    if inner_width > 0 {
+        let shown = ellipsize_start(&inner.text, inner_width);
+        painter.text(at, y, inner_width, &shown, Brush::piece(inner, surface));
+    }
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.
