@@ -25,7 +25,7 @@ use review_ui::frame::List;
 use review_ui::model::buffer::Marker;
 use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
-use review_ui::paint::bars::{self, BarRoom};
+use review_ui::paint::bars::{self, BarRoom, StatusRoom};
 use review_ui::paint::code::{self, At, BufferLines, Frame};
 use review_ui::paint::display::display_width;
 use review_ui::paint::files::{self, ProgressLine};
@@ -47,8 +47,16 @@ const TREE_ROW_LEFT: f32 = GRID * 2.0;
 /// The room after a tree row's state column.
 const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 
-/// The room on either side of the hunk pill's text in the bottom bar.
+/// The room on either side of the hunk pill's text in the status line.
 const PILL_PADDING: f32 = GRID * 2.0;
+
+/// The room on either side of the newer revision's text in the status line.
+const NOTICE_PADDING: f32 = GRID * 2.0;
+
+/// A box of the status line's height that starts `left` into its row.
+fn placed(left: f32) -> gpui::Div {
+    h_flex().absolute().top_0().h_full().left(px(left))
+}
 
 /// The width of the bar at the left edge of the shown file's row in the files tree.
 const TREE_EDGE: f32 = 3.0;
@@ -1370,20 +1378,48 @@ impl ReviewApp {
                 divider: GRID * 4.0 * 2.0 + 1.0,
                 inner_gap: GRID * 1.5,
                 gap: GRID * 4.0,
-                // The pill's padding on either side of its text, and the row's gap before it.
-                pill: PILL_PADDING * 2.0 + GRID * 4.0,
             },
             cells,
         )
     }
 
-    /// The bottom bars: the status, then the version and which revision shows and how fresh it
-    /// is at the left and the keys of this mode at the right, `? keys` last at the edge.
+    /// Where the code view starts in a window as wide as `window`: past the files pane and its
+    /// divider while they show.
+    fn code_left(&self, window: &Window) -> f32 {
+        let width = f32::from(window.viewport_size().width);
+        width - self.diff_width_in(width)
+    }
+
+    /// The status line's room in a window as wide as `window`: from the code view's left edge
+    /// to the row's padding at its right end.
+    pub(super) fn status_room(&self, window: &Window) -> StatusRoom {
+        let width = f32::from(window.viewport_size().width);
+        StatusRoom {
+            room: Room {
+                budget: width - self.code_left(window) - GRID * 3.0,
+                cell: self.sizes().ui_cell(),
+                gap: GRID * 4.0,
+            },
+            pill: PILL_PADDING * 2.0,
+            notice: NOTICE_PADDING * 2.0,
+        }
+    }
+
+    /// The status line, fitted by review-ui to its room; see [`Self::status_room`].
+    pub(super) fn status_line(&self, window: &Window, colors: &Palette) -> bars::Status {
+        bars::status(self, colors, Instant::now(), self.status_room(window))
+    }
+
+    /// The bottom bars: the status line, with the selected hunk's place at the code view's
+    /// bottom-left corner and the status at its right end, then the version and which revision
+    /// shows and how fresh it is at the left and the keys of this mode at the right, `? keys`
+    /// last at the edge.
     fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
-        let bars::BottomBar { label, hints, pill } = self.bottom_bar(window, &colors);
-        let status = bars::status(self, &colors, Instant::now());
+        let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
+        let code_left = self.code_left(window);
+        let status = self.status_line(window, &colors);
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
@@ -1392,21 +1428,36 @@ impl ReviewApp {
             .text_size(px(small))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Bars, cx))
             .child(
-                h_flex()
+                // Every piece at the place review-ui fitted it to, from the code view's left
+                // edge; under the files pane the row is empty.
+                div()
+                    .relative()
                     .h(px(self.sizes().strip()))
-                    .px(px(GRID * 3.0))
-                    .gap(px(GRID * 4.0))
                     .whitespace_nowrap()
                     .bg(to_gpui(status.background))
                     .border_t_1()
                     .border_color(to_gpui(colors.hairline))
                     .child(self.around_row(Pane::Bars, 0))
-                    .child(piece(0, status.text).flex_1().min_w_0().truncate())
+                    .children(status.pill.map(|pill| {
+                        placed(code_left).child(
+                            h_flex()
+                                .h(relative(0.72))
+                                .px(px(PILL_PADDING))
+                                .rounded(px(GRID * 2.0))
+                                .bg(to_gpui(pill.fill))
+                                .child(piece(0, Piece::new(pill.text, pill.ink))),
+                        )
+                    }))
+                    .child(
+                        placed(code_left + status.text_at)
+                            .children(status.text.into_iter().map(|text| piece(0, text))),
+                    )
                     .children(status.newer.map(|newer| {
-                        piece(0, newer.text)
-                            .flex_none()
-                            .px(px(GRID * 2.0))
-                            .bg(to_gpui(newer.background))
+                        placed(code_left + newer.at).child(
+                            piece(0, newer.text)
+                                .px(px(NOTICE_PADDING))
+                                .bg(to_gpui(newer.background)),
+                        )
                     })),
             )
             .child(
@@ -1441,15 +1492,6 @@ impl ReviewApp {
                             .gap(px(GRID * 1.5))
                             .child(piece(1, hint.keys))
                             .child(piece(1, hint.label))
-                    }))
-                    .children(pill.map(|pill| {
-                        h_flex()
-                            .flex_none()
-                            .h(relative(0.72))
-                            .px(px(PILL_PADDING))
-                            .rounded(px(GRID * 2.0))
-                            .bg(to_gpui(pill.fill))
-                            .child(piece(1, Piece::new(pill.text, pill.ink)))
                     })),
             )
     }

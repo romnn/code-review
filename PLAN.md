@@ -698,8 +698,8 @@ This keeps the overriding safety rule:
   blocks), and Go's line-anchored markers (`// Output:` in examples, `// Code generated … DO NOT
   EDIT.`).
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
-  auto-approved)`, its `✓` is quieter, the status line counts them (`13 of 27 hunks reviewed ·
-  6 auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
+  auto-approved)`, its `✓` is quieter, the status line counts them (`Up to date. 6
+  auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
   complete bar still reads full.
 
 ### Move detection
@@ -1652,7 +1652,17 @@ it, muted, so it never reads as code.
   first, then the time, then the newer revision. The file shown and the selected hunk are in
   the file's header, so the bar does not repeat them. Keys that cannot act now are dimmed, not removed, and a
   narrow window drops whole hints from the highest rank down, so the bar never shifts as the
-  selection changes.
+  selection changes. The status line above it shows the selected hunk's place (`hunk 4/9`,
+  filled in its review state's color) at the code view's bottom-left corner, under the code it
+  counts, and the last thing that happened at its right end, then the newer revision's notice.
+  review-ui fits the row once to the room the front end passes, as it fits the header's second
+  row, and where it runs short, where the review stands makes way first, then a message, then
+  the notice, whole, then a failure such as a refusal; the place never does. The message never repeats what the window shows: not the revision, which the bar
+  and the newer revision's notice name. A message holds only its news; the status line follows
+  it with where the review stands, worked out as it draws from what shows then: the reviewed
+  hunks only while the files pane, whose meters count them, is hidden, the hunks approved
+  automatically, and nothing before the review state is verified. A failure, work in progress
+  and what the app waits for to quit show alone.
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files

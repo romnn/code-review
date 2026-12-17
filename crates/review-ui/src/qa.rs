@@ -58,8 +58,8 @@ pub fn state(model: &Model, screen: &dyn Screen) -> Value {
     answer.insert("view".to_owned(), view_state(model, screen));
     answer.extend(screen.text());
     // What the status line shows, the work's progress once it lasts among it.
-    let status = bars::status(model, &Palette::of(model), std::time::Instant::now());
-    answer.insert("status".to_owned(), json!(status.text.text));
+    let status = bars::status_text(model, &Palette::of(model), std::time::Instant::now());
+    answer.insert("status".to_owned(), json!(status));
     answer.insert("comparison".to_owned(), comparison(model));
     answer.insert("pages".to_owned(), json!(model.page_navigator()));
     answer.insert("viewer".to_owned(), viewer(model));

@@ -21,6 +21,7 @@ pub mod bars;
 pub mod code;
 pub mod display;
 pub mod files;
+mod fit;
 pub mod flatten;
 pub mod header;
 pub mod images;

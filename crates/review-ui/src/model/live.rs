@@ -454,21 +454,14 @@ impl Opening {
 }
 
 impl Opening {
-    /// How the review opened, for the status line: what it follows, or that git is busy.
+    /// How the review opened, for the status line: what it follows, or while git is busy, which
+    /// the bottom bar says, that the last revision recorded shows.
     pub(super) fn describe(&self, record: Option<&review_core::RevisionRecord>) -> Option<String> {
-        if let Some(busy) = self.busy {
-            return Some(match record {
-                Some(record) => {
-                    let number = record.number;
-                    match &record.branch {
-                        Some(branch) => {
-                            format!("Git is busy ({busy}). Showing revision {number} on {branch}.")
-                        }
-                        None => format!("Git is busy ({busy}). Showing revision {number}."),
-                    }
-                }
-                None => format!("Git is busy ({busy})."),
-            });
+        if self.busy.is_some() {
+            return match &record?.branch {
+                Some(branch) => Some(format!("showing the last revision recorded, on {branch}")),
+                None => Some("showing the last revision recorded".to_owned()),
+            };
         }
         let subject = self.subject.as_ref()?;
         Some(format!(
@@ -1217,7 +1210,7 @@ impl Model {
                 _ if self.quitting == Quitting::Stopped => {}
                 Some(news) => self.set_status(news),
                 None if asked => {
-                    self.set_view_status(format!("Up to date. {}", self.summary()));
+                    self.set_view_status("Up to date.");
                 }
                 None => {}
             }
@@ -1283,7 +1276,7 @@ impl Model {
         match status {
             Some(status) => self.set_status(status),
             None if asked => {
-                self.set_view_status(format!("Updated. {}", self.summary()));
+                self.set_view_status("Updated.");
             }
             None if self.about_view => self.set_status(""),
             None => {}
@@ -1307,9 +1300,8 @@ impl Model {
         match (nothing, moved_to) {
             (Some(nothing), _) => Some(nothing),
             (None, Some((branch, head))) => Some(format!(
-                "{branch} is at {} now; the code is the same. {}",
-                abbreviated(&head),
-                self.summary()
+                "{branch} is at {} now; the code is the same.",
+                abbreviated(&head)
             )),
             (None, None) => None,
         }

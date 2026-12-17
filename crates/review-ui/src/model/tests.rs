@@ -913,9 +913,7 @@ fn a_slow_open_of_an_unchanged_file_says_so() {
     let mut host = Host::open(demo(dir.path()));
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     host.dispatch(Action::FindFiles);
     host.settle();
@@ -970,9 +968,7 @@ fn each_open_of_an_unchanged_file_waits_its_own_delay() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let slow = open_from_the_tree(&mut host, "docs/v1.md");
     host.pass_loading();
@@ -1000,9 +996,7 @@ fn an_open_keeps_its_age_while_a_fetch_shows() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let read = open_from_the_tree(&mut host, "docs/v1.md");
     host.pass_loading();
@@ -1094,9 +1088,7 @@ fn an_earlier_open_never_ends_a_newer_ones_wait() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let first = open_from_the_tree(&mut host, "docs/v1.md");
     let second = open_from_the_tree(&mut host, "docs/v1.md");
@@ -6233,25 +6225,15 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             divider: 3.0,
             inner_gap: 1.0,
             gap: 2.0,
-            pill: 4.0,
         };
-        let BottomBar { label, hints, pill } = bottom_bar(model, &palette, now, room, cells);
-        // The pill keeps its room, as the hints and the divider take theirs.
+        let BottomBar { label, hints } = bottom_bar(model, &palette, now, room, cells);
+        // What the hints and the divider take.
         let taken = hints
             .iter()
             .map(|hint| cells(&hint.keys.text) + 1.0 + cells(&hint.label.text))
             .sum::<f32>()
             + 2.0 * scroll::float(hints.len() - 1)
-            + 3.0
-            + pill.map_or(0.0, |pill| {
-                let count = model.rows.hunks.len();
-                let widest = if model.mode == crate::model::Mode::Tree {
-                    0.0
-                } else {
-                    cells(&format!("hunk {count}/{count}"))
-                };
-                cells(&pill.text).max(widest) + 4.0
-            });
+            + 3.0;
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
     };
@@ -6292,22 +6274,269 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
-/// The bottom bar's pill says where the selected hunk is among those `j` and `k` step
-/// through, in its review state's color with text that reads on it, and keeps its room while
-/// the hints give way; the tree, whose keys step through files, counts the shown file's hunks.
+/// The status line says where the review stands as the window shows it nowhere else, worked
+/// out as it draws, never the revision, which the bottom bar shows: hiding the files pane after
+/// the status was set adds the reviewed hunks its meters counted, and showing it again takes
+/// them away.
+#[test]
+fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let auto = host.model().auto_approved();
+    let (reviewed, total) = host.model().totals();
+    assert!(auto > 0, "the demo approves reformatting by itself");
+
+    // The review opened beside the files pane, whose meters count the reviewed hunks.
+    assert!(host.model().sidebar_shown());
+    let beside = format!("{auto} auto-approved");
+    assert_eq!(status_text(host.model()), beside);
+
+    // Hidden, the meters count nothing, so the same status does.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+    assert_eq!(
+        status_text(host.model()),
+        format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved")
+    );
+
+    // Shown again, the meters count them once more.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert_eq!(status_text(host.model()), beside);
+}
+
+/// Where a review stands is unknown while its review state is not verified, so the status
+/// line says nothing of it, not even with the files pane and its meters hidden: revoking
+/// trust after the check of the review state failed says only that.
+#[test]
+fn the_status_counts_nothing_of_an_unverified_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = recorded_checkout(dir.path(), false);
+    show_opened(&mut host);
+    fail_verification(&mut host);
+    host.draw();
+    assert!(
+        host.model().view().is_none(),
+        "the review state is not verified"
+    );
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+
+    trust(&mut host);
+    host.present_current();
+    host.dispatch(Action::ToggleTrust);
+    host.settle();
+    assert_eq!(host.model().trust, Trust::Denied);
+    assert_eq!(
+        status_text(host.model()),
+        "Trust in this checkout revoked; its language servers stopped."
+    );
+}
+
+/// Every status shows where the review stands, worked out as the status line draws, whichever
+/// way the status was set: committing changes that already showed in a review that follows
+/// the working tree says the code is the same, and with the files pane hidden it still counts
+/// the reviewed hunks.
+#[test]
+fn a_capture_of_the_same_code_keeps_the_count_with_the_files_pane_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    git_in(&repo, &["checkout", "--quiet", "-b", "feature"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "two")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+
+    // The commit moves the branch, but the code that shows stays the same.
+    git_in(&repo, &["commit", "--quiet", "-am", "edit"]);
+    host.update(|model| model.capture(false));
+    host.settle();
+    let (reviewed, total) = host.model().totals();
+    let status = status_text(host.model());
+    assert!(
+        status.starts_with("feature is at ") && status.contains(" now; the code is the same. "),
+        "{status}"
+    );
+    assert!(
+        status.ends_with(&format!(" {reviewed} of {total} hunks reviewed")),
+        "{status}"
+    );
+}
+
+/// A failure shows alone, in the error color, without where the review stands.
+#[test]
+fn a_failure_shows_without_the_standing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    assert!(host.model().auto_approved() > 0, "the demo has a standing");
+    host.update(|model| model.fail("Could not save the mark."));
+    assert_eq!(status_text(host.model()), "Could not save the mark.");
+}
+
+/// Without a status, the status line shows where the review stands alone.
+#[test]
+fn without_a_status_the_line_shows_the_standing_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let auto = host.model().auto_approved();
+    host.update(|model| model.notice(""));
+    assert_eq!(status_text(host.model()), format!("{auto} auto-approved"));
+}
+
+/// The window over a review of the working tree that shows revision 1 of `a.rs`'s diff while
+/// revision 2 is recorded, so the newer revision's notice shows.
+fn newer_revision_host(dir: &Path) -> Host {
+    let (review, repo) = worktree_review_of(
+        dir,
+        &[("a.rs", &two_hunks("1", "2"))],
+        &[("a.rs", &two_hunks("one", "two"))],
+    );
+    let mut host = Host::open_with(
+        review,
+        Settings {
+            live: false,
+            ..settings()
+        },
+    );
+    std::fs::write(repo.join("a.rs"), two_hunks("uno", "two")).unwrap();
+    host.present_current();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    assert!(
+        host.model()
+            .snapshot
+            .as_ref()
+            .and_then(crate::state::Snapshot::newer)
+            .is_some()
+    );
+    host
+}
+
+/// The status line is fitted once, in cells here: where its row runs short, where the review
+/// stands makes way first, then a message, then the newer revision, whole, then a refusal; the
+/// hunk's place never does.
+#[test]
+fn the_status_line_makes_way_by_rank() {
+    use crate::paint::Room;
+    use crate::paint::bars::{Status, StatusRoom, status};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = newer_revision_host(dir.path());
+    let palette = crate::paint::Palette::of(host.model());
+    let fitted = |host: &Host, budget: f32| {
+        let room = StatusRoom {
+            room: Room {
+                budget,
+                cell: 1.0,
+                gap: 2.0,
+            },
+            pill: 2.0,
+            notice: 2.0,
+        };
+        status(host.model(), &palette, Instant::now(), room)
+    };
+    let said = |status: &Status| -> String {
+        status
+            .text
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect()
+    };
+    let notice = "revision 2 available · R switches";
+    let place = fitted(&host, f32::MAX).pill.unwrap().text;
+    // The place with its padding and the newer revision with its padding.
+    let pill = scroll::float(place.chars().count()) + 2.0;
+    let newer = scroll::float(notice.chars().count()) + 2.0;
+
+    // With the files pane hidden, where the review stands follows the message.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    host.update(|model| model.notice("Copied 1 line."));
+    let whole = fitted(&host, 200.0);
+    assert_eq!(said(&whole), "Copied 1 line. 0 of 2 hunks reviewed");
+    let newer_at = whole.newer.as_ref().unwrap().at;
+    assert_eq!(newer_at, 200.0 - newer, "the newer revision ends the row");
+    assert_eq!(
+        whole.text_at + scroll::float(said(&whole).chars().count()),
+        newer_at - 2.0,
+        "the status ends a gap before the newer revision"
+    );
+
+    // Short of room, where the review stands makes way first, then the message is cut.
+    let budget = pill + 2.0 + scroll::float("Copied 1 line.".len()) + 2.0 + newer;
+    assert_eq!(said(&fitted(&host, budget)), "Copied 1 line.");
+    let cut = fitted(&host, budget - 6.0);
+    assert_eq!(said(&cut), "Copied …");
+    assert_eq!(
+        cut.newer.unwrap().text.text,
+        notice,
+        "the newer revision shows whole"
+    );
+
+    // A refusal outranks the newer revision, which is dropped whole for it.
+    let refusal = "Press R to switch to the newer revision before reviewing.";
+    host.update(|model| model.fail(refusal));
+    let budget = pill + 2.0 + scroll::float(refusal.len());
+    let kept = fitted(&host, budget);
+    assert_eq!(said(&kept), refusal);
+    assert_eq!(kept.newer, None);
+    assert_eq!(kept.text_at, pill + 2.0);
+
+    // The place makes way last, and whole: with just its room the rest is dropped, and a row
+    // too narrow even for it shows none of it rather than a cut and false count.
+    let just = fitted(&host, pill);
+    assert_eq!(just.pill.unwrap().text, place);
+    assert!(just.text.is_empty() && just.newer.is_none());
+    let narrow = fitted(&host, 3.0);
+    assert!(narrow.pill.is_none() && narrow.text.is_empty() && narrow.newer.is_none());
+}
+
+/// While git is busy in the checkout, the bottom bar says so, and the opening status says
+/// only that the last revision recorded shows.
+#[test]
+fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = recorded_checkout(dir.path(), false);
+    std::fs::write(repo.join(".git/MERGE_HEAD"), "").unwrap();
+    show_opened(&mut host);
+    host.settle();
+    assert!(
+        bar(host.model()).contains("git: merging"),
+        "{}",
+        bar(host.model())
+    );
+    let status = status_text(host.model());
+    assert!(
+        status.starts_with("Showing the last revision recorded"),
+        "{status}"
+    );
+    assert!(!status.contains("busy"), "{status}");
+}
+
+/// The status line's pill says where the selected hunk is among those `j` and `k` step through,
+/// in its review state's color with text that reads on it; the tree, whose keys step through
+/// files, counts the shown file's hunks.
 #[test]
 fn the_pill_says_which_hunk_is_selected() {
-    use std::time::SystemTime;
+    use std::time::Instant;
 
-    use crate::paint::bars::{BarRoom, bottom_bar, hunk_pill};
+    use crate::paint::bars::{StatusRoom, status};
     use crate::paint::{HunkTone, Palette};
 
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     let palette = Palette::of(host.model());
-    let pill = |model: &Model| hunk_pill(model, &palette).unwrap();
-    assert_eq!(pill(host.model()).text, "3 hunks");
+    let pill = |model: &Model| status(model, &palette, Instant::now(), StatusRoom::WHOLE).pill;
+    let shown = |model: &Model| pill(model).unwrap();
+    assert_eq!(shown(host.model()).text, "3 hunks");
 
     host.present_current();
     host.dispatch(Action::FocusDiff);
@@ -6318,7 +6547,7 @@ fn the_pill_says_which_hunk_is_selected() {
         (2, HunkTone::Open),
     ] {
         host.update(|model| model.select_hunk(hunk));
-        let pill = pill(host.model());
+        let pill = shown(host.model());
         assert_eq!(pill.text, format!("hunk {}/3", hunk + 1));
         assert_eq!(pill.fill, palette.hunk_solid(tone));
         assert!(
@@ -6330,42 +6559,17 @@ fn the_pill_says_which_hunk_is_selected() {
     // In the whole file, the hunk under the cursor, and none on a line no hunk changed.
     host.present_current();
     host.dispatch(Action::ToggleBuffer);
-    assert_eq!(pill(host.model()).text, "hunk 3/3");
+    assert_eq!(shown(host.model()).text, "hunk 3/3");
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 0);
-    assert_eq!(pill(host.model()).text, "hunk –/3");
-    assert_eq!(pill(host.model()).fill, palette.hunk_solid(HunkTone::Open));
+    assert_eq!(shown(host.model()).text, "hunk –/3");
+    assert_eq!(shown(host.model()).fill, palette.hunk_solid(HunkTone::Open));
     // A buffer of another file, such as one the picker opened, steps through nothing of the
     // diff, so no pill shows over it.
     host.update(|model| {
         model.buffer.as_mut().unwrap().origin =
             crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
     });
-    assert_eq!(hunk_pill(host.model(), &palette), None);
-    host.update(|model| {
-        model.buffer.as_mut().unwrap().origin =
-            crate::model::buffer::Origin::Review("src/engine.rs".to_owned());
-    });
-
-    // A narrow bar drops hints before the pill.
-    let cells = |text: &str| crate::scroll::float(text.chars().count());
-    let room = |row: f32| BarRoom {
-        row,
-        hints: row,
-        divider: 3.0,
-        inner_gap: 1.0,
-        gap: 2.0,
-        pill: 4.0,
-    };
-    let wide = bottom_bar(
-        host.model(),
-        &palette,
-        SystemTime::now(),
-        room(1000.0),
-        cells,
-    );
-    let narrow = bottom_bar(host.model(), &palette, SystemTime::now(), room(20.0), cells);
-    assert!(narrow.hints.len() < wide.hints.len());
-    assert_eq!(narrow.pill, wide.pill);
+    assert_eq!(pill(host.model()), None);
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a
@@ -6394,9 +6598,7 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     // until then the bar says what it said before.
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let before = status_line(&host);
     host.dispatch(Action::Refresh);
@@ -7693,9 +7895,7 @@ fn the_opening_says_so_once_it_lasts() {
     let mut host = Host::opening(loaded(demo(dir.path())), settings());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     assert_eq!(status_line(&host), "");
     assert_eq!(bar(host.model()), "");
@@ -8678,9 +8878,7 @@ fn the_disk_check_says_what_runs_after_another_key() {
     let (mut host, repo) = checkout_host(dir.path());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
     host.update(Model::changed);
@@ -11264,9 +11462,7 @@ fn a_decision_on_trust_changes_each_display_once() {
     let (mut host, _repo) = checkout_host(dir.path());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let overview_trust = |host: &Host| {
         let model = host.model();
@@ -11319,9 +11515,7 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     let mut host = Host::open(demo(dir.path()));
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
 
     // A failure while the progress shows.
@@ -11520,9 +11714,7 @@ fn a_failure_ends_the_check_it_said_it_ran() {
     let (mut host, _repo) = recorded_checkout(dir.path(), false);
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     show_opened(&mut host);
     host.pass_loading();
@@ -11586,10 +11778,8 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     host.present_current();
     host.dispatch(Action::Refresh);
     host.settle();
-    assert_eq!(
-        host.model().status,
-        "Revision 2 recorded; press R to switch to it."
-    );
+    // The notice names the newer revision and its key, so the status does not.
+    assert_eq!(host.model().status, "Recorded a new revision.");
     assert_eq!(host.model().parts().servers.len(), 0);
     assert!(stopped(process), "the server runs for an older revision");
     assert_eq!(host.model().trust, Trust::Granted);
@@ -11599,14 +11789,21 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     host.dispatch(Action::GoToDefinition);
     assert_eq!(
         host.model().status,
-        "Go to definition needs the code on disk, which revision 2 holds; press R to switch to \
-         it."
+        "Go to definition needs the code on disk, which the newer revision holds."
     );
     assert!(host.model().looking_up.is_none(), "a lookup runs");
 
+    // The bottom bar names the revision that shows now, so the status only says it switched.
     host.present_current();
     host.dispatch(Action::Refresh);
     host.settle();
+    assert!(
+        host.model()
+            .status
+            .starts_with("Switched to the newer revision."),
+        "{}",
+        host.model().status
+    );
     buffer_on_a_name(&mut host);
     host.present_current();
     host.dispatch(Action::GoToDefinition);
@@ -20049,9 +20246,7 @@ fn entry_headers(model: &Model) -> Vec<(String, String)> {
 /// What the status line says, as its text.
 fn status_text(model: &Model) -> String {
     let palette = crate::paint::Palette::of(model);
-    crate::paint::bars::status(model, &palette, Instant::now())
-        .text
-        .text
+    crate::paint::bars::status_text(model, &palette, Instant::now())
 }
 
 /// The diff's keys act the same on the file shown by a folder as on the file directly.
@@ -21656,7 +21851,7 @@ fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     let model = host.model();
     assert!(model.pending.is_empty(), "{}", model.status);
     assert_eq!(
-        status_text(model),
+        model.status,
         "Not marked: a folded summary of moves hides where each value went; Enter on it shows \
          them."
     );
@@ -21759,7 +21954,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         "the hunk of the lines the entry went to"
     );
     assert_eq!(
-        status_text(model),
+        model.status,
         "Showing the text of /unreleased/2 → /releases/0/entries/3 · d shows the data again"
     );
 

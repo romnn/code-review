@@ -188,7 +188,14 @@ pub fn frame(
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
     }
-    bars::status(&mut painter, model, &palette, panes.status, now);
+    bars::status(
+        &mut painter,
+        model,
+        &palette,
+        panes.status,
+        panes.main.x,
+        now,
+    );
     bars::hints(&mut painter, model, &palette, panes.hints);
     let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
         .into_iter()

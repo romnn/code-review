@@ -931,9 +931,9 @@ impl Model {
     }
 
     /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`, then `summary` unless it is empty.
-    fn say_opened(&mut self, found: Option<&str>, summary: &str) {
-        let (status, failed) = opening_status(summary, found, &self.settings.problems);
+    /// failure, then how it was `found`; see [`opening_status`].
+    fn say_opened(&mut self, found: Option<&str>) {
+        let (status, failed) = opening_status(found, &self.settings.problems);
         if failed {
             self.fail(status);
         } else {
@@ -1070,24 +1070,6 @@ impl Model {
     #[must_use]
     pub fn replaced(&self) -> Option<Replaced> {
         self.replaced
-    }
-
-    /// One line on where the review stands, with how many of the reviewed hunks were approved
-    /// automatically as proven formatting-only.
-    #[must_use]
-    pub(crate) fn summary(&self) -> String {
-        let (reviewed, total) = self.totals();
-        let revision = self.snapshot.as_ref().map_or_else(String::new, |snapshot| {
-            format!("Revision {}", snapshot.revision)
-        });
-        let auto = match self.auto_approved() {
-            0 => String::new(),
-            auto => format!(" · {auto} auto-approved"),
-        };
-        format!(
-            "{revision} · {reviewed} of {} reviewed{auto}",
-            plural(total, "hunk")
-        )
     }
 
     /// Files whose every unit is reviewed, approved automatically included, and all files,
@@ -1903,8 +1885,8 @@ fn association(
 
 /// The status line when a review opens, and whether it reports a failure: a configuration
 /// problem first, where the reviewer looks rather than only on stderr; then how the review was
-/// found, as for the current branch's pull request; then the review's progress.
-fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (String, bool) {
+/// found, as for the current branch's pull request.
+fn opening_status(found: Option<&str>, problems: &[String]) -> (String, bool) {
     let mut parts = Vec::new();
     if let Some(problem) = problems.first() {
         let more = match problems.len() - 1 {
@@ -1920,9 +1902,6 @@ fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (S
                 .next()
                 .map(|first| first.to_uppercase().chain(letters).collect::<String>()),
         );
-    }
-    if !summary.is_empty() {
-        parts.push(summary.to_owned());
     }
     (parts.join(" · "), !problems.is_empty())
 }
@@ -2042,32 +2021,22 @@ mod opening_tests {
     /// review was found, then its progress.
     #[test]
     fn the_opening_status_says_what_matters_first() {
-        let summary = "Revision 1 · 7 of 27 hunks reviewed";
-        assert_eq!(
-            opening_status(summary, None, &[]),
-            (summary.to_owned(), false)
-        );
+        assert_eq!(opening_status(None, &[]), (String::new(), false));
         let found = "reviewing pull request #12 from feature (https://example.com/pull/12)";
         assert_eq!(
-            opening_status(summary, Some(found), &[]),
+            opening_status(Some(found), &[]),
             (
-                format!(
-                    "Reviewing pull request #12 from feature (https://example.com/pull/12) · \
-                     {summary}"
-                ),
+                "Reviewing pull request #12 from feature (https://example.com/pull/12)".to_owned(),
                 false
             )
         );
         let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
-        let (status, failed) = opening_status(summary, Some(found), &problems);
+        let (status, failed) = opening_status(Some(found), &problems);
         assert!(failed);
-        assert!(
-            status.starts_with(
-                "Configuration: there is no theme \"x\" (1 more problem on stderr) · \
-                 Reviewing pull request #12"
-            ),
-            "{status}"
+        assert_eq!(
+            status,
+            "Configuration: there is no theme \"x\" (1 more problem on stderr) · Reviewing pull \
+             request #12 from feature (https://example.com/pull/12)"
         );
-        assert!(status.ends_with(summary), "{status}");
     }
 }

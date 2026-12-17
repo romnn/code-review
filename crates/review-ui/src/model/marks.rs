@@ -21,6 +21,10 @@ use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, overview, p
 use crate::rows;
 use crate::state::{self, Mark, MarkJob};
 
+/// The refusal of a mark on a revision older than the newest; the notice beside it names the
+/// newer revision and the key that switches to it.
+const NEWER_FIRST: &str = "Press R to switch to the newer revision before reviewing.";
+
 /// What the save queue holds.
 pub(crate) enum Save {
     /// A mark.
@@ -377,10 +381,8 @@ impl Model {
             );
             return;
         }
-        if let Some(newer) = snapshot.newer() {
-            self.fail(format!(
-                "Revision {newer} is available; press R to switch to it before reviewing."
-            ));
+        if snapshot.newer().is_some() {
+            self.fail(NEWER_FIRST);
             return;
         }
         // A refusal, as the press it answers: true once the approval saved too.
@@ -457,10 +459,8 @@ impl Model {
         let Some(snapshot) = frame.snapshot.clone() else {
             return;
         };
-        if let Some(newer) = snapshot.newer() {
-            self.fail(format!(
-                "Revision {newer} is available; press R to switch to it before reviewing."
-            ));
+        if snapshot.newer().is_some() {
+            self.fail(NEWER_FIRST);
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -626,10 +626,8 @@ impl Model {
             self.set_status(format!("{what} has nothing to review."));
             return false;
         }
-        if let Some(newer) = snapshot.newer() {
-            self.fail(format!(
-                "Revision {newer} is available; press R to switch to it before reviewing."
-            ));
+        if snapshot.newer().is_some() {
+            self.fail(NEWER_FIRST);
             return false;
         }
         let count = units.len();
@@ -839,10 +837,8 @@ impl Model {
         let newer = snapshot.newer();
         match newer {
             Some(_) if self.following() => self.capture(false),
-            Some(newer) => {
-                self.set_status(format!(
-                    "Revision {newer} is available; press R to switch to it."
-                ));
+            Some(_) => {
+                self.set_status("A newer revision was recorded.");
                 // What shows is older than the code on disk now, which no lookup runs on, so
                 // the language servers stop as trust is read again.
                 if self.has_checkout() {
@@ -947,13 +943,8 @@ impl Model {
                         "could not store when the review synced: {err}"
                     )));
                 }
-                if recorded.created && self.following() {
-                    self.set_status(format!("Revision {} recorded.", recorded.number));
-                } else if recorded.created {
-                    self.set_status(format!(
-                        "Revision {} recorded; press R to switch to it.",
-                        recorded.number
-                    ));
+                if recorded.created {
+                    self.set_status("Recorded a new revision.");
                 } else if self
                     .snapshot
                     .as_ref()
@@ -1025,7 +1016,7 @@ impl Model {
         // Lookups of the revision before end, and trust is read for the one that shows.
         self.next_epoch();
         self.read_trust();
-        self.set_status(format!("Showing revision {revision}. {}", self.summary()));
+        self.set_status("Switched to the newer revision.");
     }
 }
 

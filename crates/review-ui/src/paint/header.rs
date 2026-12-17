@@ -6,13 +6,13 @@ use review_core::analysis::FileUnit;
 
 use crate::images::Version;
 
-use super::display::{display_width, ellipsize_end, ellipsize_start};
+use super::fit::{Cut, fit, text_width};
 use super::{Bar, Palette, Piece, Room, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
 use crate::model::{Mode, Model, Phase, Replaced};
 use crate::rows::{Badge, FileSection};
-use crate::scroll::{float, whole};
+use crate::scroll::float;
 use crate::state;
 
 /// The cells of a progress meter's bar.
@@ -398,6 +398,9 @@ struct SecondRow {
     status: Vec<Piece>,
 }
 
+/// A piece of the second row, and its rank.
+type Part = super::fit::Part<Rank>;
+
 /// Where a piece of the second row stands in keeping its place: where the row runs short, the
 /// piece of the last rank makes way first, and of pieces of one rank the last to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -418,13 +421,6 @@ enum Rank {
     Scope(usize),
     /// Any other detail of the file.
     Detail,
-}
-
-/// A piece of the second row, and its rank.
-#[derive(Debug, Clone)]
-struct Part {
-    piece: Piece,
-    rank: Rank,
 }
 
 impl Part {
@@ -481,36 +477,16 @@ fn second_row(
         .chain(tag_parts)
         .chain(said.details(context.tag).cloned())
         .collect();
-    loop {
-        let overflow = row_width(&parts, room) - width;
-        if overflow <= 0.0 {
-            break;
-        }
-        let Some((last, _)) = parts
-            .iter()
-            .enumerate()
-            .max_by_key(|&(index, part)| (part.rank, index))
-        else {
-            break;
-        };
-        let Some(part) = parts.get_mut(last) else {
-            break;
-        };
-        // Every pass shortens a piece by a cell at least, so the loop ends whatever the
-        // rounding of a fractional cell width.
-        let cells = whole((text_width(&part.piece.text, room) - overflow) / room.cell)
-            .min(display_width(&part.piece.text).saturating_sub(1));
-        if cells < 2 {
-            parts.remove(last);
-            continue;
-        }
-        // A path keeps its file name, and the innermost scope its end.
-        part.piece.text = if matches!(part.rank, Rank::File | Rank::Scope(0)) {
-            ellipsize_start(&part.piece.text, cells)
-        } else {
-            ellipsize_end(&part.piece.text, cells)
-        };
-    }
+    // A path keeps its file name, and the innermost scope its end.
+    fit(
+        &mut parts,
+        room,
+        |rank| match rank {
+            Rank::File | Rank::Scope(0) => Cut::Start,
+            _ => Cut::End,
+        },
+        |parts| row_width(parts, room) - width,
+    );
     shown_row(palette, parts)
 }
 
@@ -553,11 +529,6 @@ fn shown_row(palette: &Palette, parts: Vec<Part>) -> SecondRow {
         status.push(part.piece);
     }
     SecondRow { context, status }
-}
-
-/// The width `text` takes in `room`'s unit.
-fn text_width(text: &str, room: Room) -> f32 {
-    float(display_width(text)) * room.cell
 }
 
 /// The meter of a header over `units` units, `approved` of them approved, or its place while
@@ -806,6 +777,7 @@ fn empty_card(model: &Model, palette: &Palette) -> Option<StateCard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::display::display_width;
 
     /// The meter's counts are padded to the widest they get, so its width never changes as
     /// hunks are approved.

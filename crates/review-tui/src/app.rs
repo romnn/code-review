@@ -2783,6 +2783,123 @@ mod tests {
         u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap()
     }
 
+    /// The status line shows the selected hunk's place at the code view's left edge and the
+    /// status at the row's right end; a status too long for the room left is cut at its end,
+    /// never the place, and the hints keep the whole bottom row.
+    #[test]
+    fn the_status_line_shows_the_hunk_under_the_code_and_the_status_at_the_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::FocusDiff);
+        app.update(|model| model.notice("Copied 1 line."));
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+        let (place, _) = review_ui::paint::bars::hunk_place(app.model()).unwrap();
+        let row = |terminal: &Terminal<TestBackend>| {
+            screen(terminal).swap_remove(usize::from(panes.status.y))
+        };
+
+        // The place starts a cell into the pill at the code view's left edge, and the status
+        // ends a cell before the row's right end.
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        let model = app.model();
+        let palette = review_ui::paint::Palette::of(model);
+        let status = review_ui::paint::bars::status_text(model, &palette, Instant::now());
+        assert!(status.starts_with("Copied 1 line."), "{status}");
+        assert!(line.trim_end().ends_with(&status), "{line}");
+        assert_eq!(line.chars().count() - line.trim_end().chars().count(), 1);
+        let hints = screen(&terminal).swap_remove(usize::from(panes.hints.y));
+        assert!(hints.trim_end().ends_with("? keys"), "{hints}");
+        assert!(!hints.contains(&place), "{hints}");
+
+        // A long status gives way to the place.
+        let long = "word ".repeat(40);
+        app.update(|model| model.notice(long.trim_end()));
+        settle(&mut app, &receiver, &mut terminal);
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        assert!(line.contains(&format!("{place}   word")), "{line}");
+        assert!(line.trim_end().ends_with('…'), "{line}");
+    }
+
+    /// At a narrow width, the status line draws what review-ui fitted: the hunk's place whole at
+    /// the code view's left edge, a refusal before the newer revision that makes way for it, and
+    /// a wide character cut whole.
+    #[test]
+    fn a_narrow_status_line_keeps_the_place_and_the_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(76, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::FocusDiff);
+        settle(&mut app, &receiver, &mut terminal);
+
+        // Another window records revision 2; a mark on revision 1 is refused once that shows.
+        let second = review_core::RevisionNumber::new(2).unwrap();
+        prepare(
+            &DemoPaths::under(dir.path()),
+            &fixture_dir(),
+            DemoRequest::UpTo(second),
+        )
+        .unwrap();
+        app.dispatch(Action::ToggleApprove);
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::ToggleApprove);
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+        let (place, _) = review_ui::paint::bars::hunk_place(app.model()).unwrap();
+        let row = |terminal: &Terminal<TestBackend>| {
+            screen(terminal).swap_remove(usize::from(panes.status.y))
+        };
+        let notice = " revision 2 available · R switches ";
+
+        // Too narrow for both, the newer revision makes way for the refusal, which is cut at
+        // its end a cell short of the row's end; the place stays whole at the code's edge.
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        assert!(
+            line.contains(&format!("{place}   Press R to switch to the newer revisi")),
+            "{line}"
+        );
+        assert!(!line.contains("R switches"), "{line}");
+        assert!(line.ends_with("… "), "{line}");
+
+        // A message other than a refusal makes way for the newer revision instead, a wide
+        // character cut whole.
+        // A fresh screen, as a terminal shows a wide character over both its cells, which a
+        // test backend's diff leaves as they were.
+        app.update(|model| model.notice("漢字".repeat(30)));
+        let mut terminal = Terminal::new(TestBackend::new(76, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        // A wide character's second cell reads as a blank.
+        assert!(line.contains(&format!("{place}    漢 字 …  {notice}")), "{line}");
+        assert!(line.ends_with(&format!("{notice} ")), "{line}");
+
+        // With room for all of it, the refusal and the newer revision both show.
+        app.dispatch(Action::ToggleApprove);
+        terminal.backend_mut().resize(160, 20);
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+        let line = screen(&terminal).swap_remove(usize::from(panes.status.y));
+        assert!(
+            line.contains(&format!(
+                "Press R to switch to the newer revision before reviewing.  {notice}"
+            )),
+            "{line}"
+        );
+    }
+
     /// A drag over the panes around the diff copies what the screen shows there: the file
     /// header's path, a tree name and a bar's value; a drag from the tree's last row into the
     /// blank rows under it copies no blank lines. Once the header shows another file, the
