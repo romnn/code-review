@@ -19,19 +19,13 @@ widening a related one.
   like the apps it is the model of): the review window's state and behavior as actions in and
   effects out, the keymap and key matcher, configuration, frame geometry and scrolling, syntax
   highlighting, and `paint`, every drawing decision that is not geometry. Its themes are TOML data
-  in `crates/review-ui/themes/`, each citing its source palette. Highlighting follows
-  [ADR 3](adr/0003-tree-house-highlights-a-curated-set-and-bat-the-rest.md): one manifest of
-  languages, tree-house with Helix's queries (MPL-2.0, which review-languages embeds) for a
-  curated set, template languages among them, and bat's syntaxes for the rest.
-- `crates/review-languages`: `languages.toml`, the one manifest of highlighted languages (tier,
-  grammar, queries, names, detection, bat syntax), whose build script checks it, fetches the
-  tree-house tier's grammars beyond review-core's at the commits Helix pins, compiles them,
-  fetches Helix's queries at the manifest's commit, and generates the tables review-ui's
-  registry reads (MIT OR Apache-2.0 for its own code, each grammar under its license, Helix's
-  queries under the MPL-2.0, and its own Jinja queries in `queries/` under the Apache-2.0 of the
-  grammar they derive from). Tuning a language is editing its row.
-  `crates/review-grammar-sources` parses the manifest and finds, checks and fetches the
-  grammars' sources and the queries for it, and runs `task grammars:fetch`.
+  in `crates/review-ui/themes/`, each citing its source palette; a built-in theme's code colors
+  are those of illumine's palette of its name. Highlighting follows
+  [ADR 3](adr/0003-tree-house-highlights-a-curated-set-and-bat-the-rest.md):
+  [illumine](https://github.com/romnn/illumine), a git dependency pinned to a tag, highlights a
+  curated set of languages with tree-house and Helix's queries, template languages among them,
+  and bat's syntaxes for the rest, and owns the languages, grammars and queries; review-ui keeps
+  the time budget, the breadcrumbs' scopes and the size limit.
 - `crates/review-gui`: the gpui + gpui-component desktop app (GPL-3.0-or-later), a view over
   review-ui in the lazygit-style flow described under "Product direction" in PLAN.md.
 - `crates/review-tui`: the ratatui terminal app (GPL-3.0-or-later), a view over the same model
@@ -49,8 +43,9 @@ widening a related one.
   async runtime, no SQLite, no git library (shell out to `git` and `gh`), and only small common
   dependencies. The graph has exactly one tree-sitter runtime, the romnn/tree-sitter fork that
   `[patch.crates-io]` selects for `tree-sitter` and `tree-sitter-language`; a grammar crate may
-  depend only on `tree-sitter-language`, and `crates/review-ui/tests/one_runtime.rs` checks the
-  locked graph. Check any new dependency for a runtime of its own or a `links` conflict.
+  depend only on `tree-sitter-language`, review-core and illumine link one package of each
+  grammar crate, and `crates/review-ui/tests/one_runtime.rs` checks the locked graph. Check any
+  new dependency for a runtime of its own or a `links` conflict.
 - Analysis runs against pinned, immutable snapshot IDs. State transitions take `review.lock`
   exclusively and log readers take it shared; the event log is append-only, one newline-terminated
   record per event.
@@ -84,14 +79,13 @@ widening a related one.
   `\"` or `\\` escapes; the ast-grep rules in `.ast-grep/rules/` check both.
 - Tools come from `mise.toml`; on Linux, `task deps:linux` installs the system libraries gpui
   needs.
-- review-languages' build script fetches its grammars and Helix's queries with `git` into the
-  gitignored `crates/review-languages/_cache/` on a checkout's first build, so that build needs
-  network.
-  `task grammars:fetch` fills the cache ahead of an offline build, `CARGO_NET_OFFLINE=true`
-  forbids fetching in both, and `CODE_REVIEW_GRAMMARS_DIR`, absolute or relative to
-  `crates/review-languages`, points at prepared sources instead
-  (`task grammars:fetch -- --into <dir>`). `task grammars:sync -- <helix commit>` moves the
-  pins and the queries to another Helix commit, and `task grammars:sync:check` tests it.
+- illumine's build script fetches its grammars and Helix's queries with `git` into `_cache/` in
+  its checkout under `$CARGO_HOME/git/checkouts/`, so the first build of each illumine revision
+  needs network. `CARGO_NET_OFFLINE=true` builds from that cache and forbids fetching, and
+  `ILLUMINE_GRAMMARS_DIR`, an absolute path, points at sources prepared with illumine's
+  `task grammars:fetch -- --into <dir>` instead. A highlighting change, a language, grammar,
+  query or tone, is made in illumine, released, and taken by moving the `illumine` tag in
+  `Cargo.toml`; `task third-party` then writes `THIRD-PARTY-SYNTAXES` again.
 - review-ui's default `pdf` feature embeds the WebAssembly module supplied by `pdfium-wasm`.
   The first PDF job compiles it in the background once per process, with Wasmtime's disk cache
   disabled. `--no-default-features` on `cr`, review-gui or review-tui builds without PDF support.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Highlighting comes from [illumine](https://github.com/romnn/illumine), the library it was
+  extracted into, with the same languages, tones and theme colors. One thing changes: a
+  Justfile's recipes under `set shell := ["bash", …]` stay plain, since the shell's name keeps its
+  quotes; without a `set shell` line they are still highlighted as Bash.
 - In a repository with no remote, `cr` on the default branch reviews every unpushed commit
   against the empty tree, rather than only the changes not yet committed. Other branches still
   compare with the default branch.

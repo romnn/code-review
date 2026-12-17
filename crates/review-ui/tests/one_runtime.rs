@@ -1,5 +1,6 @@
 //! The workspace links exactly one tree-sitter runtime, romnn/tree-sitter, which review-core's
-//! formatting proof, tree-house and every grammar share (ADR 3).
+//! formatting proof, illumine's tree-house and every grammar share, and one package of each
+//! grammar crate, which review-core and illumine both link (ADR 3).
 //!
 //! Cargo checks `links = "tree-sitter"` only between packages that declare it, so a second
 //! runtime that does not, or a grammar that brings one, would link silently; these tests read
@@ -65,8 +66,12 @@ fn the_graph_has_one_tree_sitter_runtime() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Every grammar crate, review-languages included, depends in the resolved graph only on
-/// tree-sitter-language: none brings a runtime of its own.
+/// Every grammar crate depends in the resolved graph only on tree-sitter-language, so none
+/// brings a runtime of its own, and is one package, so review-core's formatting proof and
+/// illumine parse with the same grammar and the binary links its C symbols once.
+///
+/// illumine compiles its other grammars' C itself, without a runtime, which the first test's
+/// `links` check covers.
 #[test]
 fn grammars_depend_only_on_tree_sitter_language() -> eyre::Result<()> {
     let metadata = metadata()?;
@@ -81,11 +86,10 @@ fn grammars_depend_only_on_tree_sitter_language() -> eyre::Result<()> {
     let nodes = metadata["resolve"]["nodes"]
         .as_array()
         .ok_or_eyre("cargo metadata resolved nothing")?;
-    let mut grammars = 0;
+    let mut grammars = Vec::new();
     for node in nodes {
         let name = name_of(&node["id"]);
-        let grammar = name == "review-languages"
-            || (name.starts_with("tree-sitter-") && name != "tree-sitter-language");
+        let grammar = name.starts_with("tree-sitter-") && name != "tree-sitter-language";
         if !grammar {
             continue;
         }
@@ -103,8 +107,17 @@ fn grammars_depend_only_on_tree_sitter_language() -> eyre::Result<()> {
             .map(|dep| name_of(&dep["pkg"]))
             .collect();
         assert_eq!(normal, ["tree-sitter-language"], "{name}'s dependencies");
-        grammars += 1;
+        grammars.push(name);
     }
-    assert!(grammars >= 7, "the grammars are found: {grammars}");
+    // Go, JSON, Markdown, Python, Rust, TOML and TypeScript with TSX, once each.
+    grammars.sort_unstable();
+    let count = grammars.len();
+    grammars.dedup();
+    assert_eq!(
+        grammars.len(),
+        count,
+        "one package per grammar: {grammars:?}"
+    );
+    assert!(grammars.len() >= 7, "the grammars are found: {grammars:?}");
     Ok(())
 }

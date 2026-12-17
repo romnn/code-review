@@ -40,8 +40,9 @@ archives:
           code-review_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if eq .Os "linux" }}_gnu{{ end }}
       # cr is GPL-3.0-or-later, for the terminal app it contains; the engine inside it is
       # MIT OR Apache-2.0.
-      # THIRD-PARTY-SYNTAXES holds the notices of the grammars, Helix queries and bat syntaxes it
-      # embeds. THIRD-PARTY-PDFIUM covers the PDF sandbox and its embedded module.
+      # THIRD-PARTY-SYNTAXES holds the notices of what it embeds to highlight code through
+      # illumine: the tree-sitter runtime and grammars, Helix queries, tree-house, bat syntaxes
+      # and palettes. THIRD-PARTY-PDFIUM covers the PDF sandbox and its embedded module.
       files: &notices
           - src: crates/review-cli/LICENSE
             dst: LICENSE-GPL-3.0

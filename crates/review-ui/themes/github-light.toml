@@ -1,17 +1,14 @@
 # GitHub Light, from primer/primitives' light theme as github-vscode-theme ships it (MIT,
-# Copyright (c) 2018 GitHub Inc.), with its prettylights syntax colors.
+# Copyright (c) 2018 GitHub Inc.).
 name = "github-light"
 title = "GitHub Light"
 
 [ui]
-background = "#ffffff"
 panel = "#f6f8fa"
 band = "#f6f8fa"
 raised = "#eaeef2"
 hairline = "#d0d7de"
-text = "#1f2328"
 dim = "#59636e"
-faint = "#6e7781"
 accent = "#0969da"
 find = "#fae17d"
 error = "#d1242f"
@@ -43,31 +40,3 @@ removed_text = "#82071e"
 added_text = "#116329"
 removed_sign = "#82071e"
 added_sign = "#116329"
-
-[syntax]
-keyword = "#cf222e"
-function = "#8250df"
-type = "#953800"
-string = "#0a3069"
-constant = "#0550ae"
-comment = "#6e7781"
-parameter = "#1f2328"
-attribute = "#0550ae"
-operator = "#0550ae"
-punctuation = "#1f2328"
-property = "#0550ae"
-special = "#cf222e"
-tag = "#116329"
-escape = "#116329"
-# Markup colors as primer's prettylights picks them.
-# Emphasized and strong text keep the text color; quotes are dimmed.
-# Inserted and deleted lines take the diff's text colors.
-heading = "#0550ae"
-emphasis = "#1f2328"
-strong = "#1f2328"
-link = "#0a3069"
-raw = "#0550ae"
-list = "#3b2300"
-quote = "#59636e"
-inserted = "#116329"
-deleted = "#82071e"

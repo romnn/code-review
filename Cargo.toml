@@ -11,8 +11,6 @@ publish = false
 
 [workspace.dependencies]
 review-core = { path = "crates/review-core" }
-review-grammar-sources = { path = "crates/review-grammar-sources" }
-review-languages = { path = "crates/review-languages" }
 # The front ends forward the default `pdf` feature, which `--no-default-features` disables.
 review-ui = { path = "crates/review-ui", default-features = false }
 review-tui = { path = "crates/review-tui", default-features = false }
@@ -30,9 +28,8 @@ serde_json = "1.0.144"
 sha2 = "0.11.1"
 thiserror = "2.0.12"
 # The one tree-sitter runtime in the graph, patched to romnn/tree-sitter below (ADR 3), and the
-# grammar ABI every grammar crate exposes, from the same repository.
+# grammar crates of the formatting proof.
 tree-sitter = "0.27.2"
-tree-sitter-language = "0.1.5"
 tree-sitter-go = "0.25"
 tree-sitter-json = "0.24"
 tree-sitter-python = "0.25"
@@ -40,35 +37,19 @@ tree-sitter-rust = "0.24.2"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-md = "0.5.4"
 tree-sitter-typescript = "0.23.2"
-
-# Highlighting dependencies, of review-ui (ADR 3).
-# tree-house links the tree-sitter crate's runtime and compiles no C of its own; its default
-# `fixtures` feature is for its own tests.
-tree-house = { git = "https://github.com/romnn/tree-house", branch = "main", default-features = false }
-ropey = { version = "1.6", default-features = false }
-regex = "1"
-# bat's syntaxes on the pure-Rust fancy-regex engine: two-face's default is Oniguruma, a C library
-# the release cross-builds would have to compile.
-syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
-two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
-# The tree-house tier's grammars beyond review-core's are fetched at Helix's revisions and
-# compiled by review-languages' build.rs with cc.
-cc = "1.2"
-# review-languages' build script writes its generated module with quote, checks that it parses
-# with syn and formats it with prettyplease.
-prettyplease = "0.3"
-proc-macro2 = { version = "1", default-features = false }
-quote = { version = "1", default-features = false }
-syn = { version = "3", default-features = false, features = ["full", "parsing"] }
-# Hashes cached sources the way git hashes blobs, to check them against the pinned commit.
-sha1_smol = "1.0.1"
-# Kills a timed-out git with its helpers, as one process group, and runs review-core's fetches in
-# a session of its own, without the terminal; reads a clone's creation time with `statx`, which
-# std reads only on glibc.
+# Runs review-core's fetches in a session of its own, without the terminal, and kills a language
+# server with its children, as one process group; reads a clone's creation time with `statx`,
+# which std reads only on glibc.
 rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
 # Reads a directory's volume and file index on Windows, which tells a clone made anew at the same
 # path from the old one.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+# Highlighting, of review-ui (ADR 3): tree-house with Helix's queries for a curated set of
+# languages and bat's syntaxes for the rest. illumine links the grammar crates above at the same
+# versions, so the graph keeps one package of each, and its build script fetches and compiles the
+# other grammars it highlights with.
+illumine = { git = "https://github.com/romnn/illumine", tag = "v0.3.1" }
 
 # Front-end dependencies: gpui and gpui-component for review-gui, the rest for review-ui and
 # review-tui.
@@ -143,9 +124,11 @@ png = { version = "0.18.1", default-features = false }
 tempfile = "3"
 
 # The graph links exactly one tree-sitter runtime, romnn/tree-sitter (ADR 3): v0.27.2 with the
-# parser's explicit-frame stack fix and the query extension tree-house calls.
+# parser's explicit-frame stack fix and the query extension illumine's tree-house calls.
 # tree-sitter-language comes from the same repository, so the runtime and every grammar crate share
 # one `LanguageFn`.
+# illumine's own workspace carries the same patch, which Cargo reads only at the root of the
+# workspace it builds, so this one applies it to illumine too.
 # A test in review-ui checks both against `cargo metadata`.
 [patch.crates-io]
 tree-sitter = { git = "https://github.com/romnn/tree-sitter", branch = "main" }

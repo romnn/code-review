@@ -13,33 +13,20 @@ publish.workspace = true
 clap.workspace = true
 # The formats a changed image's comparison decodes.
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+illumine.workspace = true
 nucleo-matcher.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
 pdfium-wasm = { workspace = true, optional = true }
-regex.workspace = true
 review-core.workspace = true
-review-languages.workspace = true
-ropey.workspace = true
 serde.workspace = true
 # QA mode's answers keep their keys in the order they are written, as review-gui's always
 # have through gpui, so every front end's answers read alike.
 serde_json = { workspace = true, features = ["preserve_order"] }
-syntect.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 toml_edit = { workspace = true, features = ["display"] }
 tracing.workspace = true
-tree-house.workspace = true
-tree-sitter-go.workspace = true
-tree-sitter-json.workspace = true
-tree-sitter-language.workspace = true
-tree-sitter-python.workspace = true
-tree-sitter-rust.workspace = true
-tree-sitter-toml-ng.workspace = true
-tree-sitter-md.workspace = true
-tree-sitter-typescript.workspace = true
-two-face.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 

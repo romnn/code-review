@@ -35,18 +35,11 @@ jobs:
               uses: dtolnay/rust-toolchain@stable
               with:
                   components: clippy
+            # The Rust cache keeps Cargo's git checkouts, illumine's among them, with the grammars
+            # and Helix queries its build script fetched into it.
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
-            # review-languages' build script fetches the grammars and Helix's queries this cache
-            # holds at their pins.
-            # A pin bump restores the last cache, whose entries are checked on use, so only what
-            # moved is fetched again, and saves a new one under its own key.
-            - uses: actions/cache@v6
-              with:
-                  path: crates/review-languages/_cache
-                  key: grammars-${{ runner.os }}-${{ hashFiles('crates/review-languages/languages.toml', 'crates/review-grammar-sources/src/**') }}
-                  restore-keys: grammars-${{ runner.os }}-
             - name: Audit
               continue-on-error: true
               run: task audit
@@ -70,21 +63,6 @@ jobs:
             - run: mise install task typos
             - name: Spellcheck
               run: task spellcheck
-
-    grammar-sync:
-        runs-on: ubuntu-24.04
-        timeout-minutes: 10
-        steps:
-            - uses: actions/checkout@v7
-            - uses: jdx/mise-action@v5
-              with:
-                  auto_update: true
-                  install: false
-                  cache: true
-                  env: false
-            - run: mise install task uv
-            - name: Grammar sync self-test
-              run: task grammars:sync:check
 
     ast-grep:
         runs-on: ubuntu-24.04
