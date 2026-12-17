@@ -10,7 +10,7 @@ use super::display::{display_width, ellipsize_end, ellipsize_start};
 use super::{Bar, Palette, Piece, Room, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
-use crate::model::{Mode, Model, Phase, Replaced};
+use crate::model::{Model, Phase, Replaced};
 use crate::rows::{Badge, FileSection};
 use crate::scroll::{float, whole};
 use crate::state;
@@ -88,9 +88,9 @@ pub fn meter_width(total: usize, cell: f32, gap: f32) -> f32 {
     (cell * METER_BAR_CELLS).round() + gap + float(counts) * cell
 }
 
-/// The selected file's header: on its first row its change kind, path, line counts and
-/// progress where they fit, and on its second the selected hunk's scopes under the path and
-/// the status, what kind of change the hunk is and the file's details, at the right.
+/// The header of the file at the top of the diff: on its first row its change kind, path, line
+/// counts and progress where they fit, and on its second the selected hunk's scopes under the
+/// path and the status, what kind of change the hunk is and the file's details, at the right.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileHeader {
     /// The change kind's letter, in bold and colored by kind.
@@ -138,8 +138,12 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
         .unwrap_or(0)
 }
 
-/// The selected file's header, with the parts that fit `room`, or `None` with no file
-/// selected; [`no_file`] says so in [`Palette::faint`].
+/// The header of the file whose code is at the top of the diff, with the parts that fit
+/// `room`, or `None` with no file selected; [`no_file`] says so in [`Palette::faint`].
+///
+/// In a folder's diff that is the file of the topmost row in view, whichever pane has the
+/// keys, so code whose own file header scrolled off above still says which file it is in.
+/// The second row tells of the selected hunk only while the header names the hunk's file.
 ///
 /// On the first row the path comes first: when the room is narrow, the file's length makes
 /// way, then the line counts, then the meter, then the change kind, and only a path too long
@@ -169,30 +173,21 @@ pub fn file_header(
     meter_gap: f32,
     reserved: f32,
 ) -> Option<FileHeader> {
-    // A folder's diff names the folder while the tree has the keys, and the cursor's file
-    // once the diff has them. A folder of one file shows that file's header, as
-    // the file's own diff does. While an offloaded layout has not landed yet, keep the header
-    // blank rather than reporting zero files or no selection.
-    if model.rows.files.is_empty() {
-        return None;
-    }
-    let (shown, context) = match model.folder() {
-        Some(folder) if model.rows.files.len() != 1 => {
-            match model.hunk_section().filter(|_| model.mode == Mode::Diff) {
-                Some(section) => (Shown::File(section), hunk_context(model)),
-                None => (Shown::Folder(folder), Context::default()),
-            }
-        }
-        _ => (Shown::File(model.rows.files.first()?), hunk_context(model)),
+    // While an offloaded layout has not landed yet, the header stays blank rather than
+    // reporting zero files or no selection.
+    let section = model.rows.files.get(model.top_file()?)?;
+    let context = if model
+        .hunk_section()
+        .is_some_and(|hunk| hunk.path == section.path)
+    {
+        hunk_context(model)
+    } else {
+        Context::default()
     };
-    let said = said(model, palette, shown);
+    let said = said(model, palette, section);
     let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
     let SecondRow { context, status } =
         second_row(palette, &said, context, row.under - reserved, room);
-    let path = match shown {
-        Shown::File(section) => section.path.clone(),
-        Shown::Folder(_) => format!("{}{}", said.dir, said.name),
-    };
     let Said {
         change,
         name,
@@ -208,7 +203,7 @@ pub fn file_header(
         }),
         dir: Piece::new(row.dir, palette.dim),
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
-        path,
+        path: section.path.clone(),
         context,
         status,
         lines: lines
@@ -233,13 +228,6 @@ const LABEL: &str = " · ";
 /// The detail of a file whose highlighting ran out of [`crate::syntax::BUDGET`] on a version
 /// its diff shows, which left the breadcrumbs empty or some of its lines plain.
 pub(crate) const HIGHLIGHTING_STOPPED: &str = "highlighting stopped early: CPU budget";
-
-/// What a file header shows: a file or a folder.
-#[derive(Clone, Copy)]
-enum Shown<'a> {
-    File(&'a FileSection),
-    Folder(&'a str),
-}
 
 /// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
 /// says them, its tag, and its review state's badge.
@@ -274,7 +262,7 @@ fn hunk_context(model: &Model) -> Context<'_> {
         .unwrap_or_default()
 }
 
-/// What a header says of a file or a folder, before the selected hunk's context.
+/// What a header says of a file, before the selected hunk's context.
 struct Said {
     change: Option<(char, review_core::FileTone)>,
     dir: String,
@@ -298,67 +286,25 @@ impl Said {
     }
 }
 
-/// What a header says of `shown`.
-fn said(model: &Model, palette: &Palette, shown: Shown<'_>) -> Said {
-    let counts = |added: usize, removed: usize| [format!("+{added}"), format!("−{removed}")];
-    let (approved, units) = approval(model, shown);
-    match shown {
-        Shown::File(section) => {
-            let (dir, name) = split_path(&section.path);
-            let lines = section.lines.map(|lines| match lines {
-                1 => "1 line".to_owned(),
-                lines => format!("{lines} lines"),
-            });
-            let counts = counts(section.added, section.removed);
-            Said {
-                change: section
-                    .change
-                    .as_ref()
-                    .map(|change| (change.kind.letter(), change.tone())),
-                dir: dir.to_owned(),
-                name: name.to_owned(),
-                details: file_details(model, palette, section),
-                lines,
-                counts,
-                approved,
-                units,
-            }
-        }
-        Shown::Folder(folder) => {
-            let (dir, name) = split_path(folder.trim_end_matches('/'));
-            let sections = &model.rows.files;
-            let sum = |count: fn(&FileSection) -> usize| sections.iter().map(count).sum::<usize>();
-            let counts = counts(sum(|section| section.added), sum(|section| section.removed));
-            Said {
-                change: None,
-                dir: dir.to_owned(),
-                name: format!("{name}/"),
-                details: vec![Part {
-                    piece: Piece::new(crate::model::plural(sections.len(), "file"), palette.faint),
-                    rank: Rank::Detail,
-                }],
-                lines: None,
-                counts,
-                approved,
-                units,
-            }
-        }
-    }
-}
-
-/// How many of the units `shown` covers are approved, and how many it covers.
-fn approval(model: &Model, shown: Shown<'_>) -> (usize, usize) {
-    match shown {
-        Shown::File(section) => (approved_units(model, &section.units), section.units.len()),
-        Shown::Folder(_) => {
-            let units: Vec<_> = model
-                .rows
-                .files
-                .iter()
-                .flat_map(|section| section.units.iter().copied())
-                .collect();
-            (approved_units(model, &units), units.len())
-        }
+/// What a header says of `section`.
+fn said(model: &Model, palette: &Palette, section: &FileSection) -> Said {
+    let (dir, name) = split_path(&section.path);
+    let FileSection { added, removed, .. } = section;
+    Said {
+        change: section
+            .change
+            .as_ref()
+            .map(|change| (change.kind.letter(), change.tone())),
+        dir: dir.to_owned(),
+        name: name.to_owned(),
+        details: file_details(model, palette, section),
+        lines: section.lines.map(|lines| match lines {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        }),
+        counts: [format!("+{added}"), format!("−{removed}")],
+        approved: approved_units(model, &section.units),
+        units: section.units.len(),
     }
 }
 

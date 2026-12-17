@@ -193,6 +193,15 @@ fn put_review(answer: &mut Map<String, Value>, model: &Model) {
             "target_file",
             json!(model.hunk_section().map(|section| &section.path)),
         ),
+        (
+            "header_file",
+            json!(
+                model
+                    .top_file()
+                    .and_then(|file| model.rows.files.get(file))
+                    .map(|section| &section.path)
+            ),
+        ),
         ("row_count", json!(model.rows.screen_len())),
     ];
     answer.extend(entries.map(|(key, value)| (key.to_owned(), value)));

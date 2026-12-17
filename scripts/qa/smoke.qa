@@ -796,8 +796,8 @@ state
 expect "hunk_badges":\["Changed"\]
 shot 09-revision-2
 
-# In a folder's diff, a double click on the header naming the folder copies the folder, and
-# one on the row naming a file copies its path whole, as in the tree; a drag over part of the
+# In a folder's diff, a double click on the header naming the file at the top copies its path,
+# and one on the row naming a file copies its path whole, as in the tree; a drag over part of the
 # path copies the part shown, and a drag over all of it copies it whole.
 launch --demo
 file native/bridge.cpp
@@ -806,7 +806,7 @@ state
 expect "folder":"native"
 click 320 50 2
 clipboard
-expect ^"native/"$
+expect ^"native/bridge\.cpp"$
 click 400 113 2
 clipboard
 expect ^"native/bridge\.cpp"$

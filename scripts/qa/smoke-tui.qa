@@ -650,8 +650,8 @@ state
 expect "selected":"src/engine.rs"
 expect "hunk":2,"hunks"
 
-# In a folder's diff, a double click on the header naming the folder copies the folder, and
-# one on the row naming a file copies its path whole, as in the tree; a drag over part of the
+# In a folder's diff, a double click on the header naming the file at the top copies its path,
+# and one on the row naming a file copies its path whole, as in the tree; a drag over part of the
 # path copies the part shown, and a drag over all of it copies it whole.
 launch --demo
 file native/bridge.cpp
@@ -660,7 +660,7 @@ state
 expect "folder":"native"
 click 36 0 2
 clipboard
-expect ^"native/"$
+expect ^"native/bridge\.cpp"$
 click 40 2 2
 clipboard
 expect ^"native/bridge\.cpp"$

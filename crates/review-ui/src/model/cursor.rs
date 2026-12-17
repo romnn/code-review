@@ -366,6 +366,15 @@ impl Model {
             .min(self.rows.screen_len().saturating_sub(1))
     }
 
+    /// The file section of the diff's topmost row in view, the file the code at the top of the
+    /// diff comes from.
+    #[must_use]
+    pub(crate) fn top_file(&self) -> Option<usize> {
+        let top = crate::scroll::whole_rows(self.diff_scroll.offset())
+            .min(self.rows.screen_len().checked_sub(1)?);
+        self.rows.row_on_screen(top).map(|row| row.file)
+    }
+
     /// Whether the cursor's rows show in the diff.
     pub(super) fn cursor_shows(&self) -> bool {
         self.target().rows().is_some_and(|rows| {

@@ -1518,7 +1518,9 @@ it, muted, so it never reads as code.
     folder's diff as lazygit does, the tree cursor staying on the folder, folded or not: `j`/`k` and `]`/`[`
     step through the hunks of all its files in tree order across their separators, Space, `!`
     and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
-    the header names the selected hunk's file and scope, and `=` and Enter open that file
+    the header names the file whose code is at the top of the diff, whichever pane has the
+    keys, with the selected hunk's scope while the hunk is in it, and `=` and Enter open the
+    selected hunk's file
     ([ADR 15](adr/0015-a-folders-diff-takes-the-keys-across-its-files.md)). A folder's marks,
     and every hunk its diff's keys step to, act on exactly the files its diff shows. `/` filters
     the tree as

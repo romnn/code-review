@@ -260,6 +260,18 @@ expect "folder":"src"
 expect "view":"file","effective_view":"hunks"
 key v
 shot 06-folder-diff
+# The header names the file whose code is at the top of the folder's diff, also while the tree
+# has the keys: scrolled down, a file past src/generated/, and back at the top, the first.
+state
+expect "header_file":"src/generated/schema.rs"
+scroll 2000
+state
+expect "mode":"Tree"
+expect "header_file":"src/[^g"][^"]*"
+shot 06-folder-diff-scrolled
+scroll -2000
+state
+expect "header_file":"src/generated/schema.rs"
 key tab
 state
 expect "mode":"Diff"
