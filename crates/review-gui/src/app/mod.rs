@@ -1453,6 +1453,7 @@ mod frame_tests {
     /// A changed PDF's header ends its second row with the `View pages` button, and the model
     /// fits the status to what the button leaves, wide or narrow, so the status never runs
     /// into it.
+    #[cfg(feature = "pdf")]
     #[gpui::test]
     fn the_header_status_leaves_the_pages_button_its_room(cx: &mut TestAppContext) {
         use review_ui::paint::header::file_header;

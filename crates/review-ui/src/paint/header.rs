@@ -515,7 +515,10 @@ fn second_row(
         let Some(part) = parts.get_mut(last) else {
             break;
         };
-        let cells = whole((text_width(&part.piece.text, room) - overflow) / room.cell);
+        // Every pass shortens a piece by a cell at least, so the loop ends whatever the
+        // rounding of a fractional cell width.
+        let cells = whole((text_width(&part.piece.text, room) - overflow) / room.cell)
+            .min(display_width(&part.piece.text).saturating_sub(1));
         if cells < 2 {
             parts.remove(last);
             continue;
