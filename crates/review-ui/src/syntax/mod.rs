@@ -8,16 +8,16 @@
 //! The highlights of a blob are those of its object ID and resolved syntax: the same blob under
 //! two names may highlight differently.
 //!
-//! What is cr's own is here: the [`BUDGET`] one deadline shares between the breadcrumbs' scopes
-//! and the highlighting, the size of the blobs the engine reads as text, and the scopes
-//! themselves, from review-core's parse of the grammar the resolved language links.
+//! What is cr's own is here: the [`BUDGET`] of CPU time one deadline shares between the
+//! breadcrumbs' scopes and the highlighting, the size of the blobs the engine reads as text, and
+//! the scopes themselves, from review-core's parse of the grammar the resolved language links.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use illumine::Deadline;
+use illumine::{Deadline, Highlighted};
 use review_core::scope::ScopeMap;
 use review_core::syntax::Language as Proof;
 
@@ -28,13 +28,16 @@ mod tests;
 
 pub use illumine::{Span, Syntax, Tone};
 
-/// How long highlighting one blob may take, its scopes, parsing, injections, queries and bat's
-/// syntaxes together.
+/// The CPU time highlighting one blob may take, its scopes, parsing, injections, queries and
+/// bat's syntaxes together, counted on the thread that highlights it.
 ///
 /// Highlighting runs in the background one blob after another, so this bounds how long one
 /// pathological file holds up the rest, while a release build still highlights a MiB or two of
 /// ordinary code or generated JSON within it.
-/// Whatever is not highlighted when it runs out stays plain.
+/// It counts CPU time, not wall time, so a machine busy with other work makes highlighting
+/// later but never leaves a file plain.
+/// Whatever is not highlighted when it runs out stays plain, and [`SideSyntax::out_of_time`]
+/// says so.
 pub const BUDGET: Duration = Duration::from_secs(2);
 
 /// The highlights and scopes of one version of a file.
@@ -44,6 +47,9 @@ pub struct SideSyntax {
     pub scopes: ScopeMap,
     /// Each line's highlighted runs, without plain ones.
     pub lines: Vec<Vec<Span>>,
+    /// Whether [`BUDGET`] ran out before the scopes or the highlighting finished, which left
+    /// the breadcrumbs empty or the rest of the lines plain.
+    pub out_of_time: bool,
 }
 
 impl SideSyntax {
@@ -51,6 +57,19 @@ impl SideSyntax {
     #[must_use]
     pub fn line(&self, line: usize) -> &[Span] {
         self.lines.get(line).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl FileSyntax {
+    /// Whether [`BUDGET`] ran out on any version the file's diff shows.
+    #[must_use]
+    pub fn out_of_time(&self) -> bool {
+        self.head
+            .iter()
+            .chain(&self.base)
+            .chain(self.reviewed.values())
+            .chain(self.sources.values())
+            .any(|side| side.out_of_time)
     }
 }
 
@@ -100,7 +119,8 @@ pub fn resolve(path: &str, text: &str) -> Resolved {
     }
 }
 
-/// Highlights `text` as `resolved` within [`BUDGET`], and reads its scopes.
+/// Highlights `text` as `resolved` within [`BUDGET`] of the calling thread's CPU time, and reads
+/// its scopes.
 ///
 /// A text larger than the blobs the engine reads as text stays plain.
 #[must_use]
@@ -116,29 +136,31 @@ pub fn analyze(path: &str, text: &str) -> SideSyntax {
 
 pub(crate) use illumine::is_template;
 
-/// [`highlight`] until `deadline`.
+/// [`highlight`] until `deadline`, which counts the CPU time of the calling thread.
 ///
 /// The scopes come first, from review-core's own parse, within at most half of [`BUDGET`]:
 /// they are all or nothing and usually take a small part of the time, while the highlighting
 /// keeps whatever it finishes, so it takes all the time left of the same deadline, at least the
 /// other half.
 /// Scopes that do not finish in time leave the breadcrumbs empty.
+///
+/// A cancelled job's result is discarded, so a scope parse its cancellation stops counts as out
+/// of time too.
 fn highlight_until(resolved: &Resolved, text: &str, deadline: Deadline<'_>) -> SideSyntax {
     let too_large =
         u64::try_from(text.len()).map_or(true, |len| len > review_core::git::MAX_TEXT_BLOB_BYTES);
     if too_large {
         return SideSyntax::default();
     }
-    let scopes_deadline = deadline.capped(BUDGET / 2).instant();
+    let scopes_deadline = deadline.capped(BUDGET / 2);
     let scopes = resolved
         .scopes
-        .and_then(|language| {
-            ScopeMap::until(language, text, Some(scopes_deadline), deadline.cancel())
-        })
-        .unwrap_or_default();
+        .map(|language| ScopeMap::until(language, text, &|| scopes_deadline.expired()));
+    let Highlighted { lines, out_of_time } = illumine::highlight(&resolved.syntax, text, deadline);
     SideSyntax {
-        scopes,
-        lines: illumine::highlight(&resolved.syntax, text, deadline),
+        out_of_time: out_of_time || matches!(scopes, Some(None)),
+        scopes: scopes.flatten().unwrap_or_default(),
+        lines,
     }
 }
 

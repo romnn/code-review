@@ -208,6 +208,10 @@ const SCOPE: &str = " › ";
 /// Between the scopes and the tag, and between details.
 const LABEL: &str = " · ";
 
+/// The detail of a file whose highlighting ran out of [`crate::syntax::BUDGET`] on a version
+/// its diff shows, which left the breadcrumbs empty or some of its lines plain.
+pub(crate) const HIGHLIGHTING_STOPPED: &str = "highlighting stopped early: CPU budget";
+
 /// What a file header shows: a file or a folder.
 #[derive(Clone, Copy)]
 enum Shown<'a> {
@@ -501,6 +505,14 @@ fn file_details(model: &Model, section: &FileSection) -> Vec<String> {
         details.push("data view".to_owned());
     } else if let Some(why) = model.data_fallback() {
         details.push(format!("no data view: {why}"));
+    }
+    if model
+        .folds
+        .syntax
+        .get(&section.path)
+        .is_some_and(|syntax| syntax.out_of_time())
+    {
+        details.push(HIGHLIGHTING_STOPPED.to_owned());
     }
     details
 }

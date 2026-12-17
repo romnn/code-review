@@ -2012,8 +2012,9 @@ it, muted, so it never reads as code.
   exactly its ranges. Each
   version of a file resolves its syntax from its own path and text (file name, glob and
   extension, in the registry and then bat, then the `#!` line), and is highlighted once per blob
-  and resolved syntax, its breadcrumbs' scopes included, within a two-second budget past which
-  the rest stays plain. Files are highlighted one at a time in the
+  and resolved syntax, its breadcrumbs' scopes included, within a budget of two seconds of the
+  highlighting thread's CPU time, past which the rest stays plain and the file's header says
+  so. Files are highlighted one at a time in the
   background after the first frame, the selected one first, each landing on its own; added and
   unchanged lines take the head's colors, removed lines the base's, and a line as it was
   reviewed those of the head it was reviewed in.

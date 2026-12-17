@@ -1,5 +1,5 @@
 //! cr's own part of highlighting: the scopes, which share the blob's deadline with the
-//! highlighting, the size limit, the budget, and the third-party notices of what illumine
+//! highlighting, the size limit, the CPU budget, and the third-party notices of what illumine
 //! embeds.
 //! illumine's own tests cover the highlighting itself.
 
@@ -14,24 +14,57 @@ fn far() -> Deadline<'static> {
     Deadline::after(Duration::from_secs(600))
 }
 
+/// A small Rust file with two scopes.
+const LEDGER: &str = indoc! {"
+    impl Ledger {
+        fn apply(&mut self) {
+            self.n += 1;
+        }
+    }
+"};
+
 /// The scopes and the highlighting share the file's deadline: one that has passed leaves the
-/// breadcrumbs and the lines empty, while the same file within its budget has both.
+/// breadcrumbs and the lines empty and says it ran out, while the same file within its budget
+/// has both.
 #[test]
 fn a_spent_budget_leaves_the_breadcrumbs_empty() {
-    let text = indoc! {"
-        impl Ledger {
-            fn apply(&mut self) {
-                self.n += 1;
-            }
-        }
-    "};
-    let resolved = resolve("lib.rs", text);
-    let spent = highlight_until(&resolved, text, Deadline::after(Duration::ZERO));
+    let resolved = resolve("lib.rs", LEDGER);
+    let spent = highlight_until(&resolved, LEDGER, Deadline::after(Duration::ZERO));
     assert!(spent.scopes.scopes().is_empty(), "{:?}", spent.scopes);
     assert!(spent.lines.iter().all(Vec::is_empty), "{:?}", spent.lines);
-    let whole = highlight_until(&resolved, text, far());
+    assert!(spent.out_of_time);
+    let whole = highlight_until(&resolved, LEDGER, far());
     assert_eq!(whole.scopes.scopes().len(), 2);
     assert!(whole.lines.iter().any(|line| !line.is_empty()));
+    assert!(!whole.out_of_time);
+}
+
+/// Scopes that run out of time say so even where nothing else highlights.
+#[test]
+fn scopes_that_run_out_say_so() {
+    let resolved = Resolved {
+        syntax: Syntax::Plain,
+        scopes: Some(Proof::Rust),
+    };
+    let spent = highlight_until(&resolved, LEDGER, Deadline::after(Duration::ZERO));
+    assert!(spent.scopes.scopes().is_empty(), "{:?}", spent.scopes);
+    assert!(spent.out_of_time);
+}
+
+/// The budget counts the highlighting thread's CPU time, so time the thread spends waiting, as
+/// on a machine busy with other work, never runs it out.
+#[test]
+fn waiting_does_not_spend_the_budget() {
+    let resolved = resolve("lib.rs", LEDGER);
+    // Highlight once first, so the second run does not pay for loading the language.
+    assert!(!highlight_until(&resolved, LEDGER, far()).out_of_time);
+    let budget = Duration::from_millis(250);
+    let deadline = Deadline::after(budget);
+    std::thread::sleep(2 * budget);
+    let syntax = highlight_until(&resolved, LEDGER, deadline);
+    assert!(!syntax.out_of_time);
+    assert_eq!(syntax.scopes.scopes().len(), 2);
+    assert!(syntax.lines.iter().any(|line| !line.is_empty()));
 }
 
 /// A deeply nested file, such as a notebook of 100,000 nested arrays, highlights on a worker
@@ -96,7 +129,8 @@ fn a_text_over_the_limit_stays_plain() {
 }
 
 /// A near-8 MiB file, the most the engine reads as text, stays within the budget; run in
-/// release with `--run-ignored only`.
+/// release with `--run-ignored only` on an otherwise idle machine, where the wall time it
+/// measures is about the CPU time the budget counts.
 #[test]
 #[ignore = "release only: a debug build says nothing about the budget"]
 fn a_near_limit_file_keeps_to_the_budget() {

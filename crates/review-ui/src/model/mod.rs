@@ -356,27 +356,25 @@ impl Blobs {
         self.resolved.retain(|side, _| sides.contains(side));
     }
 
-    /// The highlights of `file`'s versions that are made by now: its base and head, and the
-    /// heads its chunks that changed since they were reviewed show their reviewed lines from.
-    fn file_syntax(
-        &self,
-        view: &rows::Source<'_>,
-        file: &review_core::analysis::FileChange,
-    ) -> crate::syntax::FileSyntax {
-        let side = |side: Option<&review_core::analysis::EntrySide>| {
-            side.and_then(|side| self.side_syntax(side))
+    /// The highlights of a file's versions, `sides`, that are made by now.
+    fn file_syntax(&self, sides: &LayoutSides) -> crate::syntax::FileSyntax {
+        let LayoutSides {
+            base,
+            head,
+            reviewed,
+            sources,
+        } = sides;
+        let made = |sides: &[state::SideKey]| {
+            sides
+                .iter()
+                .filter_map(|side| Some((side.clone(), self.syntax_of(side)?)))
+                .collect()
         };
         crate::syntax::FileSyntax {
-            head: side(file.new.as_ref()),
-            base: side(file.old.as_ref()),
-            reviewed: reviewed_heads(view, file)
-                .into_iter()
-                .filter_map(|head| Some((head.clone(), self.syntax_of(&head)?)))
-                .collect(),
-            sources: move_sources(view, file)
-                .into_iter()
-                .filter_map(|source| Some((source.clone(), self.syntax_of(&source)?)))
-                .collect(),
+            head: head.as_ref().and_then(|head| self.syntax_of(head)),
+            base: base.as_ref().and_then(|base| self.syntax_of(base)),
+            reviewed: made(reviewed),
+            sources: made(sources),
         }
     }
 
@@ -432,6 +430,39 @@ fn shown_sides<'a>(view: &'a rows::Source<'_>) -> impl Iterator<Item = state::Si
             .map(side_key)
             .chain(reviewed_heads(view, file))
     })
+}
+
+/// The file versions whose highlights one file's rows show, so its layout is built again
+/// whenever one of them is highlighted.
+pub(super) struct LayoutSides {
+    /// The base version, under its own path.
+    base: Option<state::SideKey>,
+    /// The head version.
+    head: Option<state::SideKey>,
+    /// The heads its chunks that changed since they were reviewed show their reviewed lines
+    /// from.
+    reviewed: Vec<state::SideKey>,
+    /// The base versions the moves with edits into it leave.
+    sources: Vec<state::SideKey>,
+}
+
+impl LayoutSides {
+    pub(super) fn of(view: &rows::Source<'_>, file: &review_core::analysis::FileChange) -> Self {
+        Self {
+            base: file.old.as_ref().map(side_key),
+            head: file.new.as_ref().map(side_key),
+            reviewed: reviewed_heads(view, file),
+            sources: move_sources(view, file),
+        }
+    }
+
+    pub(super) fn all(self) -> impl Iterator<Item = state::SideKey> {
+        self.base
+            .into_iter()
+            .chain(self.head)
+            .chain(self.reviewed)
+            .chain(self.sources)
+    }
 }
 
 fn side_key(side: &review_core::analysis::EntrySide) -> state::SideKey {
@@ -586,6 +617,9 @@ pub struct Model {
     followed: Option<(review_core::UnitId, usize)>,
     /// What folds, and the text and highlights the rows are laid out from.
     pub folds: Folds,
+    /// The versions whose highlights the rows of the last layout requested show, kept with the
+    /// request so a highlight of one lays them out again.
+    layout_sides: HashSet<state::SideKey>,
     places: HashMap<String, Place>,
     /// Where the diff is scrolled.
     pub diff_scroll: ListScroll,
@@ -758,6 +792,7 @@ impl Model {
             layout_generation: 0,
             followed: None,
             folds: initial_folds(&settings),
+            layout_sides: HashSet::new(),
             places: HashMap::new(),
             diff_scroll: ListScroll::default(),
             wheel_momentum: crate::scroll::WheelMomentum::default(),
@@ -1610,23 +1645,6 @@ impl Model {
         is_regular(head).then(|| head.oid.clone())
     }
 
-    /// The versions of the selected file, base and head, each under its own path: a renamed
-    /// file's base is under its old path, which is not the one the tree shows.
-    fn selected_sides(&self) -> Vec<state::SideKey> {
-        match &self.folder {
-            Some(folder) => folder
-                .files
-                .iter()
-                .flat_map(|path| self.highlights.sides_at(path))
-                .collect(),
-            None => self
-                .selected
-                .as_deref()
-                .map(|path| self.highlights.sides_at(path))
-                .unwrap_or_default(),
-        }
-    }
-
     /// Takes in what a highlight job made, keeps it for the versions the shown revision has,
     /// and starts what runs next.
     ///
@@ -1645,8 +1663,7 @@ impl Model {
                 .into_iter()
                 .filter(|(side, _)| self.highlights.shows(side))
                 .collect();
-            let selected = self.selected_sides();
-            let shown = resolved.keys().any(|side| selected.contains(side));
+            let shown = resolved.keys().any(|side| self.layout_sides.contains(side));
             let blobs: HashSet<&ObjectId> = resolved.keys().map(|side| &side.oid).collect();
             for (key, highlights) in syntax {
                 if blobs.contains(&key.oid) {

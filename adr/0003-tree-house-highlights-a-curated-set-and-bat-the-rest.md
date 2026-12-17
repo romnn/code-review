@@ -38,7 +38,7 @@ cr highlights through illumine, a git dependency of review-ui pinned to a releas
 workspace's `Cargo.toml`, its core `illumine` crate alone.
 illumine owns highlighting: the languages, their tiers, detection, grammars, queries and tones,
 and the palettes that color them.
-review-ui keeps what is cr's: the time budget and how the breadcrumbs' scopes share it, the
+review-ui keeps what is cr's: the CPU budget and how the breadcrumbs' scopes share it, the
 scopes themselves, the size limit, and what identifies a highlight.
 
 - **Two tiers, chosen per language** in illumine's manifest, `languages.toml`, each named for the
@@ -76,12 +76,19 @@ scopes themselves, the size limit, and what identifies a highlight.
   so the same blob under two names, or renamed across languages, highlights as each name.
   The resolved syntax, a template's data language included, is part of that identity.
   Text stays cached by blob.
-- **Budget:** one deadline per highlighted blob, two seconds (`syntax::BUDGET`), covers the
-  breadcrumbs' scope parse and illumine's parsing, injections, queries and bat; what is left when
-  it passes stays plain.
+- **Budget:** one deadline per highlighted blob, two seconds of the highlighting thread's CPU
+  time (`syntax::BUDGET`), covers the breadcrumbs' scope parse and illumine's parsing,
+  injections, queries and bat; what is left when it runs out stays plain, and the file's header
+  says highlighting stopped early.
+  It counts CPU time, not wall time, so a machine busy with other work makes highlighting later
+  but never leaves a file plain, while a pathological file still stops.
+  The deadline is created inside the one synchronous call that highlights, on the thread that
+  does, since it reads that thread's clock.
   The scopes come first, all or nothing and usually quick, within at most half the budget, and
   breadcrumbs stay empty when they do not finish; the highlighting, which keeps whatever it
   finishes, takes the rest of the same `illumine::Deadline`, at least half.
+  review-core's scope parse takes only a check that says when to stop, so it stays free of
+  illumine and its clock.
   review-core's scope walk keeps its own stack, so a deeply nested file cannot overflow a
   worker's.
   Files are highlighted one at a time, each landing on its own, so one expensive file holds up

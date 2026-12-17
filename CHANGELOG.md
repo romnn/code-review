@@ -78,6 +78,9 @@
   lists and dictionaries. A comma that can change meaning stays a change to review: in a Rust
   item under an attribute other than a bare `cfg`, in a macro, in a tuple or a subscript, and
   next to a comment. Cached analyses are recomputed once.
+- A machine busy with other work no longer leaves a large file plain: highlighting's two-second
+  budget counts the CPU time it spends, not the time it waits. A file whose highlighting still
+  runs out of time says "highlighting stopped early: CPU budget" in its header.
 
 ## v0.3.0
 

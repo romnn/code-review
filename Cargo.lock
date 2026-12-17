@@ -2050,7 +2050,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3770,8 +3770,8 @@ dependencies = [
 
 [[package]]
 name = "illumine"
-version = "0.3.1"
-source = "git+https://github.com/romnn/illumine?tag=v0.3.1#49b81a8859ca3df1f1a8e0af91d2306fa4eda36d"
+version = "0.4.0"
+source = "git+https://github.com/romnn/illumine?tag=v0.4.0#a9b8fbfdd78ab6c1a8b9537579283bf5cd20719a"
 dependencies = [
  "cc",
  "illumine-grammar-sources",
@@ -3781,6 +3781,7 @@ dependencies = [
  "quote",
  "regex",
  "ropey 1.6.1",
+ "rustix 1.1.6",
  "serde",
  "syn 3.0.10",
  "syntect",
@@ -3796,12 +3797,13 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "two-face",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "illumine-grammar-sources"
-version = "0.3.1"
-source = "git+https://github.com/romnn/illumine?tag=v0.3.1#49b81a8859ca3df1f1a8e0af91d2306fa4eda36d"
+version = "0.4.0"
+source = "git+https://github.com/romnn/illumine?tag=v0.4.0#a9b8fbfdd78ab6c1a8b9537579283bf5cd20719a"
 dependencies = [
  "regex",
  "rustix 1.1.6",
@@ -6242,7 +6244,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7067,7 +7069,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7989,7 +7991,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8492,7 +8494,7 @@ dependencies = [
 [[package]]
 name = "tree-house"
 version = "0.4.0"
-source = "git+https://github.com/romnn/tree-house?branch=main#aef73cb52ca4e9e33e7e2d95807f2bea734766d2"
+source = "git+https://github.com/romnn/tree-house?branch=main#a47b6d16e0a217b67300e9369fd71b9646630fa0"
 dependencies = [
  "arc-swap",
  "hashbrown 0.15.5",
@@ -8507,7 +8509,7 @@ dependencies = [
 [[package]]
 name = "tree-house-bindings"
 version = "0.3.2"
-source = "git+https://github.com/romnn/tree-house?branch=main#aef73cb52ca4e9e33e7e2d95807f2bea734766d2"
+source = "git+https://github.com/romnn/tree-house?branch=main#a47b6d16e0a217b67300e9369fd71b9646630fa0"
 dependencies = [
  "libloading",
  "regex-cursor",
@@ -9654,7 +9656,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

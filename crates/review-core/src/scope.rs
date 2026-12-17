@@ -6,8 +6,6 @@
 //! state depends on them.
 
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use serde::Serialize;
 use tree_sitter::{Node, ParseOptions, Parser, Tree};
@@ -63,26 +61,24 @@ impl ScopeMap {
     /// Parses `text` as `language`.
     #[must_use]
     pub fn new(language: Language, text: &str) -> Self {
-        Self::until(language, text, None, None).unwrap_or_default()
+        Self::until(language, text, &|| false).unwrap_or_default()
     }
 
-    /// Parses `text` as `language`, giving up at `deadline` when one is given, or once `cancel`
-    /// is set: `None` when the parse or the walk over its tree did not finish before.
+    /// Parses `text` as `language`, giving up once `stop` says to: `None` when the parse or
+    /// the walk over its tree did not finish before.
     ///
+    /// `stop` is asked before the parse, every few hundred parser steps and every few thousand
+    /// nodes of the walk, on the calling thread.
+    /// It must not panic: tree-sitter calls it during the parse through an `extern "C"`
+    /// function, where a panic aborts the process.
     /// A caller with a time budget for a file, such as a highlighter running in the
-    /// background, bounds the parse with it, and one that may stop wanting the result cancels
-    /// it; [`ScopeMap::new`] has neither.
+    /// background, stops it when the budget runs out or when it no longer wants the result;
+    /// [`ScopeMap::new`] never stops.
     #[must_use]
-    pub fn until(
-        language: Language,
-        text: &str,
-        deadline: Option<Instant>,
-        cancel: Option<&AtomicBool>,
-    ) -> Option<Self> {
-        let stop = Stop { deadline, cancel };
+    pub fn until(language: Language, text: &str, stop: &dyn Fn() -> bool) -> Option<Self> {
         // tree-sitter first asks for progress some way into the parse, which a small file
         // never reaches.
-        if stop.reached() {
+        if stop() {
             return None;
         }
         let mut parser = Parser::new();
@@ -93,7 +89,7 @@ impl ScopeMap {
         let mut read = |offset: usize, _| bytes.get(offset..).unwrap_or_default();
         // tree-sitter asks this every few hundred parser steps.
         let mut progress = |_: &tree_sitter::ParseState| {
-            if stop.reached() {
+            if stop() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -110,16 +106,7 @@ impl ScopeMap {
     #[must_use]
     pub fn from_tree(language: Language, tree: &Tree, text: &str) -> Self {
         Self {
-            scopes: collect(
-                language,
-                tree.root_node(),
-                text,
-                Stop {
-                    deadline: None,
-                    cancel: None,
-                },
-            )
-            .unwrap_or_default(),
+            scopes: collect(language, tree.root_node(), text, &|| false).unwrap_or_default(),
         }
     }
 
@@ -150,37 +137,27 @@ pub fn breadcrumb(scopes: &[&Scope]) -> String {
         .join(" › ")
 }
 
-/// How many nodes the walk visits between looks at the clock.
+/// How many nodes the walk visits between asking whether to stop.
 const NODES_PER_CHECK: usize = 4096;
-
-/// When a scope parse gives up: at its deadline, or once its caller cancels it.
-#[derive(Debug, Clone, Copy)]
-struct Stop<'a> {
-    deadline: Option<Instant>,
-    cancel: Option<&'a AtomicBool>,
-}
-
-impl Stop<'_> {
-    fn reached(self) -> bool {
-        self.cancel
-            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
-            || self.deadline.is_some_and(|at| Instant::now() >= at)
-    }
-}
 
 /// The scopes at and below `root`, in document order: a node before its named children, and
 /// those in order, as a depth-first walk visits them.
 ///
 /// The walk keeps its own stack instead of recursing, so a deeply nested file, such as JSON
 /// with tens of thousands of nested arrays, cannot overflow the thread's stack.
-/// `None` when `stop` is reached first.
-fn collect(language: Language, root: Node<'_>, text: &str, stop: Stop<'_>) -> Option<Vec<Scope>> {
+/// `None` when `stop` says to stop first.
+fn collect(
+    language: Language,
+    root: Node<'_>,
+    text: &str,
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<Scope>> {
     let mut scopes = Vec::new();
     let mut pending = vec![root];
     let mut visited = 0_usize;
     while let Some(node) = pending.pop() {
         visited += 1;
-        if visited.is_multiple_of(NODES_PER_CHECK) && stop.reached() {
+        if visited.is_multiple_of(NODES_PER_CHECK) && stop() {
             return None;
         }
         if let Some((kind, label)) = scope_of(language, node, text) {
@@ -452,18 +429,31 @@ mod tests {
         assert_eq!(labels, ["deep"]);
     }
 
-    /// A deadline that has passed stops the parse, and no scopes come of it, while the same
-    /// text without one has them.
+    /// A parse told to stop gives no scopes, while the same text parsed without stopping has
+    /// them all.
     #[test]
-    fn a_passed_deadline_stops_the_parse() {
+    fn a_stopped_parse_gives_no_scopes() {
         let text = "fn f() {}\n".repeat(20_000);
-        assert_eq!(
-            ScopeMap::until(Language::Rust, &text, Some(Instant::now()), None),
-            None
-        );
-        let whole = ScopeMap::until(Language::Rust, &text, None, None).unwrap();
+        assert_eq!(ScopeMap::until(Language::Rust, &text, &|| true), None);
+        let whole = ScopeMap::until(Language::Rust, &text, &|| false).unwrap();
         assert_eq!(whole.scopes().len(), 20_000);
         assert_eq!(whole, ScopeMap::new(Language::Rust, &text));
+    }
+
+    /// A stop asked for once the parse is under way stops it there, not only before it starts.
+    ///
+    /// The text is long enough for the parser to ask, but has too few named nodes for the walk
+    /// over its tree to reach its own check, so only the parser's can stop it.
+    #[test]
+    fn a_stop_during_the_parse_gives_no_scopes() {
+        let text = "fn f() {}\n".repeat(500);
+        let asked = std::cell::Cell::new(0_usize);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert_eq!(ScopeMap::until(Language::Rust, &text, &stop), None);
+        assert!(asked.get() > 1, "the parse asked again once it began");
     }
 
     /// Scopes keep document order, outer before inner and siblings in order.
