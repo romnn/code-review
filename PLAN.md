@@ -1692,12 +1692,14 @@ it, muted, so it never reads as code.
   the label, then the file's details (a rename, a move, reformatting, why side by side shows
   unified), each part in italics in the color of what it means, orange for a change since
   review, the move's purple, the rename's cyan, the text's color for reformatting and noise,
-  with a faint ` · ` between them. The label is the hunk's review status and shows whole
-  wherever the row holds it, qualifiers such as `shown whole` included; only a row too short
-  for it cuts its first part, keeping the qualifiers. The scopes take what it leaves, two gaps
-  apart, the outer ones giving way to `… ›`, outermost first, and the file's details show only
-  beside all of them. review-ui fits the row once, to the width the front end leaves it, and
-  the front ends draw its pieces as they come. The header is always two rows, so the diff
+  with a faint ` · ` between them, the scopes and the status two gaps apart. Where the row runs
+  short, its pieces make way by one list of ranks, the last first, each cut at its end (an
+  innermost scope at its start) where two cells or more of it stay and dropped otherwise: what
+  the hunk's review status asks of the reviewer (`shown whole`, `reopened in between`), then
+  what kind of change it is (`no sure match to revision 54`), then `unified` and why, then the
+  scopes, the innermost before the outer ones, and last the file's other details. review-ui
+  fits the row once, to the width the front end leaves it, and the front ends draw its pieces
+  as they come. The header is always two rows, so the diff
   never moves as files and hunks come and go.
   A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
   and so does a change without lines, such as a mode change. `hunks` is the view described
