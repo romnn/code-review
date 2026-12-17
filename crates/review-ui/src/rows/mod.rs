@@ -2326,7 +2326,9 @@ fn section_rows(
     let Some(text) = text else {
         for hunk in hunks {
             let index = push_hunk(layout, view, file, hunk.clone(), folds);
-            if headed(view, &hunk, layout.is_folded(hunk.unit), grouped, folds) {
+            // Without the file's text no context shows, so lines are left out before every
+            // hunk and each one starts a block.
+            if layout.is_folded(hunk.unit) || headed(view, &hunk, true, grouped, folds) {
                 hunk_header(layout, view, file, index, folds);
             }
             layout
@@ -2383,7 +2385,6 @@ fn section_rows(
         // A folded hunk is its fold row alone; its lines count toward the gaps around it.
         let folded = layout.is_folded(unit);
         let hidden = folded && bare;
-        bare = folded;
         let context_before = if folded {
             revealed
         } else {
@@ -2401,6 +2402,10 @@ fn section_rows(
         } else {
             from
         };
+        // A block starts here at the file's top, after a fold row, or after the gap laid out
+        // next; anywhere else the lines before this hunk run on into it.
+        let opens_block = bare || from > line;
+        bare = folded;
         if from > line && !hidden {
             // The gap already breaks the code's flow, so it names the scopes of the hunk after
             // it, where a header row would break it once more.
@@ -2419,7 +2424,7 @@ fn section_rows(
             line = end.max(start);
             continue;
         }
-        if headed(view, hunk, folded, grouped, folds) {
+        if headed(view, hunk, opens_block, grouped, folds) {
             hunk_header(layout, view, file, index, folds);
         }
         emitter.lines(layout, unit, from..start);
@@ -2455,24 +2460,27 @@ fn section_rows(
     }
 }
 
-/// Whether display hunk `hunk`, `folded` or not, has a header row: only where its code cannot
-/// say it, the hunk itself while it is folded, or what kind of change its unit is while no
-/// other unit shares its display hunk, as `grouped` says. Else its code reads on from the code
-/// around it, as in the file view, its gutter signs and bar say what its lines are, and the
-/// file's header names the selected hunk's scopes and kind: within a display hunk, headers
-/// would cut one diff apart. One change since review reads on from the lines the same as
-/// reviewed around it, as the unit's other changes do, so its bar runs along that change alone.
+/// Whether open display hunk `hunk` has a header row: only where it `opens_block`, right after
+/// a rule that leaves lines out or at the file's top, and its unit's tag says what kind of
+/// change it is while no other unit shares its display hunk, as `grouped` says.
+///
+/// Anywhere else a header would split adjacent lines, and within a display hunk it would cut
+/// one diff apart: the code reads on from the code around it, as in the file view, its bar and
+/// gutter signs say what its lines are, and the file's header names the selected hunk's scopes
+/// and kind.
+/// One change since review reads on from the lines the same as reviewed around it, as the
+/// unit's other changes do, so its bar runs along that change alone.
 fn headed(
     view: &Source<'_>,
     hunk: &Hunk,
-    folded: bool,
+    opens_block: bool,
     grouped: &HashSet<UnitId>,
     folds: &Folds,
 ) -> bool {
-    folded
-        || (hunk.change.is_none()
-            && !grouped.contains(&hunk.unit)
-            && header_tag(view, hunk.unit, folds).is_some())
+    opens_block
+        && hunk.change.is_none()
+        && !grouped.contains(&hunk.unit)
+        && header_tag(view, hunk.unit, folds).is_some()
 }
 
 /// The head lines a chunk's display hunk stands at: its change's, or its unit's.

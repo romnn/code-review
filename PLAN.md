@@ -1729,10 +1729,11 @@ it, muted, so it never reads as code.
   each line signed `≈`, labeled `reformatted only`, and once approved automatically they fold like approved hunks;
   an unproven whitespace change keeps red and green and reads
   `whitespace changed · not proven equivalent`. Units the engine's display hunk puts together
-  (changes within three lines of each other) read as one diff: a header row stands only above
-  a unit alone in its display hunk whose code shows and whose tag says what kind of change it
-  is, never between the units of one display hunk, whatever their tags say, changed since
-  reviewed included; the lines carry the kind, `≈` for reformatting, and the diff's header
+  (changes within three lines of each other) read as one diff: a header row stands only where
+  a block starts, after a gap's or a fold row's rule or at the file's top, above a unit alone
+  in its display hunk whose code shows and whose tag says what kind of change it is, never
+  between adjacent lines or the units of one display hunk, whatever their tags say, changed
+  since reviewed included; the lines carry the kind, `≈` for reformatting, and the diff's header
   names the selected unit's; a change since review keeps an orange bar. Reformatting that
   shares its display hunk with code that shows for its own sake, still to review or opened by
   the reviewer, does not fold when approved, so a rewritten statement never hides its
