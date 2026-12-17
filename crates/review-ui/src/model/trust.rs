@@ -158,11 +158,10 @@ impl Model {
         let newer = self
             .snapshot
             .as_ref()
-            .and_then(crate::state::Snapshot::newer)?;
-        Some(format!(
-            "Go to definition needs the code on disk, which revision {newer} holds; press R to \
-             switch to it."
-        ))
+            .and_then(crate::state::Snapshot::newer);
+        newer.map(|_| {
+            "Go to definition needs the code on disk, which the newer revision holds.".to_owned()
+        })
     }
 
     /// Whether the window shows the code its checkout holds, as far as it knows: the newest

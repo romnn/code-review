@@ -1072,16 +1072,24 @@ impl Model {
         self.replaced
     }
 
-    /// How many hunks were approved automatically as proven formatting-only, such as
-    /// `3 auto-approved`, if any: the one part of where the review stands that shows nowhere
-    /// else, as the revision is on the bottom bar and the reviewed hunks on the files pane's
-    /// meters.
+    /// Where the review stands, as far as the window shows it nowhere else, if anywhere: how
+    /// many hunks were reviewed while the files pane, whose meters count them, is hidden, and
+    /// how many were approved automatically as proven formatting-only, such as `3 of 12 hunks
+    /// reviewed · 2 auto-approved`.
+    ///
+    /// It never names the revision, which the bottom bar shows.
     #[must_use]
     pub(crate) fn summary(&self) -> Option<String> {
-        match self.auto_approved() {
+        let reviewed = (!self.sidebar_shown()).then(|| {
+            let (reviewed, total) = self.totals();
+            format!("{reviewed} of {} reviewed", plural(total, "hunk"))
+        });
+        let auto = match self.auto_approved() {
             0 => None,
             auto => Some(format!("{auto} auto-approved")),
-        }
+        };
+        let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 
     /// `news` with the [`Self::summary`] after it, such as `Up to date. 3 auto-approved`.

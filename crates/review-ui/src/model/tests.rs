@@ -6282,6 +6282,33 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
+/// The status says where the review stands only as far as the window shows it nowhere else:
+/// it never names the revision, which the bottom bar shows, and it counts the reviewed hunks
+/// only while the files pane, whose meters count them, is hidden.
+#[test]
+fn the_summary_says_only_what_the_window_does_not_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let auto = host.model().auto_approved();
+    let (reviewed, total) = host.model().totals();
+    assert!(auto > 0, "the demo approves reformatting by itself");
+
+    // The files pane shows its meters, so the opening status leaves the counts to them.
+    assert!(host.model().sidebar_shown());
+    assert_eq!(host.model().status, format!("{auto} auto-approved"));
+
+    // Hidden, the meters count nothing, so the summary does.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+    assert_eq!(
+        host.model().summary(),
+        Some(format!(
+            "{reviewed} of {total} hunks reviewed · {auto} auto-approved"
+        ))
+    );
+}
+
 /// The status line's pill says where the selected hunk is among those `j` and `k` step through,
 /// in its review state's color with text that reads on it; the tree, whose keys step through
 /// files, counts the shown file's hunks.
@@ -6289,15 +6316,16 @@ fn the_bar_shows_the_version_until_room_runs_out() {
 fn the_pill_says_which_hunk_is_selected() {
     use std::time::Instant;
 
-    use crate::paint::bars::{hunk_pill, status};
+    use crate::paint::bars::status;
     use crate::paint::{HunkTone, Palette};
 
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     let palette = Palette::of(host.model());
-    let pill = |model: &Model| hunk_pill(model, &palette).unwrap();
-    assert_eq!(pill(host.model()).text, "3 hunks");
+    let pill = |model: &Model| status(model, &palette, Instant::now()).pill;
+    let shown = |model: &Model| pill(model).unwrap();
+    assert_eq!(shown(host.model()).text, "3 hunks");
 
     host.present_current();
     host.dispatch(Action::FocusDiff);
@@ -6308,7 +6336,7 @@ fn the_pill_says_which_hunk_is_selected() {
         (2, HunkTone::Open),
     ] {
         host.update(|model| model.select_hunk(hunk));
-        let pill = pill(host.model());
+        let pill = shown(host.model());
         assert_eq!(pill.text, format!("hunk {}/3", hunk + 1));
         assert_eq!(pill.fill, palette.hunk_solid(tone));
         assert!(
@@ -6320,26 +6348,17 @@ fn the_pill_says_which_hunk_is_selected() {
     // In the whole file, the hunk under the cursor, and none on a line no hunk changed.
     host.present_current();
     host.dispatch(Action::ToggleBuffer);
-    assert_eq!(pill(host.model()).text, "hunk 3/3");
+    assert_eq!(shown(host.model()).text, "hunk 3/3");
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 0);
-    assert_eq!(pill(host.model()).text, "hunk –/3");
-    assert_eq!(pill(host.model()).fill, palette.hunk_solid(HunkTone::Open));
+    assert_eq!(shown(host.model()).text, "hunk –/3");
+    assert_eq!(shown(host.model()).fill, palette.hunk_solid(HunkTone::Open));
     // A buffer of another file, such as one the picker opened, steps through nothing of the
     // diff, so no pill shows over it.
     host.update(|model| {
         model.buffer.as_mut().unwrap().origin =
             crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
     });
-    assert_eq!(hunk_pill(host.model(), &palette), None);
-
-    // The status line shows the pill with the status, which leaves the bottom bar the keys.
-    host.update(|model| {
-        model.buffer.as_mut().unwrap().origin =
-            crate::model::buffer::Origin::Review("src/engine.rs".to_owned());
-    });
-    let line = status(host.model(), &palette, Instant::now());
-    assert_eq!(line.pill, hunk_pill(host.model(), &palette));
-    assert_eq!(line.pill.unwrap().text, "hunk –/3");
+    assert_eq!(pill(host.model()), None);
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a
@@ -11560,10 +11579,8 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     host.present_current();
     host.dispatch(Action::Refresh);
     host.settle();
-    assert_eq!(
-        host.model().status,
-        "Revision 2 recorded; press R to switch to it."
-    );
+    // The notice names the newer revision and its key, so the status does not.
+    assert_eq!(host.model().status, "Recorded a new revision.");
     assert_eq!(host.model().parts().servers.len(), 0);
     assert!(stopped(process), "the server runs for an older revision");
     assert_eq!(host.model().trust, Trust::Granted);
@@ -11573,14 +11590,21 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     host.dispatch(Action::GoToDefinition);
     assert_eq!(
         host.model().status,
-        "Go to definition needs the code on disk, which revision 2 holds; press R to switch to \
-         it."
+        "Go to definition needs the code on disk, which the newer revision holds."
     );
     assert!(host.model().looking_up.is_none(), "a lookup runs");
 
+    // The bottom bar names the revision that shows now, so the status only says it switched.
     host.present_current();
     host.dispatch(Action::Refresh);
     host.settle();
+    assert!(
+        host.model()
+            .status
+            .starts_with("Switched to the newer revision."),
+        "{}",
+        host.model().status
+    );
     buffer_on_a_name(&mut host);
     host.present_current();
     host.dispatch(Action::GoToDefinition);

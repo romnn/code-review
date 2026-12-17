@@ -149,8 +149,7 @@ pub fn hunk_place(model: &Model) -> Option<(String, Option<usize>)> {
 }
 
 /// The pill of the selected hunk, if it shows; see [`HunkPill`] and [`hunk_place`].
-#[must_use]
-pub fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
+fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
     let (text, hunk) = hunk_place(model)?;
     let tone = hunk.map_or(HunkTone::Open, |hunk| super::code::hunk_tone(model, hunk));
     let fill = palette.hunk_solid(tone);
