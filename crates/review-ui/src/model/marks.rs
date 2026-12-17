@@ -23,7 +23,7 @@ use crate::state::{self, Mark, MarkJob};
 
 /// The refusal of a mark on a revision older than the newest; the notice beside it names the
 /// newer revision and the key that switches to it.
-const NEWER_FIRST: &str = "Switch to the newer revision before reviewing.";
+const NEWER_FIRST: &str = "Press R to switch to the newer revision before reviewing.";
 
 /// What the save queue holds.
 pub(crate) enum Save {

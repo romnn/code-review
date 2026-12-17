@@ -56,7 +56,7 @@ pub fn status(
     let to_end = |x: u16| area.right().saturating_sub(x);
     if let Some(pill) = &status.pill {
         let fill = opaque(pill.fill);
-        let wide = (width(&pill.text) + 2).min(to_end(left));
+        let wide = width(&pill.text) + 2;
         painter.fill(Rect::new(left, area.y, wide, 1), fill);
         painter.text(
             left + 1,

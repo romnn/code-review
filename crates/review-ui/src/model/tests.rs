@@ -6481,7 +6481,7 @@ fn the_status_line_makes_way_by_rank() {
     );
 
     // A refusal outranks the newer revision, which is dropped whole for it.
-    let refusal = "Switch to the newer revision before reviewing.";
+    let refusal = "Press R to switch to the newer revision before reviewing.";
     host.update(|model| model.fail(refusal));
     let budget = pill + 2.0 + scroll::float(refusal.len());
     let kept = fitted(&host, budget);
@@ -6489,10 +6489,13 @@ fn the_status_line_makes_way_by_rank() {
     assert_eq!(kept.newer, None);
     assert_eq!(kept.text_at, pill + 2.0);
 
-    // The place never makes way: too narrow even for it, the rest is dropped.
+    // The place makes way last, and whole: with just its room the rest is dropped, and a row
+    // too narrow even for it shows none of it rather than a cut and false count.
+    let just = fitted(&host, pill);
+    assert_eq!(just.pill.unwrap().text, place);
+    assert!(just.text.is_empty() && just.newer.is_none());
     let narrow = fitted(&host, 3.0);
-    assert_eq!(narrow.pill.unwrap().text, place);
-    assert!(narrow.text.is_empty() && narrow.newer.is_none());
+    assert!(narrow.pill.is_none() && narrow.text.is_empty() && narrow.newer.is_none());
 }
 
 /// While git is busy in the checkout, the bottom bar says so, and the opening status says

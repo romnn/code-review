@@ -2,7 +2,7 @@
 //!
 //! Where a row runs short, its pieces make way by one list of ranks: the piece of the last
 //! rank first, and of pieces of one rank the last to show. A piece makes way as its [`Cut`]
-//! says: cut where enough of it stays and dropped otherwise, dropped whole, or never.
+//! says: cut where enough of it stays and dropped otherwise, or dropped whole.
 
 use super::display::{display_width, ellipsize_end, ellipsize_start};
 use super::{Piece, Room};
@@ -17,8 +17,6 @@ pub(crate) enum Cut {
     Start,
     /// Dropped whole, as a notice whose key and number must show whole or not at all.
     Drop,
-    /// Kept whole: the row is left too wide rather than cut it, as the hunk's place is.
-    Keep,
 }
 
 /// A piece of a row and its rank: of two pieces, the one of the greater rank makes way first.
@@ -56,7 +54,6 @@ pub(crate) fn fit<R: Ord + Copy>(
         let cells = whole((text_width(text, room) - over) / room.cell)
             .min(display_width(text).saturating_sub(1));
         match cut(part.rank) {
-            Cut::Keep => break,
             Cut::Start if cells >= 2 => part.piece.text = ellipsize_start(text, cells),
             Cut::End if cells >= 2 => part.piece.text = ellipsize_end(text, cells),
             Cut::Start | Cut::End | Cut::Drop => {

@@ -2867,7 +2867,7 @@ mod tests {
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         assert!(
-            line.contains(&format!("{place}   Switch to the newer revision before")),
+            line.contains(&format!("{place}   Press R to switch to the newer revisi")),
             "{line}"
         );
         assert!(!line.contains("R switches"), "{line}");
@@ -2894,7 +2894,7 @@ mod tests {
         let line = screen(&terminal).swap_remove(usize::from(panes.status.y));
         assert!(
             line.contains(&format!(
-                "Switch to the newer revision before reviewing.  {notice}"
+                "Press R to switch to the newer revision before reviewing.  {notice}"
             )),
             "{line}"
         );

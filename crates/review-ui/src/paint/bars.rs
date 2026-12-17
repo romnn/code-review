@@ -724,8 +724,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
         &mut parts,
         room.room,
         |rank| match rank {
-            Rank::Place => Cut::Keep,
-            Rank::Notice => Cut::Drop,
+            Rank::Place | Rank::Notice => Cut::Drop,
             Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
         },
         |parts| status_widths(parts, room).total - room.room.budget,
@@ -739,9 +738,11 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
     };
     let mut pieces: Vec<Piece> = Vec::new();
     let mut newer = None;
+    // The place shows whole or, on a row too narrow even for it, not at all.
+    let mut placed = false;
     for Part { piece, rank } in parts {
         match rank {
-            Rank::Place => {}
+            Rank::Place => placed = true,
             Rank::Notice => {
                 newer = Some(Notice {
                     text: piece,
@@ -759,7 +760,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
         }
     }
     Status {
-        pill,
+        pill: pill.filter(|_| placed),
         text: pieces,
         text_at: text_end - text,
         background: match failing {
