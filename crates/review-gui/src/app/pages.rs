@@ -28,6 +28,15 @@ use crate::color::to_gpui;
 /// The room above each row, under the last, and around and between the columns.
 const GAP: f32 = GRID * 3.0;
 
+/// The room on either side of a [`view_pages_button`]'s label.
+const BUTTON_PADDING: f32 = GRID * 2.0;
+
+/// The width a [`view_pages_button`] labelled `label` takes with the window's text `cell` wide.
+pub(super) fn view_pages_width(label: &str, cell: f32) -> f32 {
+    review_ui::scroll::float(review_ui::paint::display::display_width(label)) * cell
+        + 2.0 * BUTTON_PADDING
+}
+
 /// The page viewer's viewport as gpui laid it out last.
 pub(super) type Measured = Rc<Cell<Option<Size<Pixels>>>>;
 
@@ -39,7 +48,7 @@ pub(super) fn view_pages_button(
 ) -> Stateful<Div> {
     div()
         .id(label)
-        .px(px(GRID * 2.0))
+        .px(px(BUTTON_PADDING))
         .text_color(to_gpui(colors.accent))
         .cursor_pointer()
         .hover(|button| button.bg(to_gpui(colors.hairline)))

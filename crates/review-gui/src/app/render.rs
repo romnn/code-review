@@ -924,7 +924,16 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
-        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0) else {
+        // A changed PDF's pages open in the viewer from the second row's end, as `P` opens
+        // them; the model fits the rest of the row to what the button leaves.
+        let pages = (self.shows_pdf() && !self.viewing_pages()).then_some("View pages");
+        let pages_width = pages.map_or(0.0, |label| super::pages::view_pages_width(label, cell));
+        let reserved = if pages.is_some() {
+            pages_width + gap
+        } else {
+            0.0
+        };
+        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0, reserved) else {
             return header
                 .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))))
                 .child(row(1));
@@ -959,43 +968,23 @@ impl ReviewApp {
             });
         // The second row starts where the path does.
         let indent = if file.kind.is_some() { cell + gap } else { 0.0 };
-        // The scopes take what the status leaves, cut from their start, so the innermost stays,
-        // two gaps apart from it, as the model leaves room for them.
-        let mut context = h_flex().flex_1().min_w_0().overflow_hidden().pr(px(gap));
-        if let Some(Scope { outer, inner }) = file.context {
-            context = context
-                .children(outer.map(|outer| {
-                    piece(1, ink::shown_text(outer))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis_start()
-                }))
-                .child(
-                    piece(1, ink::shown_text(inner))
-                        .flex_shrink_0()
-                        .max_w_full()
-                        .overflow_hidden()
-                        .text_ellipsis_start(),
-                );
-        }
-        // Only the status's first part can be too wide for the row; it truncates at its end.
-        let status = file.status.into_iter().enumerate().map(|(index, part)| {
-            let part = piece(1, ink::shown_text(part));
-            if index == 0 {
-                part.min_w_0().truncate()
-            } else {
-                part.flex_none()
-            }
-        });
+        // The model fitted the second row: the scopes from under the path, the status ending
+        // before the button.
+        let pieces = |pieces: Vec<Piece>| {
+            h_flex().flex_none().children(
+                pieces
+                    .into_iter()
+                    .map(|part| piece(1, ink::shown_text(part))),
+            )
+        };
         let second = row(1)
             .pl(px(GRID * 3.0 + indent))
-            .child(context)
-            .child(h_flex().min_w_0().overflow_hidden().children(status))
-            // A changed PDF's pages open in the viewer from here, as `P` opens them.
-            .children((self.shows_pdf() && !self.viewing_pages()).then(|| {
-                super::pages::view_pages_button("View pages", &colors, cx)
-                    .ml_auto()
+            .child(pieces(file.context))
+            .child(pieces(file.status).ml_auto())
+            .children(pages.map(|label| {
+                super::pages::view_pages_button(label, &colors, cx)
                     .flex_none()
+                    .w(px(pages_width))
             }));
         header
             .bg(to_gpui(colors.surface))

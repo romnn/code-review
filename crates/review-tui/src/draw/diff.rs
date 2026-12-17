@@ -749,6 +749,7 @@ pub fn file_header(
             gap: f32::from(HEADER_GAP),
         },
         1.0,
+        0.0,
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;
@@ -817,12 +818,8 @@ pub fn file_header(
     at += painter.text(at, y, name_width, &shown, Brush::piece(&name, surface));
     let cells = path_at..at;
     if area.height > 1 {
-        let row = SecondRow {
-            y: y + 1,
-            left: path_at,
-            right,
-        };
-        second_row(painter, &row, context.as_ref(), &status, surface);
+        let row = Rect::new(path_at, y + 1, right.saturating_sub(path_at), 1);
+        second_row(painter, row, &context, &status, surface);
     }
     Some(ValueCells {
         y: area.y,
@@ -831,54 +828,18 @@ pub fn file_header(
     })
 }
 
-/// Where the file header's second row draws: on row `y`, from under the path at `left` to the
-/// right edge at `right`.
-struct SecondRow {
-    y: u16,
-    left: u16,
-    right: u16,
-}
-
-/// The file header's second row: the status at the right edge, then the scopes under the path
-/// in what is left, two gaps apart, as the model leaves room for them.
-fn second_row(
-    painter: &mut Painter<'_>,
-    row: &SecondRow,
-    context: Option<&Scope>,
-    status: &[Piece],
-    surface: Rgba,
-) {
-    let &SecondRow { y, left, right } = row;
+/// The file header's second row in `row`, as the model fitted it: the scopes from its start
+/// and the status ending at its end.
+fn second_row(painter: &mut Painter<'_>, row: Rect, context: &[Piece], status: &[Piece], bg: Rgba) {
     let status_width = status.iter().map(|piece| width(&piece.text)).sum::<u16>();
-    let status_at = right.saturating_sub(status_width).max(left);
-    let mut at = status_at;
-    for piece in status {
-        if at >= right {
-            break;
+    let mut draw = |start: u16, pieces: &[Piece]| {
+        let mut at = start;
+        for piece in pieces {
+            at += painter.piece(at, row.y, row.right().saturating_sub(at), piece, bg);
         }
-        let shown = ellipsize_end(&piece.text, right - at);
-        at += painter.text(at, y, right - at, &shown, Brush::piece(piece, surface));
-    }
-    let Some(Scope { outer, inner }) = context else {
-        return;
     };
-    let context_end = if status.is_empty() {
-        right
-    } else {
-        status_at.saturating_sub(2 * HEADER_GAP)
-    };
-    let room = context_end.saturating_sub(left);
-    let inner_width = width(&inner.text).min(room);
-    let outer_room = room - inner_width;
-    let mut at = left;
-    if let Some(outer) = outer.as_ref().filter(|_| outer_room > 0) {
-        let shown = ellipsize_start(&outer.text, outer_room);
-        at += painter.text(at, y, outer_room, &shown, Brush::piece(outer, surface));
-    }
-    if inner_width > 0 {
-        let shown = ellipsize_start(&inner.text, inner_width);
-        painter.text(at, y, inner_width, &shown, Brush::piece(inner, surface));
-    }
+    draw(row.x, context);
+    draw(row.right().saturating_sub(status_width).max(row.x), status);
 }
 
 /// A reviewed/total meter from `x`: its five-cell bar, then its counts.

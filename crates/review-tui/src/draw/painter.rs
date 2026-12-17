@@ -14,7 +14,7 @@ use ratatui::buffer::{Buffer, CellWidth as _};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use review_ui::color::{Hsla, Rgba, rgb};
-use review_ui::paint::display::DisplayLine;
+use review_ui::paint::display::{self, DisplayLine};
 use review_ui::paint::{Flat, Ink, Layer, Piece, Run, Styled, Weight, flatten};
 use review_ui::text::{Column, SelectedText, Selection};
 
@@ -801,46 +801,18 @@ pub fn width(text: &str) -> u16 {
     u16::try_from(DisplayLine::new(text).width()).unwrap_or(u16::MAX)
 }
 
-/// `text` cut to `cells` with `…` at its end when it is wider.
+/// `text` cut to `cells` with `…` at its end when it is wider; see
+/// [`display::ellipsize_end`].
 #[must_use]
 pub fn ellipsize_end(text: &str, cells: u16) -> String {
-    let shown = DisplayLine::new(text);
-    if shown.width() <= usize::from(cells) {
-        return shown.text().to_owned();
-    }
-    let room = usize::from(cells.saturating_sub(1));
-    let mut kept: String = shown
-        .glyphs()
-        .take_while(|glyph| glyph.cell + glyph.cells <= room)
-        .map(|glyph| glyph.text)
-        .collect();
-    if cells > 0 {
-        kept.push('…');
-    }
-    kept
+    display::ellipsize_end(text, usize::from(cells))
 }
 
-/// `text` cut to `cells` with `…` at its start when it is wider, as a path keeps its end.
+/// `text` cut to `cells` with `…` at its start when it is wider; see
+/// [`display::ellipsize_start`].
 #[must_use]
 pub fn ellipsize_start(text: &str, cells: u16) -> String {
-    let shown = DisplayLine::new(text);
-    let width = shown.width();
-    if width <= usize::from(cells) {
-        return shown.text().to_owned();
-    }
-    let room = usize::from(cells.saturating_sub(1));
-    let first = width - room;
-    let mut kept = String::new();
-    if cells > 0 {
-        kept.push('…');
-    }
-    kept.extend(
-        shown
-            .glyphs()
-            .skip_while(|glyph| glyph.cell < first)
-            .map(|glyph| glyph.text),
-    );
-    kept
+    display::ellipsize_start(text, usize::from(cells))
 }
 
 #[cfg(test)]
@@ -992,15 +964,6 @@ mod tests {
         let line = DisplayLine::new("a漢\u{301}b");
         assert_eq!(painter.line(0, 0, 2, 0, &line, |_| brush), 2);
         assert_eq!(row(&buffer, 0), "a  ");
-    }
-
-    /// Text that does not fit is cut with an ellipsis, at the end or, for paths, at the start.
-    #[test]
-    fn ellipses() {
-        assert_eq!(ellipsize_end("src/engine.rs", 8), "src/eng…");
-        assert_eq!(ellipsize_end("short", 8), "short");
-        assert_eq!(ellipsize_start("src/engine.rs", 8), "…gine.rs");
-        assert_eq!(ellipsize_end("wide", 0), "");
     }
 
     /// The texts of `text`'s wrapped lines.
