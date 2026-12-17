@@ -15,8 +15,8 @@ use std::time::{Instant, SystemTime};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, Decorations, Div, Hsla, ListHorizontalSizingBehavior,
-    MouseButton, Pixels, Point, Stateful, UniformListDecoration, Window, canvas, div, px, relative,
-    uniform_list,
+    MouseButton, Pixels, Point, Stateful, TextRun, UniformListDecoration, Window, canvas, div, px,
+    relative, uniform_list,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle as _, ScrollbarMode};
@@ -48,10 +48,10 @@ const TREE_ROW_LEFT: f32 = GRID * 2.0;
 const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 
 /// The room on either side of the hunk pill's text in the status line.
-const PILL_PADDING: f32 = GRID * 2.0;
+pub(super) const PILL_PADDING: f32 = GRID * 2.0;
 
 /// The room on either side of the newer revision's text in the status line.
-const NOTICE_PADDING: f32 = GRID * 2.0;
+pub(super) const NOTICE_PADDING: f32 = GRID * 2.0;
 
 /// A box of the status line's height that starts `left` into its row.
 fn placed(left: f32) -> gpui::Div {
@@ -937,11 +937,35 @@ impl ReviewApp {
         }
     }
 
+    /// The width `text` takes in the window's own text, as gpui shapes it in the window's font
+    /// at its size, a fallback font's glyphs included, and rounds up a text element's width:
+    /// review-ui fits the file header and the status line by it, so they fit as they draw.
+    pub(super) fn text_width<'w>(&self, window: &'w Window) -> impl Fn(&str) -> f32 + use<'w> {
+        let font = self.fonts.code.clone();
+        let size = px(self.sizes().ui_size());
+        move |text| {
+            let run = TextRun {
+                len: text.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().layout_line(text, size, &[run], None);
+            f32::from(line.width.ceil())
+        }
+    }
+
     /// The selected file's header: on its first row its change kind, path and progress, and
     /// on its second the selected hunk's scopes under the path and its status at the right,
     /// with a changed PDF's `View pages` button at its end, so the button never takes the
     /// path's room.
-    fn render_file_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_file_header(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.palette();
         let HeaderRoom {
             room,
@@ -968,7 +992,9 @@ impl ReviewApp {
             .border_b_1()
             .border_color(to_gpui(colors.hairline))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Header, cx));
-        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0, reserved) else {
+        let width = self.text_width(window);
+        let Some(file) = header::file_header(self, &colors, room, GRID * 2.0, reserved, width)
+        else {
             return header
                 .child(row(0).child(piece(0, Piece::new(header::no_file(self), colors.faint))))
                 .child(row(1));
@@ -1395,19 +1421,18 @@ impl ReviewApp {
     pub(super) fn status_room(&self, window: &Window) -> StatusRoom {
         let width = f32::from(window.viewport_size().width);
         StatusRoom {
-            room: Room {
-                budget: width - self.code_left(window) - GRID * 3.0,
-                cell: self.sizes().ui_cell(),
-                gap: GRID * 4.0,
-            },
+            budget: width - self.code_left(window) - GRID * 3.0,
+            gap: GRID * 4.0,
             pill: PILL_PADDING * 2.0,
             notice: NOTICE_PADDING * 2.0,
         }
     }
 
-    /// The status line, fitted by review-ui to its room; see [`Self::status_room`].
+    /// The status line, fitted by review-ui to its room, its text measured as it draws; see
+    /// [`Self::status_room`].
     pub(super) fn status_line(&self, window: &Window, colors: &Palette) -> bars::Status {
-        bars::status(self, colors, Instant::now(), self.status_room(window))
+        let room = self.status_room(window);
+        bars::status(self, colors, Instant::now(), room, self.text_width(window))
     }
 
     /// The bottom bars: the status line, with the selected hunk's place at the code view's
@@ -1947,7 +1972,7 @@ impl Render for ReviewApp {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header(cx))
+                .child(self.render_file_header(window, cx))
                 .child(self.render_pages(cx))
                 .into_any_element()
         } else {
@@ -1955,7 +1980,7 @@ impl Render for ReviewApp {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_file_header(cx))
+                .child(self.render_file_header(window, cx))
                 .children(self.render_comparison(window, cx))
                 .child(self.render_diff(RowCoverage(Rc::clone(&diff)), cx))
                 .into_any_element()

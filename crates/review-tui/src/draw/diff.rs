@@ -750,6 +750,7 @@ pub fn file_header(
         },
         1.0,
         0.0,
+        |text| f32::from(width(text)),
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;

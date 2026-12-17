@@ -65,6 +65,11 @@ pub fn display_width(text: &str) -> usize {
     cells
 }
 
+/// The width of `text` in cells, as a terminal draws it.
+pub(crate) fn cells(text: &str) -> f32 {
+    crate::scroll::float(display_width(text))
+}
+
 /// `text` as it shows, cut to `cells` with `…` at its end when it is wider; it keeps only whole
 /// glyphs, so a wide character that does not fit leaves its cell empty.
 #[must_use]

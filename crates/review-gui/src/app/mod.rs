@@ -984,9 +984,27 @@ mod frame_tests {
     use review_ui::front_end::FrontEnd;
     use review_ui::launch::{self, Configured, Options};
     use review_ui::model::{Action, Mode, Phase};
-    use review_ui::paint::display::display_width;
 
     use super::{ReviewApp, Startup};
+
+    /// The options that open the demo review, rebuilt under the temporary directory.
+    fn demo_options() -> Options {
+        let demo_dir =
+            std::env::temp_dir().join(format!("review-gui-frame-{}", std::process::id()));
+        Options {
+            target: None,
+            worktree: None,
+            repo: demo_dir.clone(),
+            data_dir: None,
+            demo: true,
+            demo_dir: Some(demo_dir),
+            demo_revision: None,
+            xdg_data_home: None,
+            config: None,
+            xdg_config_home: None,
+            home: None,
+        }
+    }
 
     fn demo_window(
         cx: &mut TestAppContext,
@@ -1004,21 +1022,7 @@ mod frame_tests {
             FrontEnd::Window,
         )
         .unwrap();
-        let demo_dir =
-            std::env::temp_dir().join(format!("review-gui-frame-{}", std::process::id()));
-        let options = Options {
-            target: None,
-            worktree: None,
-            repo: demo_dir.clone(),
-            data_dir: None,
-            demo: true,
-            demo_dir: Some(demo_dir),
-            demo_revision: None,
-            xdg_data_home: None,
-            config: None,
-            xdg_config_home: None,
-            home: None,
-        };
+        let options = demo_options();
         let startup = Startup {
             process_started: Instant::now(),
             bench_scroll: None,
@@ -1077,63 +1081,139 @@ mod frame_tests {
         }
     }
 
-    /// The status line's place and its right-aligned text never overlap, however narrow the
-    /// window: review-ui fits both to the room the window passes, and what does not fit makes
-    /// way.
+    /// The status line draws where review-ui fits it, its text measured as gpui shapes it,
+    /// however narrow the window: the place at the code view's left edge, then the status,
+    /// ending a gap before the newer revision, which ends the row, with wide characters
+    /// narrower than two cells.
     #[gpui::test]
-    fn the_status_lines_place_and_text_never_overlap(cx: &mut TestAppContext) {
+    fn the_status_line_draws_where_it_is_fitted(cx: &mut TestAppContext) {
+        use review_ui::state::Snapshot;
+
         cx.executor().allow_parking();
         let log = review_ui::worker::Worker::start(|_: String| {});
         let window = demo_window(cx, log.sender());
         let handle: AnyWindowHandle = window.into();
         cx.simulate_window_resize(handle, size(px(1000.), px(600.)));
         ready(cx, window, None);
+        // Another window records revision 2, which a mark on revision 1 finds.
+        let second = Options {
+            demo: false,
+            demo_revision: Some(2),
+            ..demo_options()
+        };
+        launch::open(&second, &|_| {}, FrontEnd::Window).unwrap();
         cx.update(|cx| {
             window
                 .update(cx, |app, window, cx| {
                     app.update_model(window, cx, |model| {
                         model.show_file("src/engine.rs");
                         model.mode = Mode::Diff;
-                        model.notice("word ".repeat(40).trim_end());
                     });
                 })
                 .unwrap();
         });
         ready(cx, window, Some("src/engine.rs"));
-        for width in [1000.0, 640.0, 420.0] {
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.dispatch(Action::ToggleApprove, window, cx);
+                })
+                .unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !cx.read(|cx| {
+            window
+                .read(cx)
+                .is_ok_and(|app| app.snapshot.as_ref().and_then(Snapshot::newer).is_some())
+        }) {
+            assert!(Instant::now() < deadline, "the newer revision is found");
+            cx.run_until_parked();
+            frame(cx, handle);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| model.notice("漢字".repeat(30)));
+                })
+                .unwrap();
+        });
+        // At the widest, the newer revision and the wide characters show.
+        for (width, roomy) in [(1000.0, true), (640.0, false), (420.0, false)] {
             cx.simulate_window_resize(handle, size(px(width), px(600.)));
             frame(cx, handle);
             cx.update(|cx| {
                 window
                     .update(cx, |app, window, _| {
-                        let room = app.status_room(window);
-                        let status = app.status_line(window, &app.palette());
-                        let cells = |text: &str| {
-                            review_ui::scroll::float(display_width(text)) * room.room.cell
-                        };
-                        let pill = status.pill.expect("a hunk is selected");
-                        let pill_end = cells(&pill.text) + room.pill;
-                        let text: f32 = status.text.iter().map(|piece| cells(&piece.text)).sum();
-                        if text > 0.0 {
-                            assert!(
-                                status.text_at >= pill_end + room.room.gap - 0.01,
-                                "{width}: the text starts at {} inside the place, which ends at \
-                                 {pill_end}",
-                                status.text_at
-                            );
-                        }
-                        let end = status
-                            .newer
-                            .as_ref()
-                            .map_or(room.room.budget, |newer| newer.at - room.room.gap);
-                        assert!(
-                            status.text_at + text <= end + 0.01,
-                            "{width}: the text runs past its room"
-                        );
+                        check_drawn_status(app, window, width, roomy);
                     })
                     .unwrap();
             });
         }
+    }
+
+    /// Checks that the status line the last frame drew in a window `width` wide shows as
+    /// review-ui fits it, the newer revision and wide characters included where `roomy`, from
+    /// the bounds gpui laid its pieces out in.
+    fn check_drawn_status(app: &ReviewApp, window: &gpui::Window, width: f32, roomy: bool) {
+        use review_ui::text::Pane;
+
+        use super::render::{GRID, NOTICE_PADDING, PILL_PADDING};
+
+        let status = app.status_line(window, &app.palette());
+        let (row, pieces) = app.shown_row(Pane::Bars, 0).expect("the status line shows");
+        let mut pieces = pieces.as_slice();
+        let pill = status.pill.as_ref().expect("a hunk is selected");
+        let Some((place, rest)) = pieces.split_first() else {
+            panic!("{width}: the place shows");
+        };
+        assert_eq!(place.text, pill.text, "{width}");
+        pieces = rest;
+        let newer = match (&status.newer, pieces.split_last()) {
+            (Some(newer), Some((notice, rest))) => {
+                assert_eq!(notice.text, newer.text.text, "{width}");
+                pieces = rest;
+                Some(notice)
+            }
+            (Some(_), None) => panic!("{width}: the newer revision shows"),
+            (None, _) => None,
+        };
+        let texts: Vec<&str> = status
+            .text
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect();
+        let shown: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+        assert_eq!(shown, texts, "{width}: the status shows as fitted");
+        if roomy {
+            assert!(newer.is_some(), "the newer revision fits");
+            assert!(texts.concat().contains("漢字"), "{texts:?}");
+        }
+        // The row's end inside its padding, and where the status ends: a gap before the newer
+        // revision's padding, or at the row's end.
+        let end = f32::from(row.right()) - GRID * 3.0;
+        let gap = app.status_room(window).gap;
+        let text_end = match newer {
+            Some(notice) => {
+                let right = f32::from(notice.bounds.right()) + NOTICE_PADDING;
+                assert!((right - end).abs() < 0.5, "{width}: {right} ≠ {end}");
+                f32::from(notice.bounds.left()) - NOTICE_PADDING - gap
+            }
+            None => end,
+        };
+        let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+            return;
+        };
+        let right = f32::from(last.bounds.right());
+        assert!(
+            (right - text_end).abs() < 0.5,
+            "{width}: the status ends at {right}, not {text_end}"
+        );
+        let place_end = f32::from(place.bounds.right()) + PILL_PADDING;
+        assert!(
+            f32::from(first.bounds.left()) >= place_end + gap - 0.5,
+            "{width}: the status starts inside the place, which ends at {place_end}"
+        );
     }
 
     #[gpui::test]
@@ -1510,14 +1590,13 @@ mod frame_tests {
         });
     }
 
-    /// A changed PDF's header ends its second row with the `View pages` button, and the model
-    /// fits the status to what the button leaves, wide or narrow, so the status never runs
-    /// into it.
+    /// A changed PDF's header ends its second row with the `View pages` button, and the
+    /// status, fitted to what the button leaves, wide or narrow, is drawn ending a gap before
+    /// it, after the row's other pieces.
     #[cfg(feature = "pdf")]
     #[gpui::test]
     fn the_header_status_leaves_the_pages_button_its_room(cx: &mut TestAppContext) {
-        use review_ui::paint::header::file_header;
-        use review_ui::paint::{Piece, Room};
+        use review_ui::text::Pane;
 
         use super::render::{GRID, HeaderRoom, Pages};
 
@@ -1560,21 +1639,26 @@ mod frame_tests {
                             panic!("a changed PDF's header offers its pages");
                         };
                         assert_eq!(reserved, button + room.gap);
-                        let header = file_header(app, &app.palette(), room, GRID * 2.0, reserved)
-                            .expect("the PDF's header shows");
-                        let text = |pieces: &[Piece]| {
-                            pieces
-                                .iter()
-                                .map(|piece| piece.text.as_str())
-                                .collect::<String>()
+                        let (row, pieces) = app
+                            .shown_row(Pane::Header, 1)
+                            .expect("the header's second row shows");
+                        let Some((status, before)) = pieces.split_last() else {
+                            panic!("{width}: the second row shows its status");
                         };
-                        assert_eq!(text(&header.status), "PDF");
-                        let Room { budget, cell, gap } = room;
-                        let status = review_ui::scroll::float(
-                            review_ui::paint::display::display_width(&text(&header.status)),
-                        ) * cell;
-                        // The second row starts after the change kind, where the path does.
-                        assert!(status + reserved <= budget - (cell + gap));
+                        assert_eq!(status.text, "PDF", "{width}: {pieces:?}");
+                        // The row's padding, then the button and the gap before it.
+                        let end = f32::from(row.right()) - GRID * 3.0 - reserved;
+                        let right = f32::from(status.bounds.right());
+                        assert!(
+                            (right - end).abs() < 0.5,
+                            "{width}: ends at {right}, not {end}"
+                        );
+                        for piece in before {
+                            assert!(
+                                piece.bounds.right() <= status.bounds.left(),
+                                "{width}: {piece:?} runs into the status"
+                            );
+                        }
                     })
                     .unwrap();
             });

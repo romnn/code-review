@@ -7,9 +7,9 @@ use ratatui::layout::Rect;
 use review_ui::color::Rgba;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Field, Model};
+use review_ui::paint::Palette;
 use review_ui::paint::bars::{self, BarHint, BarRoom, StatusRoom};
 use review_ui::paint::display::DisplayLine;
-use review_ui::paint::{Palette, Room};
 
 use super::opaque;
 use super::painter::{Brush, Painter, ellipsize_end, width};
@@ -40,15 +40,12 @@ pub fn status(
     }
     let left = code.clamp(area.x, area.right());
     let room = StatusRoom {
-        room: Room {
-            budget: f32::from(area.right().saturating_sub(1).saturating_sub(left)),
-            cell: 1.0,
-            gap: f32::from(HINT_GAP),
-        },
+        budget: f32::from(area.right().saturating_sub(1).saturating_sub(left)),
+        gap: f32::from(HINT_GAP),
         pill: 2.0,
         notice: 2.0,
     };
-    let status = bars::status(model, palette, now, room);
+    let status = bars::status(model, palette, now, room, |text| f32::from(width(text)));
     let surface = opaque(palette.surface);
     let bg = over(surface, status.background);
     painter.fill(area, bg);

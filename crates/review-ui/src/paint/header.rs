@@ -6,7 +6,7 @@ use review_core::analysis::FileUnit;
 
 use crate::images::Version;
 
-use super::fit::{Cut, fit, text_width};
+use super::fit::{Cut, fit};
 use super::{Bar, Palette, Piece, Room, Weight, split_path};
 use crate::config::DiffLayout;
 use crate::model::buffer::Origin;
@@ -154,8 +154,8 @@ fn approved_units(model: &Model, units: &[UnitId]) -> usize {
 /// meter, between its bar and its counts.
 ///
 /// The second row runs from under the path to `reserved` short of the room's end, the width
-/// a front end draws there itself, its gap included. It is fitted here once, and its pieces
-/// come back final:
+/// a front end draws there itself, its gap included. It is fitted here once, with its text
+/// measured by `width` as the front end draws it, and its pieces come back final:
 ///
 /// Where the row runs short, its pieces make way by one list of ranks ([`Rank`]), the last
 /// first, each cut where enough of it stays and dropped otherwise:
@@ -176,6 +176,7 @@ pub fn file_header(
     room: Room,
     meter_gap: f32,
     reserved: f32,
+    width: impl Fn(&str) -> f32,
 ) -> Option<FileHeader> {
     // While an offloaded layout has not landed yet, the header stays blank rather than
     // reporting zero files or no selection.
@@ -196,10 +197,19 @@ pub fn file_header(
             (hunk, context)
         }
     };
-    let said = said(model, palette, section, about);
-    let row = path_row(&said, room, meter_gap, model.settings.shorten_chains);
-    let SecondRow { context, status } =
-        second_row(palette, &said, context, row.under - reserved, room);
+    let said = said(model, palette, section, about, &width);
+    let row = path_row(
+        &said,
+        room,
+        meter_gap,
+        model.settings.shorten_chains,
+        &width,
+    );
+    let second = Room {
+        budget: row.under - reserved,
+        ..room
+    };
+    let SecondRow { context, status } = second_row(palette, &said, context, second, &width);
     let Said {
         change,
         name,
@@ -311,8 +321,14 @@ impl Said {
 }
 
 /// What a header says of `section`, with the details of `about`, the file its second row tells
-/// of.
-fn said(model: &Model, palette: &Palette, section: &FileSection, about: &FileSection) -> Said {
+/// of, measured by `width`.
+fn said(
+    model: &Model,
+    palette: &Palette,
+    section: &FileSection,
+    about: &FileSection,
+    width: &dyn Fn(&str) -> f32,
+) -> Said {
     let (dir, name) = split_path(&section.path);
     let FileSection { added, removed, .. } = section;
     Said {
@@ -322,7 +338,7 @@ fn said(model: &Model, palette: &Palette, section: &FileSection, about: &FileSec
             .map(|change| (change.kind.letter(), change.tone())),
         dir: dir.to_owned(),
         name: name.to_owned(),
-        details: file_details(model, palette, about),
+        details: file_details(model, palette, about, width),
         lines: section.lines.map(|lines| match lines {
             1 => "1 line".to_owned(),
             lines => format!("{lines} lines"),
@@ -350,12 +366,17 @@ struct PathRow {
     under: f32,
 }
 
-/// Lays out the path's row of `said` in `room`, with `meter_gap` inside the meter: the file's
-/// length makes way for the path first, then the counts, then the meter; then the kind, where
-/// the path fits without it.
-fn path_row(said: &Said, room: Room, meter_gap: f32, shorten: bool) -> PathRow {
+/// Lays out the path's row of `said` in `room`, with `meter_gap` inside the meter and its text
+/// measured by `text`: the file's length makes way for the path first, then the counts, then
+/// the meter; then the kind, where the path fits without it.
+fn path_row(
+    said: &Said,
+    room: Room,
+    meter_gap: f32,
+    shorten: bool,
+    text: &dyn Fn(&str) -> f32,
+) -> PathRow {
     let Room { budget, cell, gap } = room;
-    let text = |text: &str| text_width(text, room);
     let kind_room = if said.change.is_some() {
         cell + gap
     } else {
@@ -430,7 +451,8 @@ impl Part {
     }
 }
 
-/// Fits the second row of a header saying `said` about the hunk in `context` to `width`.
+/// Fits the second row of a header saying `said` about the hunk in `context` to `room`, its
+/// text measured by `width`.
 ///
 /// Its parts are the scopes, outermost first, then the hunk's tag, what kind of change it is
 /// and its qualifiers, then the file's details the tag does not name. While they overflow, the
@@ -440,8 +462,8 @@ fn second_row(
     palette: &Palette,
     said: &Said,
     context: Context<'_>,
-    width: f32,
     room: Room,
+    width: &dyn Fn(&str) -> f32,
 ) -> SecondRow {
     let tone = if context.badge == Some(Badge::Changed) {
         palette.badge(Badge::Changed)
@@ -449,64 +471,58 @@ fn second_row(
         palette.text
     };
     let scopes: Vec<&str> = context.scopes().collect();
-    let scope_parts = scopes.iter().enumerate().map(|(index, &scope)| Part {
-        piece: Piece::new(scope, palette.faint),
-        rank: Rank::Scope(scopes.len() - 1 - index),
+    let scope_parts = scopes.iter().enumerate().map(|(index, &scope)| {
+        let rank = Rank::Scope(scopes.len() - 1 - index);
+        Part::new(Piece::new(scope, palette.faint), rank, width)
     });
     let tag_parts = context
         .tag
         .into_iter()
         .flat_map(|tag| tag.split(LABEL))
         .enumerate()
-        .map(|(index, part)| match index {
-            0 => Part {
-                piece: Piece::new(part, tone).italicized(),
-                rank: Rank::Kind,
-            },
-            _ => Part {
-                piece: Piece::new(part, palette.faint).italicized(),
-                rank: Rank::Qualifier,
-            },
+        .map(|(index, part)| {
+            let (color, rank) = if index == 0 {
+                (tone, Rank::Kind)
+            } else {
+                (palette.faint, Rank::Qualifier)
+            };
+            Part::new(Piece::new(part, color).italicized(), rank, width)
         });
-    let file_part = context.file.map(|path| Part {
-        piece: Piece::new(path, palette.text),
-        rank: Rank::File,
-    });
+    let file_part = context
+        .file
+        .map(|path| Part::new(Piece::new(path, palette.text), Rank::File, width));
     let mut parts: Vec<Part> = scope_parts
         .chain(file_part)
         .chain(tag_parts)
         .chain(said.details(context.tag).cloned())
         .collect();
+    let (scope, label) = (width(SCOPE), width(LABEL));
     // A path keeps its file name, and the innermost scope its end.
     fit(
         &mut parts,
-        room,
+        width,
         |rank| match rank {
             Rank::File | Rank::Scope(0) => Cut::Start,
             _ => Cut::End,
         },
-        |parts| row_width(parts, room) - width,
+        |parts| row_width(parts, room.gap, scope, label) - room.budget,
     );
     shown_row(palette, parts)
 }
 
-/// The width the second row of `parts` takes with their separators: ` › ` between scopes,
-/// ` · ` between the status's parts, and two gaps between the sides where both show.
-fn row_width(parts: &[Part], room: Room) -> f32 {
-    let (left, right): (Vec<&Part>, Vec<&Part>) = parts.iter().partition(|part| part.scope());
-    let side = |side: &[&Part], separator: &str| {
-        let texts = side
-            .iter()
-            .map(|part| text_width(&part.piece.text, room))
-            .sum::<f32>();
-        texts + float(side.len().saturating_sub(1)) * text_width(separator, room)
+/// The width the second row of `parts` takes with their separators, [`SCOPE`] `scope` wide
+/// between scopes and [`LABEL`] `label` wide between the status's parts, and two gaps of `gap`
+/// between the sides where both show.
+fn row_width(parts: &[Part], gap: f32, scope: f32, label: f32) -> f32 {
+    let side = |scopes: bool, separator: f32| {
+        let mut shown = parts.iter().filter(|part| part.scope() == scopes);
+        let first = shown.next()?.width;
+        Some(shown.fold(first, |width, part| width + separator + part.width))
     };
-    let between = if left.is_empty() || right.is_empty() {
-        0.0
-    } else {
-        2.0 * room.gap
-    };
-    side(&left, SCOPE) + between + side(&right, LABEL)
+    match (side(true, scope), side(false, label)) {
+        (Some(left), Some(right)) => left + 2.0 * gap + right,
+        (left, right) => left.or(right).unwrap_or(0.0),
+    }
 }
 
 /// The pieces the second row of `parts` draws: the outer scopes faint with the separator
@@ -577,13 +593,16 @@ fn image_format(model: &Model) -> Option<String> {
 }
 
 /// What the file header says about `section` in its status, each in the italic color of what
-/// it means and with its [`Rank`]: a rename, entry changes, what kind of change it is, why
-/// side by side shows unified, and that highlighting stopped early.
-fn file_details(model: &Model, palette: &Palette, section: &FileSection) -> Vec<Part> {
-    let part = |text: String, color, rank| Part {
-        piece: Piece::new(text, color).italicized(),
-        rank,
-    };
+/// it means and with its [`Rank`], measured by `width`: a rename, entry changes, what kind of
+/// change it is, why side by side shows unified, and that highlighting stopped early.
+fn file_details(
+    model: &Model,
+    palette: &Palette,
+    section: &FileSection,
+    width: &dyn Fn(&str) -> f32,
+) -> Vec<Part> {
+    let part =
+        |text: String, color, rank| Part::new(Piece::new(text, color).italicized(), rank, width);
     let mut details = Vec::new();
     if let Some(old) = &section.old_path {
         let renamed = format!("renamed from {old}");
@@ -777,7 +796,7 @@ fn empty_card(model: &Model, palette: &Palette) -> Option<StateCard> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paint::display::display_width;
+    use crate::paint::display::{cells, display_width};
 
     /// The meter's counts are padded to the widest they get, so its width never changes as
     /// hunks are approved.
@@ -816,7 +835,7 @@ mod tests {
     fn the_path_keeps_its_row_before_anything_else() {
         let said = said();
         let shown = |budget: f32| {
-            let row = path_row(&said, room(budget), 1.0, true);
+            let row = path_row(&said, room(budget), 1.0, true, &cells);
             (row.lines, row.counts, row.meter, row.kind, row.dir)
         };
         let whole = || "packages/runtime/src/".to_owned();
@@ -877,17 +896,14 @@ mod tests {
         let palette = Palette::new(theme, None, None, crate::config::Background::Bold);
         let parts = parts
             .iter()
-            .map(|&(text, rank)| Part {
-                piece: Piece::new(text, palette.dim),
-                rank,
-            })
+            .map(|&(text, rank)| Part::new(Piece::new(text, palette.dim), rank, &cells))
             .collect();
         let said = Said {
             details: parts,
             ..said()
         };
         let SecondRow { context, status } =
-            second_row(&palette, &said, context, float(width), room(0.0));
+            second_row(&palette, &said, context, room(float(width)), &cells);
         let text = |pieces: &[Piece]| {
             pieces
                 .iter()
@@ -1070,7 +1086,7 @@ mod tests {
             name: "設計.md".to_owned(),
             ..said()
         };
-        let kind = |budget: f32| path_row(&said, room(budget), 1.0, true).kind;
+        let kind = |budget: f32| path_row(&said, room(budget), 1.0, true, &cells).kind;
         assert!(
             kind(44.0),
             "the kind, the 12-cell path and the 28 at the right fit 44 cells"
