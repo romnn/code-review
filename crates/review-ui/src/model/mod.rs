@@ -356,27 +356,23 @@ impl Blobs {
         self.resolved.retain(|side, _| sides.contains(side));
     }
 
-    /// The highlights of `file`'s versions, its [`LayoutSides`], that are made by now.
-    fn file_syntax(
-        &self,
-        view: &rows::Source<'_>,
-        file: &review_core::analysis::FileChange,
-    ) -> crate::syntax::FileSyntax {
+    /// The highlights of a file's versions, `sides`, that are made by now.
+    fn file_syntax(&self, sides: &LayoutSides) -> crate::syntax::FileSyntax {
         let LayoutSides {
             base,
             head,
             reviewed,
             sources,
-        } = LayoutSides::of(view, file);
-        let made = |sides: Vec<state::SideKey>| {
+        } = sides;
+        let made = |sides: &[state::SideKey]| {
             sides
-                .into_iter()
-                .filter_map(|side| Some((side.clone(), self.syntax_of(&side)?)))
+                .iter()
+                .filter_map(|side| Some((side.clone(), self.syntax_of(side)?)))
                 .collect()
         };
         crate::syntax::FileSyntax {
-            head: head.and_then(|head| self.syntax_of(&head)),
-            base: base.and_then(|base| self.syntax_of(&base)),
+            head: head.as_ref().and_then(|head| self.syntax_of(head)),
+            base: base.as_ref().and_then(|base| self.syntax_of(base)),
             reviewed: made(reviewed),
             sources: made(sources),
         }
@@ -438,7 +434,7 @@ fn shown_sides<'a>(view: &'a rows::Source<'_>) -> impl Iterator<Item = state::Si
 
 /// The file versions whose highlights one file's rows show, so its layout is built again
 /// whenever one of them is highlighted.
-struct LayoutSides {
+pub(super) struct LayoutSides {
     /// The base version, under its own path.
     base: Option<state::SideKey>,
     /// The head version.
@@ -451,7 +447,7 @@ struct LayoutSides {
 }
 
 impl LayoutSides {
-    fn of(view: &rows::Source<'_>, file: &review_core::analysis::FileChange) -> Self {
+    pub(super) fn of(view: &rows::Source<'_>, file: &review_core::analysis::FileChange) -> Self {
         Self {
             base: file.old.as_ref().map(side_key),
             head: file.new.as_ref().map(side_key),
@@ -460,7 +456,7 @@ impl LayoutSides {
         }
     }
 
-    fn all(self) -> impl Iterator<Item = state::SideKey> {
+    pub(super) fn all(self) -> impl Iterator<Item = state::SideKey> {
         self.base
             .into_iter()
             .chain(self.head)
@@ -621,6 +617,9 @@ pub struct Model {
     followed: Option<(review_core::UnitId, usize)>,
     /// What folds, and the text and highlights the rows are laid out from.
     pub folds: Folds,
+    /// The versions whose highlights the rows of the last layout requested show, kept with the
+    /// request so a highlight of one lays them out again.
+    layout_sides: HashSet<state::SideKey>,
     places: HashMap<String, Place>,
     /// Where the diff is scrolled.
     pub diff_scroll: ListScroll,
@@ -793,6 +792,7 @@ impl Model {
             layout_generation: 0,
             followed: None,
             folds: initial_folds(&settings),
+            layout_sides: HashSet::new(),
             places: HashMap::new(),
             diff_scroll: ListScroll::default(),
             wheel_momentum: crate::scroll::WheelMomentum::default(),
@@ -1645,27 +1645,6 @@ impl Model {
         is_regular(head).then(|| head.oid.clone())
     }
 
-    /// The versions whose highlights the selected file's or folder's rows show, its files'
-    /// [`LayoutSides`].
-    fn selected_sides(&self) -> HashSet<state::SideKey> {
-        let paths: Vec<&str> = match &self.folder {
-            Some(folder) => folder.files.iter().map(String::as_str).collect(),
-            None => self.selected.as_deref().into_iter().collect(),
-        };
-        let Some(laid) = self.laid_out() else {
-            return HashSet::new();
-        };
-        let Some(view) = laid.source() else {
-            return HashSet::new();
-        };
-        view.diff()
-            .files
-            .iter()
-            .filter(|file| paths.contains(&file.display_path()))
-            .flat_map(|file| LayoutSides::of(&view, file).all())
-            .collect()
-    }
-
     /// Takes in what a highlight job made, keeps it for the versions the shown revision has,
     /// and starts what runs next.
     ///
@@ -1684,8 +1663,7 @@ impl Model {
                 .into_iter()
                 .filter(|(side, _)| self.highlights.shows(side))
                 .collect();
-            let selected = self.selected_sides();
-            let shown = resolved.keys().any(|side| selected.contains(side));
+            let shown = resolved.keys().any(|side| self.layout_sides.contains(side));
             let blobs: HashSet<&ObjectId> = resolved.keys().map(|side| &side.oid).collect();
             for (key, highlights) in syntax {
                 if blobs.contains(&key.oid) {

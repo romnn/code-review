@@ -441,9 +441,12 @@ mod tests {
     }
 
     /// A stop asked for once the parse is under way stops it there, not only before it starts.
+    ///
+    /// The text is long enough for the parser to ask, but has too few named nodes for the walk
+    /// over its tree to reach its own check, so only the parser's can stop it.
     #[test]
     fn a_stop_during_the_parse_gives_no_scopes() {
-        let text = "fn f() {}\n".repeat(20_000);
+        let text = "fn f() {}\n".repeat(500);
         let asked = std::cell::Cell::new(0_usize);
         let stop = || {
             asked.set(asked.get() + 1);

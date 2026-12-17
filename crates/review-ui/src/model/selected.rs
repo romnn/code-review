@@ -30,11 +30,12 @@ use super::pending::Laid;
 use super::pool::Lane;
 use super::present::{Anchor, DiffAnchor, RowKey, diff_offset, same_start};
 use super::preview::FolderPreview;
-use super::{Mode, Model, Place, hunk_rows};
+use super::{LayoutSides, Mode, Model, Place, hunk_rows};
 use crate::config::{Approved, DiffView};
 use crate::frame::{self, List};
 use crate::rows::{self, DataShows, Folds, Hunk, Layout, PdfRows, Presentation, WrapRoom};
 use crate::scroll;
+use crate::state::SideKey;
 use crate::text::TextPos;
 
 /// How many estimated lines a file or folder diff must reach before its layout runs on
@@ -355,6 +356,8 @@ struct LayoutRequest {
     presentation: Presentation,
     wrap_room: Option<WrapRoom>,
     offload: bool,
+    /// The versions whose highlights its rows show, its files' [`LayoutSides`].
+    sides: HashSet<SideKey>,
 }
 
 /// The rows, hunk ranges, fold caches and installed-view identity computed for one request.
@@ -653,7 +656,8 @@ impl Model {
             return;
         }
 
-        let request = self.prepare_request(laid.clone(), &view, &target);
+        let mut request = self.prepare_request(laid.clone(), &view, &target);
+        self.layout_sides = std::mem::take(&mut request.sides);
         if !request.offload {
             self.selected_layout.next_seq();
             self.selected_layout.waiting = None;
@@ -720,12 +724,14 @@ impl Model {
             .sum()
     }
 
-    /// Adds the text and syntax a file's rows use, returning the line count for the whole-file view.
+    /// Adds the text and syntax a file's rows use, and to `sides` the versions they show the
+    /// highlights of, returning the line count for the whole-file view.
     fn add_file_inputs(
         &self,
         view: &rows::Source<'_>,
         file: &FileChange,
         folds: &mut Folds,
+        sides: &mut HashSet<SideKey>,
     ) -> usize {
         let path = file.display_path();
         let mut lines = 0;
@@ -739,8 +745,10 @@ impl Model {
                 lines = text.lines.len();
             }
         }
-        let syntax = self.blobs.file_syntax(view, file);
+        let shown = LayoutSides::of(view, file);
+        let syntax = self.blobs.file_syntax(&shown);
         folds.syntax.insert(path.to_owned(), Arc::new(syntax));
+        sides.extend(shown.all());
         lines
     }
 
@@ -756,8 +764,9 @@ impl Model {
     ) -> LayoutRequest {
         let units = view.units_of_file(path);
         let mut est_lines = self.estimated_unit_lines(view, &units);
+        let mut sides = HashSet::new();
         if let Some(file) = units.first().and_then(|&unit| view.file(unit).ok()) {
-            est_lines = est_lines.max(self.add_file_inputs(view, file, &mut folds));
+            est_lines = est_lines.max(self.add_file_inputs(view, file, &mut folds, &mut sides));
         }
         folds.pdf = self.pdf_rows(path);
         let data = self.data_view(view, path);
@@ -778,6 +787,7 @@ impl Model {
             presentation: self.presented,
             wrap_room,
             offload,
+            sides,
         }
     }
 
@@ -792,13 +802,14 @@ impl Model {
         let wanted: HashSet<&str> = folder.files.iter().map(String::as_str).collect();
         let mut by_file: HashMap<&str, Vec<UnitId>> = HashMap::new();
         let mut est_lines = 0usize;
+        let mut sides = HashSet::new();
         for file in view.diff().files {
             let shown = file.display_path();
             let Some(&shown) = wanted.get(shown) else {
                 continue;
             };
             let file_units: Vec<UnitId> = file.units.iter().map(|&index| view.id(index)).collect();
-            self.add_file_inputs(view, file, &mut folds);
+            self.add_file_inputs(view, file, &mut folds, &mut sides);
             if est_lines < ASYNC_LAYOUT_LINES {
                 est_lines += self.estimated_unit_lines(view, &file_units);
             }
@@ -821,6 +832,7 @@ impl Model {
             folds: Arc::new(folds),
             wrap_room: self.wrap_room_for(false),
             offload,
+            sides,
         }
     }
 

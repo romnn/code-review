@@ -6770,9 +6770,10 @@ fn a_base_only_publish_rebuilds_a_renamed_file() {
     // Only the base needs highlighting again, as after a rebase that moved only the base.
     host.update(|model| {
         let key = model
-            .selected_sides()
-            .into_iter()
+            .layout_sides
+            .iter()
             .find(|side| side.path == "old.rs")
+            .cloned()
             .unwrap();
         let resolved = model.blobs.resolved.remove(&key).unwrap();
         if let Some(made) = model.blobs.syntax.get_mut(&key.oid) {
@@ -6930,7 +6931,16 @@ fn a_move_source_running_out_of_time_reaches_the_shown_file() {
     let said = header_details(host.model());
     assert!(!said.contains(stopped), "{said}");
 
-    // The worker's job, which has the source, runs out of time.
+    // The layout keeps the versions it shows the highlights of, the source's among them, and
+    // the worker's job, which has the source, runs out of time.
+    assert!(
+        host.model()
+            .layout_sides
+            .iter()
+            .any(|side| side.path == "z.rs"),
+        "{:?}",
+        host.model().layout_sides
+    );
     let worker = out_of_time(host.run_job());
     host.complete(worker);
     assert_eq!(sources(host.model()), ["z.rs"]);
