@@ -6506,16 +6506,28 @@ fn the_status_line_fits_its_text_as_drawn() {
     let mut host = newer_revision_host(dir.path());
     let palette = crate::paint::Palette::of(host.model());
     // A wide character a cell and a half wide, as a fallback font may draw it, any other a cell.
-    let drawn = |text: &str| -> f32 {
-        text.chars()
+    let drawn = |piece: &crate::paint::Piece| -> f32 {
+        piece
+            .text
+            .chars()
             .map(|glyph| match display::display_width(&glyph.to_string()) {
                 2 => 1.5,
                 _ => 1.0,
             })
             .sum()
     };
-    host.update(|model| model.notice("漢字".repeat(30)));
-    for budget in [200.0, 100.0, 80.0] {
+    let whole = "漢字".repeat(30);
+    host.update(|model| model.notice(&whole));
+    // The place, `hunk 1/2`, takes 10 and the newer revision 35, with gaps of 2: what is left
+    // holds 33 wide characters and the ellipsis at 100, and 20 at 80.
+    let cut = [
+        (
+            100.0,
+            "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢…",
+        ),
+        (80.0, "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字…"),
+    ];
+    for (budget, shows) in [(200.0, whole.as_str())].into_iter().chain(cut) {
         let room = StatusRoom {
             budget,
             gap: 2.0,
@@ -6528,16 +6540,17 @@ fn the_status_line_fits_its_text_as_drawn() {
             .iter()
             .map(|piece| piece.text.as_str())
             .collect();
-        assert!(said.starts_with("漢字"), "{budget}: {said}");
-        let pill = drawn(&fitted.pill.expect("the place shows").text) + 2.0;
+        assert_eq!(said, shows, "{budget}");
+        let pill = fitted.pill.expect("the place shows");
+        let pill = drawn(&crate::paint::Piece::new(pill.text, pill.ink)) + 2.0;
         let newer = fitted.newer.expect("the newer revision shows");
         assert_eq!(
-            newer.at + drawn(&newer.text.text) + 2.0,
+            newer.at + drawn(&newer.text) + 2.0,
             budget,
             "{budget}: the newer revision ends the row"
         );
         assert_eq!(
-            fitted.text_at + drawn(&said),
+            fitted.text_at + fitted.text.iter().map(drawn).sum::<f32>(),
             newer.at - 2.0,
             "{budget}: the status ends a gap before the newer revision"
         );

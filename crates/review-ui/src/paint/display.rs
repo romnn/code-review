@@ -39,7 +39,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::Run;
+use super::{Piece, Run};
 use crate::rows::TAB_CELLS;
 
 /// The zero-width joiner.
@@ -65,9 +65,11 @@ pub fn display_width(text: &str) -> usize {
     cells
 }
 
-/// The width of `text` in cells, as a terminal draws it.
-pub(crate) fn cells(text: &str) -> f32 {
-    crate::scroll::float(display_width(text))
+/// The width `piece` takes in cells, as a terminal draws it: the measure review-tui fits its
+/// rows by.
+#[must_use]
+pub fn cells(piece: &Piece) -> f32 {
+    crate::scroll::float(display_width(&piece.text))
 }
 
 /// `text` as it shows, cut to `cells` with `…` at its end when it is wider; it keeps only whole

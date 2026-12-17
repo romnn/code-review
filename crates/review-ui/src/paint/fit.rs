@@ -4,9 +4,9 @@
 //! rank first, and of pieces of one rank the last to show. A piece makes way as its [`Cut`]
 //! says: cut where enough of it stays and dropped otherwise, or dropped whole.
 //!
-//! Text is measured as the front end draws it, by the width function it passes: in cells in a
-//! terminal, and as shaped in a window, where a fallback font draws a wide character narrower
-//! or wider than two cells.
+//! Pieces are measured as the front end draws them, by the width function it passes: in cells
+//! in a terminal, and as shaped in a window, in the piece's style and with its escapes, where a
+//! fallback font draws a wide character narrower or wider than two cells.
 
 use super::Piece;
 use super::display::{display_width, ellipsize_end, ellipsize_start};
@@ -29,15 +29,15 @@ pub(crate) enum Cut {
 pub(crate) struct Part<R> {
     pub(crate) piece: Piece,
     pub(crate) rank: R,
-    /// The width its text takes as the front end draws it, which [`fit`] keeps as it cuts it.
+    /// The width its piece takes as the front end draws it, which [`fit`] keeps as it cuts it.
     pub(crate) width: f32,
 }
 
 impl<R> Part<R> {
     /// `piece` of `rank`, measured by `width`.
-    pub(crate) fn new(piece: Piece, rank: R, width: &dyn Fn(&str) -> f32) -> Self {
+    pub(crate) fn new(piece: Piece, rank: R, width: &dyn Fn(&Piece) -> f32) -> Self {
         Self {
-            width: width(&piece.text),
+            width: width(&piece),
             piece,
             rank,
         }
@@ -53,7 +53,7 @@ impl<R> Part<R> {
 /// so the loop ends however the front end's widths round.
 pub(crate) fn fit<R: Ord + Copy>(
     parts: &mut Vec<Part<R>>,
-    width: &dyn Fn(&str) -> f32,
+    width: &dyn Fn(&Piece) -> f32,
     cut: impl Fn(R) -> Cut,
     overflow: impl Fn(&[Part<R>]) -> f32,
 ) {
@@ -84,8 +84,8 @@ pub(crate) fn fit<R: Ord + Copy>(
                 continue;
             }
         };
-        part.width = width(&text);
         part.piece.text = text;
+        part.width = width(&part.piece);
     }
 }
 
@@ -97,8 +97,10 @@ mod tests {
 
     /// A measure where a wide character takes a cell and a half, as a fallback font may draw
     /// it, and any other a cell.
-    fn narrow_wide(text: &str) -> f32 {
-        text.chars()
+    fn narrow_wide(piece: &Piece) -> f32 {
+        piece
+            .text
+            .chars()
             .map(|glyph| match display_width(&glyph.to_string()) {
                 2 => 1.5,
                 _ => 1.0,
@@ -110,15 +112,9 @@ mod tests {
     /// its text than cells would, and the row it is cut for still fits.
     #[test]
     fn a_cut_is_measured_as_drawn() {
-        let parts = |text: &str| {
-            vec![Part::new(
-                Piece::new(text, Hsla::default()),
-                0,
-                &narrow_wide,
-            )]
-        };
-        let fitted = |width: &dyn Fn(&str) -> f32, budget: f32| {
-            let mut parts = parts(&"漢字".repeat(10));
+        let fitted = |width: &dyn Fn(&Piece) -> f32, budget: f32| {
+            let piece = Piece::new("漢字".repeat(10), Hsla::default());
+            let mut parts = vec![Part::new(piece, 0, width)];
             fit(
                 &mut parts,
                 width,
@@ -128,7 +124,7 @@ mod tests {
             parts.swap_remove(0)
         };
         let drawn = fitted(&narrow_wide, 16.0);
-        assert_eq!(drawn.width, narrow_wide(&drawn.piece.text));
+        assert_eq!(drawn.width, narrow_wide(&drawn.piece));
         assert!(drawn.width <= 16.0, "{}", drawn.width);
         assert_eq!(drawn.piece.text, "漢字漢字漢字漢字漢字…");
         let in_cells = fitted(&cells, 16.0);

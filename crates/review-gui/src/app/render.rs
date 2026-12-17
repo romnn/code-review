@@ -937,16 +937,20 @@ impl ReviewApp {
         }
     }
 
-    /// The width `text` takes in the window's own text, as gpui shapes it in the window's font
-    /// at its size, a fallback font's glyphs included, and rounds up a text element's width:
-    /// review-ui fits the file header and the status line by it, so they fit as they draw.
-    pub(super) fn text_width<'w>(&self, window: &'w Window) -> impl Fn(&str) -> f32 + use<'w> {
-        let font = self.fonts.code.clone();
+    /// The width `piece` takes where [`Self::fitted_piece`] draws it: as the review shows its
+    /// text, in the window's font at the piece's weight and slant and at the window's text size,
+    /// as gpui shapes it, a fallback font's glyphs included, and rounds up a text element's
+    /// width. review-ui fits the file header's second row and the status line by it, so they fit
+    /// as they draw.
+    pub(super) fn text_width<'w>(&self, window: &'w Window) -> impl Fn(&Piece) -> f32 + use<'w> {
+        let base = self.fonts.code.clone();
         let size = px(self.sizes().ui_size());
-        move |text| {
+        move |piece| {
+            let piece = ink::shown_text(piece.clone());
+            let text = piece.text.as_str();
             let run = TextRun {
                 len: text.len(),
-                font: font.clone(),
+                font: ink::font(&base, &piece),
                 color: Hsla::default(),
                 background_color: None,
                 underline: None,
@@ -955,6 +959,12 @@ impl ReviewApp {
             let line = window.text_system().layout_line(text, size, &[run], None);
             f32::from(line.width.ceil())
         }
+    }
+
+    /// `piece` of a row review-ui fitted by [`Self::text_width`], as text of row `row` of `pane`:
+    /// as the review shows it, laid out as [`Self::around_piece`] lays out a piece.
+    fn fitted_piece(&self, pane: Pane, row: usize, piece: Piece) -> Div {
+        self.around_piece(pane, row, ink::shown_text(piece))
     }
 
     /// The selected file's header: on its first row its change kind, path and progress, and
@@ -1035,7 +1045,7 @@ impl ReviewApp {
         let pieces = |pieces: Vec<Piece>| {
             pieces
                 .into_iter()
-                .map(|part| piece(1, ink::shown_text(part)).flex_none())
+                .map(|part| self.fitted_piece(Pane::Header, 1, part).flex_none())
         };
         let second = h_flex()
             .flex_1()
@@ -1448,6 +1458,7 @@ impl ReviewApp {
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
+        let fitted = |piece| self.fitted_piece(Pane::Bars, 0, piece);
         v_flex()
             .flex_none()
             .text_size(px(small))
@@ -1470,16 +1481,16 @@ impl ReviewApp {
                                 .px(px(PILL_PADDING))
                                 .rounded(px(GRID * 2.0))
                                 .bg(to_gpui(pill.fill))
-                                .child(piece(0, Piece::new(pill.text, pill.ink))),
+                                .child(fitted(Piece::new(pill.text, pill.ink))),
                         )
                     }))
                     .child(
                         placed(code_left + status.text_at)
-                            .children(status.text.into_iter().map(|text| piece(0, text))),
+                            .children(status.text.into_iter().map(fitted)),
                     )
                     .children(status.newer.map(|newer| {
                         placed(code_left + newer.at).child(
-                            piece(0, newer.text)
+                            fitted(newer.text)
                                 .px(px(NOTICE_PADDING))
                                 .bg(to_gpui(newer.background)),
                         )

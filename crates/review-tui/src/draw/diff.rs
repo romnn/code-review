@@ -19,7 +19,7 @@ use review_ui::model::DrawnText;
 use review_ui::model::Model;
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope, TAG_GAP_CELLS};
 use review_ui::paint::code::{self, At, ClipMark, CodeCell, Frame};
-use review_ui::paint::display::DisplayLine;
+use review_ui::paint::display::{self, DisplayLine};
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Pair, Row};
@@ -750,7 +750,7 @@ pub fn file_header(
         },
         1.0,
         0.0,
-        |text| f32::from(width(text)),
+        display::cells,
     );
     let surface = opaque(palette.surface);
     let x = area.x + 1;

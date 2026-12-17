@@ -1010,6 +1010,15 @@ mod frame_tests {
         cx: &mut TestAppContext,
         log: review_ui::worker::Sender<String>,
     ) -> gpui::WindowHandle<ReviewApp> {
+        window_on(cx, log, demo_options())
+    }
+
+    /// A window opening the review `options` name.
+    fn window_on(
+        cx: &mut TestAppContext,
+        log: review_ui::worker::Sender<String>,
+        options: Options,
+    ) -> gpui::WindowHandle<ReviewApp> {
         let config = Config::default();
         cx.update(gpui_component::init);
         let fonts = cx.read(|cx| crate::code_font(&config.font, cx));
@@ -1022,7 +1031,6 @@ mod frame_tests {
             FrontEnd::Window,
         )
         .unwrap();
-        let options = demo_options();
         let startup = Startup {
             process_started: Instant::now(),
             bench_scroll: None,
@@ -1085,8 +1093,14 @@ mod frame_tests {
     /// however narrow the window: the place at the code view's left edge, then the status,
     /// ending a gap before the newer revision, which ends the row, with wide characters
     /// narrower than two cells.
+    ///
+    /// gpui's test text system gives every character of the Basic Multilingual Plane one
+    /// advance and ignores the font, its weight and its slant, so this checks wide characters
+    /// a cell wide and where the pieces land, not how a real font shapes them.
     #[gpui::test]
     fn the_status_line_draws_where_it_is_fitted(cx: &mut TestAppContext) {
+        use review_core::RevisionNumber;
+        use review_core::demo::{DemoPaths, DemoRequest, fixture_dir, prepare};
         use review_ui::state::Snapshot;
 
         cx.executor().allow_parking();
@@ -1095,13 +1109,6 @@ mod frame_tests {
         let handle: AnyWindowHandle = window.into();
         cx.simulate_window_resize(handle, size(px(1000.), px(600.)));
         ready(cx, window, None);
-        // Another window records revision 2, which a mark on revision 1 finds.
-        let second = Options {
-            demo: false,
-            demo_revision: Some(2),
-            ..demo_options()
-        };
-        launch::open(&second, &|_| {}, FrontEnd::Window).unwrap();
         cx.update(|cx| {
             window
                 .update(cx, |app, window, cx| {
@@ -1113,6 +1120,15 @@ mod frame_tests {
                 .unwrap();
         });
         ready(cx, window, Some("src/engine.rs"));
+        // Another window records revision 2, which a mark on revision 1 finds.
+        let demo = demo_options().demo_dir.expect("the demo has a directory");
+        let second = RevisionNumber::new(2).expect("2 is a revision");
+        prepare(
+            &DemoPaths::under(&demo),
+            &fixture_dir(),
+            DemoRequest::UpTo(second),
+        )
+        .unwrap();
         cx.update(|cx| {
             window
                 .update(cx, |app, window, cx| {
@@ -1138,57 +1154,56 @@ mod frame_tests {
                 })
                 .unwrap();
         });
-        // At the widest, the newer revision and the wide characters show.
-        for (width, roomy) in [(1000.0, true), (640.0, false), (420.0, false)] {
+        // Each width with the message that shows and whether the newer revision does: a wide
+        // character takes a cell here, so 32 and the ellipsis fit at 1000, where cells would
+        // fit 16.
+        let cut = format!("{}…", "漢字".repeat(16));
+        let shows: [(f32, &[&str], bool); 3] = [
+            (1000.0, &[cut.as_str()], true),
+            (640.0, &["漢字…"], true),
+            (420.0, &[], false),
+        ];
+        for (width, message, newer) in shows {
             cx.simulate_window_resize(handle, size(px(width), px(600.)));
             frame(cx, handle);
             cx.update(|cx| {
                 window
                     .update(cx, |app, window, _| {
-                        check_drawn_status(app, window, width, roomy);
+                        check_drawn_status(app, window, width, message, newer);
                     })
                     .unwrap();
             });
         }
     }
 
-    /// Checks that the status line the last frame drew in a window `width` wide shows as
-    /// review-ui fits it, the newer revision and wide characters included where `roomy`, from
-    /// the bounds gpui laid its pieces out in.
-    fn check_drawn_status(app: &ReviewApp, window: &gpui::Window, width: f32, roomy: bool) {
+    /// Checks that the status line the last frame drew in a window `width` wide shows the
+    /// place, then `message`, then the newer revision where `newer`, from the bounds gpui laid
+    /// its pieces out in.
+    fn check_drawn_status(
+        app: &ReviewApp,
+        window: &gpui::Window,
+        width: f32,
+        message: &[&str],
+        newer: bool,
+    ) {
         use review_ui::text::Pane;
 
         use super::render::{GRID, NOTICE_PADDING, PILL_PADDING};
 
-        let status = app.status_line(window, &app.palette());
         let (row, pieces) = app.shown_row(Pane::Bars, 0).expect("the status line shows");
-        let mut pieces = pieces.as_slice();
-        let pill = status.pill.as_ref().expect("a hunk is selected");
         let Some((place, rest)) = pieces.split_first() else {
             panic!("{width}: the place shows");
         };
-        assert_eq!(place.text, pill.text, "{width}");
-        pieces = rest;
-        let newer = match (&status.newer, pieces.split_last()) {
-            (Some(newer), Some((notice, rest))) => {
-                assert_eq!(notice.text, newer.text.text, "{width}");
-                pieces = rest;
-                Some(notice)
+        assert_eq!(place.text, "hunk 3/3", "{width}");
+        let (pieces, newer) = match rest.split_last() {
+            Some((notice, rest)) if newer => {
+                assert_eq!(notice.text, "revision 2 available · R switches", "{width}");
+                (rest, Some(notice))
             }
-            (Some(_), None) => panic!("{width}: the newer revision shows"),
-            (None, _) => None,
+            _ => (rest, None),
         };
-        let texts: Vec<&str> = status
-            .text
-            .iter()
-            .map(|piece| piece.text.as_str())
-            .collect();
         let shown: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
-        assert_eq!(shown, texts, "{width}: the status shows as fitted");
-        if roomy {
-            assert!(newer.is_some(), "the newer revision fits");
-            assert!(texts.concat().contains("漢字"), "{texts:?}");
-        }
+        assert_eq!(shown, message, "{width}: the message");
         // The row's end inside its padding, and where the status ends: a gap before the newer
         // revision's padding, or at the row's end.
         let end = f32::from(row.right()) - GRID * 3.0;
@@ -1590,32 +1605,80 @@ mod frame_tests {
         });
     }
 
-    /// A changed PDF's header ends its second row with the `View pages` button, and the
-    /// status, fitted to what the button leaves, wide or narrow, is drawn ending a gap before
-    /// it, after the row's other pieces.
+    /// The options that open `main..feature` in a new repository under `dir`, where `feature`
+    /// renames the demo's PDF from a path with a zero-width space, which the window shows as
+    /// `<U+200B>`, to `docs/manual.pdf`, and changes it.
+    #[cfg(feature = "pdf")]
+    fn renamed_pdf(dir: &std::path::Path) -> Options {
+        let repo = dir.join("repo");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/gitconfig"),
+                )
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+        };
+        let demo = |tree: &str| {
+            let trees = concat!(env!("CARGO_MANIFEST_DIR"), "/../review-core/demo/trees");
+            std::fs::read(format!("{trees}/{tree}/web/manual.pdf")).unwrap()
+        };
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(repo.join("docs/old\u{200B}manual.pdf"), demo("base-1")).unwrap();
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        git(&["checkout", "--quiet", "-b", "feature"]);
+        std::fs::write(repo.join("docs/manual.pdf"), demo("head-1")).unwrap();
+        git(&["rm", "--quiet", "docs/old\u{200B}manual.pdf"]);
+        git(&["add", "--all"]);
+        git(&["commit", "--quiet", "-m", "rename"]);
+        Options {
+            target: Some("main..feature".to_owned()),
+            repo,
+            data_dir: Some(dir.join("data")),
+            demo: false,
+            demo_dir: None,
+            ..demo_options()
+        }
+    }
+
+    /// A changed PDF's header ends its second row with the `View pages` button, whole at the
+    /// row's end however narrow the window, and its status, a rename from a path with a
+    /// zero-width space and `PDF`, is fitted to what the button leaves as the window draws it,
+    /// the space shown as `<U+200B>`, and ends a gap before the button.
     #[cfg(feature = "pdf")]
     #[gpui::test]
     fn the_header_status_leaves_the_pages_button_its_room(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
         use review_ui::text::Pane;
 
         use super::render::{GRID, HeaderRoom, Pages};
 
         cx.executor().allow_parking();
+        let dir = std::env::temp_dir().join(format!("review-gui-pdf-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
         let log = review_ui::worker::Worker::start(|_: String| {});
-        let window = demo_window(cx, log.sender());
+        let window = window_on(cx, log.sender(), renamed_pdf(&dir));
         let handle: AnyWindowHandle = window.into();
-        ready(cx, window, None);
+        ready(cx, window, Some("docs/manual.pdf"));
         cx.update(|cx| {
             window
                 .update(cx, |app, window, cx| {
-                    app.update_model(window, cx, |model| {
-                        model.show_file("web/manual.pdf");
-                        model.mode = Mode::Diff;
-                    });
+                    app.update_model(window, cx, |model| model.mode = Mode::Diff);
                 })
                 .unwrap();
         });
-        ready(cx, window, Some("web/manual.pdf"));
         // The PDF's pages are read in the background before the button offers them.
         let deadline = Instant::now() + Duration::from_secs(120);
         while !cx.read(|cx| window.read(cx).is_ok_and(|app| app.shows_pdf())) {
@@ -1624,44 +1687,70 @@ mod frame_tests {
             frame(cx, handle);
             std::thread::sleep(Duration::from_millis(20));
         }
-        for width in [1000.0, 700.0] {
-            cx.simulate_window_resize(handle, size(px(width), px(400.)));
-            frame(cx, handle);
-            cx.update(|cx| {
-                window
-                    .update(cx, |app, _, _| {
-                        let HeaderRoom {
-                            room,
-                            pages,
-                            reserved,
-                        } = app.header_room();
-                        let Some(Pages { width: button, .. }) = pages else {
-                            panic!("a changed PDF's header offers its pages");
-                        };
-                        assert_eq!(reserved, button + room.gap);
-                        let (row, pieces) = app
-                            .shown_row(Pane::Header, 1)
-                            .expect("the header's second row shows");
-                        let Some((status, before)) = pieces.split_last() else {
-                            panic!("{width}: the second row shows its status");
-                        };
-                        assert_eq!(status.text, "PDF", "{width}: {pieces:?}");
-                        // The row's padding, then the button and the gap before it.
-                        let end = f32::from(row.right()) - GRID * 3.0 - reserved;
-                        let right = f32::from(status.bounds.right());
-                        assert!(
-                            (right - end).abs() < 0.5,
-                            "{width}: ends at {right}, not {end}"
-                        );
-                        for piece in before {
-                            assert!(
-                                piece.bounds.right() <= status.bounds.left(),
-                                "{width}: {piece:?} runs into the status"
-                            );
-                        }
-                    })
-                    .unwrap();
+        let renamed = "renamed from docs/old<U+200B>manual.pdf";
+        // Narrower, `PDF` makes way first, then the rename is cut: at 760 and 680 the whole
+        // status would fit were the zero-width space measured as the raw text it stands for.
+        let shows: [(f32, &[&str]); 5] = [
+            (1000.0, &[renamed, " · ", "PDF"]),
+            (760.0, &[renamed, " · ", "P…"]),
+            (680.0, &["renamed from docs/old<U+200B>manual.p…"]),
+            (600.0, &["renamed from docs/old<U+200B>m…"]),
+            (520.0, &["renamed from docs/old<U…"]),
+        ];
+        let mut visual = VisualTestContext::from_window(handle, cx);
+        for (width, expected) in shows {
+            visual.simulate_resize(size(px(width), px(400.)));
+            frame(&visual, handle);
+            let button = visual.debug_bounds("view-pages").expect("the button shows");
+            let label = visual
+                .debug_bounds("view-pages-label")
+                .expect("its label shows");
+            visual.read(|cx| {
+                let app = window.read(cx).unwrap();
+                let HeaderRoom { room, pages, .. } = app.header_room();
+                let Some(Pages { width: wide, .. }) = pages else {
+                    panic!("a changed PDF's header offers its pages");
+                };
+                let (row, pieces) = app
+                    .shown_row(Pane::Header, 1)
+                    .expect("the header's second row shows");
+                let texts: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+                assert_eq!(texts, expected, "{width}");
+                // The button, whole, ends the row inside its padding.
+                let end = f32::from(row.right()) - GRID * 3.0;
+                let right = f32::from(button.right());
+                assert!(
+                    (right - end).abs() < 0.5,
+                    "{width}: the button ends at {right}, not {end}"
+                );
+                assert!(
+                    (f32::from(button.size.width) - wide).abs() < 0.5,
+                    "{width}: {button:?}"
+                );
+                assert!(
+                    label.size.width > px(0.0)
+                        && label.left() >= button.left()
+                        && label.right() <= button.right(),
+                    "{width}: the label {label:?} runs out of the button {button:?}"
+                );
+                // The status ends a gap before it, each piece after the last.
+                let Some(last) = pieces.last() else {
+                    return;
+                };
+                let status_end = f32::from(last.bounds.right());
+                let button_start = f32::from(button.left()) - room.gap;
+                assert!(
+                    (status_end - button_start).abs() < 0.5,
+                    "{width}: the status ends at {status_end}, not {button_start}"
+                );
+                for pair in pieces.windows(2) {
+                    assert!(
+                        pair[0].bounds.right() <= pair[1].bounds.left(),
+                        "{width}: {pair:?}"
+                    );
+                }
             });
         }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

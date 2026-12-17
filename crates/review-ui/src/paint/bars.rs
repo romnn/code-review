@@ -671,8 +671,8 @@ enum Rank {
 /// A part of the status line, and its rank.
 type Part = super::fit::Part<Rank>;
 
-/// The status line at `now` fitted to `room`, its text measured by `width` as the front end
-/// draws it; see [`Status`].
+/// The status line at `now` fitted to `room`, each of its pieces measured by `width` as the
+/// front end draws it; see [`Status`].
 ///
 /// The status is what the work the reviewer started does once it lasts (see the `loading`
 /// module), unless the app waits to quit or a failure came since; else the message, alone
@@ -684,9 +684,9 @@ pub fn status(
     palette: &Palette,
     now: Instant,
     room: StatusRoom,
-    width: impl Fn(&str) -> f32,
+    width: impl Fn(&Piece) -> f32,
 ) -> Status {
-    let width: &dyn Fn(&str) -> f32 = &width;
+    let width: &dyn Fn(&Piece) -> f32 = &width;
     let progress = model.shown_progress();
     let failing = model
         .failed_at
@@ -724,6 +724,7 @@ pub fn status(
             Rank::Notice,
         ));
     }
+    let separators = Separators::measured(palette, width);
     fit(
         &mut parts,
         width,
@@ -731,9 +732,9 @@ pub fn status(
             Rank::Place | Rank::Notice => Cut::Drop,
             Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
         },
-        |parts| status_widths(parts, room, width).total - room.budget,
+        |parts| status_widths(parts, room, &separators).total - room.budget,
     );
-    let Widths { text, notice, .. } = status_widths(&parts, room, width);
+    let Widths { text, notice, .. } = status_widths(&parts, room, &separators);
     let notice_at = room.budget - notice;
     let text_end = if notice > 0.0 {
         notice_at - room.gap
@@ -756,7 +757,7 @@ pub fn status(
             }
             Rank::Standing => {
                 if let Some(message) = pieces.last() {
-                    pieces.push(Piece::new(separator(message), palette.faint));
+                    pieces.push(separators.after(message).piece.clone());
                 }
                 pieces.push(piece);
             }
@@ -796,20 +797,48 @@ struct Widths {
     notice: f32,
 }
 
-/// What separates where the review stands from the message before it: a space after a
-/// sentence, ` · ` otherwise.
-fn separator(message: &Piece) -> &'static str {
-    if message.text.ends_with('.') {
-        " "
-    } else {
-        " · "
+/// A separator in the status line, faint, and its width as the front end draws it.
+struct Separator {
+    piece: Piece,
+    width: f32,
+}
+
+/// What separates where the review stands from the message before it, each measured once per
+/// row: a space after a sentence, ` · ` otherwise.
+struct Separators {
+    sentence: Separator,
+    other: Separator,
+}
+
+impl Separators {
+    /// The separators in `palette`'s faint color, measured by `width`.
+    fn measured(palette: &Palette, width: &dyn Fn(&Piece) -> f32) -> Self {
+        let separator = |text| {
+            let piece = Piece::new(text, palette.faint);
+            Separator {
+                width: width(&piece),
+                piece,
+            }
+        };
+        Self {
+            sentence: separator(" "),
+            other: separator(" · "),
+        }
+    }
+
+    /// The separator after `message`.
+    fn after(&self, message: &Piece) -> &Separator {
+        if message.text.ends_with('.') {
+            &self.sentence
+        } else {
+            &self.other
+        }
     }
 }
 
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show, and the separator before where the review stands measured by
-/// `width`.
-fn status_widths(parts: &[Part], room: StatusRoom, width: &dyn Fn(&str) -> f32) -> Widths {
+/// between each two that show, and one of `separators` before where the review stands.
+fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
     let mut notice = 0.0;
@@ -823,7 +852,7 @@ fn status_widths(parts: &[Part], room: StatusRoom, width: &dyn Fn(&str) -> f32) 
                 text += part.width;
             }
             Rank::Standing => {
-                let gap = message.map_or(0.0, |message| width(separator(message)));
+                let gap = message.map_or(0.0, |message| separators.after(message).width);
                 text += gap + part.width;
             }
         }
