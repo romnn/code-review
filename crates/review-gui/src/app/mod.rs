@@ -984,6 +984,7 @@ mod frame_tests {
     use review_ui::front_end::FrontEnd;
     use review_ui::launch::{self, Configured, Options};
     use review_ui::model::{Action, Mode, Phase};
+    use review_ui::paint::display::display_width;
 
     use super::{ReviewApp, Startup};
 
@@ -1073,6 +1074,65 @@ mod frame_tests {
             }
             assert!(Instant::now() < deadline, "the demo opens");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The status line's place and its right-aligned text never overlap, however narrow the
+    /// window: review-ui fits both to the room the window passes, and what does not fit makes
+    /// way.
+    #[gpui::test]
+    fn the_status_lines_place_and_text_never_overlap(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let log = review_ui::worker::Worker::start(|_: String| {});
+        let window = demo_window(cx, log.sender());
+        let handle: AnyWindowHandle = window.into();
+        cx.simulate_window_resize(handle, size(px(1000.), px(600.)));
+        ready(cx, window, None);
+        cx.update(|cx| {
+            window
+                .update(cx, |app, window, cx| {
+                    app.update_model(window, cx, |model| {
+                        model.show_file("src/engine.rs");
+                        model.mode = Mode::Diff;
+                        model.notice("word ".repeat(40).trim_end());
+                    });
+                })
+                .unwrap();
+        });
+        ready(cx, window, Some("src/engine.rs"));
+        for width in [1000.0, 640.0, 420.0] {
+            cx.simulate_window_resize(handle, size(px(width), px(600.)));
+            frame(cx, handle);
+            cx.update(|cx| {
+                window
+                    .update(cx, |app, window, _| {
+                        let room = app.status_room(window);
+                        let status = app.status_line(window, &app.palette());
+                        let cells = |text: &str| {
+                            review_ui::scroll::float(display_width(text)) * room.room.cell
+                        };
+                        let pill = status.pill.expect("a hunk is selected");
+                        let pill_end = cells(&pill.text) + room.pill;
+                        let text: f32 = status.text.iter().map(|piece| cells(&piece.text)).sum();
+                        if text > 0.0 {
+                            assert!(
+                                status.text_at >= pill_end + room.room.gap - 0.01,
+                                "{width}: the text starts at {} inside the place, which ends at \
+                                 {pill_end}",
+                                status.text_at
+                            );
+                        }
+                        let end = status
+                            .newer
+                            .as_ref()
+                            .map_or(room.room.budget, |newer| newer.at - room.room.gap);
+                        assert!(
+                            status.text_at + text <= end + 0.01,
+                            "{width}: the text runs past its room"
+                        );
+                    })
+                    .unwrap();
+            });
         }
     }
 

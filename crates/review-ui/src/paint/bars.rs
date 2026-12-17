@@ -17,8 +17,9 @@ use std::time::{Duration, Instant, SystemTime};
 use review_core::tree::NodeKind;
 use review_core::{RefreshStep, Replay};
 
+use super::fit::Cut;
 use super::palette::HunkTone;
-use super::{Palette, Piece, Weight};
+use super::{Palette, Piece, Room, Weight};
 use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
@@ -587,77 +588,249 @@ fn version() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The status line, the row above the lower bottom bar: the selected hunk's place at the left
-/// edge of the code view above it, and at the row's right end the last thing that happened,
-/// tinted for a moment after a failure, then a newer revision when there is one.
+/// The status line, the row above the lower bottom bar, from the code view's left edge to the
+/// row's end; under the files pane the row shows nothing.
 ///
-/// The place never gives way: the status gives way to it, cut at its end, so the two never
-/// overlap.
-/// Under the files pane the row shows nothing.
+/// It is fitted once to the room the front end passes ([`StatusRoom`]), and its pieces and
+/// their places come back final: the selected hunk's place at the code view's bottom-left
+/// corner, and at the row's right end the status, then the newer revision.
+/// Where the row runs short, its parts make way by one list of ranks, the last first:
+///
+/// 1. where the review stands, cut at its end;
+/// 2. any message but a failure, cut at its end;
+/// 3. the newer revision, dropped whole, so its number and key never show cut;
+/// 4. a failure, such as a refusal, cut at its end;
+/// 5. the selected hunk's place, never cut: what follows it is dropped instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
-    /// The selected hunk's place, at the code view's bottom-left corner, if it shows.
+    /// The selected hunk's place, at the row's start, if it shows.
     pub pill: Option<HunkPill>,
-    /// The status, right-aligned before the newer revision, in the error color after a failure.
-    pub text: Piece,
+    /// The status and where the review stands, in the error color after a failure.
+    pub text: Vec<Piece>,
+    /// Where [`Self::text`] starts, from the row's start, so it ends at the newer revision or
+    /// at the row's end.
+    pub text_at: f32,
     /// The line's background: the surface, or the error color fading out after a failure.
     pub background: Hsla,
     /// A newer revision, such as `revision 3 available · R switches`, on the accent.
     pub newer: Option<Notice>,
 }
 
-/// A label on a solid background.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A label on a solid background, at its place in its row.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
     /// The label.
     pub text: Piece,
     /// Its background.
     pub background: Hsla,
+    /// Where it starts, from the row's start.
+    pub at: f32,
 }
 
-/// The status line at `now`: the selected hunk's place, and what the work the reviewer started
-/// does once it lasts (see the `loading` module), unless the app waits to quit or a failure
-/// came since; else the status, alone while the app waits to quit or after a failure, and
-/// otherwise followed by where the review stands (see [`standing`]).
+/// The room of the status line, in the front end's unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatusRoom {
+    /// The row from the code view's left edge to the row's end, inside its padding, the width
+    /// of a cell of its text, and the gap between the place, the status and the newer
+    /// revision.
+    pub room: Room,
+    /// What the hunk's place takes beyond its text: its padding.
+    pub pill: f32,
+    /// What the newer revision takes beyond its text: its padding.
+    pub notice: f32,
+}
+
+impl StatusRoom {
+    /// Room for all of the status line, in cells, as scripts and tests read it.
+    pub const WHOLE: Self = Self {
+        room: Room {
+            budget: f32::MAX,
+            cell: 1.0,
+            gap: 2.0,
+        },
+        pill: 2.0,
+        notice: 2.0,
+    };
+}
+
+/// Where a part of the status line stands in keeping its place: where the row runs short, the
+/// part of the last rank makes way first; see [`Status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// The selected hunk's place.
+    Place,
+    /// A failure, such as a refusal.
+    Failure,
+    /// The newer revision.
+    Notice,
+    /// Any other message.
+    Message,
+    /// Where the review stands.
+    Standing,
+}
+
+/// A part of the status line, and its rank.
+type Part = super::fit::Part<Rank>;
+
+/// The status line at `now` fitted to `room`; see [`Status`].
+///
+/// The status is what the work the reviewer started does once it lasts (see the `loading`
+/// module), unless the app waits to quit or a failure came since; else the message, alone
+/// while the app waits to quit or after a failure, and otherwise followed by where the review
+/// stands (see [`standing`]).
 #[must_use]
-pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
+pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) -> Status {
     let progress = model.shown_progress();
     let failing = model
         .failed_at
         .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
-    let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
-    let text = match progress {
-        Some(progress) => Piece::new(progress_label(model, progress), palette.dim),
-        None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
-        None if model.quitting != Quitting::No => Piece::new(model.status.clone(), palette.dim),
-        None => Piece::new(with_standing(model), palette.dim),
+    let pill = hunk_pill(model, palette);
+    let part = |text: String, color, rank| Part {
+        piece: Piece::new(text, color),
+        rank,
     };
+    let mut parts: Vec<Part> = Vec::new();
+    if let Some(pill) = &pill {
+        parts.push(part(pill.text.clone(), pill.ink, Rank::Place));
+    }
+    match progress {
+        Some(progress) => parts.push(part(
+            progress_label(model, progress),
+            palette.dim,
+            Rank::Message,
+        )),
+        None if model.failed_at.is_some() => {
+            parts.push(part(model.status.clone(), palette.error, Rank::Failure));
+        }
+        None => {
+            parts.push(part(model.status.clone(), palette.dim, Rank::Message));
+            if model.quitting == Quitting::No
+                && let Some(standing) = standing(model)
+            {
+                parts.push(part(standing, palette.dim, Rank::Standing));
+            }
+        }
+    }
+    parts.retain(|part| !part.piece.text.is_empty());
+    if let Some(newer) = model.snapshot.as_ref().and_then(state::Snapshot::newer) {
+        parts.push(part(
+            format!("revision {newer} available · R switches"),
+            palette.background,
+            Rank::Notice,
+        ));
+    }
+    super::fit::fit(
+        &mut parts,
+        room.room,
+        |rank| match rank {
+            Rank::Place => Cut::Keep,
+            Rank::Notice => Cut::Drop,
+            Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
+        },
+        |parts| status_widths(parts, room).total - room.room.budget,
+    );
+    let Widths { text, notice, .. } = status_widths(&parts, room);
+    let notice_at = room.room.budget - notice;
+    let text_end = if notice > 0.0 {
+        notice_at - room.room.gap
+    } else {
+        room.room.budget
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut newer = None;
+    for Part { piece, rank } in parts {
+        match rank {
+            Rank::Place => {}
+            Rank::Notice => {
+                newer = Some(Notice {
+                    text: piece,
+                    background: palette.accent,
+                    at: notice_at,
+                });
+            }
+            Rank::Standing => {
+                if let Some(message) = pieces.last() {
+                    pieces.push(Piece::new(separator(message), palette.faint));
+                }
+                pieces.push(piece);
+            }
+            Rank::Failure | Rank::Message => pieces.push(piece),
+        }
+    }
     Status {
-        pill: hunk_pill(model, palette),
-        text,
+        pill,
+        text: pieces,
+        text_at: text_end - text,
         background: match failing {
             Some(glow) => palette.error.alpha(0.25 * glow.max(0.0)),
             None => palette.surface,
         },
-        newer: newer.map(|newer| Notice {
-            text: Piece::new(
-                format!("revision {newer} available · R switches"),
-                palette.background,
-            ),
-            background: palette.accent,
-        }),
+        newer,
     }
 }
 
-/// The status followed by where the review stands, after ` · ` or, after a sentence, a space:
-/// `Up to date. 3 auto-approved`; without a status, the standing alone.
-fn with_standing(model: &Model) -> String {
-    match standing(model) {
-        None => model.status.clone(),
-        Some(standing) if model.status.is_empty() => standing,
-        Some(standing) if model.status.ends_with('.') => format!("{} {standing}", model.status),
-        Some(standing) => format!("{} · {standing}", model.status),
+/// What the status line says at `now` with room for all of it, as one text, as scripts and
+/// tests read it.
+#[must_use]
+pub fn status_text(model: &Model, palette: &Palette, now: Instant) -> String {
+    status(model, palette, now, StatusRoom::WHOLE)
+        .text
+        .into_iter()
+        .map(|piece| piece.text)
+        .collect()
+}
+
+/// The widths the parts of the status line take.
+struct Widths {
+    /// The whole row's, with the gaps between its sides.
+    total: f32,
+    /// The status's, with the separator before where the review stands.
+    text: f32,
+    /// The newer revision's, with its padding, or zero.
+    notice: f32,
+}
+
+/// What separates where the review stands from the message before it: a space after a
+/// sentence, ` · ` otherwise.
+fn separator(message: &Piece) -> &'static str {
+    if message.text.ends_with('.') {
+        " "
+    } else {
+        " · "
+    }
+}
+
+/// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
+/// between each two that show.
+fn status_widths(parts: &[Part], room: StatusRoom) -> Widths {
+    let width = |text: &str| super::fit::text_width(text, room.room);
+    let mut place = 0.0;
+    let mut text = 0.0;
+    let mut notice = 0.0;
+    let mut message: Option<&Piece> = None;
+    for part in parts {
+        match part.rank {
+            Rank::Place => place = width(&part.piece.text) + room.pill,
+            Rank::Notice => notice = width(&part.piece.text) + room.notice,
+            Rank::Failure | Rank::Message => {
+                message = Some(&part.piece);
+                text += width(&part.piece.text);
+            }
+            Rank::Standing => {
+                let gap = message.map_or(0.0, |message| width(separator(message)));
+                text += gap + width(&part.piece.text);
+            }
+        }
+    }
+    let sides = [place, text, notice]
+        .into_iter()
+        .filter(|&width| width > 0.0)
+        .count();
+    Widths {
+        total: place + text + notice + room.room.gap * scroll::float(sides.saturating_sub(1)),
+        text,
+        notice,
     }
 }
 

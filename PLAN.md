@@ -1654,8 +1654,10 @@ it, muted, so it never reads as code.
   narrow window drops whole hints from the highest rank down, so the bar never shifts as the
   selection changes. The status line above it shows the selected hunk's place (`hunk 4/9`,
   filled in its review state's color) at the code view's bottom-left corner, under the code it
-  counts, and the last thing that happened at its right end, cut at its end where it would reach
-  the place. The message never repeats what the window shows: not the revision, which the bar
+  counts, and the last thing that happened at its right end, then the newer revision's notice.
+  review-ui fits the row once to the room the front end passes, as it fits the header's second
+  row, and where it runs short, where the review stands makes way first, then a message, then
+  the notice, whole, then a failure such as a refusal; the place never does. The message never repeats what the window shows: not the revision, which the bar
   and the newer revision's notice name. A message holds only its news; the status line follows
   it with where the review stands, worked out as it draws from what shows then: the reviewed
   hunks only while the files pane, whose meters count them, is hidden, the hunks approved

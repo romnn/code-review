@@ -913,9 +913,7 @@ fn a_slow_open_of_an_unchanged_file_says_so() {
     let mut host = Host::open(demo(dir.path()));
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     host.dispatch(Action::FindFiles);
     host.settle();
@@ -970,9 +968,7 @@ fn each_open_of_an_unchanged_file_waits_its_own_delay() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let slow = open_from_the_tree(&mut host, "docs/v1.md");
     host.pass_loading();
@@ -1000,9 +996,7 @@ fn an_open_keeps_its_age_while_a_fetch_shows() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let read = open_from_the_tree(&mut host, "docs/v1.md");
     host.pass_loading();
@@ -1094,9 +1088,7 @@ fn an_earlier_open_never_ends_a_newer_ones_wait() {
     host.settle();
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let first = open_from_the_tree(&mut host, "docs/v1.md");
     let second = open_from_the_tree(&mut host, "docs/v1.md");
@@ -6395,6 +6387,136 @@ fn without_a_status_the_line_shows_the_standing_alone() {
     assert_eq!(status_text(host.model()), format!("{auto} auto-approved"));
 }
 
+/// The window over a review of the working tree that shows revision 1 of `a.rs`'s diff while
+/// revision 2 is recorded, so the newer revision's notice shows.
+fn newer_revision_host(dir: &Path) -> Host {
+    let (review, repo) = worktree_review_of(
+        dir,
+        &[("a.rs", &two_hunks("1", "2"))],
+        &[("a.rs", &two_hunks("one", "two"))],
+    );
+    let mut host = Host::open_with(
+        review,
+        Settings {
+            live: false,
+            ..settings()
+        },
+    );
+    std::fs::write(repo.join("a.rs"), two_hunks("uno", "two")).unwrap();
+    host.present_current();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    host.update(|model| model.show_file("a.rs"));
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    assert!(
+        host.model()
+            .snapshot
+            .as_ref()
+            .and_then(crate::state::Snapshot::newer)
+            .is_some()
+    );
+    host
+}
+
+/// The status line is fitted once, in cells here: where its row runs short, where the review
+/// stands makes way first, then a message, then the newer revision, whole, then a refusal; the
+/// hunk's place never does.
+#[test]
+fn the_status_line_makes_way_by_rank() {
+    use crate::paint::Room;
+    use crate::paint::bars::{Status, StatusRoom, status};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = newer_revision_host(dir.path());
+    let palette = crate::paint::Palette::of(host.model());
+    let fitted = |host: &Host, budget: f32| {
+        let room = StatusRoom {
+            room: Room {
+                budget,
+                cell: 1.0,
+                gap: 2.0,
+            },
+            pill: 2.0,
+            notice: 2.0,
+        };
+        status(host.model(), &palette, Instant::now(), room)
+    };
+    let said = |status: &Status| -> String {
+        status
+            .text
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect()
+    };
+    let notice = "revision 2 available · R switches";
+    let place = fitted(&host, f32::MAX).pill.unwrap().text;
+    // The place with its padding and the newer revision with its padding.
+    let pill = scroll::float(place.chars().count()) + 2.0;
+    let newer = scroll::float(notice.chars().count()) + 2.0;
+
+    // With the files pane hidden, where the review stands follows the message.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    host.update(|model| model.notice("Copied 1 line."));
+    let whole = fitted(&host, 200.0);
+    assert_eq!(said(&whole), "Copied 1 line. 0 of 2 hunks reviewed");
+    let newer_at = whole.newer.as_ref().unwrap().at;
+    assert_eq!(newer_at, 200.0 - newer, "the newer revision ends the row");
+    assert_eq!(
+        whole.text_at + scroll::float(said(&whole).chars().count()),
+        newer_at - 2.0,
+        "the status ends a gap before the newer revision"
+    );
+
+    // Short of room, where the review stands makes way first, then the message is cut.
+    let budget = pill + 2.0 + scroll::float("Copied 1 line.".len()) + 2.0 + newer;
+    assert_eq!(said(&fitted(&host, budget)), "Copied 1 line.");
+    let cut = fitted(&host, budget - 6.0);
+    assert_eq!(said(&cut), "Copied …");
+    assert_eq!(
+        cut.newer.unwrap().text.text,
+        notice,
+        "the newer revision shows whole"
+    );
+
+    // A refusal outranks the newer revision, which is dropped whole for it.
+    let refusal = "Switch to the newer revision before reviewing.";
+    host.update(|model| model.fail(refusal));
+    let budget = pill + 2.0 + scroll::float(refusal.len());
+    let kept = fitted(&host, budget);
+    assert_eq!(said(&kept), refusal);
+    assert_eq!(kept.newer, None);
+    assert_eq!(kept.text_at, pill + 2.0);
+
+    // The place never makes way: too narrow even for it, the rest is dropped.
+    let narrow = fitted(&host, 3.0);
+    assert_eq!(narrow.pill.unwrap().text, place);
+    assert!(narrow.text.is_empty() && narrow.newer.is_none());
+}
+
+/// While git is busy in the checkout, the bottom bar says so, and the opening status says
+/// only that the last revision recorded shows.
+#[test]
+fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = recorded_checkout(dir.path(), false);
+    std::fs::write(repo.join(".git/MERGE_HEAD"), "").unwrap();
+    show_opened(&mut host);
+    host.settle();
+    assert!(
+        bar(host.model()).contains("git: merging"),
+        "{}",
+        bar(host.model())
+    );
+    let status = status_text(host.model());
+    assert!(
+        status.starts_with("Showing the last revision recorded"),
+        "{status}"
+    );
+    assert!(!status.contains("busy"), "{status}");
+}
+
 /// The status line's pill says where the selected hunk is among those `j` and `k` step through,
 /// in its review state's color with text that reads on it; the tree, whose keys step through
 /// files, counts the shown file's hunks.
@@ -6402,14 +6524,14 @@ fn without_a_status_the_line_shows_the_standing_alone() {
 fn the_pill_says_which_hunk_is_selected() {
     use std::time::Instant;
 
-    use crate::paint::bars::status;
+    use crate::paint::bars::{StatusRoom, status};
     use crate::paint::{HunkTone, Palette};
 
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     let palette = Palette::of(host.model());
-    let pill = |model: &Model| status(model, &palette, Instant::now()).pill;
+    let pill = |model: &Model| status(model, &palette, Instant::now(), StatusRoom::WHOLE).pill;
     let shown = |model: &Model| pill(model).unwrap();
     assert_eq!(shown(host.model()).text, "3 hunks");
 
@@ -6473,9 +6595,7 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     // until then the bar says what it said before.
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let before = status_line(&host);
     host.dispatch(Action::Refresh);
@@ -7772,9 +7892,7 @@ fn the_opening_says_so_once_it_lasts() {
     let mut host = Host::opening(loaded(demo(dir.path())), settings());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     assert_eq!(status_line(&host), "");
     assert_eq!(bar(host.model()), "");
@@ -8757,9 +8875,7 @@ fn the_disk_check_says_what_runs_after_another_key() {
     let (mut host, repo) = checkout_host(dir.path());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
     host.update(Model::changed);
@@ -11343,9 +11459,7 @@ fn a_decision_on_trust_changes_each_display_once() {
     let (mut host, _repo) = checkout_host(dir.path());
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     let overview_trust = |host: &Host| {
         let model = host.model();
@@ -11398,9 +11512,7 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     let mut host = Host::open(demo(dir.path()));
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
 
     // A failure while the progress shows.
@@ -11599,9 +11711,7 @@ fn a_failure_ends_the_check_it_said_it_ran() {
     let (mut host, _repo) = recorded_checkout(dir.path(), false);
     let status_line = |host: &Host| {
         let model = host.model();
-        crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-            .text
-            .text
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
     show_opened(&mut host);
     host.pass_loading();
@@ -20133,9 +20243,7 @@ fn entry_headers(model: &Model) -> Vec<(String, String)> {
 /// What the status line says, as its text.
 fn status_text(model: &Model) -> String {
     let palette = crate::paint::Palette::of(model);
-    crate::paint::bars::status(model, &palette, Instant::now())
-        .text
-        .text
+    crate::paint::bars::status_text(model, &palette, Instant::now())
 }
 
 /// The diff's keys act the same on the file shown by a folder as on the file directly.

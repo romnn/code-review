@@ -454,18 +454,14 @@ impl Opening {
 }
 
 impl Opening {
-    /// How the review opened, for the status line: what it follows, or that git is busy.
+    /// How the review opened, for the status line: what it follows, or while git is busy, which
+    /// the bottom bar says, that the last revision recorded shows.
     pub(super) fn describe(&self, record: Option<&review_core::RevisionRecord>) -> Option<String> {
-        if let Some(busy) = self.busy {
-            return Some(match record.map(|record| &record.branch) {
-                Some(Some(branch)) => {
-                    format!(
-                        "Git is busy ({busy}). Showing the last revision recorded, on {branch}."
-                    )
-                }
-                Some(None) => format!("Git is busy ({busy}). Showing the last revision recorded."),
-                None => format!("Git is busy ({busy})."),
-            });
+        if self.busy.is_some() {
+            return match &record?.branch {
+                Some(branch) => Some(format!("showing the last revision recorded, on {branch}")),
+                None => Some("showing the last revision recorded".to_owned()),
+            };
         }
         let subject = self.subject.as_ref()?;
         Some(format!(

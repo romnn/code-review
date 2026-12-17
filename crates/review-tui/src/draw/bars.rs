@@ -7,9 +7,9 @@ use ratatui::layout::Rect;
 use review_ui::color::Rgba;
 use review_ui::line_edit::LineEdit;
 use review_ui::model::{Field, Model};
-use review_ui::paint::Palette;
-use review_ui::paint::bars::{self, BarHint, BarRoom};
+use review_ui::paint::bars::{self, BarHint, BarRoom, StatusRoom};
 use review_ui::paint::display::DisplayLine;
+use review_ui::paint::{Palette, Room};
 
 use super::opaque;
 use super::painter::{Brush, Painter, ellipsize_end, width};
@@ -23,10 +23,10 @@ const LABEL_CELLS: u16 = 30;
 /// The cells between two hints.
 const HINT_GAP: u16 = 2;
 
-/// The status line: the selected hunk's place at the bottom-left corner of the code view,
-/// whose left edge is at column `code`, and at the right end the last thing that happened, in
-/// the error color and on a fading tint after a failure, then a newer revision on the accent.
-/// The status gives way to the place, cut at its end.
+/// The status line from column `code`, the code view's left edge, to a cell short of the row's
+/// end, as review-ui fits it: the selected hunk's place at the start, on its review state's
+/// fill with a cell of it on either side, then the status, in the error color and on a fading
+/// tint after a failure, and the newer revision on the accent.
 pub fn status(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -38,49 +38,55 @@ pub fn status(
     if area.height == 0 {
         return;
     }
-    let status = bars::status(model, palette, now);
+    let left = code.clamp(area.x, area.right());
+    let room = StatusRoom {
+        room: Room {
+            budget: f32::from(area.right().saturating_sub(1).saturating_sub(left)),
+            cell: 1.0,
+            gap: f32::from(HINT_GAP),
+        },
+        pill: 2.0,
+        notice: 2.0,
+    };
+    let status = bars::status(model, palette, now, room);
     let surface = opaque(palette.surface);
     let bg = over(surface, status.background);
     painter.fill(area, bg);
-    let mut left = code.clamp(area.x, area.right());
+    let at = |offset: f32| left.saturating_add(cells(offset));
+    let to_end = |x: u16| area.right().saturating_sub(x);
     if let Some(pill) = &status.pill {
         let fill = opaque(pill.fill);
-        // A cell of the fill on either side of the text.
-        let cells = (width(&pill.text) + 2).min(area.right() - left);
-        painter.fill(Rect::new(left, area.y, cells, 1), fill);
+        let wide = (width(&pill.text) + 2).min(to_end(left));
+        painter.fill(Rect::new(left, area.y, wide, 1), fill);
         painter.text(
             left + 1,
             area.y,
-            cells.saturating_sub(2),
+            wide.saturating_sub(2),
             &pill.text,
             Brush::new(pill.ink, fill),
         );
-        left += cells + HINT_GAP;
     }
-    let mut right = area.right().saturating_sub(1);
+    let mut x = at(status.text_at);
+    for piece in &status.text {
+        x += painter.piece(x, area.y, to_end(x), piece, bg);
+    }
     if let Some(newer) = &status.newer {
+        let x = at(newer.at);
         let text = format!(" {} ", newer.text.text);
-        let cells = width(&text).min(right.saturating_sub(left));
-        right = right.saturating_sub(cells);
         let notice_bg = over(bg, newer.background);
         painter.text(
-            right,
+            x,
             area.y,
-            cells,
+            to_end(x),
             &text,
             Brush::piece(&newer.text, notice_bg),
         );
-        right = right.saturating_sub(HINT_GAP);
     }
-    let room = right.saturating_sub(left);
-    let text = ellipsize_end(&status.text.text, room);
-    painter.text(
-        right.saturating_sub(width(&text)),
-        area.y,
-        room,
-        &text,
-        Brush::piece(&status.text, bg),
-    );
+}
+
+/// The whole cells in `offset`, a place review-ui fitted in cells.
+fn cells(offset: f32) -> u16 {
+    u16::try_from(review_ui::scroll::whole(offset)).unwrap_or(u16::MAX)
 }
 
 /// The version, which revision shows and how fresh it is at the left, then a divider and the
