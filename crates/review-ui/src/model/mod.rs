@@ -688,6 +688,9 @@ pub struct Model {
     pub layout: PaneLayout,
     /// The status line.
     pub status: String,
+    /// Whether the status line follows the status with where the review stands, which it
+    /// works out as it draws, so it never goes stale; see [`crate::paint::bars::status`].
+    pub(crate) standing: bool,
     /// The displays' loading states, which show only once their work lasts.
     pub(crate) loading: loading::Loadings,
     /// Whether the status line says how the snapshot on screen stands, such as that a file is
@@ -824,6 +827,7 @@ impl Model {
             quit_said: String::new(),
             layout: settings.layout,
             status: String::new(),
+            standing: false,
             loading: loading::Loadings::default(),
             scroll_mode: false,
             scrolled_from: None,
@@ -931,14 +935,15 @@ impl Model {
     }
 
     /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`, then `summary`; see [`opening_status`].
-    fn say_opened(&mut self, found: Option<&str>, summary: Option<&str>) {
-        let (status, failed) = opening_status(summary, found, &self.settings.problems);
+    /// failure, then how it was `found`, then where the review stands; see [`opening_status`].
+    fn say_opened(&mut self, found: Option<&str>) {
+        let (status, failed) = opening_status(found, &self.settings.problems);
         if failed {
             self.fail(status);
         } else {
             self.set_status(status);
         }
+        self.add_standing();
     }
 
     /// The step every update ends with, at `now`: follows the loading states, saves the folded
@@ -1072,35 +1077,6 @@ impl Model {
         self.replaced
     }
 
-    /// Where the review stands, as far as the window shows it nowhere else, if anywhere: how
-    /// many hunks were reviewed while the files pane, whose meters count them, is hidden, and
-    /// how many were approved automatically as proven formatting-only, such as `3 of 12 hunks
-    /// reviewed · 2 auto-approved`.
-    ///
-    /// It never names the revision, which the bottom bar shows.
-    #[must_use]
-    pub(crate) fn summary(&self) -> Option<String> {
-        let reviewed = (!self.sidebar_shown()).then(|| {
-            let (reviewed, total) = self.totals();
-            format!("{reviewed} of {} reviewed", plural(total, "hunk"))
-        });
-        let auto = match self.auto_approved() {
-            0 => None,
-            auto => Some(format!("{auto} auto-approved")),
-        };
-        let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
-        (!parts.is_empty()).then(|| parts.join(" · "))
-    }
-
-    /// `news` with the [`Self::summary`] after it, such as `Up to date. 3 auto-approved`.
-    #[must_use]
-    pub(crate) fn summarized(&self, news: &str) -> String {
-        match self.summary() {
-            Some(summary) => format!("{news} {summary}"),
-            None => news.to_owned(),
-        }
-    }
-
     /// Files whose every unit is reviewed, approved automatically included, and all files,
     /// pending marks included.
     #[must_use]
@@ -1140,6 +1116,7 @@ impl Model {
 
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
+        self.standing = false;
         self.failed_at = None;
         // A failure replaced no longer keeps the work's progress from showing.
         self.loading.failed = false;
@@ -1154,6 +1131,12 @@ impl Model {
         self.about_view = true;
     }
 
+    /// Has the status line follow the status just set with where the review stands, until
+    /// another status replaces it.
+    fn add_standing(&mut self) {
+        self.standing = true;
+    }
+
     /// Says `status` in the status line, as the front end's own news: input it could not
     /// take, for example.
     pub fn notice(&mut self, status: impl Into<String>) {
@@ -1162,6 +1145,7 @@ impl Model {
 
     fn fail(&mut self, status: impl Into<String>) {
         self.status = status.into();
+        self.standing = false;
         self.failed_at = Some(Instant::now());
         self.about_view = false;
         self.loading.failed = true;
@@ -1914,12 +1898,8 @@ fn association(
 
 /// The status line when a review opens, and whether it reports a failure: a configuration
 /// problem first, where the reviewer looks rather than only on stderr; then how the review was
-/// found, as for the current branch's pull request; then the [`Model::summary`].
-fn opening_status(
-    summary: Option<&str>,
-    found: Option<&str>,
-    problems: &[String],
-) -> (String, bool) {
+/// found, as for the current branch's pull request.
+fn opening_status(found: Option<&str>, problems: &[String]) -> (String, bool) {
     let mut parts = Vec::new();
     if let Some(problem) = problems.first() {
         let more = match problems.len() - 1 {
@@ -1936,7 +1916,6 @@ fn opening_status(
                 .map(|first| first.to_uppercase().chain(letters).collect::<String>()),
         );
     }
-    parts.extend(summary.map(str::to_owned));
     (parts.join(" · "), !problems.is_empty())
 }
 
@@ -2055,33 +2034,22 @@ mod opening_tests {
     /// review was found, then its progress.
     #[test]
     fn the_opening_status_says_what_matters_first() {
-        let summary = "3 auto-approved";
-        assert_eq!(
-            opening_status(Some(summary), None, &[]),
-            (summary.to_owned(), false)
-        );
-        assert_eq!(opening_status(None, None, &[]), (String::new(), false));
+        assert_eq!(opening_status(None, &[]), (String::new(), false));
         let found = "reviewing pull request #12 from feature (https://example.com/pull/12)";
         assert_eq!(
-            opening_status(Some(summary), Some(found), &[]),
+            opening_status(Some(found), &[]),
             (
-                format!(
-                    "Reviewing pull request #12 from feature (https://example.com/pull/12) · \
-                     {summary}"
-                ),
+                "Reviewing pull request #12 from feature (https://example.com/pull/12)".to_owned(),
                 false
             )
         );
         let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
-        let (status, failed) = opening_status(Some(summary), Some(found), &problems);
+        let (status, failed) = opening_status(Some(found), &problems);
         assert!(failed);
-        assert!(
-            status.starts_with(
-                "Configuration: there is no theme \"x\" (1 more problem on stderr) · \
-                 Reviewing pull request #12"
-            ),
-            "{status}"
+        assert_eq!(
+            status,
+            "Configuration: there is no theme \"x\" (1 more problem on stderr) · Reviewing pull \
+             request #12 from feature (https://example.com/pull/12)"
         );
-        assert!(status.ends_with(summary), "{status}");
     }
 }

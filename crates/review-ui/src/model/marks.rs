@@ -1016,7 +1016,8 @@ impl Model {
         // Lookups of the revision before end, and trust is read for the one that shows.
         self.next_epoch();
         self.read_trust();
-        self.set_status(self.summarized("Switched to the newer revision."));
+        self.set_status("Switched to the newer revision.");
+        self.add_standing();
     }
 }
 

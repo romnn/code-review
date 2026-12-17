@@ -1656,8 +1656,10 @@ it, muted, so it never reads as code.
   filled in its review state's color) at the code view's bottom-left corner, under the code it
   counts, and the last thing that happened at its right end, cut at its end where it would reach
   the place. The message never repeats what the window shows: not the revision, which the bar
-  and the newer revision's notice name, and the reviewed hunks only while the files pane, whose
-  meters count them, is hidden.
+  and the newer revision's notice name. A message that reports where the review stands, such as
+  `Up to date.`, holds only its news; the status line adds the standing as it draws, from what
+  shows then: the reviewed hunks only while the files pane, whose meters count them, is hidden,
+  the hunks approved automatically, and nothing before the review state is verified.
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files

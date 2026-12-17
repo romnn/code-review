@@ -628,8 +628,8 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
     let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
     let text = match progress {
         Some(progress) => Piece::new(progress_label(model, progress), palette.dim),
-        None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
-        None => Piece::new(model.status.clone(), palette.dim),
+        None if model.failed_at.is_some() => Piece::new(status_text(model), palette.error),
+        None => Piece::new(status_text(model), palette.dim),
     };
     Status {
         pill: hunk_pill(model, palette),
@@ -646,6 +646,43 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
             background: palette.accent,
         }),
     }
+}
+
+/// The status, followed while it asks for it by where the review stands, after ` · ` or, after
+/// a sentence, a space: `Up to date. 3 auto-approved`.
+fn status_text(model: &Model) -> String {
+    let standing = if model.standing {
+        standing(model)
+    } else {
+        None
+    };
+    match standing {
+        None => model.status.clone(),
+        Some(standing) if model.status.is_empty() => standing,
+        Some(standing) if model.status.ends_with('.') => format!("{} {standing}", model.status),
+        Some(standing) => format!("{} · {standing}", model.status),
+    }
+}
+
+/// Where the review stands as the window shows it nowhere else, worked out from what shows
+/// now: the hunks reviewed while the files pane, whose meters count them, is hidden, and how
+/// many were approved automatically as proven formatting-only, such as `3 of 12 hunks reviewed ·
+/// 2 auto-approved`.
+///
+/// It never names the revision, which the bottom bar shows, and says nothing until the review
+/// state is verified, as no count is known before.
+fn standing(model: &Model) -> Option<String> {
+    model.view()?;
+    let reviewed = (!model.sidebar_shown()).then(|| {
+        let (reviewed, total) = model.totals();
+        format!("{reviewed} of {} reviewed", plural(total, "hunk"))
+    });
+    let auto = match model.auto_approved() {
+        0 => None,
+        auto => Some(format!("{auto} auto-approved")),
+    };
+    let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// What the status line says the work the reviewer started does.

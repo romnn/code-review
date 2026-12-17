@@ -6282,30 +6282,72 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
-/// The status says where the review stands only as far as the window shows it nowhere else:
-/// it never names the revision, which the bottom bar shows, and it counts the reviewed hunks
-/// only while the files pane, whose meters count them, is hidden.
+/// The status line as it draws now.
+fn drawn_status(host: &Host) -> String {
+    let model = host.model();
+    crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
+        .text
+        .text
+}
+
+/// The status line says where the review stands as the window shows it nowhere else, worked
+/// out as it draws, never the revision, which the bottom bar shows: hiding the files pane after
+/// the status was set adds the reviewed hunks its meters counted, and showing it again takes
+/// them away.
 #[test]
-fn the_summary_says_only_what_the_window_does_not_show() {
+fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let auto = host.model().auto_approved();
     let (reviewed, total) = host.model().totals();
     assert!(auto > 0, "the demo approves reformatting by itself");
 
-    // The files pane shows its meters, so the opening status leaves the counts to them.
+    // The review opened beside the files pane, whose meters count the reviewed hunks.
     assert!(host.model().sidebar_shown());
-    assert_eq!(host.model().status, format!("{auto} auto-approved"));
+    let beside = format!("{auto} auto-approved");
+    assert_eq!(drawn_status(&host), beside);
 
-    // Hidden, the meters count nothing, so the summary does.
+    // Hidden, the meters count nothing, so the same status does.
     host.present_current();
     host.dispatch(Action::ToggleSidebar);
     assert!(!host.model().sidebar_shown());
     assert_eq!(
-        host.model().summary(),
-        Some(format!(
-            "{reviewed} of {total} hunks reviewed · {auto} auto-approved"
-        ))
+        drawn_status(&host),
+        format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved")
+    );
+
+    // Shown again, the meters count them once more.
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert_eq!(drawn_status(&host), beside);
+}
+
+/// Where a review stands is unknown while its review state is not verified, so the status
+/// line says nothing of it, not even with the files pane and its meters hidden: revoking
+/// trust after the check of the review state failed says only that.
+#[test]
+fn the_status_counts_nothing_of_an_unverified_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _repo) = recorded_checkout(dir.path(), false);
+    show_opened(&mut host);
+    fail_verification(&mut host);
+    host.draw();
+    assert!(
+        host.model().view().is_none(),
+        "the review state is not verified"
+    );
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+
+    trust(&mut host);
+    host.present_current();
+    host.dispatch(Action::ToggleTrust);
+    host.settle();
+    assert_eq!(host.model().trust, Trust::Denied);
+    assert_eq!(
+        drawn_status(&host),
+        "Trust in this checkout revoked; its language servers stopped."
     );
 }
 
