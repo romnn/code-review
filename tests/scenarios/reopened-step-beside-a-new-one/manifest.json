@@ -1,0 +1,18 @@
+{
+  "intent": "Revision 1 pins the toolchain's version in the release runbook's TOML snippet, and the reviewer accepts it; revision 2 also pins the channel on the next line and adds a sentence to the step before.",
+  "edits": [
+    "revision 1: `version = \"latest\"` → `version = \"1.86.0\"` in step 3's snippet",
+    "revision 2: `channel = \"stable\"` → `channel = \"1.86\"`, so the pin now replaces two lines",
+    "revision 2: step 2 gains `Write the version down: the next step needs it.`"
+  ],
+  "want": "At revision 2, the new sentence in step 2 and the reopened pin in step 3 read as one stretch of the runbook, since the unchanged lines between them show whole: no header stands between two adjacent lines. The reopened pin keeps its orange bar, and the diff's header says why it shows whole when it is selected.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Write the release runbook" },
+    { "name": "head-1", "parent": "base-1", "message": "Pin the release toolchain" },
+    { "name": "head-2", "parent": "base-1", "message": "Pin the release toolchain and channel" }
+  ],
+  "revisions": [
+    { "base": "base-1", "head": "head-1" },
+    { "base": "base-1", "head": "head-2" }
+  ]
+}

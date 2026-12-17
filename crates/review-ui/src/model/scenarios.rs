@@ -68,6 +68,24 @@ const SCENARIOS: &[Scenario] = &[
         }],
     },
     Scenario {
+        name: "reopened-step-beside-a-new-one",
+        revisions: &[
+            // The accepted pin folds.
+            |shown| shown.folds("docs/release.md", "accepted"),
+            // The new sentence and the reopened pin both show, the lines between them whole.
+            |shown| {
+                shown.shows(
+                    "docs/release.md",
+                    &[
+                        "Write the version down",
+                        "## 3. Pin the toolchain",
+                        "channel = ",
+                    ],
+                );
+            },
+        ],
+    },
+    Scenario {
         name: "rewritten-chain-under-new-binding",
         // The rewritten statement reads as re-indented and edited lines.
         revisions: &[|shown| {

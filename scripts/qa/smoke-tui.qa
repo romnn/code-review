@@ -198,9 +198,9 @@ key n
 key n
 state
 expect "mode":"Diff"
-expect "target":"Diff","query":"balance","matches":13,"current":4
+expect "target":"Diff","query":"balance","matches":13,"current":6
 expect "hunk":1,"hunks"
-expect "status":"Match 5 of 13"
+expect "status":"Match 7 of 13"
 shot 11-diff-find
 key escape
 
@@ -215,15 +215,15 @@ shot 17-clipped
 # A drag takes the characters of the cells it starts and ends on, whichever way it goes, up to
 # the last one shown before the clip marker; the copy between puts other text on the clipboard,
 # so the second copy is a copy of its own.
-drag 34 26 97 26
+drag 34 25 97 25
 key y
 clipboard
 expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
-drag 42 26 45 26
+drag 42 25 45 25
 key y
 clipboard
 expect ^"\*sel"$
-drag 97 26 34 26
+drag 97 25 34 25
 key y
 clipboard
 expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$

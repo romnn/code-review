@@ -34,8 +34,11 @@ of approved in several, such as Rosé Pine and Nightfox.
   changes. A line proven formatting-only is signed `≈` in quiet ink, apart from an edit's `~`,
   `−` and `+` without color too, by the proof for the comparison shown, never by approval. The
   diff's header names the selected unit's kind and, for a change since review, why it shows as
-  it does. A header row stands only above a unit alone in its display hunk whose code shows and
-  whose kind its tag says, with or without the file's text for context. A unit that only removes
+  it does. A header row stands only where a block starts, after a rule that leaves lines out
+  or at the file's top, above a unit alone in its display hunk whose code shows and whose kind
+  its tag says; without the file's text, which leaves out the lines between hunks, each such
+  unit starts one. Anywhere else a header would split adjacent lines, so such a unit's bar and
+  the diff's header carry its kind, as within a display hunk. A unit that only removes
   lines proven formatting-only shows them quietly, signed `≈`, so every unit that shows has a
   row for the keys.
 - **A folded unit is a fold row, not a header.** It draws as the rule of unchanged lines left

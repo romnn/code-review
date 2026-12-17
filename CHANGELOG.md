@@ -8,6 +8,10 @@
 - `cr --worktree`, `--worktree HEAD` or `--worktree <branch>` in a repository with no commits
   yet reviews the working tree against the empty tree, as plain `cr` does, instead of failing
   with "invalid review target".
+- A tagged hunk, such as one saying `no sure match to revision 1 · shown whole`, no longer
+  puts its header between two adjacent lines when the unchanged lines before it show whole: a
+  header row stands only right after a gap or a fold row, or at the file's top, and elsewhere
+  the hunk's bar and the diff's header say what kind of change it is.
 - A rewritten statement reads as one diff: changes within three lines of each other show no
   header rows between them, whether they are edits, lines only re-indented, rewrapped comments
   or changes since review, and re-indented lines among edits that still show no longer fold
