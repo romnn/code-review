@@ -114,12 +114,7 @@ pub fn analyze(path: &str, text: &str) -> SideSyntax {
     highlight(&resolve(path, text), text, None)
 }
 
-/// Whether the file at `path` is a template by its name, as [`resolve`] decides, such as a Helm
-/// chart's `templates/deployment.yaml`: its text is that of the file it produces only once it
-/// is rendered.
-pub(crate) fn is_template(path: &str) -> bool {
-    illumine::is_template(path)
-}
+pub(crate) use illumine::is_template;
 
 /// [`highlight`] until `deadline`.
 ///

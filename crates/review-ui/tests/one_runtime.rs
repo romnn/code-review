@@ -66,12 +66,12 @@ fn the_graph_has_one_tree_sitter_runtime() -> eyre::Result<()> {
     Ok(())
 }
 
-/// Every grammar crate depends in the resolved graph only on tree-sitter-language, so none
+/// Every grammar crate depends in the resolved Cargo graph only on tree-sitter-language, so none
 /// brings a runtime of its own, and is one package, so review-core's formatting proof and
-/// illumine parse with the same grammar and the binary links its C symbols once.
+/// illumine share one copy of each.
 ///
-/// illumine compiles its other grammars' C itself, without a runtime, which the first test's
-/// `links` check covers.
+/// This checks the Cargo graph only: C that illumine's build script compiles itself is not in
+/// it, so a pin bump that compiles a grammar a crate here also links needs its own check.
 #[test]
 fn grammars_depend_only_on_tree_sitter_language() -> eyre::Result<()> {
     let metadata = metadata()?;

@@ -14,8 +14,8 @@ fn far() -> Deadline<'static> {
     Deadline::after(Duration::from_secs(600))
 }
 
-/// The scopes share the file's deadline: one that has passed leaves the breadcrumbs empty,
-/// while the same file within its budget has them.
+/// The scopes and the highlighting share the file's deadline: one that has passed leaves the
+/// breadcrumbs and the lines empty, while the same file within its budget has both.
 #[test]
 fn a_spent_budget_leaves_the_breadcrumbs_empty() {
     let text = indoc! {"
@@ -28,8 +28,10 @@ fn a_spent_budget_leaves_the_breadcrumbs_empty() {
     let resolved = resolve("lib.rs", text);
     let spent = highlight_until(&resolved, text, Deadline::after(Duration::ZERO));
     assert!(spent.scopes.scopes().is_empty(), "{:?}", spent.scopes);
+    assert!(spent.lines.iter().all(Vec::is_empty), "{:?}", spent.lines);
     let whole = highlight_until(&resolved, text, far());
     assert_eq!(whole.scopes.scopes().len(), 2);
+    assert!(whole.lines.iter().any(|line| !line.is_empty()));
 }
 
 /// A deeply nested file, such as a notebook of 100,000 nested arrays, highlights on a worker

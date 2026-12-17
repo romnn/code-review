@@ -622,17 +622,9 @@ mod tests {
         )
     }
 
-    /// A user theme holds all of its colors: one named like a built-in theme keeps its code
-    /// plain without a `[syntax]` section of its own.
-    #[test]
-    fn a_user_theme_named_like_a_built_in_one_is_its_own() {
-        let theme = Theme::parse(&user_copy()).unwrap();
-        assert_eq!(theme.name, DEFAULT);
-        assert_eq!(theme.syntax(Tone::Keyword), None);
-        assert_eq!(theme.ui.background, rgb(0x0000_0000).into());
-    }
-
-    /// A user theme replaces a built-in one of the same name, and a broken one is reported.
+    /// A user theme replaces a built-in one of the same name and holds all of its colors, so
+    /// without a `[syntax]` section of its own its code stays plain, and a broken one is
+    /// reported.
     #[test]
     fn user_themes_replace_and_report() {
         let dir = tempfile::tempdir().unwrap();
@@ -640,7 +632,9 @@ mod tests {
         std::fs::write(dir.path().join("broken.toml"), "name = \"x\"\n").unwrap();
         let (themes, problems) = all(Some(dir.path()));
         assert_eq!(themes.len(), 15);
+        assert_eq!(themes[0].name, DEFAULT);
         assert_eq!(themes[0].ui.background, rgb(0x0000_0000).into());
+        assert_eq!(themes[0].syntax(Tone::Keyword), None);
         assert_eq!(problems.len(), 1, "{problems:?}");
     }
 }
