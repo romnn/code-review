@@ -436,6 +436,8 @@ enum Rank {
     /// What kind of change the hunk is, or why it needs review, such as `no sure match to
     /// revision 54`.
     Kind,
+    /// That highlighting stopped early for lack of CPU budget, so plain code is not plain.
+    Notice,
     /// Why side by side shows unified: `unified`, then its reason.
     View,
     /// A scope around the hunk, counted outward from the innermost, `0`.
@@ -624,8 +626,8 @@ fn image_format(model: &Model) -> Option<String> {
 }
 
 /// What the file header says about `section` in its status, each in the italic color of what
-/// it means and with its [`Rank`]: a rename, entry changes, what kind of change it is, and why
-/// side by side shows unified.
+/// it means and with its [`Rank`]: a rename, entry changes, what kind of change it is, why
+/// side by side shows unified, and that highlighting stopped early.
 fn file_details(model: &Model, palette: &Palette, section: &FileSection) -> Vec<Part> {
     let part = |text: String, color, rank| Part {
         piece: Piece::new(text, color).italicized(),
@@ -687,7 +689,8 @@ fn file_details(model: &Model, palette: &Palette, section: &FileSection) -> Vec<
         .get(&section.path)
         .is_some_and(|syntax| syntax.out_of_time())
     {
-        details.push(HIGHLIGHTING_STOPPED.to_owned());
+        let stopped = HIGHLIGHTING_STOPPED.to_owned();
+        details.push(part(stopped, palette.faint, Rank::Notice));
     }
     details
 }
@@ -889,23 +892,32 @@ mod tests {
         unified: bool,
         width: usize,
     ) -> String {
+        let mut parts: Vec<(&str, Rank)> = details
+            .iter()
+            .map(|&detail| (detail, Rank::Detail))
+            .collect();
+        if unified {
+            parts.push(("unified", Rank::View));
+            parts.push(("too narrow for side by side", Rank::View));
+        }
+        ranked(tag, scopes, &parts, width)
+    }
+
+    /// The second row of a header for a hunk tagged `tag` under `scopes`, with the status
+    /// `parts` of their ranks, fitted to `width` cells, as the row draws it.
+    fn ranked(tag: Option<&str>, scopes: &str, parts: &[(&str, Rank)], width: usize) -> String {
         let (themes, _) = crate::theme::all(None);
         let Some(theme) = themes.first() else {
             panic!("built-in themes");
         };
         let palette = Palette::new(theme, None, None, crate::config::Background::Bold);
-        let part = |text: &str, rank| Part {
-            piece: Piece::new(text, palette.dim),
-            rank,
-        };
-        let mut parts: Vec<Part> = details
+        let parts = parts
             .iter()
-            .map(|&detail| part(detail, Rank::Detail))
+            .map(|&(text, rank)| Part {
+                piece: Piece::new(text, palette.dim),
+                rank,
+            })
             .collect();
-        if unified {
-            parts.push(part("unified", Rank::View));
-            parts.push(part("too narrow for side by side", Rank::View));
-        }
         let said = Said {
             details: parts,
             ..said()
@@ -1005,6 +1017,28 @@ mod tests {
         assert_eq!(row(37), "unified · too narrow for side by side");
         assert_eq!(row(34), "unified · too narrow for side by …");
         assert_eq!(row(10), "   unified");
+    }
+
+    /// The notice that highlighting stopped early keeps its place right after the review
+    /// status, so a narrow row drops the file's other details and the scopes first.
+    #[test]
+    fn the_cpu_budget_notice_outlasts_other_details() {
+        let tag = "changed since revision 1";
+        let parts = [
+            ("renamed from old/a.rs", Rank::Detail),
+            (HIGHLIGHTING_STOPPED, Rank::Notice),
+        ];
+        let row = |width| ranked(Some(tag), "fn renew", &parts, width);
+        let kept = format!("{tag} · {HIGHLIGHTING_STOPPED}");
+        assert_eq!(row(display_width(&kept)), kept);
+        let wide = row(120);
+        assert!(wide.starts_with("fn renew"), "{wide}");
+        assert!(
+            wide.ends_with(&format!(
+                "{tag} · renamed from old/a.rs · {HIGHLIGHTING_STOPPED}"
+            )),
+            "{wide}"
+        );
     }
 
     /// Either side has the row to itself when the other is empty, without a gap for it, and

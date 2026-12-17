@@ -6837,10 +6837,8 @@ fn header_details(model: &Model) -> String {
         gap: 1.0,
     };
     let palette = crate::paint::Palette::of(model);
-    crate::paint::header::file_header(model, &palette, room, 1.0)
-        .unwrap()
-        .details
-        .text
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0);
+    header_status(&header.unwrap())
 }
 
 /// `completion`, a highlight job's, as if every version it highlighted ran out of its CPU
