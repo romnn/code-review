@@ -69,6 +69,8 @@ impl ScopeMap {
     ///
     /// `stop` is asked before the parse, every few hundred parser steps and every few thousand
     /// nodes of the walk, on the calling thread.
+    /// It must not panic: tree-sitter calls it during the parse through an `extern "C"`
+    /// function, where a panic aborts the process.
     /// A caller with a time budget for a file, such as a highlighter running in the
     /// background, stops it when the budget runs out or when it no longer wants the result;
     /// [`ScopeMap::new`] never stops.
@@ -436,6 +438,19 @@ mod tests {
         let whole = ScopeMap::until(Language::Rust, &text, &|| false).unwrap();
         assert_eq!(whole.scopes().len(), 20_000);
         assert_eq!(whole, ScopeMap::new(Language::Rust, &text));
+    }
+
+    /// A stop asked for once the parse is under way stops it there, not only before it starts.
+    #[test]
+    fn a_stop_during_the_parse_gives_no_scopes() {
+        let text = "fn f() {}\n".repeat(20_000);
+        let asked = std::cell::Cell::new(0_usize);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert_eq!(ScopeMap::until(Language::Rust, &text, &stop), None);
+        assert!(asked.get() > 1, "the parse asked again once it began");
     }
 
     /// Scopes keep document order, outer before inner and siblings in order.

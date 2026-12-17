@@ -6814,60 +6814,128 @@ fn a_deleted_extensionless_script_is_highlighted_by_its_shebang() {
     assert_eq!(first_tone(&base, 1), crate::syntax::Tone::Function);
 }
 
+/// What the selected file's header says after its path.
+fn header_details(model: &Model) -> String {
+    let room = crate::paint::Room {
+        budget: 200.0,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let palette = crate::paint::Palette::of(model);
+    crate::paint::header::file_header(model, &palette, room, 1.0)
+        .unwrap()
+        .details
+        .text
+}
+
+/// `completion`, a highlight job's, as if every version it highlighted ran out of its CPU
+/// budget, as a pathological file's would.
+fn out_of_time(mut completion: Completion) -> Completion {
+    let Outcome::Highlighted(highlighted) = completion.outcome.as_mut() else {
+        panic!("a highlight job");
+    };
+    assert!(!highlighted.syntax.is_empty(), "the job made highlights");
+    for highlights in highlighted.syntax.values_mut() {
+        *highlights = Arc::new(SideSyntax {
+            out_of_time: true,
+            ..SideSyntax::clone(highlights)
+        });
+    }
+    completion
+}
+
 /// The file header says when highlighting a version the diff shows ran out of its CPU budget,
 /// and says nothing of it otherwise.
 #[test]
 fn the_file_header_says_when_highlighting_ran_out_of_time() {
+    let base = [("ledger.rs", "fn total() -> u32 { 1 }\n")];
+    let head = [("ledger.rs", "fn total() -> u32 { 2 }\n")];
+    let stopped = crate::paint::header::HIGHLIGHTING_STOPPED;
+
+    // Highlighted within the budget
     let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(review_of(dir.path(), &base, &head));
+    let said = header_details(host.model());
+    assert!(!said.contains(stopped), "{said}");
+
+    // Out of time
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = open_unsettled(review_of(dir.path(), &base, &head), 1);
+    let opening = host.run_job();
+    host.complete(opening);
+    host.draw();
+    let said = header_details(host.model());
+    assert!(!said.contains(stopped), "nothing is highlighted: {said}");
+    let highlighted = out_of_time(host.run_job());
+    host.complete(highlighted);
+    let said = header_details(host.model());
+    assert!(said.contains(stopped), "{said}");
+}
+
+/// A move's source that runs out of time after the file it enters shows says so in that
+/// file's header: highlighting any version a shown file's rows use lays them out again.
+#[test]
+fn a_move_source_running_out_of_time_reaches_the_shown_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = (0..8)
+        .map(|line| format!("fn posting_{line}() -> u32 {{ {line} }}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let changed = block.replace("{ 4 }", "{ 40 }");
     let review = review_of(
         dir.path(),
-        &[("ledger.rs", "fn total() -> u32 { 1 }\n")],
-        &[("ledger.rs", "fn total() -> u32 { 2 }\n")],
+        &[
+            ("a.rs", "fn a() {}\n".to_owned()),
+            (
+                "z.rs",
+                formatdoc! {"
+                    fn z() {{}}
+                    {block}"},
+            ),
+        ],
+        &[
+            (
+                "a.rs",
+                formatdoc! {"
+                    fn a() {{}}
+                    {changed}"},
+            ),
+            ("z.rs", "fn z() {}\n".to_owned()),
+        ],
     );
-    let mut host = Host::open(review);
-    let details = |model: &Model| {
-        let room = crate::paint::Room {
-            budget: 200.0,
-            cell: 1.0,
-            gap: 1.0,
-        };
-        let palette = crate::paint::Palette::of(model);
-        crate::paint::header::file_header(model, &palette, room, 1.0)
-            .unwrap()
-            .details
-            .text
+    let mut host = open_unsettled(review, 1);
+    let opening = host.run_job();
+    host.complete(opening);
+    host.draw();
+    assert_eq!(host.model().selected.as_deref(), Some("a.rs"));
+    assert_eq!(
+        host.jobs.len(),
+        2,
+        "the selected file's lane and the worker"
+    );
+    let stopped = crate::paint::header::HIGHLIGHTING_STOPPED;
+    let sources = |model: &Model| -> Vec<String> {
+        let syntax = model.folds.syntax.get("a.rs").cloned().unwrap();
+        syntax
+            .sources
+            .keys()
+            .map(|side| side.path.clone())
+            .collect()
     };
-    let said = details(host.model());
-    assert!(
-        !said.contains(crate::paint::header::HIGHLIGHTING_STOPPED),
-        "{said}"
-    );
 
-    // The base ran out of time, as a pathological file's would.
-    host.update(|model| {
-        let key = {
-            let view = model.view().unwrap();
-            let base = view.diff().files.iter().find_map(|file| file.old.as_ref());
-            let base = base.unwrap();
-            state::SideKey {
-                oid: base.oid.clone(),
-                path: base.path.clone(),
-            }
-        };
-        let resolved = model.blobs.resolved.get(&key).unwrap().clone();
-        let made = model.blobs.syntax.get_mut(&key.oid).unwrap();
-        let stopped = SideSyntax {
-            out_of_time: true,
-            ..SideSyntax::clone(made.get(&resolved).unwrap())
-        };
-        made.insert(resolved, Arc::new(stopped));
-        model.rebuild();
-    });
-    let said = details(host.model());
-    assert!(
-        said.contains(crate::paint::header::HIGHLIGHTING_STOPPED),
-        "{said}"
-    );
+    // The shown file's own versions are highlighted in time, before its move's source.
+    let lane = host.run_job();
+    host.complete(lane);
+    assert_eq!(sources(host.model()), Vec::<String>::new());
+    let said = header_details(host.model());
+    assert!(!said.contains(stopped), "{said}");
+
+    // The worker's job, which has the source, runs out of time.
+    let worker = out_of_time(host.run_job());
+    host.complete(worker);
+    assert_eq!(sources(host.model()), ["z.rs"]);
+    let said = header_details(host.model());
+    assert!(said.contains(stopped), "{said}");
 }
 
 /// A host over `review` whose highlighting has `workers` workers, whose opening job waits to
