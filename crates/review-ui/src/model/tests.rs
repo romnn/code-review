@@ -6515,6 +6515,8 @@ fn the_file_header_names_a_reformatted_file_once() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/parser.rs"));
     host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
     let model = host.model();
     let room = crate::paint::Room {
         budget: 200.0,
@@ -13780,8 +13782,8 @@ fn select_shown(host: &mut Host, hunk: usize) {
     settle_scroll(host);
 }
 
-/// The path the file header names and the scopes under it.
-fn header_names(model: &Model) -> (String, Option<String>) {
+/// The path the file header names, the scopes under it and its status.
+fn header_names(model: &Model) -> (String, Option<String>, String) {
     let room = crate::paint::Room {
         budget: 160.0,
         cell: 1.0,
@@ -13789,7 +13791,11 @@ fn header_names(model: &Model) -> (String, Option<String>) {
     };
     let palette = crate::paint::Palette::of(model);
     let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
-    (header.path.clone(), context_text(&header))
+    (
+        header.path.clone(),
+        context_text(&header),
+        header_status(&header),
+    )
 }
 
 /// Puts the screen row of `file`'s first row of code at the top of the diff.
@@ -13804,12 +13810,15 @@ fn scroll_to_code_of(host: &mut Host, file: usize) {
 
 /// In a folder's diff the header names the file whose code is at the top of the diff,
 /// whichever pane has the keys, so code whose own file header scrolled off above still says
-/// which file it is in; the selected hunk's scopes show under its own file alone.
+/// which file it is in; the selected hunk's scopes show under its own file alone, and only
+/// while the diff has the keys: with the tree's, the header tells of the file at the top alone.
 #[test]
 fn a_folders_header_names_the_file_at_the_top() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _) = folder_host(dir.path(), &["src/a.rs", "src/b.rs", "src/c.rs"]);
-    let named = |path: &str, scope: Option<&str>| (path.to_owned(), scope.map(str::to_owned));
+    let named = |path: &str, scope: Option<&str>| {
+        (path.to_owned(), scope.map(str::to_owned), String::new())
+    };
     // The diff has the keys on a.rs's first hunk, at the top.
     assert_eq!(host.model().mode, Mode::Diff);
     assert_eq!(header_names(host.model()), named("src/a.rs", Some("fn a")));
@@ -13821,7 +13830,7 @@ fn a_folders_header_names_the_file_at_the_top() {
     assert_eq!(header_names(host.model()), named("src/b.rs", None));
     host.update(|model| model.diff_scroll.jump(0.0));
     lay_out(&mut host);
-    assert_eq!(header_names(host.model()), named("src/a.rs", Some("fn a")));
+    assert_eq!(header_names(host.model()), named("src/a.rs", None));
 
     // The diff has the keys on b.rs's second hunk, with b.rs's code at the top.
     host.dispatch(Action::SwitchPane);
@@ -13834,11 +13843,12 @@ fn a_folders_header_names_the_file_at_the_top() {
 
 /// `j` onto a hunk that changed since review, the first of a folder's second file, while the
 /// first file's tail is at the top: the header names the file at the top, and its second row
-/// keeps the hunk's warning, after the hunk's file.
+/// keeps the hunk's warning, after the hunk's path within the folder, which tells it from the
+/// file of the same name at the top.
 #[test]
 fn a_hunk_below_the_top_file_keeps_its_warning_in_the_header() {
     let dir = tempfile::tempdir().unwrap();
-    let (a, b) = ("src/a.rs", "src/b.rs");
+    let (a, b) = ("src/client/mod.rs", "src/server/mod.rs");
     let (review, repo) = worktree_review_of(
         dir.path(),
         &[(a, &statements(&[], "0")), (b, &statements(&[], "0"))],
@@ -13873,10 +13883,23 @@ fn a_hunk_below_the_top_file_keeps_its_warning_in_the_header() {
     let palette = crate::paint::Palette::of(model);
     let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
     assert_eq!(header.path, a);
-    assert_eq!(context_text(&header), None, "b.rs's scopes are not a.rs's");
+    assert_eq!(
+        context_text(&header),
+        None,
+        "the hunk's scopes are not the top file's"
+    );
     assert_eq!(
         header_status(&header),
-        "b.rs · changed since flagged in revision 1 · shown whole"
+        "server/mod.rs · changed since flagged in revision 1 · shown whole"
+    );
+
+    // With the tree's keys, no hunk is selected for the reviewer, and the header tells of the
+    // file at the top alone.
+    host.dispatch(Action::SwitchPane);
+    assert_eq!(host.model().mode, Mode::Tree);
+    assert_eq!(
+        header_names(host.model()),
+        (a.to_owned(), None, String::new())
     );
 }
 

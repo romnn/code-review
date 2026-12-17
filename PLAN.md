@@ -1519,9 +1519,9 @@ it, muted, so it never reads as code.
     step through the hunks of all its files in tree order across their separators, Space, `!`
     and `u` act on the selected hunk, Space moving on to the next hunk to review in the folder,
     the header names the file whose code is at the top of the diff, whichever pane has the
-    keys, its second row the selected hunk's status, after the hunk's file where that is
-    another, and its scope while the hunk is in it, and `=` and Enter open the selected hunk's
-    file
+    keys, its second row, while the diff has the keys, the selected hunk's status, after the
+    hunk's path within the folder where that is another file, and its scope while the hunk is
+    in the file at the top, and `=` and Enter open the selected hunk's file
     ([ADR 15](adr/0015-a-folders-diff-takes-the-keys-across-its-files.md)). A folder's marks,
     and every hunk its diff's keys step to, act on exactly the files its diff shows. `/` filters
     the tree as

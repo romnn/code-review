@@ -663,7 +663,9 @@ click 36 0 2
 clipboard
 expect ^"native/bridge\.cpp"$
 scroll 70
-click 36 0 2
+state
+expect "mode":"Tree"
+click 44 0 2
 clipboard
 expect ^"native/ffi\.c"$
 scroll -70

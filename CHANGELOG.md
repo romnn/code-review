@@ -20,10 +20,11 @@
 - In a folder's diff, the header names the file whose code is at the top of the diff, whether
   the files or the diff have the keys, and follows it as the diff scrolls, so code whose own
   file header scrolled off above still says which file it is in. The selected hunk's status
-  stays on its second row wherever the hunk is, after the hunk's file name when that is
-  another file, and its scopes show while the hunk is in the file at the top. The folder's
-  file count, line counts and meter no longer show in the header; the tree marks the folder
-  and its progress.
+  stays on its second row wherever the hunk is, after the hunk's path within the folder when
+  that is another file, and its scopes show while the hunk is in the file at the top. The
+  folder's file count, line counts and meter no longer show in the header; the tree marks the
+  folder and its progress. In any diff, the header tells of the selected hunk only while the
+  diff has the keys; while the files have them, it tells of the file alone.
 - In a repository with no remote, `cr` on the default branch reviews every unpushed commit
   against the empty tree, rather than only the changes not yet committed. Other branches still
   compare with the default branch.

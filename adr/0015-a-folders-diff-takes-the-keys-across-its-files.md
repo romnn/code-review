@@ -46,11 +46,14 @@ list, so the diff's keys can act on them as they act on one file's.
   if one exists.
 - **The header names the file whose code is at the top of the diff,** whichever pane has the
   keys: the file of the topmost row in view, so code whose own file header scrolled off above
-  still says which file it is in. Its second row tells of the selected hunk wherever it is: its
-  status, such as that it changed since review, and its file's details, after the hunk's file
-  name when the hunk is in another file, ranked with the status so a warning never shows
-  without it. The hunk's scopes show only while it is in the file at the top, under whose path
-  they would otherwise read as that file's. The folder's name, file count, line counts and
+  still says which file it is in. While the diff has the keys, when a hunk is selected for the
+  reviewer, its second row tells of that hunk wherever it is: its status, such as that it
+  changed since review, and its file's details, after the hunk's path within the folder when
+  the hunk is in another file. The path tells apart files of one name, makes way last of all
+  and is cut at its start, keeping the file's name, so the status never shows without it. The
+  hunk's scopes show only while it is in the file at the top, under whose path they would
+  otherwise read as that file's. While the tree has the keys, the second row tells of the file
+  at the top alone, its details, as no hunk is selected then for the reviewer. The folder's name, file count, line counts and
   meter do not show in the header; the tree marks the folder whose diff shows, with its
   progress. Naming the folder while the tree had the keys and the cursor's file once the diff
   had them was rejected: what the header named then depended on the pane with the keys rather
