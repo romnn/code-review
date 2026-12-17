@@ -2808,7 +2808,11 @@ mod tests {
         // ends a cell before the row's right end.
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
-        assert!(line.trim_end().ends_with("Copied 1 line."), "{line}");
+        let model = app.model();
+        let palette = review_ui::paint::Palette::of(model);
+        let status = review_ui::paint::bars::status(model, &palette, Instant::now()).text;
+        assert!(status.text.starts_with("Copied 1 line."), "{}", status.text);
+        assert!(line.trim_end().ends_with(&status.text), "{line}");
         assert_eq!(line.chars().count() - line.trim_end().chars().count(), 1);
         let hints = screen(&terminal).swap_remove(usize::from(panes.hints.y));
         assert!(hints.trim_end().ends_with("? keys"), "{hints}");

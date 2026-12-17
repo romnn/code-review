@@ -1215,7 +1215,6 @@ impl Model {
                 Some(news) => self.set_status(news),
                 None if asked => {
                     self.set_view_status("Up to date.");
-                    self.add_standing();
                 }
                 None => {}
             }
@@ -1282,7 +1281,6 @@ impl Model {
             Some(status) => self.set_status(status),
             None if asked => {
                 self.set_view_status("Updated.");
-                self.add_standing();
             }
             None if self.about_view => self.set_status(""),
             None => {}

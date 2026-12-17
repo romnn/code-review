@@ -6282,14 +6282,6 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
-/// The status line as it draws now.
-fn drawn_status(host: &Host) -> String {
-    let model = host.model();
-    crate::paint::bars::status(model, &crate::paint::Palette::of(model), Instant::now())
-        .text
-        .text
-}
-
 /// The status line says where the review stands as the window shows it nowhere else, worked
 /// out as it draws, never the revision, which the bottom bar shows: hiding the files pane after
 /// the status was set adds the reviewed hunks its meters counted, and showing it again takes
@@ -6305,21 +6297,21 @@ fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
     // The review opened beside the files pane, whose meters count the reviewed hunks.
     assert!(host.model().sidebar_shown());
     let beside = format!("{auto} auto-approved");
-    assert_eq!(drawn_status(&host), beside);
+    assert_eq!(status_text(host.model()), beside);
 
     // Hidden, the meters count nothing, so the same status does.
     host.present_current();
     host.dispatch(Action::ToggleSidebar);
     assert!(!host.model().sidebar_shown());
     assert_eq!(
-        drawn_status(&host),
+        status_text(host.model()),
         format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved")
     );
 
     // Shown again, the meters count them once more.
     host.present_current();
     host.dispatch(Action::ToggleSidebar);
-    assert_eq!(drawn_status(&host), beside);
+    assert_eq!(status_text(host.model()), beside);
 }
 
 /// Where a review stands is unknown while its review state is not verified, so the status
@@ -6346,9 +6338,61 @@ fn the_status_counts_nothing_of_an_unverified_review() {
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
     assert_eq!(
-        drawn_status(&host),
+        status_text(host.model()),
         "Trust in this checkout revoked; its language servers stopped."
     );
+}
+
+/// Every status shows where the review stands, worked out as the status line draws, whichever
+/// way the status was set: committing changes that already showed in a review that follows
+/// the working tree says the code is the same, and with the files pane hidden it still counts
+/// the reviewed hunks.
+#[test]
+fn a_capture_of_the_same_code_keeps_the_count_with_the_files_pane_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    git_in(&repo, &["checkout", "--quiet", "-b", "feature"]);
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "two")).unwrap();
+    host.update(|model| model.capture(false));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::ToggleSidebar);
+    assert!(!host.model().sidebar_shown());
+
+    // The commit moves the branch, but the code that shows stays the same.
+    git_in(&repo, &["commit", "--quiet", "-am", "edit"]);
+    host.update(|model| model.capture(false));
+    host.settle();
+    let (reviewed, total) = host.model().totals();
+    let status = status_text(host.model());
+    assert!(
+        status.starts_with("feature is at ") && status.contains(" now; the code is the same. "),
+        "{status}"
+    );
+    assert!(
+        status.ends_with(&format!(" {reviewed} of {total} hunks reviewed")),
+        "{status}"
+    );
+}
+
+/// A failure shows alone, in the error color, without where the review stands.
+#[test]
+fn a_failure_shows_without_the_standing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    assert!(host.model().auto_approved() > 0, "the demo has a standing");
+    host.update(|model| model.fail("Could not save the mark."));
+    assert_eq!(status_text(host.model()), "Could not save the mark.");
+}
+
+/// Without a status, the status line shows where the review stands alone.
+#[test]
+fn without_a_status_the_line_shows_the_standing_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let auto = host.model().auto_approved();
+    host.update(|model| model.notice(""));
+    assert_eq!(status_text(host.model()), format!("{auto} auto-approved"));
 }
 
 /// The status line's pill says where the selected hunk is among those `j` and `k` step through,
@@ -21696,7 +21740,7 @@ fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     let model = host.model();
     assert!(model.pending.is_empty(), "{}", model.status);
     assert_eq!(
-        status_text(model),
+        model.status,
         "Not marked: a folded summary of moves hides where each value went; Enter on it shows \
          them."
     );
@@ -21799,7 +21843,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         "the hunk of the lines the entry went to"
     );
     assert_eq!(
-        status_text(model),
+        model.status,
         "Showing the text of /unreleased/2 → /releases/0/entries/3 · d shows the data again"
     );
 

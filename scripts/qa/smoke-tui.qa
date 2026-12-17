@@ -35,7 +35,7 @@ clipboard
 expect ^"Ctrl\+P"$
 state
 expect "selection":\{"pane":"Overlay","column":"Whole","anchor":\[20,77\],"head":\[20,83\]\}
-expect "status":"Copied 1 line\."
+expect "status":"Copied 1 line\.( [0-9]+ auto-approved)?"
 # The sheet scrolls with the keys where it is taller than the screen, and closes with Escape.
 resize 100x24
 key j j
@@ -113,7 +113,7 @@ expect ^"pub fn apply_batch\(&mut self, entries: &\[Entry\]\) -> usize \{\\n
 primary
 expect ^"pub fn apply_batch
 state
-expect "status":"Copied 3 lines\."
+expect "status":"Copied 3 lines\.( [0-9]+ auto-approved)?"
 key ctrl-c
 clipboard
 expect ^"pub fn apply_batch
@@ -201,7 +201,7 @@ state
 expect "mode":"Diff"
 expect "target":"Diff","query":"balance","matches":13,"current":6
 expect "hunk":1,"hunks"
-expect "status":"Match 7 of 13"
+expect "status":"Match 7 of 13( · [0-9]+ auto-approved)?"
 shot 11-diff-find
 key escape
 
@@ -386,7 +386,7 @@ key enter
 state
 expect "mode":"Diff"
 expect "hunk":2,"hunks"
-expect "status":"src/engine.rs:44"
+expect "status":"src/engine.rs:44( · [0-9]+ auto-approved)?"
 key ctrl-g
 key tab
 key t i n y
@@ -410,7 +410,7 @@ expect "path":"src/engine.rs","line":43
 key enter
 state
 expect "overlay":null
-expect "status":"src/engine.rs:44"
+expect "status":"src/engine.rs:44( · [0-9]+ auto-approved)?"
 
 # Entry text selects with a drag and Ctrl+C copies it while the query takes typing.
 # A double click on an entry opens it.
@@ -531,7 +531,7 @@ expect "row_count":4,"rows":\[\{"row":0,"source":0,"kind":"Spacer"
 key z shift-a
 state
 expect "approved":"shown"
-expect "status":"Approved hunks shown\."
+expect "status":"Approved hunks shown\.( [0-9]+ auto-approved)?"
 expect "row_count":58,
 shot 07b-approved-shown
 key z shift-a
@@ -599,7 +599,7 @@ expect "layout":\{"sidebar":31,"fit":true\}
 # R fetches; the demo has nothing newer.
 key shift-r
 state
-expect "status":"Up to date; no new revision\."
+expect "status":"Up to date; no new revision\.( [0-9]+ auto-approved)?"
 
 # Holding j in the tree shows each file's diff at once; a space right after the burst approves
 # exactly the file whose diff shows.
@@ -674,7 +674,7 @@ click 40 2 2
 clipboard
 expect ^"native/bridge\.cpp"$
 state
-expect "status":"Copied 1 line\."
+expect "status":"Copied 1 line\.( [0-9]+ auto-approved)?"
 drag 40 2 50 2
 key ctrl-c
 clipboard

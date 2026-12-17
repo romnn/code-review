@@ -688,9 +688,6 @@ pub struct Model {
     pub layout: PaneLayout,
     /// The status line.
     pub status: String,
-    /// Whether the status line follows the status with where the review stands, which it
-    /// works out as it draws, so it never goes stale; see [`crate::paint::bars::status`].
-    pub(crate) standing: bool,
     /// The displays' loading states, which show only once their work lasts.
     pub(crate) loading: loading::Loadings,
     /// Whether the status line says how the snapshot on screen stands, such as that a file is
@@ -827,7 +824,6 @@ impl Model {
             quit_said: String::new(),
             layout: settings.layout,
             status: String::new(),
-            standing: false,
             loading: loading::Loadings::default(),
             scroll_mode: false,
             scrolled_from: None,
@@ -935,7 +931,7 @@ impl Model {
     }
 
     /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`, then where the review stands; see [`opening_status`].
+    /// failure, then how it was `found`; see [`opening_status`].
     fn say_opened(&mut self, found: Option<&str>) {
         let (status, failed) = opening_status(found, &self.settings.problems);
         if failed {
@@ -943,7 +939,6 @@ impl Model {
         } else {
             self.set_status(status);
         }
-        self.add_standing();
     }
 
     /// The step every update ends with, at `now`: follows the loading states, saves the folded
@@ -1116,7 +1111,6 @@ impl Model {
 
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
-        self.standing = false;
         self.failed_at = None;
         // A failure replaced no longer keeps the work's progress from showing.
         self.loading.failed = false;
@@ -1131,12 +1125,6 @@ impl Model {
         self.about_view = true;
     }
 
-    /// Has the status line follow the status just set with where the review stands, until
-    /// another status replaces it.
-    fn add_standing(&mut self) {
-        self.standing = true;
-    }
-
     /// Says `status` in the status line, as the front end's own news: input it could not
     /// take, for example.
     pub fn notice(&mut self, status: impl Into<String>) {
@@ -1145,7 +1133,6 @@ impl Model {
 
     fn fail(&mut self, status: impl Into<String>) {
         self.status = status.into();
-        self.standing = false;
         self.failed_at = Some(Instant::now());
         self.about_view = false;
         self.loading.failed = true;

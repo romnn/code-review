@@ -23,7 +23,7 @@ use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
 use crate::model::sync::ago;
-use crate::model::{Field, Mode, Model, Phase, Replaced, Step, SyncStep, Trust, plural};
+use crate::model::{Field, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural};
 use crate::scroll::{self, ease_out};
 use crate::state;
 
@@ -617,7 +617,8 @@ pub struct Notice {
 
 /// The status line at `now`: the selected hunk's place, and what the work the reviewer started
 /// does once it lasts (see the `loading` module), unless the app waits to quit or a failure
-/// came since, else the status.
+/// came since; else the status, alone while the app waits to quit or after a failure, and
+/// otherwise followed by where the review stands (see [`standing`]).
 #[must_use]
 pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
     let progress = model.shown_progress();
@@ -628,8 +629,9 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
     let newer = model.snapshot.as_ref().and_then(state::Snapshot::newer);
     let text = match progress {
         Some(progress) => Piece::new(progress_label(model, progress), palette.dim),
-        None if model.failed_at.is_some() => Piece::new(status_text(model), palette.error),
-        None => Piece::new(status_text(model), palette.dim),
+        None if model.failed_at.is_some() => Piece::new(model.status.clone(), palette.error),
+        None if model.quitting != Quitting::No => Piece::new(model.status.clone(), palette.dim),
+        None => Piece::new(with_standing(model), palette.dim),
     };
     Status {
         pill: hunk_pill(model, palette),
@@ -648,15 +650,10 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
     }
 }
 
-/// The status, followed while it asks for it by where the review stands, after ` · ` or, after
-/// a sentence, a space: `Up to date. 3 auto-approved`.
-fn status_text(model: &Model) -> String {
-    let standing = if model.standing {
-        standing(model)
-    } else {
-        None
-    };
-    match standing {
+/// The status followed by where the review stands, after ` · ` or, after a sentence, a space:
+/// `Up to date. 3 auto-approved`; without a status, the standing alone.
+fn with_standing(model: &Model) -> String {
+    match standing(model) {
         None => model.status.clone(),
         Some(standing) if model.status.is_empty() => standing,
         Some(standing) if model.status.ends_with('.') => format!("{} {standing}", model.status),

@@ -1017,7 +1017,6 @@ impl Model {
         self.next_epoch();
         self.read_trust();
         self.set_status("Switched to the newer revision.");
-        self.add_standing();
     }
 }
 
