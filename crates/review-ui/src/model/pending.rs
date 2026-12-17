@@ -519,12 +519,12 @@ impl Model {
         self.request_texts();
         self.refresh_tree();
         let Some(record) = record else {
-            self.say_opened(found, "");
+            self.say_opened(found, None);
             self.confirm_opening();
             return;
         };
         self.restore_view_state(view_state);
-        self.say_opened(found, &format!("Revision {}", record.number));
+        self.say_opened(found, None);
         self.request_syntax();
         if analyzed {
             self.replay_history();
@@ -889,7 +889,7 @@ impl Model {
             Some(opening) => opening.describe(self.view().and_then(|view| view.record())),
             None => found,
         };
-        self.say_opened(found.as_deref(), &self.summary());
+        self.say_opened(found.as_deref(), self.summary().as_deref());
         self.request_syntax();
         self.start_live(follows, opening);
     }

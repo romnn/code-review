@@ -1,5 +1,8 @@
 //! The bottom bars, the `/` bar and the `?` cheat sheet.
 //!
+//! The status line, the second row from the bottom, shows the selected hunk's place at the
+//! code view's bottom-left corner and the last thing that happened at its right end; see
+//! [`Status`].
 //! The lower bottom bar shows code-review's version, then which revision shows and how fresh
 //! it is at the left and the current mode's keys at the right, in rank order with `? keys` last
 //! at the edge; before the review shows, only the key that quits, unless an overlay that takes
@@ -87,8 +90,6 @@ pub struct BarRoom {
     pub inner_gap: f32,
     /// The space between two hints.
     pub gap: f32,
-    /// What the hunk pill takes beyond its text: its padding and the space before it.
-    pub pill: f32,
 }
 
 /// The lower bottom bar as it shows in its room.
@@ -97,11 +98,8 @@ pub struct BottomBar {
     /// The left side, as [`sync_label`] makes it in the room the hints leave, after
     /// code-review's version, such as `v0.0.5`, while the version fits too.
     pub label: Vec<Piece>,
-    /// The hints that fit, in rank order with `? keys` last.
+    /// The hints that fit, in rank order with `? keys` last at the right end.
     pub hints: Vec<BarHint>,
-    /// The selected hunk's place, at the right end, which keeps its room while the hints and
-    /// the left side give way.
-    pub pill: Option<HunkPill>,
 }
 
 /// The selected hunk's place among the hunks `j` and `k` step through, filled with its review
@@ -177,26 +175,6 @@ pub fn bottom_bar(
     room: BarRoom,
     width: impl Fn(&str) -> f32,
 ) -> BottomBar {
-    // The pill keeps its room; the hints and the left side share what it leaves.
-    let pill = hunk_pill(model, palette);
-    // A place takes the room of the widest among the hunks, so stepping from `9/11` to `10/11`
-    // leaves the hints as they are; the tree's count does not step.
-    let count = model.rows.hunks.len();
-    let widest = |text: &str| {
-        if model.mode == Mode::Tree {
-            width(text)
-        } else {
-            width(text).max(width(&format!("hunk {count}/{count}")))
-        }
-    };
-    let pill_width = pill
-        .as_ref()
-        .map_or(0.0, |pill| widest(&pill.text) + room.pill);
-    let room = BarRoom {
-        row: room.row - pill_width,
-        hints: room.hints - pill_width,
-        ..room
-    };
     let (hints, whole) = bar_hints(model, palette, room, &width);
     let budget = if hints.is_empty() {
         room.row
@@ -226,7 +204,6 @@ pub fn bottom_bar(
     BottomBar {
         label: fitted(parts, palette, budget, width),
         hints,
-        pill,
     }
 }
 
@@ -611,11 +588,18 @@ fn version() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The status line: the last thing that happened, tinted for a moment after a failure, and a
-/// newer revision when there is one.
+/// The status line, the row above the lower bottom bar: the selected hunk's place at the left
+/// edge of the code view above it, and at the row's right end the last thing that happened,
+/// tinted for a moment after a failure, then a newer revision when there is one.
+///
+/// The place never gives way: the status gives way to it, cut at its end, so the two never
+/// overlap.
+/// Under the files pane the row shows nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
-    /// The status, in the error color after a failure.
+    /// The selected hunk's place, at the code view's bottom-left corner, if it shows.
+    pub pill: Option<HunkPill>,
+    /// The status, right-aligned before the newer revision, in the error color after a failure.
     pub text: Piece,
     /// The line's background: the surface, or the error color fading out after a failure.
     pub background: Hsla,
@@ -632,8 +616,9 @@ pub struct Notice {
     pub background: Hsla,
 }
 
-/// The status line at `now`: what the work the reviewer started does once it lasts (see the
-/// `loading` module), unless the app waits to quit or a failure came since, else the status.
+/// The status line at `now`: the selected hunk's place, and what the work the reviewer started
+/// does once it lasts (see the `loading` module), unless the app waits to quit or a failure
+/// came since, else the status.
 #[must_use]
 pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
     let progress = model.shown_progress();
@@ -648,6 +633,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant) -> Status {
         None => Piece::new(model.status.clone(), palette.dim),
     };
     Status {
+        pill: hunk_pill(model, palette),
         text,
         background: match failing {
             Some(glow) => palette.error.alpha(0.25 * glow.max(0.0)),

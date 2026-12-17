@@ -254,10 +254,9 @@ impl Model {
                  revokes it.",
             ),
             (Ok(_), true) => self.fail("The grant was recorded but does not apply."),
-            (Ok(_), false) => self.set_status(format!(
-                "Trust in this checkout revoked; its language servers stopped. {}",
-                self.summary()
-            )),
+            (Ok(_), false) => self.set_status(
+                self.summarized("Trust in this checkout revoked; its language servers stopped."),
+            ),
             (Err(err), true) => self.fail(format!("Cannot record trust: {err}")),
             (Err(err), false) => {
                 self.effect(Effect::Log(format!(

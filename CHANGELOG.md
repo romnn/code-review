@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The selected hunk's place shows under the code.** `hunk 4/9` sits at the code view's
+  bottom-left corner, on the status line, whose message moves to the line's right end, so the
+  key hints have the whole bottom row. The message no longer repeats the revision or the reviewed
+  hunks, which the bottom bar and the files pane's meters show: `Up to date. Revision 2 · 12 of
+  12 hunks reviewed · 3 auto-approved` now reads `Up to date. 3 auto-approved`.
 - **Breaking:** highlighting comes from [illumine](https://github.com/romnn/illumine), the library
   it was extracted into, with the same languages, tones and theme colors. A build from prepared
   grammar sources now reads them from `ILLUMINE_GRAMMARS_DIR`, an absolute path, in place of

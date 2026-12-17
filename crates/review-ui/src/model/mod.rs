@@ -931,8 +931,8 @@ impl Model {
     }
 
     /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`, then `summary` unless it is empty.
-    fn say_opened(&mut self, found: Option<&str>, summary: &str) {
+    /// failure, then how it was `found`, then `summary`; see [`opening_status`].
+    fn say_opened(&mut self, found: Option<&str>, summary: Option<&str>) {
         let (status, failed) = opening_status(summary, found, &self.settings.problems);
         if failed {
             self.fail(status);
@@ -1072,22 +1072,25 @@ impl Model {
         self.replaced
     }
 
-    /// One line on where the review stands, with how many of the reviewed hunks were approved
-    /// automatically as proven formatting-only.
+    /// How many hunks were approved automatically as proven formatting-only, such as
+    /// `3 auto-approved`, if any: the one part of where the review stands that shows nowhere
+    /// else, as the revision is on the bottom bar and the reviewed hunks on the files pane's
+    /// meters.
     #[must_use]
-    pub(crate) fn summary(&self) -> String {
-        let (reviewed, total) = self.totals();
-        let revision = self.snapshot.as_ref().map_or_else(String::new, |snapshot| {
-            format!("Revision {}", snapshot.revision)
-        });
-        let auto = match self.auto_approved() {
-            0 => String::new(),
-            auto => format!(" · {auto} auto-approved"),
-        };
-        format!(
-            "{revision} · {reviewed} of {} reviewed{auto}",
-            plural(total, "hunk")
-        )
+    pub(crate) fn summary(&self) -> Option<String> {
+        match self.auto_approved() {
+            0 => None,
+            auto => Some(format!("{auto} auto-approved")),
+        }
+    }
+
+    /// `news` with the [`Self::summary`] after it, such as `Up to date. 3 auto-approved`.
+    #[must_use]
+    pub(crate) fn summarized(&self, news: &str) -> String {
+        match self.summary() {
+            Some(summary) => format!("{news} {summary}"),
+            None => news.to_owned(),
+        }
     }
 
     /// Files whose every unit is reviewed, approved automatically included, and all files,
@@ -1903,8 +1906,12 @@ fn association(
 
 /// The status line when a review opens, and whether it reports a failure: a configuration
 /// problem first, where the reviewer looks rather than only on stderr; then how the review was
-/// found, as for the current branch's pull request; then the review's progress.
-fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (String, bool) {
+/// found, as for the current branch's pull request; then the [`Model::summary`].
+fn opening_status(
+    summary: Option<&str>,
+    found: Option<&str>,
+    problems: &[String],
+) -> (String, bool) {
     let mut parts = Vec::new();
     if let Some(problem) = problems.first() {
         let more = match problems.len() - 1 {
@@ -1921,9 +1928,7 @@ fn opening_status(summary: &str, found: Option<&str>, problems: &[String]) -> (S
                 .map(|first| first.to_uppercase().chain(letters).collect::<String>()),
         );
     }
-    if !summary.is_empty() {
-        parts.push(summary.to_owned());
-    }
+    parts.extend(summary.map(str::to_owned));
     (parts.join(" · "), !problems.is_empty())
 }
 
@@ -2042,14 +2047,15 @@ mod opening_tests {
     /// review was found, then its progress.
     #[test]
     fn the_opening_status_says_what_matters_first() {
-        let summary = "Revision 1 · 7 of 27 hunks reviewed";
+        let summary = "3 auto-approved";
         assert_eq!(
-            opening_status(summary, None, &[]),
+            opening_status(Some(summary), None, &[]),
             (summary.to_owned(), false)
         );
+        assert_eq!(opening_status(None, None, &[]), (String::new(), false));
         let found = "reviewing pull request #12 from feature (https://example.com/pull/12)";
         assert_eq!(
-            opening_status(summary, Some(found), &[]),
+            opening_status(Some(summary), Some(found), &[]),
             (
                 format!(
                     "Reviewing pull request #12 from feature (https://example.com/pull/12) · \
@@ -2059,7 +2065,7 @@ mod opening_tests {
             )
         );
         let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
-        let (status, failed) = opening_status(summary, Some(found), &problems);
+        let (status, failed) = opening_status(Some(summary), Some(found), &problems);
         assert!(failed);
         assert!(
             status.starts_with(

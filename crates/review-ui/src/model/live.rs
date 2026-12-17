@@ -1217,7 +1217,7 @@ impl Model {
                 _ if self.quitting == Quitting::Stopped => {}
                 Some(news) => self.set_status(news),
                 None if asked => {
-                    self.set_view_status(format!("Up to date. {}", self.summary()));
+                    self.set_view_status(self.summarized("Up to date."));
                 }
                 None => {}
             }
@@ -1283,7 +1283,7 @@ impl Model {
         match status {
             Some(status) => self.set_status(status),
             None if asked => {
-                self.set_view_status(format!("Updated. {}", self.summary()));
+                self.set_view_status(self.summarized("Updated."));
             }
             None if self.about_view => self.set_status(""),
             None => {}
@@ -1306,11 +1306,10 @@ impl Model {
             .map(|(subject, record)| subject.nothing_to_review(&record.base, &record.head));
         match (nothing, moved_to) {
             (Some(nothing), _) => Some(nothing),
-            (None, Some((branch, head))) => Some(format!(
-                "{branch} is at {} now; the code is the same. {}",
-                abbreviated(&head),
-                self.summary()
-            )),
+            (None, Some((branch, head))) => Some(self.summarized(&format!(
+                "{branch} is at {} now; the code is the same.",
+                abbreviated(&head)
+            ))),
             (None, None) => None,
         }
     }

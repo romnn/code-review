@@ -1,5 +1,5 @@
-//! The bars along the bottom: the `/` bar while it takes typing, the status line, and the
-//! review's freshness with the current mode's keys.
+//! The bars along the bottom: the `/` bar while it takes typing, the status line with the
+//! selected hunk's place, and the review's freshness with the current mode's keys.
 
 use std::time::{Instant, SystemTime};
 
@@ -23,13 +23,16 @@ const LABEL_CELLS: u16 = 30;
 /// The cells between two hints.
 const HINT_GAP: u16 = 2;
 
-/// The status line: the last thing that happened, in the error color and on a fading tint
-/// after a failure, and a newer revision at the right on the accent.
+/// The status line: the selected hunk's place at the bottom-left corner of the code view,
+/// whose left edge is at column `code`, and at the right end the last thing that happened, in
+/// the error color and on a fading tint after a failure, then a newer revision on the accent.
+/// The status gives way to the place, cut at its end.
 pub fn status(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     area: Rect,
+    code: u16,
     now: Instant,
 ) {
     if area.height == 0 {
@@ -39,10 +42,25 @@ pub fn status(
     let surface = opaque(palette.surface);
     let bg = over(surface, status.background);
     painter.fill(area, bg);
+    let mut left = code.clamp(area.x, area.right());
+    if let Some(pill) = &status.pill {
+        let fill = opaque(pill.fill);
+        // A cell of the fill on either side of the text.
+        let cells = (width(&pill.text) + 2).min(area.right() - left);
+        painter.fill(Rect::new(left, area.y, cells, 1), fill);
+        painter.text(
+            left + 1,
+            area.y,
+            cells.saturating_sub(2),
+            &pill.text,
+            Brush::new(pill.ink, fill),
+        );
+        left += cells + HINT_GAP;
+    }
     let mut right = area.right().saturating_sub(1);
     if let Some(newer) = &status.newer {
         let text = format!(" {} ", newer.text.text);
-        let cells = width(&text).min(area.width.saturating_sub(2));
+        let cells = width(&text).min(right.saturating_sub(left));
         right = right.saturating_sub(cells);
         let notice_bg = over(bg, newer.background);
         painter.text(
@@ -54,10 +72,10 @@ pub fn status(
         );
         right = right.saturating_sub(HINT_GAP);
     }
-    let room = right.saturating_sub(area.x + 1);
+    let room = right.saturating_sub(left);
     let text = ellipsize_end(&status.text.text, room);
     painter.text(
-        area.x + 1,
+        right.saturating_sub(width(&text)),
         area.y,
         room,
         &text,
@@ -66,8 +84,7 @@ pub fn status(
 }
 
 /// The version, which revision shows and how fresh it is at the left, then a divider and the
-/// hints that fit, in rank order with `? keys` last, and the selected hunk's pill at the right
-/// edge.
+/// hints that fit, in rank order with `? keys` last at the right end.
 pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: Rect) {
     if area.height == 0 {
         return;
@@ -75,7 +92,7 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
     let surface = opaque(palette.surface);
     painter.fill(area, surface);
     // A cell of padding at each end, and the divider with a space on either side.
-    let bars::BottomBar { label, hints, pill } = bars::bottom_bar(
+    let bars::BottomBar { label, hints } = bars::bottom_bar(
         model,
         palette,
         SystemTime::now(),
@@ -85,26 +102,10 @@ pub fn hints(painter: &mut Painter<'_>, model: &Model, palette: &Palette, area: 
             divider: 3.0,
             inner_gap: 1.0,
             gap: f32::from(HINT_GAP),
-            // A cell of the fill on either side of the text, and the hints' gap before it.
-            pill: f32::from(2 + HINT_GAP),
         },
         |text| f32::from(width(text)),
     );
-    let mut right = area.right().saturating_sub(1);
-    if let Some(pill) = pill {
-        let fill = opaque(pill.fill);
-        let cells = width(&pill.text) + 2;
-        let at = right.saturating_sub(cells);
-        painter.fill(Rect::new(at, area.y, cells, 1), fill);
-        painter.text(
-            at + 1,
-            area.y,
-            cells - 2,
-            &pill.text,
-            Brush::new(pill.ink, fill),
-        );
-        right = at.saturating_sub(HINT_GAP);
-    }
+    let right = area.right().saturating_sub(1);
     let hint_width = |hint: &BarHint| width(&hint.keys.text) + 1 + width(&hint.label.text);
     let count = u16::try_from(hints.len()).unwrap_or(u16::MAX);
     let total = hints.iter().map(hint_width).sum::<u16>()

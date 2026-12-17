@@ -6233,25 +6233,15 @@ fn the_bar_shows_the_version_until_room_runs_out() {
             divider: 3.0,
             inner_gap: 1.0,
             gap: 2.0,
-            pill: 4.0,
         };
-        let BottomBar { label, hints, pill } = bottom_bar(model, &palette, now, room, cells);
-        // The pill keeps its room, as the hints and the divider take theirs.
+        let BottomBar { label, hints } = bottom_bar(model, &palette, now, room, cells);
+        // What the hints and the divider take.
         let taken = hints
             .iter()
             .map(|hint| cells(&hint.keys.text) + 1.0 + cells(&hint.label.text))
             .sum::<f32>()
             + 2.0 * scroll::float(hints.len() - 1)
-            + 3.0
-            + pill.map_or(0.0, |pill| {
-                let count = model.rows.hunks.len();
-                let widest = if model.mode == crate::model::Mode::Tree {
-                    0.0
-                } else {
-                    cells(&format!("hunk {count}/{count}"))
-                };
-                cells(&pill.text).max(widest) + 4.0
-            });
+            + 3.0;
         let label = label.into_iter().map(|piece| piece.text).collect();
         (label, hints.len(), taken)
     };
@@ -6292,14 +6282,14 @@ fn the_bar_shows_the_version_until_room_runs_out() {
     assert_eq!(sheet.version.text, format!("code-review {version}"));
 }
 
-/// The bottom bar's pill says where the selected hunk is among those `j` and `k` step
-/// through, in its review state's color with text that reads on it, and keeps its room while
-/// the hints give way; the tree, whose keys step through files, counts the shown file's hunks.
+/// The status line's pill says where the selected hunk is among those `j` and `k` step through,
+/// in its review state's color with text that reads on it; the tree, whose keys step through
+/// files, counts the shown file's hunks.
 #[test]
 fn the_pill_says_which_hunk_is_selected() {
-    use std::time::SystemTime;
+    use std::time::Instant;
 
-    use crate::paint::bars::{BarRoom, bottom_bar, hunk_pill};
+    use crate::paint::bars::{hunk_pill, status};
     use crate::paint::{HunkTone, Palette};
 
     let dir = tempfile::tempdir().unwrap();
@@ -6341,31 +6331,15 @@ fn the_pill_says_which_hunk_is_selected() {
             crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
     });
     assert_eq!(hunk_pill(host.model(), &palette), None);
+
+    // The status line shows the pill with the status, which leaves the bottom bar the keys.
     host.update(|model| {
         model.buffer.as_mut().unwrap().origin =
             crate::model::buffer::Origin::Review("src/engine.rs".to_owned());
     });
-
-    // A narrow bar drops hints before the pill.
-    let cells = |text: &str| crate::scroll::float(text.chars().count());
-    let room = |row: f32| BarRoom {
-        row,
-        hints: row,
-        divider: 3.0,
-        inner_gap: 1.0,
-        gap: 2.0,
-        pill: 4.0,
-    };
-    let wide = bottom_bar(
-        host.model(),
-        &palette,
-        SystemTime::now(),
-        room(1000.0),
-        cells,
-    );
-    let narrow = bottom_bar(host.model(), &palette, SystemTime::now(), room(20.0), cells);
-    assert!(narrow.hints.len() < wide.hints.len());
-    assert_eq!(narrow.pill, wide.pill);
+    let line = status(host.model(), &palette, Instant::now());
+    assert_eq!(line.pill, hunk_pill(host.model(), &palette));
+    assert_eq!(line.pill.unwrap().text, "hunk –/3");
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a

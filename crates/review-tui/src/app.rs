@@ -2783,6 +2783,47 @@ mod tests {
         u16::try_from(DisplayLine::new(&row[..at]).width()).unwrap()
     }
 
+    /// The status line shows the selected hunk's place at the code view's left edge and the
+    /// status at the row's right end; a status too long for the room left is cut at its end,
+    /// never the place, and the hints keep the whole bottom row.
+    #[test]
+    fn the_status_line_shows_the_hunk_under_the_code_and_the_status_at_the_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("src/engine.rs"));
+        settle(&mut app, &receiver, &mut terminal);
+        app.dispatch(Action::FocusDiff);
+        app.update(|model| model.notice("Copied 1 line."));
+        settle(&mut app, &receiver, &mut terminal);
+        let panes = app.panes.unwrap();
+        let (place, _) = review_ui::paint::bars::hunk_place(app.model()).unwrap();
+        let row = |terminal: &Terminal<TestBackend>| {
+            screen(terminal).swap_remove(usize::from(panes.status.y))
+        };
+
+        // The place starts a cell into the pill at the code view's left edge, and the status
+        // ends a cell before the row's right end.
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        assert!(line.trim_end().ends_with("Copied 1 line."), "{line}");
+        assert_eq!(line.chars().count() - line.trim_end().chars().count(), 1);
+        let hints = screen(&terminal).swap_remove(usize::from(panes.hints.y));
+        assert!(hints.trim_end().ends_with("? keys"), "{hints}");
+        assert!(!hints.contains(&place), "{hints}");
+
+        // A long status gives way to the place.
+        let long = "word ".repeat(40);
+        app.update(|model| model.notice(long.trim_end()));
+        settle(&mut app, &receiver, &mut terminal);
+        let line = row(&terminal);
+        assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
+        assert!(line.contains(&format!("{place}   word")), "{line}");
+        assert!(line.trim_end().ends_with('…'), "{line}");
+    }
+
     /// A drag over the panes around the diff copies what the screen shows there: the file
     /// header's path, a tree name and a bar's value; a drag from the tree's last row into the
     /// blank rows under it copies no blank lines. Once the header shows another file, the

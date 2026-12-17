@@ -47,7 +47,7 @@ const TREE_ROW_LEFT: f32 = GRID * 2.0;
 /// The room after a tree row's state column.
 const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 
-/// The room on either side of the hunk pill's text in the bottom bar.
+/// The room on either side of the hunk pill's text in the status line.
 const PILL_PADDING: f32 = GRID * 2.0;
 
 /// The width of the bar at the left edge of the shown file's row in the files tree.
@@ -1370,20 +1370,22 @@ impl ReviewApp {
                 divider: GRID * 4.0 * 2.0 + 1.0,
                 inner_gap: GRID * 1.5,
                 gap: GRID * 4.0,
-                // The pill's padding on either side of its text, and the row's gap before it.
-                pill: PILL_PADDING * 2.0 + GRID * 4.0,
             },
             cells,
         )
     }
 
-    /// The bottom bars: the status, then the version and which revision shows and how fresh it
-    /// is at the left and the keys of this mode at the right, `? keys` last at the edge.
+    /// The bottom bars: the status line, with the selected hunk's place at the code view's
+    /// bottom-left corner and the status at its right end, then the version and which revision
+    /// shows and how fresh it is at the left and the keys of this mode at the right, `? keys`
+    /// last at the edge.
     fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
-        let bars::BottomBar { label, hints, pill } = self.bottom_bar(window, &colors);
+        let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
         let status = bars::status(self, &colors, Instant::now());
+        let window_width = f32::from(window.viewport_size().width);
+        let code_left = window_width - self.diff_width_in(window_width);
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
@@ -1392,16 +1394,33 @@ impl ReviewApp {
             .text_size(px(small))
             .on_mouse_down(MouseButton::Left, Self::press_on(Pane::Bars, cx))
             .child(
+                // Under the files pane the row is empty; the status gives way to the place.
                 h_flex()
                     .h(px(self.sizes().strip()))
-                    .px(px(GRID * 3.0))
+                    .pl(px(code_left))
+                    .pr(px(GRID * 3.0))
                     .gap(px(GRID * 4.0))
                     .whitespace_nowrap()
                     .bg(to_gpui(status.background))
                     .border_t_1()
                     .border_color(to_gpui(colors.hairline))
                     .child(self.around_row(Pane::Bars, 0))
-                    .child(piece(0, status.text).flex_1().min_w_0().truncate())
+                    .children(status.pill.map(|pill| {
+                        h_flex()
+                            .flex_none()
+                            .h(relative(0.72))
+                            .px(px(PILL_PADDING))
+                            .rounded(px(GRID * 2.0))
+                            .bg(to_gpui(pill.fill))
+                            .child(piece(0, Piece::new(pill.text, pill.ink)))
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .child(piece(0, status.text).min_w_0().truncate()),
+                    )
                     .children(status.newer.map(|newer| {
                         piece(0, newer.text)
                             .flex_none()
@@ -1441,15 +1460,6 @@ impl ReviewApp {
                             .gap(px(GRID * 1.5))
                             .child(piece(1, hint.keys))
                             .child(piece(1, hint.label))
-                    }))
-                    .children(pill.map(|pill| {
-                        h_flex()
-                            .flex_none()
-                            .h(relative(0.72))
-                            .px(px(PILL_PADDING))
-                            .rounded(px(GRID * 2.0))
-                            .bg(to_gpui(pill.fill))
-                            .child(piece(1, Piece::new(pill.text, pill.ink)))
                     })),
             )
     }

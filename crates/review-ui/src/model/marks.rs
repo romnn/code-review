@@ -1025,7 +1025,7 @@ impl Model {
         // Lookups of the revision before end, and trust is read for the one that shows.
         self.next_epoch();
         self.read_trust();
-        self.set_status(format!("Showing revision {revision}. {}", self.summary()));
+        self.set_status(self.summarized(&format!("Showing revision {revision}.")));
     }
 }
 
