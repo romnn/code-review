@@ -46,13 +46,21 @@ pub(super) fn view_pages_button(
     colors: &Palette,
     cx: &mut Context<ReviewApp>,
 ) -> Stateful<Div> {
+    // The label keeps the width of its text, so a test sees where it ends.
     div()
         .id(label)
+        .flex()
         .px(px(BUTTON_PADDING))
         .text_color(to_gpui(colors.accent))
         .cursor_pointer()
         .hover(|button| button.bg(to_gpui(colors.hairline)))
-        .child(label)
+        .debug_selector(|| "view-pages".to_owned())
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "view-pages-label".to_owned())
+                .child(label),
+        )
         .on_click(cx.listener(|this, _, window, cx| {
             this.dispatch(Action::ViewPages, window, cx);
         }))

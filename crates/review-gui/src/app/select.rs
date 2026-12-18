@@ -1112,6 +1112,37 @@ fn remember(model: &mut Model, edge: Edge) {
     }
 }
 
+/// A piece of text the last frame laid out, as tests read it.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct ShownPiece {
+    pub(super) text: String,
+    pub(super) bounds: Bounds<Pixels>,
+}
+
+#[cfg(test)]
+impl ReviewApp {
+    /// Where the last frame placed row `row` of `pane`, one of the panes around the lists, and
+    /// the pieces of text it laid out on it, in order.
+    pub(super) fn shown_row(
+        &self,
+        pane: Pane,
+        row: usize,
+    ) -> Option<(Bounds<Pixels>, Vec<ShownPiece>)> {
+        let around = self.around.borrow();
+        let shown = around.get(&(pane, row))?;
+        let pieces = shown
+            .pieces
+            .iter()
+            .map(|(layout, _)| ShownPiece {
+                text: layout.text(),
+                bounds: layout.bounds(),
+            })
+            .collect();
+        Some((shown.area?, pieces))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};

@@ -6820,6 +6820,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "indoc",
+ "review-core",
  "review-ui",
  "serde_json",
  "wayland-client",

@@ -28,6 +28,8 @@ wayland-protocols-wlr.workspace = true
 [dev-dependencies]
 # The keymap tests bind keys the way the app does, which takes an `App`.
 gpui = { workspace = true, features = ["test-support"] }
+# The status line's test records a newer demo revision as another window would.
+review-core.workspace = true
 
 [features]
 default = ["pdf"]

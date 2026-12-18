@@ -21,6 +21,7 @@ use crate::config::HunkPosition;
 use crate::frame::{Chrome, CodeWidths, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::paint::code::{ClipMark, Clips};
+use crate::paint::display;
 use crate::rows::Presentation;
 use crate::scroll;
 use crate::testing::review_of;
@@ -6424,7 +6425,6 @@ fn newer_revision_host(dir: &Path) -> Host {
 /// hunk's place never does.
 #[test]
 fn the_status_line_makes_way_by_rank() {
-    use crate::paint::Room;
     use crate::paint::bars::{Status, StatusRoom, status};
 
     let dir = tempfile::tempdir().unwrap();
@@ -6432,15 +6432,12 @@ fn the_status_line_makes_way_by_rank() {
     let palette = crate::paint::Palette::of(host.model());
     let fitted = |host: &Host, budget: f32| {
         let room = StatusRoom {
-            room: Room {
-                budget,
-                cell: 1.0,
-                gap: 2.0,
-            },
+            budget,
+            gap: 2.0,
             pill: 2.0,
             notice: 2.0,
         };
-        status(host.model(), &palette, Instant::now(), room)
+        status(host.model(), &palette, Instant::now(), room, display::cells)
     };
     let said = |status: &Status| -> String {
         status
@@ -6498,6 +6495,73 @@ fn the_status_line_makes_way_by_rank() {
     assert!(narrow.pill.is_none() && narrow.text.is_empty() && narrow.newer.is_none());
 }
 
+/// Measured as a window draws it, where a wide character takes less than two cells, the status
+/// line is fitted to what its text takes as drawn: it ends a gap before the newer revision,
+/// which ends the row, and starts past the place, however narrow the row.
+#[test]
+fn the_status_line_fits_its_text_as_drawn() {
+    use crate::paint::bars::{StatusRoom, status};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = newer_revision_host(dir.path());
+    let palette = crate::paint::Palette::of(host.model());
+    // A wide character a cell and a half wide, as a fallback font may draw it, any other a cell.
+    let drawn = |piece: &crate::paint::Piece| -> f32 {
+        piece
+            .text
+            .chars()
+            .map(|glyph| match display::display_width(&glyph.to_string()) {
+                2 => 1.5,
+                _ => 1.0,
+            })
+            .sum()
+    };
+    let whole = "漢字".repeat(30);
+    host.update(|model| model.notice(&whole));
+    // The place, `hunk 1/2`, takes 10 and the newer revision 35, with gaps of 2: what is left
+    // holds 33 wide characters and the ellipsis at 100, and 20 at 80.
+    let cut = [
+        (
+            100.0,
+            "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢…",
+        ),
+        (80.0, "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字…"),
+    ];
+    for (budget, shows) in [(200.0, whole.as_str())].into_iter().chain(cut) {
+        let room = StatusRoom {
+            budget,
+            gap: 2.0,
+            pill: 2.0,
+            notice: 2.0,
+        };
+        let fitted = status(host.model(), &palette, Instant::now(), room, drawn);
+        let said: String = fitted
+            .text
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect();
+        assert_eq!(said, shows, "{budget}");
+        let pill = fitted.pill.expect("the place shows");
+        let pill = drawn(&crate::paint::Piece::new(pill.text, pill.ink)) + 2.0;
+        let newer = fitted.newer.expect("the newer revision shows");
+        assert_eq!(
+            newer.at + drawn(&newer.text) + 2.0,
+            budget,
+            "{budget}: the newer revision ends the row"
+        );
+        assert_eq!(
+            fitted.text_at + fitted.text.iter().map(drawn).sum::<f32>(),
+            newer.at - 2.0,
+            "{budget}: the status ends a gap before the newer revision"
+        );
+        assert!(
+            fitted.text_at >= pill + 2.0,
+            "{budget}: the status starts at {} inside the place",
+            fitted.text_at
+        );
+    }
+}
+
 /// While git is busy in the checkout, the bottom bar says so, and the opening status says
 /// only that the last revision recorded shows.
 #[test]
@@ -6534,7 +6598,16 @@ fn the_pill_says_which_hunk_is_selected() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     let palette = Palette::of(host.model());
-    let pill = |model: &Model| status(model, &palette, Instant::now(), StatusRoom::WHOLE).pill;
+    let pill = |model: &Model| {
+        status(
+            model,
+            &palette,
+            Instant::now(),
+            StatusRoom::WHOLE,
+            display::cells,
+        )
+        .pill
+    };
     let shown = |model: &Model| pill(model).unwrap();
     assert_eq!(shown(host.model()).text, "3 hunks");
 
@@ -6670,7 +6743,7 @@ fn the_file_header_says_how_long_the_file_is() {
             cell: 1.0,
             gap: 1.0,
         };
-        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells).unwrap()
     };
     let engine = include_str!("../../../review-core/demo/trees/head-1/src/engine.rs");
     let wide = header(200.0);
@@ -6725,9 +6798,15 @@ fn the_file_header_names_a_reformatted_file_once() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header =
-        crate::paint::header::file_header(model, &crate::paint::Palette::of(model), room, 1.0, 0.0)
-            .unwrap();
+    let header = crate::paint::header::file_header(
+        model,
+        &crate::paint::Palette::of(model),
+        room,
+        1.0,
+        0.0,
+        display::cells,
+    )
+    .unwrap();
     let said = header_status(&header);
     assert_eq!(said.matches("reformatted only").count(), 1, "{said}");
     assert!(
@@ -7041,7 +7120,7 @@ fn header_details(model: &Model) -> String {
         gap: 1.0,
     };
     let palette = crate::paint::Palette::of(model);
-    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0);
+    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells);
     header_status(&header.unwrap())
 }
 
@@ -13425,6 +13504,7 @@ fn a_folder_match_opens_its_own_file() {
             },
             1.0,
             0.0,
+            display::cells,
         )
         .unwrap();
         assert_eq!(header.name.text, "a.rs", "a.rs's hunk is at the top");
@@ -13987,7 +14067,8 @@ fn header_names(model: &Model) -> (String, Option<String>, String) {
         gap: 1.0,
     };
     let palette = crate::paint::Palette::of(model);
-    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+    let header =
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells).unwrap();
     (
         header.path.clone(),
         context_text(&header),
@@ -14078,7 +14159,8 @@ fn a_hunk_below_the_top_file_keeps_its_warning_in_the_header() {
         gap: 1.0,
     };
     let palette = crate::paint::Palette::of(model);
-    let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+    let header =
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells).unwrap();
     assert_eq!(header.path, a);
     assert_eq!(
         context_text(&header),
@@ -15474,7 +15556,7 @@ fn a_folder_of_one_file_shows_only_the_files_header() {
             gap: 1.0,
         };
         let palette = crate::paint::Palette::of(model);
-        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap()
+        crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells).unwrap()
     };
     let file_headers = |model: &Model| {
         model
@@ -16878,7 +16960,9 @@ fn the_file_meter_counts_units_not_changes() {
             cell: 1.0,
             gap: 1.0,
         };
-        let header = crate::paint::header::file_header(model, &palette, room, 1.0, 0.0).unwrap();
+        let header =
+            crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells)
+                .unwrap();
         header.meter.unwrap().counts.text.trim().to_owned()
     };
     assert_eq!(meter(&host), "0/1");
@@ -16999,7 +17083,9 @@ fn a_changed_image_compares_its_versions() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0).unwrap();
+    let header =
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0, display::cells)
+            .unwrap();
     assert_eq!(header_status(&header), "PNG");
 
     // The toggle draws the head with its changed pixels tinted, and draws it plain again.
@@ -17420,7 +17506,9 @@ fn a_changed_pdf_shows_its_pages() {
         cell: 1.0,
         gap: 1.0,
     };
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0).unwrap();
+    let header =
+        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0, display::cells)
+            .unwrap();
     assert_eq!(header_status(&header), "PDF");
     assert!(host.model().comparison().is_none());
     assert!(host.model().awaited_pair().is_none());
@@ -19295,7 +19383,15 @@ fn the_file_header_keeps_its_columns_across_promotion() {
             cell: 1.0,
             gap: 2.0,
         };
-        file_header(model, &crate::paint::Palette::of(model), room, 1.0, 0.0).expect("a file shows")
+        file_header(
+            model,
+            &crate::paint::Palette::of(model),
+            room,
+            1.0,
+            0.0,
+            display::cells,
+        )
+        .expect("a file shows")
     };
     // Where each part of the right side starts, counted from the right edge, as the front ends
     // lay them out: the file's length, the line counts, then the meter's bar and its counts.
@@ -22471,14 +22567,9 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     );
     assert_eq!(host.model().laid_out_file(), None);
     assert!(host.model().busy());
-    let palette = crate::paint::Palette::of(host.model());
-    let room = crate::paint::Room {
-        budget: 120.0,
-        cell: 1.0,
-        gap: 1.0,
-    };
+    let header = |model: &Model| header_in_cells(model, 120.0);
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0),
+        header(host.model()),
         None,
         "an offloaded file stays blank in the header until its rows land"
     );
@@ -22519,7 +22610,7 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.row_count(), 0);
     assert_eq!(host.model().hunk_rows.len(), 0);
     assert_eq!(
-        crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0),
+        header(host.model()),
         None,
         "an offloaded folder never reports zero files before its rows land"
     );
@@ -22533,9 +22624,19 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
-    let header = crate::paint::header::file_header(host.model(), &palette, room, 1.0, 0.0)
-        .expect("the header shows once the folder is laid out");
-    assert_eq!(header.path, "many/f00.rs");
+    let shown = header(host.model()).expect("the header shows once the folder is laid out");
+    assert_eq!(shown.path, "many/f00.rs");
+}
+
+/// The file header of `model` fitted to `budget` cells, with gaps of a cell.
+fn header_in_cells(model: &Model, budget: f32) -> Option<crate::paint::header::FileHeader> {
+    let room = crate::paint::Room {
+        budget,
+        cell: 1.0,
+        gap: 1.0,
+    };
+    let palette = crate::paint::Palette::of(model);
+    crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells)
 }
 
 /// A background layout completion is rejected if ANY dimension of its full request key changed

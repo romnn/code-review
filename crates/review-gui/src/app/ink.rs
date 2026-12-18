@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, StyledText, UnderlineStyle,
-    div, px,
+    Div, Font, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, StyledText,
+    UnderlineStyle, div, px,
 };
 use review_ui::paint::display::DisplayLine;
 use review_ui::paint::{self, Piece, Run, Style, Weight};
@@ -24,6 +24,20 @@ pub fn weight(weight: Weight) -> Option<FontWeight> {
         Weight::Regular => None,
         Weight::Semibold => Some(FontWeight::SEMIBOLD),
         Weight::Bold => Some(FontWeight::BOLD),
+    }
+}
+
+/// The font `piece` draws in among text in `base`: `base` at the piece's weight, unless it is
+/// regular, and in italics where it is, as [`piece`] and the panes' pieces style it.
+pub fn font(base: &Font, piece: &Piece) -> Font {
+    Font {
+        weight: weight(piece.weight).unwrap_or(base.weight),
+        style: if piece.italic {
+            FontStyle::Italic
+        } else {
+            base.style
+        },
+        ..base.clone()
     }
 }
 

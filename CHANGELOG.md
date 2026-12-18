@@ -103,6 +103,9 @@
 - A machine busy with other work no longer leaves a large file plain: highlighting's two-second
   budget counts the CPU time it spends, not the time it waits. A file whose highlighting still
   runs out of time says "highlighting stopped early: CPU budget" in its header.
+- The desktop app fits the diff header and the status line to their text as it draws it, so
+  text in a fallback font, such as Chinese or Japanese, no longer leaves the status short of the
+  line's right end or runs it into the newer revision's notice.
 
 ## v0.3.0
 

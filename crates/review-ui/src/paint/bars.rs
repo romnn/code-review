@@ -17,9 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use review_core::tree::NodeKind;
 use review_core::{RefreshStep, Replay};
 
-use super::fit::Cut;
+use super::display::cells;
+use super::fit::{Cut, fit};
 use super::palette::HunkTone;
-use super::{Palette, Piece, Room, Weight};
+use super::{Palette, Piece, Weight};
 use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
@@ -591,9 +592,10 @@ fn version() -> String {
 /// The status line, the row above the lower bottom bar, from the code view's left edge to the
 /// row's end; under the files pane the row shows nothing.
 ///
-/// It is fitted once to the room the front end passes ([`StatusRoom`]), and its pieces and
-/// their places come back final: the selected hunk's place at the code view's bottom-left
-/// corner, and at the row's right end the status, then the newer revision.
+/// It is fitted once to the room the front end passes ([`StatusRoom`]), its text measured as
+/// the front end draws it, and its pieces and their places come back final: the selected
+/// hunk's place at the code view's bottom-left corner, and at the row's right end the status,
+/// then the newer revision.
 /// Where the row runs short, its parts make way by one list of ranks, the last first:
 ///
 /// 1. where the review stands, cut at its end;
@@ -630,10 +632,10 @@ pub struct Notice {
 /// The room of the status line, in the front end's unit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StatusRoom {
-    /// The row from the code view's left edge to the row's end, inside its padding, the width
-    /// of a cell of its text, and the gap between the place, the status and the newer
-    /// revision.
-    pub room: Room,
+    /// The row from the code view's left edge to the row's end, inside its padding.
+    pub budget: f32,
+    /// The gap between the place, the status and the newer revision.
+    pub gap: f32,
     /// What the hunk's place takes beyond its text: its padding.
     pub pill: f32,
     /// What the newer revision takes beyond its text: its padding.
@@ -643,11 +645,8 @@ pub struct StatusRoom {
 impl StatusRoom {
     /// Room for all of the status line, in cells, as scripts and tests read it.
     pub const WHOLE: Self = Self {
-        room: Room {
-            budget: f32::MAX,
-            cell: 1.0,
-            gap: 2.0,
-        },
+        budget: f32::MAX,
+        gap: 2.0,
         pill: 2.0,
         notice: 2.0,
     };
@@ -672,24 +671,29 @@ enum Rank {
 /// A part of the status line, and its rank.
 type Part = super::fit::Part<Rank>;
 
-/// The status line at `now` fitted to `room`; see [`Status`].
+/// The status line at `now` fitted to `room`, each of its pieces measured by `width` as the
+/// front end draws it; see [`Status`].
 ///
 /// The status is what the work the reviewer started does once it lasts (see the `loading`
 /// module), unless the app waits to quit or a failure came since; else the message, alone
 /// while the app waits to quit or after a failure, and otherwise followed by where the review
 /// stands (see [`standing`]).
 #[must_use]
-pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) -> Status {
+pub fn status(
+    model: &Model,
+    palette: &Palette,
+    now: Instant,
+    room: StatusRoom,
+    width: impl Fn(&Piece) -> f32,
+) -> Status {
+    let width: &dyn Fn(&Piece) -> f32 = &width;
     let progress = model.shown_progress();
     let failing = model
         .failed_at
         .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let pill = hunk_pill(model, palette);
-    let part = |text: String, color, rank| Part {
-        piece: Piece::new(text, color),
-        rank,
-    };
+    let part = |text: String, color, rank| Part::new(Piece::new(text, color), rank, width);
     let mut parts: Vec<Part> = Vec::new();
     if let Some(pill) = &pill {
         parts.push(part(pill.text.clone(), pill.ink, Rank::Place));
@@ -720,27 +724,28 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
             Rank::Notice,
         ));
     }
-    super::fit::fit(
+    let separators = Separators::measured(palette, width);
+    fit(
         &mut parts,
-        room.room,
+        width,
         |rank| match rank {
             Rank::Place | Rank::Notice => Cut::Drop,
             Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
         },
-        |parts| status_widths(parts, room).total - room.room.budget,
+        |parts| status_widths(parts, room, &separators).total - room.budget,
     );
-    let Widths { text, notice, .. } = status_widths(&parts, room);
-    let notice_at = room.room.budget - notice;
+    let Widths { text, notice, .. } = status_widths(&parts, room, &separators);
+    let notice_at = room.budget - notice;
     let text_end = if notice > 0.0 {
-        notice_at - room.room.gap
+        notice_at - room.gap
     } else {
-        room.room.budget
+        room.budget
     };
     let mut pieces: Vec<Piece> = Vec::new();
     let mut newer = None;
     // The place shows whole or, on a row too narrow even for it, not at all.
     let mut placed = false;
-    for Part { piece, rank } in parts {
+    for Part { piece, rank, .. } in parts {
         match rank {
             Rank::Place => placed = true,
             Rank::Notice => {
@@ -752,7 +757,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
             }
             Rank::Standing => {
                 if let Some(message) = pieces.last() {
-                    pieces.push(Piece::new(separator(message), palette.faint));
+                    pieces.push(separators.after(message).piece.clone());
                 }
                 pieces.push(piece);
             }
@@ -775,7 +780,7 @@ pub fn status(model: &Model, palette: &Palette, now: Instant, room: StatusRoom) 
 /// tests read it.
 #[must_use]
 pub fn status_text(model: &Model, palette: &Palette, now: Instant) -> String {
-    status(model, palette, now, StatusRoom::WHOLE)
+    status(model, palette, now, StatusRoom::WHOLE, cells)
         .text
         .into_iter()
         .map(|piece| piece.text)
@@ -792,35 +797,63 @@ struct Widths {
     notice: f32,
 }
 
-/// What separates where the review stands from the message before it: a space after a
-/// sentence, ` · ` otherwise.
-fn separator(message: &Piece) -> &'static str {
-    if message.text.ends_with('.') {
-        " "
-    } else {
-        " · "
+/// A separator in the status line, faint, and its width as the front end draws it.
+struct Separator {
+    piece: Piece,
+    width: f32,
+}
+
+/// What separates where the review stands from the message before it, each measured once per
+/// row: a space after a sentence, ` · ` otherwise.
+struct Separators {
+    sentence: Separator,
+    other: Separator,
+}
+
+impl Separators {
+    /// The separators in `palette`'s faint color, measured by `width`.
+    fn measured(palette: &Palette, width: &dyn Fn(&Piece) -> f32) -> Self {
+        let separator = |text| {
+            let piece = Piece::new(text, palette.faint);
+            Separator {
+                width: width(&piece),
+                piece,
+            }
+        };
+        Self {
+            sentence: separator(" "),
+            other: separator(" · "),
+        }
+    }
+
+    /// The separator after `message`.
+    fn after(&self, message: &Piece) -> &Separator {
+        if message.text.ends_with('.') {
+            &self.sentence
+        } else {
+            &self.other
+        }
     }
 }
 
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show.
-fn status_widths(parts: &[Part], room: StatusRoom) -> Widths {
-    let width = |text: &str| super::fit::text_width(text, room.room);
+/// between each two that show, and one of `separators` before where the review stands.
+fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
     let mut notice = 0.0;
     let mut message: Option<&Piece> = None;
     for part in parts {
         match part.rank {
-            Rank::Place => place = width(&part.piece.text) + room.pill,
-            Rank::Notice => notice = width(&part.piece.text) + room.notice,
+            Rank::Place => place = part.width + room.pill,
+            Rank::Notice => notice = part.width + room.notice,
             Rank::Failure | Rank::Message => {
                 message = Some(&part.piece);
-                text += width(&part.piece.text);
+                text += part.width;
             }
             Rank::Standing => {
-                let gap = message.map_or(0.0, |message| width(separator(message)));
-                text += gap + width(&part.piece.text);
+                let gap = message.map_or(0.0, |message| separators.after(message).width);
+                text += gap + part.width;
             }
         }
     }
@@ -829,7 +862,7 @@ fn status_widths(parts: &[Part], room: StatusRoom) -> Widths {
         .filter(|&width| width > 0.0)
         .count();
     Widths {
-        total: place + text + notice + room.room.gap * scroll::float(sides.saturating_sub(1)),
+        total: place + text + notice + room.gap * scroll::float(sides.saturating_sub(1)),
         text,
         notice,
     }
