@@ -1070,8 +1070,9 @@ mod frame_tests {
         });
     }
 
+    /// Waits until the window shows a review, and `file` if given. A review that never opens
+    /// hangs the test until nextest ends it, as `.config/nextest.toml` bounds every test.
     fn ready(cx: &TestAppContext, window: gpui::WindowHandle<ReviewApp>, file: Option<&str>) {
-        let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             cx.run_until_parked();
             frame(cx, window.into());
@@ -1084,7 +1085,6 @@ mod frame_tests {
             }) {
                 break;
             }
-            assert!(Instant::now() < deadline, "the demo opens");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1136,13 +1136,11 @@ mod frame_tests {
                 })
                 .unwrap();
         });
-        let deadline = Instant::now() + Duration::from_secs(8);
         while !cx.read(|cx| {
             window
                 .read(cx)
                 .is_ok_and(|app| app.snapshot.as_ref().and_then(Snapshot::newer).is_some())
         }) {
-            assert!(Instant::now() < deadline, "the newer revision is found");
             cx.run_until_parked();
             frame(cx, handle);
             std::thread::sleep(Duration::from_millis(5));
@@ -1683,9 +1681,7 @@ mod frame_tests {
                 .unwrap();
         });
         // The PDF's pages are read in the background before the button offers them.
-        let deadline = Instant::now() + Duration::from_secs(120);
         while !cx.read(|cx| window.read(cx).is_ok_and(|app| app.shows_pdf())) {
-            assert!(Instant::now() < deadline, "the PDF's pages are read");
             cx.run_until_parked();
             frame(cx, handle);
             std::thread::sleep(Duration::from_millis(20));
