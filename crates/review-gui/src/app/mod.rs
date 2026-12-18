@@ -1608,7 +1608,7 @@ mod frame_tests {
     /// The options that open `main..feature` in a new repository under `dir`, where `feature`
     /// renames the demo's PDF from a path with a zero-width space, which the window shows as
     /// `<U+200B>`, to `docs/manual.pdf`, and changes it.
-    #[cfg(feature = "pdf")]
+    #[cfg(all(feature = "pdf", debug_assertions))]
     fn renamed_pdf(dir: &std::path::Path) -> Options {
         let repo = dir.join("repo");
         let git = |args: &[&str]| {
@@ -1657,7 +1657,10 @@ mod frame_tests {
     /// row's end however narrow the window, and its status, a rename from a path with a
     /// zero-width space and `PDF`, is fitted to what the button leaves as the window draws it,
     /// the space shown as `<U+200B>`, and ends a gap before the button.
-    #[cfg(feature = "pdf")]
+    ///
+    /// It reads the button's bounds through gpui's debug selectors, which only a build with
+    /// debug assertions records.
+    #[cfg(all(feature = "pdf", debug_assertions))]
     #[gpui::test]
     fn the_header_status_leaves_the_pages_button_its_room(cx: &mut TestAppContext) {
         use gpui::VisualTestContext;
