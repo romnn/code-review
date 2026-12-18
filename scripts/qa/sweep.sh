@@ -8,8 +8,8 @@
 # An ignored test, `export_every_scenario` in crates/review-ui/src/model/scenarios.rs, builds each
 # revision on a demo of its own under target/scenarios/<scenario>/<revision>/, which the apps
 # open as the range main..feature. Each changed file is shown in every view of VIEWS below, and
-# its captures land in target/sweep/<scenario>/<revision>/<file>/, the file's path with `-` for
-# `/`: <view>.png from review-gui in a 1600x1000 window, with the system's fonts as in
+# its captures land in target/sweep/<scenario>/<revision>/<file>/, under the file's own path:
+# <view>.png from review-gui in a 1600x1000 window, with the system's fonts as in
 # `task screenshots`, and from review-tui <view>-80x24.{txt,ansi} and <view>-full.{txt,ansi},
 # the latter 160 columns wide and tall enough for every row of the diff, and at least 24 rows
 # so that the files show.
@@ -51,10 +51,11 @@ layout = "$layout"
 EOF
 done
 
-# Plays the QA script `$2` in front end `$1`, keeping its files and shots under `$3`.
+# Plays the QA script `$2` in front end `$1`, keeping its files and shots under `$3`, at the
+# harness's own sizes, which the full-height measurement counts on.
 play() {
-    if ! QA_FRONT_END=$1 QA_OUT=$3 scripts/qa/run.sh "$2" "$root/target/debug/review-$1" \
-        >"$3/$1.log" 2>&1; then
+    if ! env -u QA_SIZE -u QA_RESIZE QA_FRONT_END="$1" QA_OUT="$3" scripts/qa/run.sh "$2" \
+        "$root/target/debug/review-$1" >"$3/$1.log" 2>&1; then
         tail -n 20 "$3/$1.log" >&2
         exit 1
     fi
@@ -78,17 +79,26 @@ EOF
 
 # Captures the revision built in `$1` into `$2` and lists its captures in index.md.
 capture() {
-    local built=$1 out=$2 path slug entry name answer rows viewport height launch at
-    local open="launch -C $built/repo --data-dir $built/data"
+    local built=$1 out=$2 path entry name answer rows viewport height launch at listed
+    # The harness splits a launch line at spaces, and the apps run in the checkout, so the paths
+    # it names are the checkout's own.
+    local open="launch -C ${built#"$root"/}/repo --data-dir ${built#"$root"/}/data"
+    local config=${sweep#"$root"/}/config
+    # The files the review shows: the feature branch against its merge base with main.
+    listed=$(git --git-dir "$built/repo" diff --name-only main...feature)
     local -a files=()
-    mapfile -t files < <(git --git-dir "$built/repo" diff --name-only main feature)
+    mapfile -t files <<<"$listed"
+    if [[ -z $listed ]]; then
+        echo "sweep: $built changes no file" >&2
+        exit 1
+    fi
     mkdir -p "$out"
 
     # review-tui first says how many rows each view of each file has.
     : >"$out/measure.qa"
     for path in "${files[@]}"; do
         for entry in "${VIEWS[@]}"; do
-            printf '%s\n' "$open --config $sweep/config/${entry%%:*}.toml main..feature" \
+            printf '%s\n' "$open --config $config/${entry%%:*}.toml main..feature" \
                 "file $path" "state" >>"$out/measure.qa"
         done
     done
@@ -106,21 +116,21 @@ capture() {
     : >"$out/tui.qa"
     local index=0
     for path in "${files[@]}"; do
-        slug=${path//\//-}
-        mkdir -p "$out/$slug"
+        mkdir -p "$out/$path"
         printf '\n### Revision %s: %s\n\n' "${out##*/}" "\`$path\`" >>"$sweep/index.md"
         printf '| View | review-gui | review-tui 80×24 | review-tui full height |\n|---|---|---|---|\n' \
             >>"$sweep/index.md"
         for entry in "${VIEWS[@]}"; do
             name=${entry%%:*}
-            launch="$open --config $sweep/config/$name.toml main..feature"
-            printf '%s\n' "$launch" "file $path" "shot $slug/$name" >>"$out/gui.qa"
-            printf '%s\n' "$launch" "resize 80x24" "file $path" "shot $slug/$name-80x24" \
+            launch="$open --config $config/$name.toml main..feature"
+            printf '%s\n' "$launch" "file $path" "shot $path/$name" >>"$out/gui.qa"
+            printf '%s\n' "$launch" "resize 80x24" "file $path" "shot $path/$name-80x24" \
                 "$launch" "resize ${TUI_WIDTH}x${heights[index]}" "file $path" \
-                "shot $slug/$name-full" >>"$out/tui.qa"
+                "shot $path/$name-full" >>"$out/tui.qa"
             index=$((index + 1))
-            at=${out#"$sweep"/}/$slug/$name
-            printf '| %s | [png](%s.png) | [txt](%s-80x24.txt) · [ansi](%s-80x24.ansi) | [txt](%s-full.txt) · [ansi](%s-full.ansi) |\n' \
+            # Angle brackets keep a destination with spaces one link.
+            at=${out#"$sweep"/}/$path/$name
+            printf '| %s | [png](<%s.png>) | [txt](<%s-80x24.txt>) · [ansi](<%s-80x24.ansi>) | [txt](<%s-full.txt>) · [ansi](<%s-full.ansi>) |\n' \
                 "$name" "$at" "$at" "$at" "$at" "$at" >>"$sweep/index.md"
         done
     done
