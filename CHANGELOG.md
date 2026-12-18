@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.0
+
 - **tmux configuration is highlighted as tmux.** `.tmux.conf`, `tmux.conf` and `.conf` files in a
   `tmux` folder, chezmoi's `dot_tmux.conf` among them, take tmux's grammar in place of Bash's,
   which misread its format strings and keys; the shell commands they run are still Bash.
