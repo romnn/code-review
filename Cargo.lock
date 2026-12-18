@@ -2050,7 +2050,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3770,8 +3770,8 @@ dependencies = [
 
 [[package]]
 name = "illumine"
-version = "0.4.0"
-source = "git+https://github.com/romnn/illumine?tag=v0.4.0#a9b8fbfdd78ab6c1a8b9537579283bf5cd20719a"
+version = "0.4.1"
+source = "git+https://github.com/romnn/illumine?tag=v0.4.1#a14e217899d3cdd2ace9ad42b6ca341b98e23d72"
 dependencies = [
  "cc",
  "illumine-grammar-sources",
@@ -3783,6 +3783,7 @@ dependencies = [
  "ropey 1.6.1",
  "rustix 1.1.6",
  "serde",
+ "strum",
  "syn 3.0.10",
  "syntect",
  "thiserror 2.0.21",
@@ -3794,6 +3795,7 @@ dependencies = [
  "tree-sitter-md",
  "tree-sitter-python",
  "tree-sitter-rust",
+ "tree-sitter-tmux",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "two-face",
@@ -3802,8 +3804,8 @@ dependencies = [
 
 [[package]]
 name = "illumine-grammar-sources"
-version = "0.4.0"
-source = "git+https://github.com/romnn/illumine?tag=v0.4.0#a9b8fbfdd78ab6c1a8b9537579283bf5cd20719a"
+version = "0.4.1"
+source = "git+https://github.com/romnn/illumine?tag=v0.4.1#a14e217899d3cdd2ace9ad42b6ca341b98e23d72"
 dependencies = [
  "regex",
  "rustix 1.1.6",
@@ -6244,7 +6246,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7070,7 +7072,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7992,7 +7994,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8588,6 +8590,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-tmux"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f334524abb0cf9a7777f4bc4cf28194a2535c1ee893ba781ace7baa16603646"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-toml-ng"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8635,9 +8647,9 @@ dependencies = [
 
 [[package]]
 name = "two-face"
-version = "0.5.2+bat-0.26.1"
+version = "0.5.3+bat-0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915be7adc2ff6f4338acbf71f3eda0a146f46003b992a1669c674308610efdac"
+checksum = "8476eba391d01c32d3ef40325aa305a890d797aa57d906d14ac632479ceb22b5"
 dependencies = [
  "serde",
  "serde_derive",
@@ -9657,7 +9669,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

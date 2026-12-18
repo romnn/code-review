@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **tmux configuration is highlighted as tmux.** `.tmux.conf`, `tmux.conf` and `.conf` files in a
+  `tmux` folder, chezmoi's `dot_tmux.conf` among them, take tmux's grammar in place of Bash's,
+  which misread its format strings and keys; the shell commands they run are still Bash.
 - **The selected hunk's place shows under the code.** `hunk 4/9` sits at the code view's
   bottom-left corner, on the status line, whose message moves to the line's right end, so the
   key hints have the whole bottom row. The message no longer repeats what the window shows: it
