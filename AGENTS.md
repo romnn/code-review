@@ -120,6 +120,10 @@ widening a related one.
   and rerun.
   `task screenshots:gallery` renders every theme in every diff style under
   `target/screenshots/gallery/`. Rerun it after a visible change and read the images.
+- `task sweep` captures every revision of every scenario under `tests/scenarios/` in both front
+  ends and every view under `target/sweep/`, with `target/sweep/index.md` setting each
+  scenario's intent, edits and wanted view beside its captures, for judging how readable a
+  change looks.
 - Any front-end change is QA'd interactively: review-gui with the `gui-qa` skill
   (`.agents/skills/gui-qa`, driven by `scripts/qa/session.sh`), review-tui with the `tui-qa` skill
   (`.agents/skills/tui-qa`, off screen and under tmux). Drive the app, read the screens, and fix

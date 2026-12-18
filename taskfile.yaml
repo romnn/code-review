@@ -78,6 +78,11 @@ tasks:
         cmds:
             - scripts/qa/run.sh {{.CLI_ARGS}}
 
+    sweep:
+        desc: "capture every revision of every scenario in tests/scenarios in review-gui and review-tui under target/sweep/, with index.md setting what each should show beside them (needs sway, grim and python3)"
+        cmds:
+            - scripts/qa/sweep.sh {{.CLI_ARGS}}
+
     docs:screenshots:
         desc: "render every screenshot scene of review-gui and review-tui and copy the ones README.md shows into docs/screenshots (needs sway, grim and the mise tools)"
         aliases: [screenshots]

@@ -128,6 +128,26 @@ fn every_scenario_keeps_the_layout_laws() {
     );
 }
 
+/// Builds each revision of every scenario on a demo of its own under `target/scenarios/`, in
+/// `<scenario>/<revision>/repo` and `data` beside it, which `scripts/qa/sweep.sh` opens in the
+/// apps as the range `main..feature`.
+#[test]
+#[ignore = "exports the scenarios for scripts/qa/sweep.sh"]
+fn export_every_scenario() {
+    let target = std::fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target"))
+        .unwrap()
+        .join("scenarios");
+    for scenario in SCENARIOS {
+        let fixture = Path::new(DIRECTORY).join(scenario.name);
+        for index in 0..scenario.revisions.len() {
+            let number = RevisionNumber::new(u32::try_from(index + 1).unwrap()).unwrap();
+            let paths = DemoPaths::under(&target.join(scenario.name).join(number.to_string()));
+            prepare(&paths, &fixture, DemoRequest::Fresh).unwrap();
+            prepare(&paths, &fixture, DemoRequest::UpTo(number)).unwrap();
+        }
+    }
+}
+
 /// What fails in `scenario`: each revision opened in turn on one demo, so revision 1's marks
 /// carry over as they do in the apps, and then that it has no revision more.
 fn checked(scenario: &Scenario) -> Vec<String> {
