@@ -1451,14 +1451,16 @@ mod tests {
     fn glyphs_of_one_character_make_one() {
         let mut shaped = Arc::into_inner(shaped("ab", &[])).unwrap();
         let mut layout = Arc::into_inner(shaped.unwrapped_layout).unwrap();
-        let first = layout.runs[0].glyphs[0].clone();
-        layout.runs[0].glyphs.insert(
+        let mut glyphs = std::mem::take(&mut layout.runs[0].glyphs).into_vec();
+        let first = glyphs[0].clone();
+        glyphs.insert(
             1,
             ShapedGlyph {
                 position: point(px(4.0), px(0.0)),
                 ..first
             },
         );
+        layout.runs[0].glyphs = glyphs.into_iter().collect();
         shaped.unwrapped_layout = Arc::new(layout);
         let laid = laid_out(point(px(0.0), px(0.0)), px(20.0), &[Arc::new(shaped)]);
         let bytes: Vec<Range<usize>> = laid.iter().map(|laid| laid.bytes.clone()).collect();

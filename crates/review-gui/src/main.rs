@@ -175,16 +175,19 @@ fn main() -> eyre::Result<()> {
                     app_id: Some("code-review".to_owned()),
                     ..TitleBar::window_options()
                 },
-                |window, cx| {
+                move |window, cx| {
                     cx.new(|cx| {
                         app::ReviewApp::new(opener, fonts, settings, startup, app_log, window, cx)
                     })
                 },
             );
-            if let Err(err) = window {
-                eprintln!("review-gui: failed to open a window: {err:#}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(err) = window.await {
+                    eprintln!("review-gui: failed to open a window: {err:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
             cx.activate(true);
         });
     // The process ends once the app quits, which would cut the last diagnostics short; a

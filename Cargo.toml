@@ -56,11 +56,9 @@ illumine = { git = "https://github.com/romnn/illumine", tag = "v0.4.1" }
 # gpui-component, gpui-kit-assets and gpui-pre-platform each pin an exact gpui-pre release, which
 # keeps the family on one gpui-pre snapshot, so these caret requirements let an upgrade move the
 # whole family together.
-# gpui-component's optional tree-sitter highlighter stays off: it wants crates.io tree-sitter 0.26,
-# which would conflict (`links = "tree-sitter"`) with the tree-sitter review-core links.
 gpui = { package = "gpui-pre", version = "0.3.16" }
 gpui-platform = { package = "gpui-pre-platform", version = "0.3.16", default-features = false }
-gpui-component = { version = "0.13.0", default-features = false }
+gpui-component = "0.13.0"
 # Hands review-gui the completion of a job that runs on a thread of its own; the version gpui
 # links.
 futures-channel = "0.3.34"
