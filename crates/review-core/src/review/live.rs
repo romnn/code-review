@@ -486,8 +486,9 @@ mod tests {
         };
         let mut tail = LogTail::new(&fresh.dir);
         let events = tail.poll()?;
-        eyre::ensure!(
-            tail.offset() == history.version(),
+        assert_eq!(
+            tail.offset(),
+            history.version(),
             "the log grew since the history was read"
         );
         let live = history

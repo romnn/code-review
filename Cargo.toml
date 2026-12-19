@@ -56,21 +56,22 @@ illumine = { git = "https://github.com/romnn/illumine", tag = "v0.4.1" }
 # gpui-component, gpui-kit-assets and gpui-pre-platform each pin an exact gpui-pre release, which
 # keeps the family on one gpui-pre snapshot, so these caret requirements let an upgrade move the
 # whole family together.
-# gpui-component's optional tree-sitter highlighter stays off: it wants crates.io tree-sitter 0.26,
-# which would conflict (`links = "tree-sitter"`) with the tree-sitter review-core links.
-gpui = { package = "gpui-pre", version = "0.3.9" }
-gpui-platform = { package = "gpui-pre-platform", version = "0.3.9", default-features = false }
-gpui-component = { version = "0.9.0", default-features = false }
+gpui = { package = "gpui-pre", version = "0.3.16" }
+gpui-platform = { package = "gpui-pre-platform", version = "0.3.16", default-features = false }
+gpui-component = "0.13.0"
 # Hands review-gui the completion of a job that runs on a thread of its own; the version gpui
 # links.
 futures-channel = "0.3.34"
 parking_lot = "0.13.0"
+# Derives the lists of an enum's variants, so a list cannot miss a variant added later; the
+# version gpui, illumine and ratatui link.
+strum = { version = "0.28", features = ["derive"] }
 # Fuzzy matching for the file finder.
 nucleo-matcher = "0.3"
 # Watches a reviewed working tree, so the review follows the disk; the version gpui links.
-notify = "8.2.1"
+notify = "9.0.0"
 # A pseudo-terminal for review-tui's tests, which run the app as a terminal would.
-nix = { version = "0.31.3", default-features = false, features = ["poll", "signal", "term"] }
+nix = { version = "0.32.0", default-features = false, features = ["poll", "signal", "term"] }
 # Spans for profiling: without a subscriber, each costs only a check of its callsite.
 tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
 # Writes the spans as a Perfetto trace, for review-tui's `trace` feature. The layer is published
@@ -78,7 +79,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std", "at
 tracing-perfetto = { git = "https://github.com/romnn/tracing-perfetto.git", rev = "75dcd7480704cf6168891fb138c77188627ded7f" }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry", "std"] }
 # The icons gpui-component draws, such as the find bar's clear button.
-gpui-kit-assets = "0.9.0"
+gpui-kit-assets = "0.13.0"
 toml = "1"
 # Reads the versions of a TOML file review-core's data view compares, with the spans of what it
 # reads, and writes choices made in the app back into the configuration, keeping its comments;
@@ -111,11 +112,13 @@ signal-hook = "0.3.18"
 # Draws images with the kitty graphics protocol's Unicode placeholders. review-tui builds each
 # protocol image itself, never through the library's picker, which queries the terminal and
 # changes tmux's settings (ADR 12); its default codecs and Chafa stay off.
-ratatui-image = { version = "11.1.0", default-features = false }
+ratatui-image = { version = "12.0.0", default-features = false }
 
 # CLI dependencies.
 clap = { version = "4.5", features = ["derive", "env"] }
 color-eyre = "0.6"
+# The global allocator of `cr`'s static Linux builds.
+mimalloc = "0.1"
 
 # Test dependencies.
 googletest = "0.14"
@@ -133,33 +136,6 @@ tempfile = "3"
 [patch.crates-io]
 tree-sitter = { git = "https://github.com/romnn/tree-sitter", branch = "main" }
 tree-sitter-language = { git = "https://github.com/romnn/tree-sitter", branch = "main" }
-
-# Carries the December 4 security fixes. Delete these patches when 51.0.1 passes the crates.io cooldown on 2026-12-18.
-cranelift-assembler-x64 = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-assembler-x64-meta = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-bforest = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-bitset = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-codegen-meta = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-codegen-shared = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-control = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-entity = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-frontend = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-isle = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-native = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-cranelift-srcgen = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-pulley-interpreter = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-pulley-macros = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-environ = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-component-util = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-core = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-cranelift = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-fiber = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-jit-debug = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-jit-icache-coherence = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-unwinder = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
-wasmtime-internal-versioned-export-macros = { git = "https://github.com/bytecodealliance/wasmtime", tag = "v51.0.1" }
 
 [workspace.lints.rust]
 warnings = { level = "warn", priority = -1 }
@@ -197,6 +173,10 @@ targets = [
   "x86_64-pc-windows-gnu",
   "aarch64-apple-darwin",
 ]
+
+[workspace.metadata.cargo-fc.subcommands.lint]
+# A warning on any target fails the lint run, while builds and tests keep warnings as warnings.
+pedantic = true
 
 [workspace.metadata.cargo-fc.subcommands.udeps]
 maximal_features = true

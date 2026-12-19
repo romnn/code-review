@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use crate::keys::Keystroke;
 
 /// Where a binding applies: a mode, which owns the keyboard while it is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 pub enum Area {
     /// The file tree.
     Tree,
@@ -39,19 +39,7 @@ pub enum Area {
 
 impl Area {
     /// Every area.
-    pub const ALL: &[Self] = &[
-        Self::Tree,
-        Self::Diff,
-        Self::Buffer,
-        Self::Pages,
-        Self::Find,
-        Self::Overlay,
-        Self::Picker,
-        Self::PickerList,
-        Self::SettingsList,
-        Self::SettingsSearch,
-        Self::Window,
-    ];
+    pub const ALL: &[Self] = <Self as strum::VariantArray>::VARIANTS;
 
     /// The area whose gpui key context is `context`.
     #[must_use]

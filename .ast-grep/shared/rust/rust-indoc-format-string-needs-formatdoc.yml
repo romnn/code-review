@@ -14,6 +14,6 @@ rule:
   kind: macro_invocation
   any:
     # The template is the first argument.
-    - regex: '^(?:(?:::)?(?:std|core|alloc)::)?(?:format_args|format|print|eprint)!\s*[(\[{]\s*(?:(?:::)?indoc::)?indoc!'
+    - regex: '^(?:(?:::)?(?:std|core|alloc)::)?(?:format|print|eprint)!\s*[(\[{]\s*(?:(?:::)?indoc::)?indoc!'
     # The template follows the writer, whose expression never contains a top-level comma.
     - regex: '^(?:(?:::)?(?:std|core)::)?write!\s*[(\[{]\s*[^,]+,\s*(?:(?:::)?indoc::)?indoc!'

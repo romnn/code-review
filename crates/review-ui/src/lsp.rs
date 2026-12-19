@@ -202,47 +202,44 @@ fn kill(mut child: Child) {
     }
     #[cfg(windows)]
     {
-        let killed = Command::new("taskkill")
+        // A failure leaves the server, which killing it below still stops.
+        Command::new("taskkill")
             .args(["/F", "/T", "/PID"])
             .arg(child.id().to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
-        if let Err(err) = killed {
-            // Killing the server below still stops it.
-            drop(err);
+            .status()
+            .ok();
+    }
+    // An error says the process is gone already.
+    child.kill().ok();
+    // An error says it was reaped already.
+    child.wait().ok();
+}
+
+cfg_select! {
+    unix => {
+        /// Whether the server's process exited, without reaping it, so its process group's id
+        /// stays its own.
+        fn exited(child: &mut Child) -> bool {
+            use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            // An error says there is no such child to wait for, which has exited too.
+            !matches!(
+                waitid(WaitId::Pid(Pid::from_child(child)), options),
+                Ok(None)
+            )
         }
     }
-    if let Err(err) = child.kill() {
-        // The process is gone already.
-        drop(err);
+    _ => {
+        /// Whether the server's process exited, reaping it if it did; nothing on Windows signals
+        /// a process tree by an id that could be handed out again.
+        fn exited(child: &mut Child) -> bool {
+            !matches!(child.try_wait(), Ok(None))
+        }
     }
-    if let Err(err) = child.wait() {
-        // It was reaped already.
-        drop(err);
-    }
-}
-
-/// Whether the server's process exited, without reaping it, so its process group's id stays
-/// its own.
-#[cfg(unix)]
-fn exited(child: &mut Child) -> bool {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    // An error says there is no such child to wait for, which has exited too.
-    !matches!(
-        waitid(WaitId::Pid(Pid::from_child(child)), options),
-        Ok(None)
-    )
-}
-
-/// Whether the server's process exited, reaping it if it did; nothing on Windows signals a
-/// process tree by an id that could be handed out again.
-#[cfg(not(unix))]
-fn exited(child: &mut Child) -> bool {
-    !matches!(child.try_wait(), Ok(None))
 }
 
 /// How long a server may take to answer the `initialize` handshake.
@@ -947,10 +944,12 @@ mod tests {
         let (held, go) = (fifo(dir.path(), "held"), fifo(dir.path(), "go"));
         // A child in a session of its own holds `held`; once the server's input ends, the
         // server waits for a line on `go`, then kills the child and exits.
-        let script = r#"setsid sleep 600 3>"$1" & child=$!
+        let script = indoc::indoc! {r#"
+            setsid sleep 600 3>"$1" & child=$!
             cat >/dev/null
             read -r _ <"$2"
-            kill "$child""#;
+            kill "$child"
+        "#};
         let paths = [held.to_str().unwrap(), go.to_str().unwrap()];
         let Launched { mut server, .. } = LanguageServer::stand_in(
             "timeout",
@@ -963,14 +962,15 @@ mod tests {
         let mut left = open_unless_ended(&held, false, process).expect("the server ended");
 
         let stopping = std::thread::spawn(move || stop([server]));
-        // `go` opens once the stop ended the server's input, and the server waits on it.
-        let mut go = open_unless_ended(&go, true, process).expect("the stop killed the server");
-        assert!(
-            !stopping.is_finished(),
-            "the stop did not wait for the exit"
-        );
-        go.write_all(b"\n").unwrap();
-        drop(go);
+        {
+            // `go` opens once the stop ended the server's input, and the server waits on it.
+            let mut go = open_unless_ended(&go, true, process).expect("the stop killed the server");
+            assert!(
+                !stopping.is_finished(),
+                "the stop did not wait for the exit"
+            );
+            go.write_all(b"\n").unwrap();
+        }
         stopping.join().unwrap();
         // The pipe ends once the child is gone.
         let mut written = String::new();

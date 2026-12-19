@@ -103,6 +103,8 @@ impl Pool {
             Lane::Shown => queue.shown.push_back(task),
             Lane::Background => queue.background.push_back(task),
             Lane::Own => {
+                // Its own thread needs nothing from the queue, which other jobs may take.
+                // ast-grep-ignore: no-explicit-drop
                 drop(queue);
                 std::thread::spawn(move || run(task));
                 return;
@@ -240,12 +242,12 @@ mod tests {
         pool.start(Lane::Shown, reports(&sender, "texts"));
         pool.start(Lane::Selected, reports(&sender, "preview"));
         // One worker frees up and runs them one after another, most urgent first.
-        drop(first);
+        first.send(()).unwrap();
         let order: Vec<_> = (0..3)
             .map(|_| ran.recv_timeout(PATIENCE).unwrap())
             .collect();
         assert_eq!(order, ["preview", "texts", "replay"]);
-        drop(second);
+        second.send(()).unwrap();
     }
 
     /// Background work never takes the last worker: with one running, a second waits, while
@@ -261,7 +263,7 @@ mod tests {
         assert_eq!(ran.recv_timeout(PATIENCE).unwrap(), "preview");
         // The second background job cannot have started: only the first's end lets it.
         assert!(lookups.try_recv().is_err());
-        drop(replay);
+        replay.send(()).unwrap();
         assert_eq!(lookups.recv_timeout(PATIENCE).unwrap(), "lookup");
     }
 

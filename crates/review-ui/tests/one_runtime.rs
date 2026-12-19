@@ -26,12 +26,11 @@ fn metadata() -> eyre::Result<Value> {
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()?;
-    if !output.status.success() {
-        eyre::bail!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    assert!(
+        output.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 

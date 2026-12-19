@@ -107,7 +107,7 @@ fn renamed_file_keeps_reviewed_chunks() -> eyre::Result<()> {
         .iter()
         .filter(|unit| unit.unit.chunk().is_some())
         .collect();
-    assert_that!(chunks.len(), eq(2));
+    assert_that!(chunks, len(eq(2)));
     assert!(
         chunks
             .iter()
@@ -150,7 +150,7 @@ fn a_chunk_reviewed_in_a_rename_reopens_without_it() -> eyre::Result<()> {
         .iter()
         .filter(|unit| unit.unit.chunk().is_some())
         .collect();
-    assert_that!(chunks.len(), eq(1));
+    assert_that!(chunks, len(eq(1)));
     assert!(
         chunks
             .iter()
@@ -763,7 +763,7 @@ fn an_ascii_pdf_is_one_unit_and_a_mark_on_its_text_reopens() -> eyre::Result<()>
     analysis["format"] = (review_core::analysis::ANALYSIS_FORMAT - 1).into();
     std::fs::write(&cached, serde_json::to_vec(&analysis)?)?;
     let units = summaries(&repo.review()?.history()?, revision)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert_that!(units[0].unit.kind, eq(&UnitKind::File(FileUnit::Binary)));
     assert_that!(units[0].state, eq(UnitState::New));
     Ok(())
@@ -837,7 +837,7 @@ fn review_state_survives_an_analysis_format_bump() -> eyre::Result<()> {
         .iter()
         .filter(|unit| unit.unit.chunk().is_some())
         .collect();
-    assert_that!(chunks.len(), eq(2));
+    assert_that!(chunks, len(eq(2)));
     let marked: Vec<_> = units
         .iter()
         .filter(|unit| unit.unit.chunk().is_none() || unit.id == chunks[0].id)

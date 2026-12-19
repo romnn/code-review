@@ -174,6 +174,7 @@ impl Drop for FetchRepo {
     fn drop(&mut self) {
         // Every command that ran in it has exited; a repository left behind only takes space.
         if let Err(err) = std::fs::remove_dir_all(self.private.path()) {
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
     }

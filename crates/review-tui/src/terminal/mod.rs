@@ -837,12 +837,14 @@ mod signals {
 }
 
 /// Panics, to check that the terminal comes back after a panic.
-#[expect(
-    clippy::panic,
-    reason = "a panic on purpose, which the hidden check flag asks for"
-)]
 fn panic_on_purpose() -> ! {
-    panic!("a panic on purpose after the first frame");
+    #[expect(
+        clippy::panic,
+        reason = "a panic on purpose, which the hidden check flag asks for"
+    )]
+    {
+        panic!("a panic on purpose after the first frame");
+    }
 }
 
 #[cfg(test)]

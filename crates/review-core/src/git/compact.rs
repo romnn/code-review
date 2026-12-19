@@ -28,6 +28,7 @@ const COMPACTED: &str = "compacted";
 
 /// Where a compaction stands, for a test to cut it short there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::EnumIter))]
 pub(crate) enum Step {
     /// The new pack is written in its own directory; nothing is installed.
     Staged,
@@ -210,44 +211,54 @@ fn install(from: &Path, to: &Path) -> Result<(), Error> {
         .open(from)
         .and_then(|file| file.sync_all())
         .map_err(|source| Error::io("sync", from, source))?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
+    rename(from, to)
+}
 
-        use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        };
+cfg_select! {
+    windows => {
+        /// Moves the file `from` to `to`, replacing any file there, with the move itself on disk.
+        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+            use std::os::windows::ffi::OsStrExt as _;
 
-        // Extended-length, as `std::fs::rename` passes them, so a path past `MAX_PATH` moves.
-        let wide = |path: &Path| -> Result<Vec<u16>, Error> {
-            let absolute =
-                std::path::absolute(path).map_err(|source| Error::io("resolve", path, source))?;
-            let absolute: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-            let mut extended = extended_length(&absolute);
-            extended.push(0);
-            Ok(extended)
-        };
-        let from_wide = wide(from)?;
-        let to_wide = wide(to)?;
-        // SAFETY: both are NUL-terminated wide strings that live through the call.
-        #[expect(
-            unsafe_code,
-            reason = "std has no way to rename a file through to the disk"
-        )]
-        let moved = unsafe {
-            MoveFileExW(
-                from_wide.as_ptr(),
-                to_wide.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if moved == 0 {
-            return Err(Error::io("move", from, std::io::Error::last_os_error()));
+            use windows_sys::Win32::Storage::FileSystem::{
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            };
+
+            // Extended-length, as `std::fs::rename` passes them, so a path past `MAX_PATH` moves.
+            let wide = |path: &Path| -> Result<Vec<u16>, Error> {
+                let absolute = std::path::absolute(path)
+                    .map_err(|source| Error::io("resolve", path, source))?;
+                let absolute: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+                let mut extended = extended_length(&absolute);
+                extended.push(0);
+                Ok(extended)
+            };
+            let from_wide = wide(from)?;
+            let to_wide = wide(to)?;
+            // SAFETY: both are NUL-terminated wide strings that live through the call.
+            #[expect(
+                unsafe_code,
+                reason = "std has no way to rename a file through to the disk"
+            )]
+            let moved = unsafe {
+                MoveFileExW(
+                    from_wide.as_ptr(),
+                    to_wide.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            if moved == 0 {
+                return Err(Error::io("move", from, std::io::Error::last_os_error()));
+            }
+            Ok(())
         }
-        Ok(())
     }
-    #[cfg(not(windows))]
-    std::fs::rename(from, to).map_err(|source| Error::io("move", from, source))
+    _ => {
+        /// Moves the file `from` to `to`, replacing any file there.
+        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+            std::fs::rename(from, to).map_err(|source| Error::io("move", from, source))
+        }
+    }
 }
 
 /// `absolute`, an absolute Windows path in UTF-16, as an extended-length one, which Windows

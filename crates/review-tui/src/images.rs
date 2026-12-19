@@ -445,8 +445,10 @@ fn place(part: Part) -> Option<Placed> {
         filter,
     ));
     let (protocol, upload) = match want.graphics {
+        // Sent in the escape sequence, not through shared memory, which only a query of the
+        // terminal could tell it reads.
         Graphics::Kitty { tmux } => (
-            Protocol::Kitty(Kitty::new(resized, want.cells, id, tmux, false).ok()?),
+            Protocol::Kitty(Kitty::new(resized, want.cells, id, tmux, false, false).ok()?),
             Some(Upload { id, tmux }),
         ),
         Graphics::Iterm2 => (

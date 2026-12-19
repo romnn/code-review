@@ -932,10 +932,6 @@ mod tests {
         let second_base = ObjectId::parse(&git(second.path(), &["rev-parse", "HEAD"])?)?;
         let index = SharedBaseIndex::default();
         let mut first_blobs = LazyBlobs::new(&first_repo);
-        let borrowed = index
-            .get_or_build(&first_base, &mut first_blobs, &|_| false)?
-            .ok_or_else(|| eyre::eyre!("missing first index"))?;
-
         let scope = BaseScope {
             base: &second_base,
             index: Some(&index),
@@ -944,17 +940,20 @@ mod tests {
         };
         let units = units("", CODE);
         let mut second_blobs = LazyBlobs::new(&second_repo);
-        let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &[], &units)?;
-        assert!(matches!(evidence.origins, CopyOrigins::Scanned(_)));
-        let copies = evidence.copies(&units, &[], |_| Vec::new(), &|| false)?;
-        assert_eq!(copies.len(), 1);
-        assert_eq!(copies[0].origin.path, "second.txt");
-        let still_kept = index
-            .get_or_build(&first_base, &mut first_blobs, &|_| false)?
-            .ok_or_else(|| eyre::eyre!("missing borrowed index"))?;
-        assert!(Arc::ptr_eq(&borrowed, &still_kept));
-        drop(still_kept);
-        drop(borrowed);
+        {
+            let borrowed = index
+                .get_or_build(&first_base, &mut first_blobs, &|_| false)?
+                .ok_or_else(|| eyre::eyre!("missing first index"))?;
+            let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &[], &units)?;
+            assert!(matches!(evidence.origins, CopyOrigins::Scanned(_)));
+            let copies = evidence.copies(&units, &[], |_| Vec::new(), &|| false)?;
+            assert_eq!(copies.len(), 1);
+            assert_eq!(copies[0].origin.path, "second.txt");
+            let still_kept = index
+                .get_or_build(&first_base, &mut first_blobs, &|_| false)?
+                .ok_or_else(|| eyre::eyre!("missing borrowed index"))?;
+            assert!(Arc::ptr_eq(&borrowed, &still_kept));
+        }
 
         let evidence = BaseLines::scan(&scope, &mut second_blobs, &[], &[], &units)?;
         assert!(matches!(evidence.origins, CopyOrigins::Indexed(_)));

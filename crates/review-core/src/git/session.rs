@@ -3,7 +3,9 @@
 //! `git diff-tree --stdin` lookahead windows.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use super::{DiffRenames, LazyBlobReader, RawChange, Repo};
 use crate::error::Error;
@@ -26,11 +28,7 @@ pub(crate) struct TreeMap {
 impl TreeMap {
     /// Returns the cached root tree OID of `snapshot`, if known.
     pub(crate) fn cached(&self, snapshot: &ObjectId) -> Option<ObjectId> {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(snapshot)
-            .cloned()
+        self.entries.lock().get(snapshot).cloned()
     }
 
     /// Resolves and memoizes the immutable root tree OID of `snapshot`.
@@ -45,7 +43,7 @@ impl TreeMap {
 
     /// Records a resolved `snapshot -> tree` mapping, clearing the map when full.
     pub(crate) fn remember(&self, snapshot: ObjectId, tree: ObjectId) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.entries.lock();
         if entries.len() >= TREE_MAP_LIMIT && !entries.contains_key(&snapshot) {
             entries.clear();
         }

@@ -504,6 +504,7 @@ impl Model {
             });
             // Done with the rows the place was taken on, so rewrapping below changes the rows in
             // place rather than copying them.
+            // ast-grep-ignore: no-explicit-drop
             drop(before);
             let rows = self.scroll_rows(frame::List::Diff);
             self.diff_scroll.jump(frame::clamp(

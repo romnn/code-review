@@ -52,7 +52,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
+
+use parking_lot::{Condvar, Mutex};
 
 use crate::analysis::build::{
     BoundedPrepare, CachedFile, FileEvidenceKey, PreparedAnalysis, SharedEvidenceCache,
@@ -165,10 +167,14 @@ impl BudgetCharge {
         if actual > self.bytes {
             let delta = actual - self.bytes;
             let now = self.budget.live.fetch_add(delta, Ordering::AcqRel) + delta;
-            #[cfg(test)]
-            self.budget.peak.fetch_max(now, Ordering::AcqRel);
-            #[cfg(not(test))]
-            let _ = now;
+            cfg_select! {
+                test => {
+                    self.budget.peak.fetch_max(now, Ordering::AcqRel);
+                }
+                _ => {
+                    let _ = now;
+                }
+            }
         } else if self.bytes > actual {
             let delta = self.bytes - actual;
             self.budget.live.fetch_sub(delta, Ordering::AcqRel);
@@ -339,11 +345,7 @@ impl FileExecutor {
     }
 
     fn submit(&self, task: FileTask) {
-        let mut queue = self
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.shared.queue.lock();
         queue.tasks.push_back(task);
         self.shared.wake.notify_one();
     }
@@ -353,11 +355,7 @@ impl Drop for FileExecutor {
     fn drop(&mut self) {
         self.shared.cancelled.store(true, Ordering::Release);
         {
-            let mut queue = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut queue = self.shared.queue.lock();
             queue.shutdown = true;
             queue.tasks.clear();
             self.shared.wake.notify_all();
@@ -372,7 +370,7 @@ fn worker_loop(repo: &Repo, shared: &Arc<ExecutorShared>) {
     let mut blobs = LazyBlobReader::new(repo);
     loop {
         let task = {
-            let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut queue = shared.queue.lock();
             loop {
                 if queue.shutdown {
                     return;
@@ -380,10 +378,7 @@ fn worker_loop(repo: &Repo, shared: &Arc<ExecutorShared>) {
                 if let Some(task) = queue.tasks.pop_front() {
                     break task;
                 }
-                queue = shared
-                    .wake
-                    .wait(queue)
-                    .unwrap_or_else(PoisonError::into_inner);
+                shared.wake.wait(&mut queue);
             }
         };
         if shared.cancelled.load(Ordering::Acquire) || task.discarded.load(Ordering::Acquire) {
@@ -416,6 +411,7 @@ fn worker_loop(repo: &Repo, shared: &Arc<ExecutorShared>) {
         charge.reconcile(actual_bytes);
         // Release the unreconciled in-flight slot only after `charge` reflects the actual
         // retained payload so new admissions see the reconciled total.
+        // ast-grep-ignore: no-explicit-drop
         drop(in_flight);
         #[cfg(test)]
         let retained_guard = retained.map(|tracker| tracker.track(actual_bytes));
@@ -508,7 +504,6 @@ impl FilePool<'_> {
                 return false;
             };
             let Some(charge) = self.budget.try_reserve(bytes) else {
-                drop(in_flight);
                 return false;
             };
             if self.executor.is_none() {
@@ -516,19 +511,13 @@ impl FilePool<'_> {
                     self.executor = Some(started);
                 } else {
                     self.executor_failed = true;
-                    drop(charge);
-                    drop(in_flight);
                     return false;
                 }
             }
             let Some(pool) = self.executor.as_ref() else {
-                drop(charge);
-                drop(in_flight);
                 return false;
             };
             let Some(QueuedFile::Pending { key, .. }) = slot.take() else {
-                drop(charge);
-                drop(in_flight);
                 *next_unsubmitted += 1;
                 continue;
             };
@@ -765,6 +754,8 @@ impl<'a> ReplaySession<'a> {
         );
         active_files.discarded.store(true, Ordering::Release);
         drop(active_files.prep_charge.take());
+        // The revision's queued files and their charges go before more lookahead is admitted.
+        // ast-grep-ignore: no-explicit-drop
         drop(active_files);
         self.untrack_keys(queued_keys);
         if draft.is_ok() {
@@ -815,8 +806,13 @@ impl<'a> ReplaySession<'a> {
                     #[cfg(test)]
                     retained,
                 } = done;
+                // The charge goes before more files are admitted under the budget.
                 #[cfg(test)]
-                drop(retained);
+                {
+                    // ast-grep-ignore: no-explicit-drop
+                    drop(retained);
+                }
+                // ast-grep-ignore: no-explicit-drop
                 drop(charge);
                 if result.is_ok() {
                     let all_admitted = self.admit_active_files(active);
@@ -895,10 +891,10 @@ impl<'a> ReplaySession<'a> {
             self.git.restore_diff_tree(base, head, changes);
             return false;
         };
-        #[cfg(test)]
-        let attr_limit = self.attr_stdout_limit;
-        #[cfg(not(test))]
-        let attr_limit = MAX_BOUNDED_STDOUT_BYTES;
+        let attr_limit = cfg_select! {
+            test => self.attr_stdout_limit,
+            _ => MAX_BOUNDED_STDOUT_BYTES,
+        };
         match try_prepare_analysis_bounded(
             &self.pool.repo,
             &base,
@@ -921,14 +917,14 @@ impl<'a> ReplaySession<'a> {
                 true
             }
             BoundedPrepare::Deferred(changes) => {
+                // The deferred preparation's charge goes before anything else is reserved.
+                // ast-grep-ignore: no-explicit-drop
                 drop(prep_charge);
                 self.git.restore_diff_tree(base, head, changes);
                 self.deferred_prepare = Some(next_idx);
                 #[cfg(test)]
                 if let Some(log) = &self.deferred_log {
-                    log.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(next_idx);
+                    log.lock().push(next_idx);
                 }
                 false
             }
@@ -1277,18 +1273,19 @@ mod tests {
             base: base.as_str().to_owned(),
             head: head3.as_str().to_owned(),
         };
-        let review = Review::open(data.path(), repo.clone(), target.clone())?;
-        for head in [&head1, &head2, &head3] {
-            review.record_revision(RevisionInput {
-                base: base.clone(),
-                head: head.clone(),
-                target: None,
-                merge_bases: Vec::new(),
-            })?;
-        }
+        let archive = {
+            let review = Review::open(data.path(), repo.clone(), target.clone())?;
+            for head in [&head1, &head2, &head3] {
+                review.record_revision(RevisionInput {
+                    base: base.clone(),
+                    head: head.clone(),
+                    target: None,
+                    merge_bases: Vec::new(),
+                })?;
+            }
+            review.dir.archive()
+        };
         // Remove the blob while no review has the archive open: Windows cannot delete a mapped pack.
-        let archive = review.dir.archive();
-        drop(review);
         delete_archive_blob(&archive, &missing_oid)?;
 
         let review = Review::open(data.path(), repo, target)?;
@@ -1644,6 +1641,7 @@ mod tests {
         started.wait();
         // Simulate caller skipping the revision (disk hit) while the worker is still computing.
         discarded.store(true, Ordering::Release);
+        // ast-grep-ignore: no-explicit-drop
         drop(rx);
         assert_eq!(
             budget.live_bytes(),
@@ -1651,6 +1649,8 @@ mod tests {
             "charge must remain live while worker is still running"
         );
         release.wait();
+        // Shutting the executor down joins the worker, which drops the result and its charge.
+        // ast-grep-ignore: no-explicit-drop
         drop(executor);
         assert_eq!(
             budget.live_bytes(),
@@ -1789,30 +1789,31 @@ mod tests {
         clear_analysis_cache(&review)?;
 
         // Measure one file's pre-start estimate vs actual retained `CachedFile` bytes directly.
-        let mut git = review.git_session();
-        let sample_prepared = prepare_analysis(
-            &mut git,
-            &fixture.pairs[0].0,
-            &fixture.pairs[0].1,
-            review.alignment,
-        )?;
-        let sample_key = sample_prepared.keys()[0].clone();
-        let mut check = LazyBatchCheck::new(review.archive.repo());
-        let oids: Vec<&ObjectId> = [&sample_key.change().old, &sample_key.change().new]
-            .into_iter()
-            .flatten()
-            .map(|side| &side.oid)
-            .collect();
-        let sizes = check.blob_sizes(&oids);
-        let prestart_bytes = file_job_charge(&sample_key, &sizes);
-        let sample_file = compute_file_with(&sample_key, git.blobs(), None, false)?;
-        let actual_one_file = file_entry_bytes(&sample_key, &sample_file);
-        assert!(
-            actual_one_file > prestart_bytes * 4,
-            "expected tab fixture to expand >4x past pre-start estimate ({prestart_bytes} -> {actual_one_file})"
-        );
-        drop(check);
-        drop(git);
+        let actual_one_file = {
+            let mut git = review.git_session();
+            let sample_prepared = prepare_analysis(
+                &mut git,
+                &fixture.pairs[0].0,
+                &fixture.pairs[0].1,
+                review.alignment,
+            )?;
+            let sample_key = sample_prepared.keys()[0].clone();
+            let mut check = LazyBatchCheck::new(review.archive.repo());
+            let oids: Vec<&ObjectId> = [&sample_key.change().old, &sample_key.change().new]
+                .into_iter()
+                .flatten()
+                .map(|side| &side.oid)
+                .collect();
+            let sizes = check.blob_sizes(&oids);
+            let prestart_bytes = file_job_charge(&sample_key, &sizes);
+            let sample_file = compute_file_with(&sample_key, git.blobs(), None, false)?;
+            let actual_one_file = file_entry_bytes(&sample_key, &sample_file);
+            assert!(
+                actual_one_file > prestart_bytes * 4,
+                "expected tab fixture to expand >4x past pre-start estimate ({prestart_bytes} -> {actual_one_file})"
+            );
+            actual_one_file
+        };
 
         let mut tail = LogTail::new(&review.dir);
         let events = tail.poll()?;
@@ -2022,10 +2023,7 @@ mod tests {
         )?;
 
         assert_eq!(parallel, serial);
-        let deferred_revs = deferred
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let deferred_revs = deferred.lock().clone();
         assert_eq!(
             deferred_revs,
             vec![2],

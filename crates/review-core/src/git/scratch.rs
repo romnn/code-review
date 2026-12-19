@@ -298,6 +298,7 @@ impl Drop for Scratch {
         // Every command that ran here has exited, so nothing holds its files open; a directory
         // left behind only takes space.
         if let Err(err) = std::fs::remove_dir_all(self.repo.git_dir()) {
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
     }

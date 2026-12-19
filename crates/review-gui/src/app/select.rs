@@ -374,35 +374,36 @@ impl ReviewApp {
         canvas(
             move |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    let mut around = this.around.borrow_mut();
-                    around.retain(|_, row| row.finish());
-                    let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
-                    let shown: Vec<_> = panes
-                        .map(|pane| {
-                            let mut placed: Vec<(&usize, &mut AroundRow)> = around
-                                .iter_mut()
-                                .filter(|((at, _), _)| *at == pane)
-                                .map(|((_, key), row)| (key, row))
-                                .collect();
-                            placed.sort_unstable_by_key(|&(key, _)| *key);
-                            let first = placed.first().map_or(0, |&(key, _)| *key);
-                            let mut rows = Vec::new();
-                            for (index, (key, shown)) in placed.into_iter().enumerate() {
-                                shown.row = if pane == Pane::Diff {
-                                    *key
-                                } else {
-                                    first + index
-                                };
-                                rows.resize(shown.row - first, DrawnRow::default());
-                                rows.push(DrawnRow {
-                                    text: shown.text.clone(),
-                                    value: shown.value(),
-                                });
-                            }
-                            (pane, DrawnText { first, rows })
-                        })
-                        .collect();
-                    drop(around);
+                    let shown: Vec<_> = {
+                        let mut around = this.around.borrow_mut();
+                        around.retain(|_, row| row.finish());
+                        let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
+                        panes
+                            .map(|pane| {
+                                let mut placed: Vec<(&usize, &mut AroundRow)> = around
+                                    .iter_mut()
+                                    .filter(|((at, _), _)| *at == pane)
+                                    .map(|((_, key), row)| (key, row))
+                                    .collect();
+                                placed.sort_unstable_by_key(|&(key, _)| *key);
+                                let first = placed.first().map_or(0, |&(key, _)| *key);
+                                let mut rows = Vec::new();
+                                for (index, (key, shown)) in placed.into_iter().enumerate() {
+                                    shown.row = if pane == Pane::Diff {
+                                        *key
+                                    } else {
+                                        first + index
+                                    };
+                                    rows.resize(shown.row - first, DrawnRow::default());
+                                    rows.push(DrawnRow {
+                                        text: shown.text.clone(),
+                                        value: shown.value(),
+                                    });
+                                }
+                                (pane, DrawnText { first, rows })
+                            })
+                            .collect()
+                    };
                     let Updated { value, effects } = this.driver.update(|model| {
                         shown.into_iter().fold(false, |dropped, (pane, rows)| {
                             model.show_text(pane, rows) || dropped
@@ -1450,14 +1451,16 @@ mod tests {
     fn glyphs_of_one_character_make_one() {
         let mut shaped = Arc::into_inner(shaped("ab", &[])).unwrap();
         let mut layout = Arc::into_inner(shaped.unwrapped_layout).unwrap();
-        let first = layout.runs[0].glyphs[0].clone();
-        layout.runs[0].glyphs.insert(
+        let mut glyphs = std::mem::take(&mut layout.runs[0].glyphs).into_vec();
+        let first = glyphs[0].clone();
+        glyphs.insert(
             1,
             ShapedGlyph {
                 position: point(px(4.0), px(0.0)),
                 ..first
             },
         );
+        layout.runs[0].glyphs = glyphs.into_iter().collect();
         shaped.unwrapped_layout = Arc::new(layout);
         let laid = laid_out(point(px(0.0), px(0.0)), px(20.0), &[Arc::new(shaped)]);
         let bytes: Vec<Range<usize>> = laid.iter().map(|laid| laid.bytes.clone()).collect();

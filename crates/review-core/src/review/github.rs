@@ -582,12 +582,13 @@ mod tests {
             .ok_or_else(|| color_eyre::eyre::eyre!("missing PR refs"))?;
         assert_eq!(listed.head.as_str(), head);
         assert_eq!(listed.target.as_str(), target);
-        let fetched = refs.fetch(&repo, scratch.path())?;
-        assert_eq!(fetched.tips.head.as_str(), head);
-        assert_eq!(fetched.tips.target.as_str(), target);
-        assert_eq!(state()?, before);
-        assert!(!clone.path().join(".git/FETCH_HEAD").exists());
-        drop(fetched);
+        {
+            let fetched = refs.fetch(&repo, scratch.path())?;
+            assert_eq!(fetched.tips.head.as_str(), head);
+            assert_eq!(fetched.tips.target.as_str(), target);
+            assert_eq!(state()?, before);
+            assert!(!clone.path().join(".git/FETCH_HEAD").exists());
+        }
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
         Ok(())
     }

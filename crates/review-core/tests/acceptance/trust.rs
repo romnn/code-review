@@ -68,7 +68,7 @@ fn only_the_checkout_holds_trust() -> eyre::Result<()> {
     assert_that!(holder.trusted()?, eq(true));
     let reopened = Review::load(repo.data_dir(), checkout.key())?;
     assert_that!(reopened.trusted()?, eq(true));
-    assert_that!(reopened.history()?.revisions().len(), eq(0));
+    assert_that!(reopened.history()?.revisions(), is_empty());
     checkout.set_trusted(false)?;
     assert_that!(holder.trusted()?, eq(false));
     Ok(())

@@ -29,7 +29,7 @@ fn git(repo: &Path, args: &[&str]) -> eyre::Result<()> {
         .args(args)
         .envs(GIT_ENV)
         .status()?;
-    eyre::ensure!(status.success(), "git {} failed", args.join(" "));
+    assert!(status.success(), "git {} failed", args.join(" "));
     Ok(())
 }
 
@@ -51,7 +51,7 @@ fn cr(repo: &Path, data: &Path, args: &[&str]) -> eyre::Result<String> {
         .envs(GIT_ENV)
         .output()
         .wrap_err("failed to run cr")?;
-    eyre::ensure!(
+    assert!(
         output.status.success(),
         "cr {} failed: {}",
         args.join(" "),
@@ -73,7 +73,7 @@ fn cr_fails(repo: &Path, data: &Path, args: &[&str]) -> eyre::Result<String> {
         .envs(GIT_ENV)
         .output()
         .wrap_err("failed to run cr")?;
-    eyre::ensure!(
+    assert!(
         !output.status.success(),
         "cr {} succeeded: {}",
         args.join(" "),
@@ -260,7 +260,7 @@ fn drop_removes_a_review_whose_checkout_is_gone() -> eyre::Result<()> {
     std::fs::write(repo.join("lib.rs"), FEATURE_LIB)?;
     git(repo, &["commit", "--quiet", "--all", "-m", "feature"])?;
     let key = open_range(repo, data)?;
-    drop(repo_dir);
+    repo_dir.close()?;
 
     let dropped = cr_json(elsewhere.path(), data, &["drop", &key])?;
     assert_eq!(dropped["dropped"], key.as_str());
@@ -716,15 +716,20 @@ fn mark_file_covers_a_file_or_directory() -> eyre::Result<()> {
     assert_eq!(status["total"]["new"], 1);
 
     // A path without changes fails instead of marking nothing.
-    assert!(
-        cr_in(
-            repo,
-            data,
+    cr_fails(
+        repo,
+        data,
+        &[
+            "mark",
+            "--file",
+            "docs",
+            "--revision",
+            "1",
+            "seen",
+            "--review",
             &key,
-            &["mark", "--file", "docs", "--revision", "1", "seen"]
-        )
-        .is_err()
-    );
+        ],
+    )?;
     Ok(())
 }
 
@@ -771,7 +776,7 @@ fn commands_use_the_demo_directory() -> eyre::Result<()> {
         .envs(GIT_ENV)
         .output()
         .wrap_err("failed to run cr")?;
-    eyre::ensure!(
+    assert!(
         output.status.success(),
         "cr failed: {}",
         String::from_utf8_lossy(&output.stderr)
@@ -1090,7 +1095,7 @@ fn cr_run_from_elsewhere_reads_only_the_checkout() -> eyre::Result<()> {
         .env_remove("CODE_REVIEW_CONFIG")
         .envs(GIT_ENV)
         .output()?;
-    eyre::ensure!(
+    assert!(
         output.status.success(),
         "cr show failed: {}",
         String::from_utf8_lossy(&output.stderr)

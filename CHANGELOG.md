@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The static Linux builds allocate with mimalloc.** The `cr` binaries in the archives without
+  `_gnu` in their names use mimalloc in place of musl's own allocator, which serializes
+  allocations across threads.
+
 ## v0.4.0
 
 - **tmux configuration is highlighted as tmux.** `.tmux.conf`, `tmux.conf` and `.conf` files in a

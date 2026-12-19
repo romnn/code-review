@@ -202,6 +202,7 @@ fn a_long_review_moves_into_its_archive_losing_nothing() -> eyre::Result<()> {
     // The first open after the upgrade has the review to itself.
     let (dir, key) = (review.dir().clone(), review.key().clone());
     let archive = review.snapshots().git_dir().to_path_buf();
+    // ast-grep-ignore: no-explicit-drop
     drop(review);
 
     expect_that!(test.review()?.history()?, eq(&recorded));

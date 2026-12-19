@@ -213,11 +213,11 @@ fn approving_splices_exactly_the_approved_bytes() -> eyre::Result<()> {
     repo.write("ending.txt", ending.replace("b\n", "B\n").trim_end())?;
     repo.commit("edits")?;
     let second = refresh(&review)?;
-    let history = review.history()?;
-    let units = summaries(&history, second)?;
-    let notes = find(&units, "four")?.id;
-    let endings = find(&units, "B\n")?.id;
-    drop(history);
+    let (notes, endings) = {
+        let history = review.history()?;
+        let units = summaries(&history, second)?;
+        (find(&units, "four")?.id, find(&units, "B\n")?.id)
+    };
 
     // An insertion, a line-ending change and a deletion at the end; the deletion goes first.
     assert_that!(
@@ -233,7 +233,7 @@ fn approving_splices_exactly_the_approved_bytes() -> eyre::Result<()> {
     };
     assert_that!(delta.before, eq(kept));
     let left = delta.runs();
-    assert_that!(left.len(), eq(2));
+    assert_that!(left, len(eq(2)));
     assert_that!(left[1].removed, eq("four\n"));
     assert_that!(left[1].added, eq("four\r\n"));
 
@@ -360,7 +360,7 @@ fn a_refused_approval_records_no_capture() -> eyre::Result<()> {
         review.approve_run(&view, &change),
         err(matches_pattern!(Error::ChangedSinceShown { .. }))
     );
-    assert_that!(review.history()?.revisions().len(), eq(1));
+    assert_that!(review.history()?.revisions(), len(eq(1)));
     Ok(())
 }
 
@@ -388,24 +388,25 @@ fn a_partial_approval_carries_and_never_approves_by_equality() -> eyre::Result<(
     repo.commit("edit the approved place")?;
     let fourth = refresh(&review)?;
     let edited = block_unit(&review, fourth)?;
-    let history = review.history()?;
-    let view = history.view(fourth)?;
-    let Some(SinceReviewed::Delta(delta)) = view.since_reviewed(edited)? else {
-        return Err(eyre::eyre!("expected a delta"));
-    };
-    let edits: Vec<(&str, &str)> = delta
-        .runs()
-        .iter()
-        .map(|run| (run.removed, run.added))
-        .collect();
-    assert_that!(
-        edits,
-        elements_are![
-            eq(&("const ITEM_5: u32 = 500;\n", "const ITEM_5: u32 = 501;\n")),
-            eq(&("const ITEM_25: u32 = 25;\n", "const ITEM_25: u32 = 2500;\n"))
-        ]
-    );
-    drop(history);
+    {
+        let history = review.history()?;
+        let view = history.view(fourth)?;
+        let Some(SinceReviewed::Delta(delta)) = view.since_reviewed(edited)? else {
+            return Err(eyre::eyre!("expected a delta"));
+        };
+        let edits: Vec<(&str, &str)> = delta
+            .runs()
+            .iter()
+            .map(|run| (run.removed, run.added))
+            .collect();
+        assert_that!(
+            edits,
+            elements_are![
+                eq(&("const ITEM_5: u32 = 500;\n", "const ITEM_5: u32 = 501;\n")),
+                eq(&("const ITEM_25: u32 = 25;\n", "const ITEM_25: u32 = 2500;\n"))
+            ]
+        );
+    }
 
     // The head returns to exactly the approved text: it shows whole and stays open.
     repo.write("src/lib.rs", &with_block(&[(5, "500")])?)?;

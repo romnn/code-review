@@ -1664,14 +1664,16 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
     let superseded = || input.seq.load(Ordering::Relaxed) != input.expected_seq;
     // Without a watch, or with one that could not watch every directory since it started,
     // nothing says a capture overlapped a change, so it looks twice.
-    let watch = parts.watch.lock().started().cloned();
-    let trouble = watch
-        .as_ref()
-        .filter(|_| input.rewalk)
-        .and_then(|watch| watch.rewalk().err())
-        .map(|err| causes(&err));
-    let confirm = watch.as_ref().is_none_or(|watch| !watch.covers_all());
-    drop(watch);
+    let (trouble, confirm) = {
+        let watch = parts.watch.lock().started().cloned();
+        let trouble = watch
+            .as_ref()
+            .filter(|_| input.rewalk)
+            .and_then(|watch| watch.rewalk().err())
+            .map(|err| causes(&err));
+        let confirm = watch.as_ref().is_none_or(|watch| !watch.covers_all());
+        (trouble, confirm)
+    };
     if superseded() {
         return Err(Missed::Superseded);
     }

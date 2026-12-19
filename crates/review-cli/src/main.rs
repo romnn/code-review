@@ -11,6 +11,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use color_eyre::eyre;
 
+// musl's own allocator serializes allocations across threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Review large diffs and pull requests hunk by hunk, across pushes and force-pushes.
 ///
 /// Without a command, opens the review in the terminal app; the commands drive the same reviews

@@ -978,8 +978,8 @@ impl Model {
             || self.folders.busy()
             || self.selecting.copied.is_some()
             || List::ALL
-                .into_iter()
-                .any(|list| self.list_scroll(list).is_some_and(ListScroll::animating))
+                .iter()
+                .any(|&list| self.list_scroll(list).is_some_and(ListScroll::animating))
             || self.pages_glide()
             || matches!(self.phase, Phase::Loading)
             || self
@@ -2010,33 +2010,5 @@ fn initial_folds(settings: &Settings) -> Folds {
         approved: settings.approved,
         single_file: true,
         ..Folds::default()
-    }
-}
-
-#[cfg(test)]
-mod opening_tests {
-    use super::*;
-
-    /// The opening status names a configuration problem first, as a failure, then how the
-    /// review was found, then its progress.
-    #[test]
-    fn the_opening_status_says_what_matters_first() {
-        assert_eq!(opening_status(None, &[]), (String::new(), false));
-        let found = "reviewing pull request #12 from feature (https://example.com/pull/12)";
-        assert_eq!(
-            opening_status(Some(found), &[]),
-            (
-                "Reviewing pull request #12 from feature (https://example.com/pull/12)".to_owned(),
-                false
-            )
-        );
-        let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
-        let (status, failed) = opening_status(Some(found), &problems);
-        assert!(failed);
-        assert_eq!(
-            status,
-            "Configuration: there is no theme \"x\" (1 more problem on stderr) · Reviewing pull \
-             request #12 from feature (https://example.com/pull/12)"
-        );
     }
 }

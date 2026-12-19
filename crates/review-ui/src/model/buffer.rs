@@ -975,23 +975,25 @@ fn find_definition(
         line: cursor.row,
         character: lsp::utf16_column(line, cursor.col.min(line.len())),
     };
-    let client = asked
-        .servers
-        .admit(asked.epoch, command.program, asked.trusted, || {
-            LanguageServer::launch(command, root).map_err(|err| err.to_string())
-        })?;
-    let initialized = client.lock().initialize(root);
-    let shaken = initialized.is_ok();
-    let answered = initialized.and_then(|()| {
-        client
-            .lock()
-            .definition(file, text, position, DEFINITION_DEADLINE)
-    });
-    let ended = matches!(answered, Err(LspError::Io(_) | LspError::Protocol(_)));
-    if !shaken || ended {
-        asked.servers.retire(command.program, &client);
-    }
-    drop(client);
+    let answered = {
+        let client = asked
+            .servers
+            .admit(asked.epoch, command.program, asked.trusted, || {
+                LanguageServer::launch(command, root).map_err(|err| err.to_string())
+            })?;
+        let initialized = client.lock().initialize(root);
+        let shaken = initialized.is_ok();
+        let answered = initialized.and_then(|()| {
+            client
+                .lock()
+                .definition(file, text, position, DEFINITION_DEADLINE)
+        });
+        let ended = matches!(answered, Err(LspError::Io(_) | LspError::Protocol(_)));
+        if !shaken || ended {
+            asked.servers.retire(command.program, &client);
+        }
+        answered
+    };
     match asked.servers.guard(asked.trusted) {
         Guarded::Read(reading) if !reading.trust.granted() => {
             return Err(Unanswered::Denied(reading.generation));

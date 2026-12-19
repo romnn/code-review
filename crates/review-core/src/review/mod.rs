@@ -408,21 +408,22 @@ impl Review {
             target,
         };
         let open = move || {
-            // Two first opens of colliding targets must not both find no metadata and both
-            // write.
-            let lock =
-                tracing::info_span!("review_lock").in_scope(|| LockGuard::acquire(&dir.lock()))?;
-            let stored = store::read_json::<ReviewMeta>(&dir.meta())?;
-            if let Some(stored) = &stored
-                && stored.target != meta.target
-            {
-                return Err(Error::KeyConflict(meta.key.as_str().to_owned()));
-            }
-            if stored.as_ref() != Some(&meta) {
-                store::write_json_atomic(&dir.meta(), &meta, "review metadata")?;
-            }
-            let opened = Self::open_archive(&dir, &repo, &lock)?;
-            drop(lock);
+            let opened = {
+                // Two first opens of colliding targets must not both find no metadata and both
+                // write.
+                let lock = tracing::info_span!("review_lock")
+                    .in_scope(|| LockGuard::acquire(&dir.lock()))?;
+                let stored = store::read_json::<ReviewMeta>(&dir.meta())?;
+                if let Some(stored) = &stored
+                    && stored.target != meta.target
+                {
+                    return Err(Error::KeyConflict(meta.key.as_str().to_owned()));
+                }
+                if stored.as_ref() != Some(&meta) {
+                    store::write_json_atomic(&dir.meta(), &meta, "review metadata")?;
+                }
+                Self::open_archive(&dir, &repo, &lock)?
+            };
             Self::opened(dir.clone(), repo.clone(), meta.clone(), opened)
         };
         // A review a drop takes meanwhile is made anew.
@@ -491,9 +492,10 @@ impl Review {
             if matches!(meta.target, ReviewTarget::Checkout { .. }) {
                 clone::ensure_clone_id(dir.data_dir(), &repo)?;
             }
-            let lock = LockGuard::acquire(&dir.lock())?;
-            let opened = Self::open_archive(&dir, &repo, &lock)?;
-            drop(lock);
+            let opened = {
+                let lock = LockGuard::acquire(&dir.lock())?;
+                Self::open_archive(&dir, &repo, &lock)?
+            };
             Self::opened(dir, repo, meta, opened)
         };
         if !stored.meta().exists() {
@@ -1194,7 +1196,11 @@ impl Review {
                 pull_request: meta.pull_request,
             },
         )?;
+        // The log closes and the review's lock goes before the analysis is published, which
+        // needs neither.
+        // ast-grep-ignore: no-explicit-drop
         drop(log);
+        // ast-grep-ignore: no-explicit-drop
         drop(lock);
         if let Some(analysis) = analysis.sealed() {
             self.publish(analysis);
@@ -1906,14 +1912,15 @@ impl Review {
                 }))
             })
             .collect::<Result<Vec<_>, Error>>()?;
-        let lock = LockGuard::acquire(&self.dir.lock())?;
-        let mut log = self.open_log(&lock, Some(view.history()))?;
-        let recorded = self.settle(&mut log, view, true)?;
-        for event in events {
-            log.append(event)?;
-        }
-        drop(log);
-        drop(lock);
+        let recorded = {
+            let lock = LockGuard::acquire(&self.dir.lock())?;
+            let mut log = self.open_log(&lock, Some(view.history()))?;
+            let recorded = self.settle(&mut log, view, true)?;
+            for event in events {
+                log.append(event)?;
+            }
+            recorded
+        };
         self.published(view, recorded);
         Ok(())
     }
@@ -1993,7 +2000,11 @@ impl Review {
             })
         };
         log.append(event)?;
+        // The log closes and the review's lock goes before the analysis is published, which
+        // needs neither.
+        // ast-grep-ignore: no-explicit-drop
         drop(log);
+        // ast-grep-ignore: no-explicit-drop
         drop(lock);
         self.published(view, recorded);
         Ok(())
@@ -2058,12 +2069,13 @@ impl Review {
             text: text.to_owned(),
             at: store::now_seconds(),
         });
-        let lock = LockGuard::acquire(&self.dir.lock())?;
-        let mut log = self.open_log(&lock, Some(view.history()))?;
-        let recorded = self.settle(&mut log, view, false)?;
-        log.append(event)?;
-        drop(log);
-        drop(lock);
+        let recorded = {
+            let lock = LockGuard::acquire(&self.dir.lock())?;
+            let mut log = self.open_log(&lock, Some(view.history()))?;
+            let recorded = self.settle(&mut log, view, false)?;
+            log.append(event)?;
+            recorded
+        };
         self.published(view, recorded);
         Ok(())
     }
@@ -2324,16 +2336,17 @@ mod tests {
             target: None,
             merge_bases: Vec::new(),
         };
-        let review = Review::open(data_temp.path(), repo.clone(), target.clone())?;
-        review.record_revision(snapshot(&c1, &c2))?;
-        review.record_revision(snapshot(&c2, &c3))?;
-        review.record_revision(snapshot(&c1_tree, &c3))?;
+        {
+            let review = Review::open(data_temp.path(), repo.clone(), target.clone())?;
+            review.record_revision(snapshot(&c1, &c2))?;
+            review.record_revision(snapshot(&c2, &c3))?;
+            review.record_revision(snapshot(&c1_tree, &c3))?;
 
-        let analysis_dir = review.dir.root().join("analysis");
-        if analysis_dir.exists() {
-            std::fs::remove_dir_all(&analysis_dir)?;
+            let analysis_dir = review.dir.root().join("analysis");
+            if analysis_dir.exists() {
+                std::fs::remove_dir_all(&analysis_dir)?;
+            }
         }
-        drop(review);
 
         let cold_review = Review::open(data_temp.path(), repo.clone(), target)?;
         let history = cold_review.history()?;

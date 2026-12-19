@@ -40,6 +40,8 @@ impl Review {
         let evicted = tracing::info_span!("evict_caches")
             .in_scope(|| cache::evict(dir.data_dir(), cache::BUDGET));
         if let Err(err) = evicted {
+            // What eviction cannot remove now, a later open does.
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
         let Some(mut lease) = Lease::open(dir)? else {
@@ -48,8 +50,12 @@ impl Review {
         if lease.try_exclusive()? {
             let maintained = open().and_then(|review| maintain(dir, &review.archive, review.limit));
             if let Err(err) = maintained {
+                // What maintenance cannot do is left for a later open.
+                // ast-grep-ignore: no-explicit-drop
                 drop(err);
             }
+            // The lease is let go before it is taken again, shared.
+            // ast-grep-ignore: no-explicit-drop
             drop(lease);
             between();
             let Some(reopened) = Lease::open(dir)? else {
@@ -95,6 +101,7 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
         for review in store::entries(&dropped)? {
             // A drop removing its review meanwhile may remove the same files.
             if let Err(err) = store::remove_read_only(&review) {
+                // ast-grep-ignore: no-explicit-drop
                 drop(err);
             }
         }
@@ -260,9 +267,10 @@ impl Review {
         let aside = dropped.join(crate::random::hex(12));
         std::fs::rename(dir.root(), &aside).map_err(|err| Error::io("move", dir.root(), err))?;
         if let Err(err) = store::remove_read_only(&aside) {
+            // A later open's maintenance removes what is left in `dropped/`.
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
-        drop(lease);
         Ok(())
     }
 }
@@ -281,6 +289,7 @@ pub(super) mod tests {
 
     use color_eyre::eyre;
     use indoc::writedoc;
+    use strum::IntoEnumIterator as _;
     use tempfile::TempDir;
 
     use super::*;
@@ -381,6 +390,7 @@ pub(super) mod tests {
         fn reopened(self) -> eyre::Result<(TempDir, TempDir, Review)> {
             let Self { repo, data, review } = self;
             let key = review.key().clone();
+            // ast-grep-ignore: no-explicit-drop
             drop(review);
             let review = Review::load(data.path(), &key)?;
             Ok((repo, data, review))
@@ -463,7 +473,7 @@ pub(super) mod tests {
     /// has the review to itself removes what it left.
     #[test]
     fn a_compaction_cut_short_anywhere_loses_nothing() -> eyre::Result<()> {
-        for cut in [Step::Staged, Step::Installed, Step::Removed] {
+        for cut in Step::iter() {
             let recorded = Recorded::new(3)?;
             let review = &recorded.review;
             let history = review.history()?;
@@ -677,6 +687,8 @@ pub(super) mod tests {
         let Recorded { repo, data, review } = Recorded::new(1)?;
         let key = review.key().clone();
         let root = review.dir.root().to_path_buf();
+        // A review still open would refuse the drop for being in use.
+        // ast-grep-ignore: no-explicit-drop
         drop(review);
         let outside = tempfile::tempdir()?;
         std::fs::rename(data.path().join("reviews"), outside.path().join("reviews"))?;
@@ -686,7 +698,7 @@ pub(super) mod tests {
         assert!(Review::remove(data.path(), &key).is_err());
         assert!(root.exists());
         assert_eq!(files(outside.path())?, before);
-        drop(repo);
+        repo.close()?;
         Ok(())
     }
 
@@ -807,11 +819,14 @@ pub(super) mod tests {
 
         let rules = recorded.review.ignore_rules();
         let reader = recorded.review.snapshots().blob_reader()?;
+        // Each holder in turn lets go of the review.
         assert!(in_use());
         drop(recorded.review);
         assert!(in_use());
+        // ast-grep-ignore: no-explicit-drop
         drop(rules);
         assert!(in_use());
+        // ast-grep-ignore: no-explicit-drop
         drop(reader);
         Review::remove(&data, &key)?;
         assert!(!root.exists());
@@ -866,6 +881,8 @@ pub(super) mod tests {
             std::fs::create_dir_all(data.join("dropped"))?;
             std::fs::rename(dir.root(), data.join("dropped/aside"))?;
             store::remove_read_only(&data.join("dropped/aside"))?;
+            // The drop finishes and lets the open and the load go on.
+            // ast-grep-ignore: no-explicit-drop
             drop(lease);
             eyre::Ok((loading.join(), opening.join()))
         })?;
@@ -889,6 +906,8 @@ pub(super) mod tests {
     fn a_drop_while_an_open_hands_over_its_lease_is_caught() -> eyre::Result<()> {
         let Recorded { repo, data, review } = Recorded::new(1)?;
         let key = review.key().clone();
+        // A review still open would refuse the drop for being in use.
+        // ast-grep-ignore: no-explicit-drop
         drop(review);
         let drop_it = || Review::remove(data.path(), &key).expect("the drop runs");
 

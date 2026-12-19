@@ -291,7 +291,7 @@ fn options(app: &Model) -> Vec<Entry> {
         keywords: String::new(),
         choice,
     };
-    let densities = Density::ALL.into_iter().map(|density| {
+    let densities = Density::ALL.iter().map(|&density| {
         let detail = match density {
             Density::Compact => "tight, no blank rows",
             Density::Normal => "a blank row around hunks, gaps and notes",

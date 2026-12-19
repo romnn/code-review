@@ -233,7 +233,9 @@ pub fn file_header(
                 Piece::new(removed, palette.removed_sign),
             ]
         }),
-        meter: row.meter.then(|| header_meter(model, palette, approved, units)),
+        meter: row
+            .meter
+            .then(|| header_meter(model, palette, approved, units)),
     })
 }
 

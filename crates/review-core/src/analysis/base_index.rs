@@ -3,9 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::mem::size_of;
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+
+use parking_lot::Mutex;
 
 use super::build::LazyBlobs;
 use super::copies::{BaseLine, LineId, MAX_ANCHOR_OCCURRENCES, OriginFile, lines, text};
@@ -69,7 +71,7 @@ impl BuildSlot<'_> {
     fn install(mut self, kept: Kept) {
         if let Some(slot) = self.0.take() {
             let kept = Box::new(kept);
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Kept(kept);
+            *slot.lock() = Slot::Kept(kept);
         }
     }
 }
@@ -77,7 +79,7 @@ impl BuildSlot<'_> {
 impl Drop for BuildSlot<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.0.take() {
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Slot::Empty;
+            *slot.lock() = Slot::Empty;
         }
     }
 }
@@ -93,7 +95,7 @@ impl SharedBaseIndex {
 
     #[cfg(test)]
     pub(super) fn charged_bytes(&self) -> Option<usize> {
-        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = self.slot.lock();
         let Slot::Kept(kept) = &*slot else {
             return None;
         };
@@ -117,7 +119,7 @@ impl SharedBaseIndex {
 
     #[cfg(test)]
     pub(super) fn summary_reads(&self) -> Option<usize> {
-        let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = self.slot.lock();
         let Slot::Kept(kept) = &*slot else {
             return None;
         };
@@ -126,13 +128,13 @@ impl SharedBaseIndex {
 
     #[cfg(test)]
     pub(super) fn while_locked<T>(&self, work: impl FnOnce() -> T) -> T {
-        let _slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let _slot = self.slot.lock();
         work()
     }
 
     #[cfg(test)]
     pub(super) fn lock_is_free(&self) -> bool {
-        self.slot.try_lock().is_ok()
+        self.slot.try_lock().is_some()
     }
 
     /// Returns the shared bounded `snapshot -> tree` map for replay and live completion.
@@ -153,35 +155,33 @@ impl SharedBaseIndex {
         base_obsolete: &dyn Fn(&ObjectId) -> bool,
     ) -> Result<Option<Arc<BaseIndex>>, Error> {
         let tree = self.tree_of(blobs.repo(), base)?;
-        let mut slot = match self.slot.try_lock() {
-            Ok(slot) => slot,
-            Err(TryLockError::WouldBlock) => {
+        // The slot is reserved for the build, and its lock released before any Git work.
+        let previous = {
+            let Some(mut slot) = self.slot.try_lock() else {
                 #[cfg(test)]
                 self.contentions.fetch_add(1, Ordering::Relaxed);
                 return Ok(None);
-            }
-            Err(TryLockError::Poisoned(err)) => err.into_inner(),
-        };
-        match &*slot {
-            Slot::Building => return Ok(None),
-            Slot::Kept(kept) if kept.tree == tree => {
-                return Ok(kept.index.as_ref().map(Arc::clone));
-            }
-            Slot::Empty | Slot::Kept(_) => {}
-        }
-        let previous = match std::mem::replace(&mut *slot, Slot::Building) {
-            Slot::Kept(mut kept) => match kept.index.take().map(Arc::try_unwrap) {
-                Some(Ok(index)) => Some(index),
-                Some(Err(index)) => {
-                    kept.index = Some(index);
-                    *slot = Slot::Kept(kept);
-                    return Ok(None);
+            };
+            match &*slot {
+                Slot::Building => return Ok(None),
+                Slot::Kept(kept) if kept.tree == tree => {
+                    return Ok(kept.index.as_ref().map(Arc::clone));
                 }
-                None => None,
-            },
-            Slot::Empty | Slot::Building => None,
+                Slot::Empty | Slot::Kept(_) => {}
+            }
+            match std::mem::replace(&mut *slot, Slot::Building) {
+                Slot::Kept(mut kept) => match kept.index.take().map(Arc::try_unwrap) {
+                    Some(Ok(index)) => Some(index),
+                    Some(Err(index)) => {
+                        kept.index = Some(index);
+                        *slot = Slot::Kept(kept);
+                        return Ok(None);
+                    }
+                    None => None,
+                },
+                Slot::Empty | Slot::Building => None,
+            }
         };
-        drop(slot);
         let building = BuildSlot(Some(&self.slot));
         let previous = previous.map(|index| index.catalog);
         let reused_catalog = previous.is_some();

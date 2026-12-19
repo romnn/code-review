@@ -106,12 +106,12 @@ fn analyzes_fifty_thousand_line_diff_quickly() -> eyre::Result<()> {
         "analyzed {changed_lines} changed lines in {} units in {elapsed:?}",
         analysis.units.len()
     );
-    eyre::ensure!(
+    assert!(
         changed_lines >= 50_000,
         "only {changed_lines} changed lines"
     );
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -151,13 +151,13 @@ fn links_a_shifted_fifty_thousand_line_diff_quickly() -> eyre::Result<()> {
         "linked {} units, {unchanged} unchanged, in {elapsed:?}",
         older.units.len()
     );
-    eyre::ensure!(
+    assert!(
         unchanged + 25 >= older.units.len(),
         "only {unchanged} of {} units unchanged",
         older.units.len()
     );
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -237,19 +237,15 @@ fn analyzes_many_repeated_moved_blocks_quickly() -> eyre::Result<()> {
         analysis.units.len(),
         analysis.moves.len()
     );
-    eyre::ensure!(
+    assert!(
         changed_lines >= 15_000,
         "only {changed_lines} changed lines"
     );
     // Every function is found as a move, so detection stayed within its bounds rather than
     // giving up on the revision.
-    eyre::ensure!(
-        analysis.moves.len() == 1_000,
-        "{} moves",
-        analysis.moves.len()
-    );
+    assert_eq!(analysis.moves.len(), 1_000);
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -309,13 +305,9 @@ fn analyzes_many_records_moved_in_reverse_quickly() -> eyre::Result<()> {
         "analyzed {RECORDS} records moved in reverse with {} moves in {elapsed:?}",
         analysis.moves.len()
     );
-    eyre::ensure!(
-        analysis.moves.len() == RECORDS,
-        "{} moves",
-        analysis.moves.len()
-    );
+    assert_eq!(analysis.moves.len(), RECORDS);
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -388,9 +380,9 @@ fn analyzes_a_move_with_many_duplicated_records_quickly() -> eyre::Result<()> {
         "analyzed 20 duplicated records with {} moves in {elapsed:?}",
         analysis.moves.len()
     );
-    eyre::ensure!(analysis.moves.len() == 1, "{} moves", analysis.moves.len());
+    assert_eq!(analysis.moves.len(), 1);
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -447,19 +439,13 @@ fn analyze_edited_records(
 #[ignore = "performance budget; run in release mode"]
 fn analyzes_eight_thousand_edited_records_quickly() -> eyre::Result<()> {
     let (control, _) = analyze_edited_records(2, 19, 0)?;
-    eyre::ensure!(
-        control == 1,
-        "expected one move in the smaller fixture, found {control}"
-    );
+    assert_eq!(control, 1, "moves in the smaller fixture");
     let (moves, elapsed) = analyze_edited_records(8_000, 19, 0)?;
     println!("analyzed 8000 edited records with {moves} moves in {elapsed:?}");
-    eyre::ensure!(
-        moves == 0,
-        "generation should exhaust its budget, found {moves} moves"
-    );
+    assert_eq!(moves, 0, "generation should exhaust its budget");
     // Most of the time goes to diffing 160,000 lines, which move detection does not own.
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(6), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -495,12 +481,9 @@ fn selects_fifty_thousand_disjoint_copies_quickly() -> eyre::Result<()> {
     let elapsed = started.elapsed();
     let copies = analysis.copies.len();
     println!("analyzed {copies} disjoint copies in {elapsed:?}");
-    eyre::ensure!(
-        copies == RECORDS,
-        "found {copies} copies, expected {RECORDS}"
-    );
+    assert_eq!(copies, RECORDS);
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -515,7 +498,7 @@ fn analyzes_records_after_a_million_blank_lines_quickly() -> eyre::Result<()> {
     let (moves, elapsed) = analyze_edited_records(1_000, 3, 1_000_000)?;
     println!("analyzed 1000 records after a million blank lines with {moves} moves in {elapsed:?}");
     if cfg!(not(debug_assertions)) {
-        eyre::ensure!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
     Ok(())
 }
@@ -578,6 +561,8 @@ fn recaptures_a_large_base_with_and_without_a_warm_index() -> eyre::Result<()> {
         capture(&cold)?.history.current_view()?.diff().copies.len(),
         1
     );
+    // The cold review is let go and opened anew, so its base index starts cold.
+    // ast-grep-ignore: no-explicit-drop
     drop(cold);
 
     let cold = open("cold")?;

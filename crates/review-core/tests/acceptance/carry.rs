@@ -48,7 +48,7 @@ fn force_push_carry_over() -> eyre::Result<()> {
 
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(3));
+    assert_that!(units, len(eq(3)));
     assert!(is_reviewed(find(&units, "100")?.state));
     assert!(is_reviewed(find(&units, "800")?.state));
     let amended = find(&units, "555")?;
@@ -157,7 +157,7 @@ fn duplicate_edit_is_new() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.view(second)?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(2));
+    assert_that!(units, len(eq(2)));
     // Units are in position order: the copy in f2 comes first.
     let [copy, original] = units.as_slice() else {
         return Err(eyre::eyre!("expected two units"));
@@ -397,7 +397,7 @@ fn ambiguous_renames_reopen() -> eyre::Result<()> {
     let second = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(2));
+    assert_that!(units, len(eq(2)));
     assert!(
         units.iter().all(|unit| !is_reviewed(unit.state)),
         "{units:#?}"
@@ -431,7 +431,7 @@ fn base_rename_reopens() -> eyre::Result<()> {
     let second = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(
         matches!(units[0].state, UnitState::ChangedSinceReviewed { .. }),
         "{units:#?}"
@@ -473,7 +473,7 @@ fn indistinguishable_repeated_edit_reopens() -> eyre::Result<()> {
         .iter()
         .filter(|unit| unit.added.contains("c(1);"))
         .collect();
-    assert_that!(repeated.len(), eq(2));
+    assert_that!(repeated, len(eq(2)));
     assert!(
         repeated.iter().all(|unit| !is_reviewed(unit.state)),
         "{repeated:#?}"
@@ -525,7 +525,7 @@ fn changed_base_line_far_above_keeps_review() -> eyre::Result<()> {
     let second = refresh(&review)?;
 
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(is_reviewed(find(&units, "let value = 70;")?.state));
     Ok(())
 }
@@ -581,7 +581,7 @@ fn an_edit_that_followed_moved_comments_stays_open() -> eyre::Result<()> {
     let second = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     let unit = find(&units, "new();")?;
     assert!(
         matches!(unit.state, UnitState::ChangedSinceReviewed { .. }),
@@ -656,7 +656,7 @@ fn an_edit_merged_into_an_upstream_copy_stays_open() -> eyre::Result<()> {
     repo.commit("the merge put the edit into g")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(!is_reviewed(find(&units, "new();")?.state), "{units:#?}");
     Ok(())
 }
@@ -710,7 +710,7 @@ fn changelog_insertion_keeps_review_after_base_prepends_entries() -> eyre::Resul
     repo.commit("rebased PR prepends the same entry")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(is_reviewed(find(&units, "Reviewed entry")?.state));
     Ok(())
 }
@@ -758,7 +758,7 @@ fn markdown_items_keep_review_after_base_appends_items() -> eyre::Result<()> {
     repo.commit("rebased")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(is_reviewed(find(&units, "ADR-0005")?.state), "{units:#?}");
     Ok(())
 }
@@ -950,7 +950,7 @@ fn duplicated_base_context_reopens() -> eyre::Result<()> {
     repo.commit("rebased PR edits one copy")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(!is_reviewed(find(&units, "new value")?.state));
     Ok(())
 }
@@ -993,7 +993,7 @@ fn shared_gap_does_not_move_an_approved_attribute_to_another_test() -> eyre::Res
     repo.commit("rebase attaches the attribute to the upstream test")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(!is_reviewed(find(&units, "#[ignore]")?.state));
     Ok(())
 }
@@ -1024,7 +1024,7 @@ fn base_change_in_another_file_keeps_repeated_edits() -> eyre::Result<()> {
 
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(2));
+    assert_that!(units, len(eq(2)));
     assert!(
         units
             .iter()
@@ -1065,7 +1065,7 @@ fn committing_the_captured_tree_keeps_everything() -> eyre::Result<()> {
     assert_that!(records[1].head, not(eq(&records[0].head)));
 
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(3));
+    assert_that!(units, len(eq(3)));
     assert!(
         units.iter().all(|unit| is_reviewed(unit.state)),
         "{units:#?}"
@@ -1099,7 +1099,7 @@ fn head_rename_of_identical_added_files_does_not_carry() -> eyre::Result<()> {
         let unit = found
             .next()
             .ok_or_else(|| eyre::eyre!("no unit in {path}"))?;
-        eyre::ensure!(found.next().is_none(), "several units in {path}");
+        assert!(found.next().is_none(), "several units in {path}");
         Ok(unit.state)
     };
     assert!(!is_reviewed(state_of("c.rs")?), "{units:#?}");
@@ -1133,7 +1133,7 @@ fn mode_only_unit_with_another_blob_does_not_carry() -> eyre::Result<()> {
 
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert_that!(
         units[0].unit.kind,
         eq(&review_core::analysis::UnitKind::File(
@@ -1267,7 +1267,7 @@ fn merged_chunks_reopen_and_notes_keep_provenance() -> eyre::Result<()> {
     mark_all(&review, first, MarkVerdict::Seen)?;
     let history = review.history()?;
     let units = summaries(&history, first)?;
-    assert_that!(units.len(), eq(2));
+    assert_that!(units, len(eq(2)));
     let noted_unit = find(&units, "let value = 10;")?.id;
     review.note(&history.view(first)?, noted_unit, "why ten?")?;
 
@@ -1288,10 +1288,10 @@ fn merged_chunks_reopen_and_notes_keep_provenance() -> eyre::Result<()> {
     let second = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     assert!(!is_reviewed(units[0].state), "{:?}", units[0].state);
     let notes = history.view(second)?.notes();
-    assert_that!(notes.len(), eq(1));
+    assert_that!(notes, len(eq(1)));
     assert_that!(notes[0].written_on, eq(noted_unit));
     assert_that!(notes[0].text.as_str(), eq("why ten?"));
     assert_that!(
@@ -1330,7 +1330,7 @@ fn split_chunk_reopens() -> eyre::Result<()> {
     mark_all(&review, first, MarkVerdict::Seen)?;
     let history = review.history()?;
     let units = summaries(&history, first)?;
-    assert_that!(units.len(), eq(1));
+    assert_that!(units, len(eq(1)));
     review.note(&history.view(first)?, units[0].id, "check this")?;
 
     repo.write(
@@ -1341,7 +1341,7 @@ fn split_chunk_reopens() -> eyre::Result<()> {
     let second = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, second)?;
-    assert_that!(units.len(), eq(2));
+    assert_that!(units, len(eq(2)));
     assert!(
         units.iter().all(|unit| !is_reviewed(unit.state)),
         "{units:#?}"
@@ -1399,7 +1399,7 @@ fn units_beside_an_insertion_keep_their_marks_when_the_file_changes() -> eyre::R
     let review = repo.review()?;
     let first = refresh(&review)?;
     let units = summaries(&review.history()?, first)?;
-    assert_that!(units.len(), eq(3));
+    assert_that!(units, len(eq(3)));
     mark_all(&review, first, MarkVerdict::Accepted)?;
 
     repo.write(
@@ -1409,7 +1409,7 @@ fn units_beside_an_insertion_keep_their_marks_when_the_file_changes() -> eyre::R
     repo.commit("edit tail")?;
     let second = refresh(&review)?;
     let units = summaries(&review.history()?, second)?;
-    assert_that!(units.len(), eq(4));
+    assert_that!(units, len(eq(4)));
     assert!(
         units
             .iter()
@@ -1706,7 +1706,7 @@ fn approved_code_moved_with_its_context_needs_review() -> eyre::Result<()> {
     // The guard's removed lines now remove it from `extracted`.
     let units = summaries(&review.history()?, second)?;
     let removals: Vec<_> = units.iter().filter(|unit| unit.added.is_empty()).collect();
-    assert_that!(removals.len(), eq(2));
+    assert_that!(removals, len(eq(2)));
     for unit in removals {
         assert!(
             !is_reviewed(unit.state),

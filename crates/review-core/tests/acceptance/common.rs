@@ -140,6 +140,9 @@ pub fn git_in(directory: &Path, args: &[&str]) -> eyre::Result<String> {
         .output()
         .wrap_err_with(|| format!("failed to run git {}", args.join(" ")))?;
     if !output.status.success() {
+        // Tests check that git fails, such as `cat-file -e` on a collected object, through this
+        // error.
+        // ast-grep-ignore: no-eyre-bail-assertion-in-test-files
         eyre::bail!(
             "git {} failed: {}",
             args.join(" "),
@@ -237,7 +240,7 @@ pub fn find<'a>(units: &'a [UnitSummary], needle: &str) -> eyre::Result<&'a Unit
     let first = found
         .next()
         .ok_or_else(|| eyre::eyre!("no unit contains {needle:?}"))?;
-    eyre::ensure!(found.next().is_none(), "several units contain {needle:?}");
+    assert!(found.next().is_none(), "several units contain {needle:?}");
     Ok(first)
 }
 

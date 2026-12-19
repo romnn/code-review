@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 imara-diff.workspace = true
 indoc.workspace = true
+parking_lot.workspace = true
 rayon.workspace = true
 saphyr-parser.workspace = true
 serde.workspace = true
@@ -38,6 +39,7 @@ windows-sys.workspace = true
 [dev-dependencies]
 color-eyre.workspace = true
 googletest.workspace = true
+strum.workspace = true
 tempfile.workspace = true
 
 [lints]

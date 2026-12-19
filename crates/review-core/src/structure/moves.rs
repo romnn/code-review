@@ -871,7 +871,7 @@ mod tests {
             values.sort_by_key(|bytes| bytes.start);
             for pair in values.windows(2) {
                 if let [before, after] = pair {
-                    eyre::ensure!(before.end <= after.start, "{before:?} shows twice");
+                    assert!(before.end <= after.start, "{before:?} shows twice");
                 }
             }
             for edit in &diff.edits {
@@ -911,7 +911,7 @@ mod tests {
             }
             for token in &document.tokens {
                 if changed.iter().any(|bytes| contains(bytes, token)) {
-                    eyre::ensure!(
+                    assert!(
                         covered.iter().any(|bytes| contains(bytes, token)),
                         "the changed token {:?} at {token:?} shows nowhere",
                         document.source.get(token.clone())

@@ -220,14 +220,16 @@ impl Running {
 
 /// Kills `child` and, on Unix, the rest of the process group it leads, then reaps it.
 fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The child leads its process group, so the group's id is the child's.
-        let group = rustix::process::Pid::from_child(child);
-        rustix::process::kill_process_group(group, rustix::process::Signal::KILL).ok();
+    cfg_select! {
+        unix => {
+            // The child leads its process group, so the group's id is the child's.
+            let group = rustix::process::Pid::from_child(child);
+            rustix::process::kill_process_group(group, rustix::process::Signal::KILL).ok();
+        }
+        _ => {
+            child.kill().ok();
+        }
     }
-    #[cfg(not(unix))]
-    child.kill().ok();
     child.wait().ok();
 }
 
