@@ -116,6 +116,8 @@ ratatui-image = { version = "11.1.0", default-features = false }
 # CLI dependencies.
 clap = { version = "4.5", features = ["derive", "env"] }
 color-eyre = "0.6"
+# The global allocator of `cr`'s static Linux builds.
+mimalloc = "0.1"
 
 # Test dependencies.
 googletest = "0.14"
