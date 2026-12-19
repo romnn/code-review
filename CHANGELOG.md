@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **The static Linux builds allocate with mimalloc.** The `cr` binaries in the archives without
-  `_gnu` in their names use mimalloc in place of musl's own allocator, which serializes every
-  allocation and holds on to freed memory.
+  `_gnu` in their names use mimalloc in place of musl's own allocator, which serializes
+  allocations across threads.
 
 ## v0.4.0
 
