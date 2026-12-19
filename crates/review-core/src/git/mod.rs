@@ -1572,6 +1572,8 @@ impl Repo {
                 .saturating_add(1);
             let read_res = stdout.by_ref().take(cap).read_to_end(&mut out);
             let exceeded = read_res.is_ok() && out.len() > max_stdout_bytes;
+            // Closing stdout stops a git that writes past the cap.
+            // ast-grep-ignore: no-explicit-drop
             drop(stdout);
             if exceeded || read_res.is_err() {
                 drop(child.kill());
@@ -1810,14 +1812,12 @@ fn kept_env(name: &OsStr, private: bool) -> bool {
 /// `bytes` as an `OsString`: exactly on Unix, where any bytes are, and as UTF-8 elsewhere,
 /// where git's own output is.
 fn os_string(bytes: &[u8]) -> OsString {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        OsStr::from_bytes(bytes).to_owned()
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8_lossy(bytes).into_owned().into()
+    cfg_select! {
+        unix => {
+            use std::os::unix::ffi::OsStrExt as _;
+            OsStr::from_bytes(bytes).to_owned()
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned().into(),
     }
 }
 

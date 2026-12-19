@@ -90,7 +90,7 @@ pub(crate) fn ensure_clone_id(data_dir: &Path, repo: &Repo) -> Result<ObjectId, 
         clones,
         file,
     } = locate(data_dir, repo)?;
-    let lock = LockGuard::acquire(&clones.join("bindings.lock"))?;
+    let _lock = LockGuard::acquire(&clones.join("bindings.lock"))?;
     let id = match store::read_json::<Binding>(&file)? {
         Some(bound) if bound.common_dir == common_dir => {
             if bound.identity.is_none() {
@@ -112,7 +112,6 @@ pub(crate) fn ensure_clone_id(data_dir: &Path, repo: &Repo) -> Result<ObjectId, 
         identity: None,
     };
     store::write_json_atomic(&file, &binding, "clone identity")?;
-    drop(lock);
     Ok(id)
 }
 

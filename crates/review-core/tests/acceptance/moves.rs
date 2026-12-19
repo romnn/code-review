@@ -81,7 +81,7 @@ fn function_moved_to_another_file_is_one_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::Moved));
     assert_that!(moves[0].source.location.path.as_str(), eq("a.rs"));
     assert_that!(moves[0].target.location.path.as_str(), eq("b.rs"));
@@ -92,7 +92,7 @@ fn function_moved_to_another_file_is_one_move() -> eyre::Result<()> {
 
     // Acknowledging the move marks both units, and nothing else.
     let marked = review.acknowledge_move(&view, moves[0].id)?;
-    assert_that!(marked.len(), eq(2));
+    assert_that!(marked, len(eq(2)));
     let history = review.history()?;
     let view = history.current_view()?;
     assert!(
@@ -154,7 +154,7 @@ fn a_block_copied_to_two_places_is_no_move() -> eyre::Result<()> {
     let analysis = view
         .analysis()
         .ok_or_else(|| eyre::eyre!("missing sealed analysis"))?;
-    assert_that!(analysis.units.len(), eq(3));
+    assert_that!(analysis.units, len(eq(3)));
     for unit in view.unit_ids() {
         assert!(!view.unit(unit)?.moved);
         assert_that!(view.collapse(unit)?, none());
@@ -219,7 +219,7 @@ fn moved_block_with_edit_is_expanded() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::MovedWithEdits));
     assert_that!(
         moves[0].source.location.end_line - moves[0].source.location.line,
@@ -345,7 +345,7 @@ fn reformatted_rust_move_is_a_plain_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::Moved));
     assert!(moves[0].inner().is_none());
     Ok(())
@@ -631,7 +631,7 @@ fn a_chunk_two_moves_cover_together_is_not_folded() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(2));
+    assert_that!(moves, len(eq(2)));
     assert!(moves.iter().all(|found| found.kind == MoveKind::Moved));
     let analysis = view
         .analysis()
@@ -795,7 +795,7 @@ fn a_blank_line_in_moved_code_never_splits_the_move() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::Moved));
     assert_that!(
         (
@@ -844,7 +844,7 @@ fn partial_move_acknowledgement_leaves_chunk_unreviewed() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     let marked = review.acknowledge_move(&view, moves[0].id)?;
     assert_that!(marked, elements_are![eq(&moves[0].target.unit)]);
 
@@ -899,7 +899,7 @@ fn move_source_uses_old_path_after_rename() -> eyre::Result<()> {
             .any(|file| matches!(file.status, review_core::git::ChangeStatus::Renamed { .. }))
     );
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].source.location.path.as_str(), eq("old.rs"));
     assert_that!(moves[0].target.location.path.as_str(), eq("b.rs"));
     Ok(())
@@ -980,7 +980,7 @@ fn collapse_reasons_and_display_hunks() -> eyre::Result<()> {
         Some(Collapse::Noise(_))
     ));
     let edits = by_path("c.rs");
-    assert_that!(edits.len(), eq(2));
+    assert_that!(edits, len(eq(2)));
     assert_that!(view.collapse(edits[0])?, none());
     assert_that!(view.display_hunks(&edits), elements_are![eq(&edits)]);
     Ok(())
@@ -1085,7 +1085,7 @@ fn a_moves_script_changes_only_the_words_it_edited() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::MovedWithEdits));
     let steps = script_steps(&moves[0])?;
     assert_that!(changed(&steps), eq(&vec![("0xff", "0x0f"), ("5", "9")]));
@@ -1163,7 +1163,7 @@ fn a_python_moves_script_keeps_its_indentation_changes() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     let steps = script_steps(&moves[0])?;
     assert_that!(changed(&steps), eq(&vec![("compute", "calculate")]));
     // Each of the eight lines gained four spaces of indentation, a change of its own.
@@ -1172,7 +1172,7 @@ fn a_python_moves_script_keeps_its_indentation_changes() -> eyre::Result<()> {
         .filter(|(kind, ..)| *kind == EditKind::Whitespace)
         .map(|(_, old, new)| (old.trim_start_matches('\n'), new.trim_start_matches('\n')))
         .collect();
-    assert_that!(indented.len(), eq(8), "{steps:#?}");
+    assert_that!(indented, len(eq(8)), "{steps:#?}");
     assert!(
         indented
             .iter()
@@ -1238,7 +1238,7 @@ fn a_python_moves_first_dedent_out_of_brackets_shows() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     let steps = script_steps(&moves[0])?;
     assert_that!(
         changed(&steps),
@@ -1325,7 +1325,7 @@ fn a_moves_source_is_judged_in_the_language_of_its_own_path() -> eyre::Result<()
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].source.location.path.as_str(), eq("data.txt"));
     let steps = script_steps(&moves[0])?;
     assert_that!(changed(&steps), eq(&vec![("4", "40")]));
@@ -1389,7 +1389,7 @@ fn an_analysis_cached_without_move_scripts_is_recomputed() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(
         changed(&script_steps(&moves[0])?),
         eq(&vec![("0xff", "0x0f")])
@@ -1583,15 +1583,16 @@ fn stage(repo: &TestRepo, files: &[(&Path, &[u8])]) -> eyre::Result<()> {
                 .ok_or_eyre("hash-object has no stdin")?
                 .write_all(bytes)?;
             let output = hash.wait_with_output()?;
-            eyre::ensure!(output.status.success(), "git hash-object failed");
+            assert!(output.status.success(), "git hash-object failed");
             let oid = String::from_utf8(output.stdout)?;
             update
                 .args(["update-index", "--add", "--cacheinfo", "100644", oid.trim()])
                 .arg(path);
         }
-        eyre::ensure!(
+        assert!(
             update.status()?.success(),
-            "git update-index failed for {path:?}"
+            "git update-index failed for {}",
+            path.display()
         );
     }
     Ok(())
@@ -1701,12 +1702,12 @@ fn witnesses_count_only_within_the_text_blob_domain() -> eyre::Result<()> {
         FUNCTION.as_bytes(),
     ]
     .concat();
-    assert_that!(moves_beside(path, &outside_size_cap)?.len(), eq(1));
+    assert_that!(moves_beside(path, &outside_size_cap)?, len(eq(1)));
 
     let mut with_nul = [vec![b'x'; 8_000].as_slice(), b"\0\n", FUNCTION.as_bytes()].concat();
     assert_that!(moves_beside(path, &with_nul)?, is_empty());
     with_nul.swap(7_999, 8_000);
-    assert_that!(moves_beside(path, &with_nul)?.len(), eq(1));
+    assert_that!(moves_beside(path, &with_nul)?, len(eq(1)));
     Ok(())
 }
 
@@ -1851,7 +1852,7 @@ fn a_block_with_a_duplicated_entry_marks_nothing() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert_that!(moves[0].kind, eq(MoveKind::MovedWithEdits));
     assert!(matches!(
         view.units_covered_by_move(moves[0].id),
@@ -1929,7 +1930,7 @@ fn a_block_with_a_line_of_its_own_folds_beside_copies_of_the_rest() -> eyre::Res
     for path in &others {
         for unit in view.units_of_file(path) {
             assert_that!(view.collapse(unit)?, none());
-            assert_that!(view.copies_into(unit).len(), eq(1));
+            assert_that!(view.copies_into(unit), len(eq(1)));
         }
     }
     Ok(())
@@ -2074,7 +2075,7 @@ fn a_copy_from_an_unchanged_file_is_noted() -> eyre::Result<()> {
         eyre::bail!("one unit: {:?}", view.unit_ids());
     };
     let copies = view.copies_into(unit);
-    assert_that!(copies.len(), eq(1));
+    assert_that!(copies, len(eq(1)));
     assert_that!(
         (
             copies[0].location.path.as_str(),
@@ -2150,7 +2151,7 @@ fn an_old_move_ordinal_is_refused_after_the_cache_is_rebuilt() -> eyre::Result<(
         eq(&serde_json::json!(review_core::analysis::ANALYSIS_FORMAT))
     );
     let moves = view.moves();
-    assert_that!(moves.len(), eq(1));
+    assert_that!(moves, len(eq(1)));
     assert!(moves[0].id.to_string().starts_with("m1."));
     assert!(matches!(
         "m1-0000".parse::<MoveId>(),

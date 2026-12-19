@@ -94,7 +94,11 @@ impl Review {
         for mark in marks {
             log.append(Event::Mark(mark))?;
         }
+        // The log closes and the review's lock goes before the analysis is published, which
+        // needs neither.
+        // ast-grep-ignore: no-explicit-drop
         drop(log);
+        // ast-grep-ignore: no-explicit-drop
         drop(lock);
         self.published(view, recorded);
         Ok(approved)

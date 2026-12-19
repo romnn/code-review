@@ -1058,7 +1058,7 @@ mod tests {
             code(RowKind::Context, "before y", other, None),
             code(RowKind::Added, "y", other, Some(1)),
         ];
-        for density in [Density::Compact, Density::Normal, Density::Comfortable] {
+        for &density in Density::ALL {
             for rows in [&one_unit, &two_units] {
                 assert_eq!(
                     spaced(rows.clone(), density),

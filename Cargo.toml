@@ -65,6 +65,9 @@ gpui-component = { version = "0.9.0", default-features = false }
 # links.
 futures-channel = "0.3.34"
 parking_lot = "0.13.0"
+# Derives the lists of an enum's variants, so a list cannot miss a variant added later; the
+# version gpui, illumine and ratatui link.
+strum = { version = "0.28", features = ["derive"] }
 # Fuzzy matching for the file finder.
 nucleo-matcher = "0.3"
 # Watches a reviewed working tree, so the review follows the disk; the version gpui links.

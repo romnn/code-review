@@ -48,7 +48,7 @@ fn marking_a_directory_marks_the_units_below_it() -> eyre::Result<()> {
     let view = history.current_view()?;
 
     let marked = review.mark_files(&view, &["dir".to_owned()], MarkVerdict::Accepted)?;
-    assert_that!(marked.len(), eq(2));
+    assert_that!(marked, len(eq(2)));
 
     let history = review.history()?;
     let view = history.current_view()?;
@@ -101,7 +101,7 @@ fn file_marks_never_cover_later_units() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let new_units = view.units_under(&["dir/new.txt".to_owned()]);
-    assert_that!(new_units.len(), eq(1));
+    assert_that!(new_units, len(eq(1)));
     assert_that!(view.state(new_units[0])?, eq(UnitState::New));
 
     // Marking through the older view is rejected.

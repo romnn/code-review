@@ -240,7 +240,7 @@ fn navigation_and_progress_follow_the_partition() -> eyre::Result<()> {
     let view = history.view(revision)?;
     let parts = partition(&view);
     let order = parts.order();
-    assert_that!(order.len(), eq(4));
+    assert_that!(order, len(eq(4)));
     assert_that!(parts.step_of(order[2]), some(eq(1)));
     assert_that!(parts.neighbor(None, 1), some(eq(order[0])));
     assert_that!(parts.neighbor(Some(order[0]), -1), some(eq(order[0])));

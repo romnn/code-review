@@ -501,12 +501,13 @@ fn a_quick_round_trip_returns_to_the_place_left_and_marks_what_shows() {
     host.present_current();
     host.dispatch(Action::FocusTree);
     host.present_current();
-    for action in [
+    let there_and_back = [
         Action::TreeDown,
         Action::TreeUp,
         Action::TreeUp,
         Action::TreeDown,
-    ] {
+    ];
+    for action in there_and_back {
         host.dispatch(action);
         lay_out(&mut host);
     }
@@ -971,7 +972,8 @@ fn each_open_of_an_unchanged_file_waits_its_own_delay() {
         let model = host.model();
         crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
-    let slow = open_from_the_tree(&mut host, "docs/v1.md");
+    // The slow open never lands.
+    let _slow = open_from_the_tree(&mut host, "docs/v1.md");
     host.pass_loading();
     assert_eq!(status_line(&host), "Opening docs/v1.md…");
 
@@ -984,7 +986,6 @@ fn each_open_of_an_unchanged_file_waits_its_own_delay() {
     host.complete(quick);
     assert_eq!(host.model().mode, Mode::Buffer);
     assert!(!status_line(&host).starts_with("Opening"));
-    drop(slow);
 }
 
 /// Each piece of work waits from its own start, whichever the status line says: a fetch
@@ -1349,7 +1350,10 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
         !Path::new(&format!("/proc/{process}")).exists(),
         "the server's process {process} still runs"
     );
+    // The lookup lets go of the server as its answer lands.
+    // ast-grep-ignore: no-explicit-drop
     drop(in_use);
+    // ast-grep-ignore: no-explicit-drop
     drop(server);
     let status = host.model().status.clone();
     host.complete(found_for(asked));
@@ -1510,11 +1514,12 @@ fn marks_are_refused_while_quitting_waits() {
     host.dispatch(Action::Quit);
 
     // The next hunk's approval, a flag and a reset are all refused.
-    for action in [
+    let marks = [
         Action::ToggleApprove,
         Action::ToggleFlag,
         Action::ResetReview,
-    ] {
+    ];
+    for action in marks {
         host.review_frame();
         host.dispatch(action);
         assert!(host.model().saves.is_empty(), "{action:?} queued nothing");
@@ -5922,12 +5927,13 @@ fn the_sheet_keys_scroll_the_front_ends_sheet() {
     let mut host = Host::open(demo(dir.path()));
     host.dispatch(Action::ToggleHelp);
     host.present_current();
-    for action in [
+    let sheet_scrolls = [
         Action::SheetDown,
         Action::SheetUp,
         Action::SheetPageDown,
         Action::SheetPageUp,
-    ] {
+    ];
+    for action in sheet_scrolls {
         host.dispatch(action);
     }
     assert_eq!(
@@ -6173,7 +6179,8 @@ fn tab_switches_between_the_files_and_the_code() {
     assert_eq!(host.model().mode, Mode::Tree);
 
     // Both keys are bound in each mode, Shift+Tab as Tab.
-    for area in [keymap::Area::Tree, keymap::Area::Diff, keymap::Area::Buffer] {
+    let modes = [keymap::Area::Tree, keymap::Area::Diff, keymap::Area::Buffer];
+    for area in modes {
         let keys: Vec<&str> = host
             .model()
             .settings
@@ -6778,7 +6785,11 @@ fn header_status(header: &crate::paint::header::FileHeader) -> String {
 
 /// What a file header's second row says under its path, its scopes.
 fn context_text(header: &crate::paint::header::FileHeader) -> Option<String> {
-    let said: String = header.context.iter().map(|piece| piece.text.as_str()).collect();
+    let said: String = header
+        .context
+        .iter()
+        .map(|piece| piece.text.as_str())
+        .collect();
     (!said.is_empty()).then_some(said)
 }
 
@@ -7703,15 +7714,18 @@ fn a_queued_job_holds_its_capture_until_it_ends() {
     let data = dir.path().join("data");
     let key = host.review.key().clone();
     let archive = host.review.snapshots().git_dir().to_path_buf();
+    // The window closes, so only the queued jobs hold the review.
+    // ast-grep-ignore: no-explicit-drop
     drop(host);
     std::fs::remove_file(archive.join("compacted")).unwrap();
-    let other = Review::load(&data, &key).unwrap();
-    assert!(
-        !archive.join("compacted").exists(),
-        "an open compacted while a job held the review"
-    );
-    assert!(other.snapshots().tree_of(&capture).is_ok());
-    drop(other);
+    {
+        let other = Review::load(&data, &key).unwrap();
+        assert!(
+            !archive.join("compacted").exists(),
+            "an open compacted while a job held the review"
+        );
+        assert!(other.snapshots().tree_of(&capture).is_ok());
+    }
     assert!(matches!(
         Review::remove(&data, &key),
         Err(review_core::Error::ReviewInUse(_))
@@ -8322,8 +8336,7 @@ fn a_server_outlives_the_captures_that_show() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust", dir.path());
 
     edit_and_capture(&mut host, &repo, "uno", "two");
     edit_and_capture(&mut host, &repo, "eins", "two");
@@ -8343,8 +8356,7 @@ fn trust_lost_elsewhere_stops_the_servers() {
     host.update(Model::changed);
     host.settle();
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust", dir.path());
 
     // Another window revokes the grant.
     host.review.set_trusted(false).unwrap();
@@ -8435,8 +8447,7 @@ fn a_denial_stops_the_servers_before_it_shows() {
     host.update(Model::changed);
     host.settle();
     trust(&mut host);
-    let (held, before) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, before) = serve(&mut host, "rust", dir.path());
 
     // Another window revokes the grant, and a capture of the same code shows.
     host.review.set_trusted(false).unwrap();
@@ -8456,8 +8467,7 @@ fn a_denial_stops_the_servers_before_it_shows() {
 
     // Trust is granted again, and a lookup starts the same server anew.
     trust(&mut host);
-    let (held, after) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, after) = serve(&mut host, "rust", dir.path());
     host.settle();
     assert!(
         !stopped(after),
@@ -8474,8 +8484,7 @@ fn a_lookup_that_finds_trust_denied_stops_the_servers_first() {
     let (mut host, _repo) = live_host(dir.path());
     trust(&mut host);
     buffer_on_a_name(&mut host);
-    let (held, process) = serve(&mut host, "rust-analyzer", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust-analyzer", dir.path());
     checkout_review(&host).set_trusted(false).unwrap();
 
     host.present_current();
@@ -8504,6 +8513,8 @@ fn a_wait_for_the_working_tree_never_keeps_the_engine() {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(wait.run()).ok());
 
+    // Closing the window without stopping the wait is what this test checks.
+    // ast-grep-ignore: no-explicit-drop
     drop(host);
     assert!(parts.upgrade().is_none(), "the engine outlived the window");
     let waited = receiver
@@ -8678,6 +8689,8 @@ fn closing_takes_no_input_and_waits_for_no_capture() {
         parts.upgrade().is_some(),
         "the review went while a job held it"
     );
+    // The job letting go of the review is what this test checks.
+    // ast-grep-ignore: no-explicit-drop
     drop(running);
     assert!(parts.upgrade().is_none(), "the review outlived its jobs");
 }
@@ -8793,8 +8806,7 @@ fn a_revocation_that_fails_stops_the_servers_and_stays_denied() {
     host.update(Model::changed);
     host.settle();
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust", dir.path());
 
     // The review's data cannot be written while the revocation is recorded and the reviewer
     // waits to quit.
@@ -8855,8 +8867,7 @@ fn quitting_waits_for_trust_and_the_engine() {
     let (mut host, _repo) = live_host(dir.path());
     let parts = host.model().weak_parts();
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust", dir.path());
 
     // A mark saves while the reviewer quits; no decision on trust is taken meanwhile.
     host.dispatch(Action::NextHunk);
@@ -9905,10 +9916,7 @@ fn a_file_comes_back_at_what_needs_review() {
         .expect("the hunk shows a line");
     host.dispatch(Action::FocusDiff);
     folder_search(&mut host, &text);
-    assert!(matches!(
-        host.model().cursor.on,
-        super::cursor::On::Line(_)
-    ));
+    assert!(matches!(host.model().cursor.on, super::cursor::On::Line(_)));
     assert_eq!(host.model().hunk(), Some(later));
     assert_eq!(
         back(&mut host),
@@ -11850,8 +11858,7 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
         },
     );
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust-analyzer", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust-analyzer", dir.path());
 
     std::fs::write(repo.join("a.rs"), two_hunks("uno", "two")).unwrap();
     host.present_current();
@@ -11900,8 +11907,7 @@ fn a_replaced_clone_stops_the_servers() {
     host.update(Model::changed);
     host.settle();
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust-analyzer", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust-analyzer", dir.path());
 
     std::fs::remove_dir_all(repo.join(".git")).unwrap();
     git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
@@ -11940,8 +11946,7 @@ fn a_mark_on_a_replaced_clone_stops_the_servers_and_the_review() {
     host.update(Model::changed);
     host.settle();
     trust(&mut host);
-    let (held, process) = serve(&mut host, "rust-analyzer", dir.path());
-    drop(held);
+    let (_, process) = serve(&mut host, "rust-analyzer", dir.path());
 
     std::fs::remove_dir_all(repo.join(".git")).unwrap();
     git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
@@ -13843,11 +13848,12 @@ fn assert_folder_match_is_drawn(model: &Model) {
 
 #[test]
 fn a_folder_match_supersedes_a_waiting_destination() {
-    for action in [
+    let destination_moves = [
         Action::ToggleFold,
         Action::ToggleApprove,
         Action::ToggleLayout,
-    ] {
+    ];
+    for action in destination_moves {
         let dir = tempfile::tempdir().unwrap();
         let (mut host, _) = folder_match_host_with_context(dir.path(), 240);
         find_folder_match(&mut host);
@@ -16446,7 +16452,10 @@ fn a_change_reformatted_since_review_counts_as_reviewed() {
     "};
     let dir = tempfile::tempdir().unwrap();
     let host = accepted_below(dir.path(), "a.rs", "", first, second, marks_only());
-    assert!(!run_lines(host.model()).is_empty(), "marks alone show what changed");
+    assert!(
+        !run_lines(host.model()).is_empty(),
+        "marks alone show what changed"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_below(dir.path(), "a.rs", "", first, second, settings());
@@ -17617,6 +17626,9 @@ fn unreadable_pdfs_say_why_on_their_binary_line() {
 
 /// Built without a PDF engine, a changed PDF has no pages, and its row says the build has no
 /// preview rather than calling it binary content; a file that is no PDF is binary content.
+// This test is of the build without PDF support alone; the PDF tests above check what the
+// engine reads, and none of them is its other half.
+// ast-grep-ignore: prefer-cfg-select
 #[cfg(not(feature = "pdf"))]
 #[test]
 fn without_an_engine_a_pdf_says_it_has_no_preview() {
@@ -18319,30 +18331,32 @@ fn recorded_checkout(dir: &Path, stale: bool) -> (Host, std::path::PathBuf) {
     git_in(&repo, &["commit", "--quiet", "-m", "base"]);
     git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let data = dir.join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    std::fs::write(repo.join("a.rs"), statements(&[10, 40], "1")).unwrap();
-    std::fs::write(repo.join("b.rs"), "fn b() { b(); }\n").unwrap();
-    review.refresh().unwrap();
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    review
-        .mark(&view, &view.units_of_file("a.rs"), MarkVerdict::Accepted)
-        .unwrap();
-    review
-        .note(&view, view.units_of_file("b.rs")[0], "why?")
-        .unwrap();
-    std::fs::write(repo.join("a.rs"), statements(&[10, 40], "2")).unwrap();
-    review.refresh().unwrap();
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    let unit = view.units_of_file("a.rs")[0];
-    review
-        .approve_run(&view, &shown_change(&review, unit, 0))
-        .unwrap();
-    if stale {
-        std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        std::fs::write(repo.join("a.rs"), statements(&[10, 40], "1")).unwrap();
+        std::fs::write(repo.join("b.rs"), "fn b() { b(); }\n").unwrap();
+        review.refresh().unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        review
+            .mark(&view, &view.units_of_file("a.rs"), MarkVerdict::Accepted)
+            .unwrap();
+        review
+            .note(&view, view.units_of_file("b.rs")[0], "why?")
+            .unwrap();
+        std::fs::write(repo.join("a.rs"), statements(&[10, 40], "2")).unwrap();
+        review.refresh().unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let unit = view.units_of_file("a.rs")[0];
+        review
+            .approve_run(&view, &shown_change(&review, unit, 0))
+            .unwrap();
+        if stale {
+            std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
+        }
     }
-    drop(review);
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
     (Host::opening(loaded, settings()), repo)
@@ -18504,11 +18518,13 @@ fn a_diff_lays_out_once_with_its_context() {
     git_in(&repo, &["commit", "--quiet", "-m", "base"]);
     git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    std::fs::write(repo.join("a.rs"), statements(&[10, 40], "1")).unwrap();
-    std::fs::write(repo.join("b.rs"), statements(&[20], "1")).unwrap();
-    review.refresh().unwrap();
-    drop(review);
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        std::fs::write(repo.join("a.rs"), statements(&[10, 40], "1")).unwrap();
+        std::fs::write(repo.join("b.rs"), statements(&[20], "1")).unwrap();
+        review.refresh().unwrap();
+    }
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
     let mut host = Host::opening(loaded, settings());
@@ -18837,10 +18853,11 @@ fn the_verification_reads_on_from_the_pending_view() {
             .map_or(0, |newline| newline + 1);
         bytes[..last].to_vec()
     };
-    #[cfg(unix)]
-    let replacements = [shorter, <[u8]>::to_vec];
-    #[cfg(not(unix))]
-    let replacements = [shorter];
+    let replacements = if cfg!(unix) {
+        vec![shorter, <[u8]>::to_vec]
+    } else {
+        vec![shorter]
+    };
     for replacement in replacements {
         let dir = tempfile::tempdir().unwrap();
         let (mut host, _repo) = recorded_checkout(dir.path(), false);
@@ -18874,10 +18891,7 @@ fn verification_does_not_keep_a_pending_line_cursor() {
     host.dispatch(Action::FocusDiff);
     folder_search(&mut host, "b();");
     assert!(host.model().current_match().is_some());
-    assert!(matches!(
-        host.model().cursor.on,
-        super::cursor::On::Line(_)
-    ));
+    assert!(matches!(host.model().cursor.on, super::cursor::On::Line(_)));
     host.present_current();
     host.dispatch(Action::ToggleScrollMode);
     std::fs::write(
@@ -19481,13 +19495,15 @@ fn checkout_of_files(dir: &Path, files: usize, added: &[(&str, &[u8])]) -> Host 
     git_in(&repo, &["commit", "--quiet", "-m", "base"]);
     git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let data = dir.join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    write("1");
-    for (path, bytes) in added {
-        std::fs::write(repo.join(path), bytes).unwrap();
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        write("1");
+        for (path, bytes) in added {
+            std::fs::write(repo.join(path), bytes).unwrap();
+        }
+        review.refresh().unwrap();
     }
-    review.refresh().unwrap();
-    drop(review);
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
     Host::opening(loaded, settings())
@@ -19535,7 +19551,7 @@ fn a_file_a_queued_read_claimed_shows_without_waiting_for_it() {
         &pool,
         queued.into_iter().chain(host.jobs.drain(..)).collect(),
     );
-    drop(running);
+    running.send(()).unwrap();
     loop {
         let completion = landed.recv_timeout(pool::PATIENCE).unwrap();
         let read = match &*completion.outcome {
@@ -19555,7 +19571,7 @@ fn a_file_a_queued_read_claimed_shows_without_waiting_for_it() {
         host.model().requested.claims().any(|claim| *claim == head),
         "the queued read has not run"
     );
-    drop(verification);
+    verification.send(()).unwrap();
 }
 
 /// Moving across files whose texts are not read while every worker is busy leaves one read
@@ -19575,7 +19591,7 @@ fn moving_across_unread_files_reads_only_the_last() {
     let jobs: Vec<Job> = queued.into_iter().chain(host.jobs.drain(..)).collect();
     let count = jobs.len();
     let landed = start_on(&pool, jobs);
-    drop(running);
+    running.send(()).unwrap();
     let urgent: Vec<Vec<ObjectId>> = (0..count)
         .filter_map(
             |_| match *landed.recv_timeout(pool::PATIENCE).unwrap().outcome {
@@ -19585,7 +19601,7 @@ fn moving_across_unread_files_reads_only_the_last() {
         )
         .collect();
     assert_eq!(urgent, [vec![last]]);
-    drop(verification);
+    verification.send(()).unwrap();
 }
 
 /// The selected file's read of an oversized blob, such as a large asset's, looks its size up
@@ -19635,7 +19651,7 @@ fn a_move_past_an_oversized_file_reads_the_next_file_at_once() {
             .contains_key(&head_of(host.model(), "f19.rs"))
     );
     assert!(!host.model().rows.is_empty(), "the next file shows");
-    drop(verification);
+    verification.send(()).unwrap();
 }
 
 /// A file search a newer query superseded while it waited for a worker lists and matches
@@ -19659,7 +19675,7 @@ fn a_superseded_file_search_lists_nothing() {
     let count = jobs.len();
     assert_eq!(count, 4, "the scope's search and one per query wait");
     let landed = start_on(&pool, jobs);
-    drop(first);
+    first.send(()).unwrap();
     for _ in 0..count {
         let completion = landed.recv_timeout(pool::PATIENCE).unwrap();
         let Subject::Search(generation) = completion.subject else {
@@ -19675,7 +19691,7 @@ fn a_superseded_file_search_lists_nothing() {
             assert!(found.listing.is_none() && found.results.entries.is_empty());
         }
     }
-    drop(second);
+    second.send(()).unwrap();
 }
 
 /// The repository at `repo`, whose `gh` is a script that answers for `feat/b` with pull
@@ -20243,7 +20259,7 @@ fn a_held_worker_holds_up_nothing_that_shows_nor_the_lookup() {
     assert!(model.pulls.current().is_some(), "the pull request is found");
     assert_eq!(waiting.len(), 1, "the replay waits");
     let landed = start_on(&pool, waiting);
-    drop(held);
+    held.send(()).unwrap();
     host.complete(landed.recv_timeout(pool::PATIENCE).unwrap());
     host.settle();
     assert_eq!(header(host.model()), REBASED);
@@ -20371,7 +20387,7 @@ fn a_one_file_folders_diff_keys_act_on_its_file() {
     lay_out(&mut file);
     lay_out(&mut folder);
 
-    for action in [
+    let presses = [
         Action::FocusDiff,
         Action::ToggleData,
         Action::NextHunk,
@@ -20380,7 +20396,8 @@ fn a_one_file_folders_diff_keys_act_on_its_file() {
         Action::ToggleBuffer,
         Action::Activate,
         Action::Activate,
-    ] {
+    ];
+    for action in presses {
         for host in [&mut file, &mut folder] {
             if action == Action::Copy {
                 let row = host.model().buffer.as_ref().unwrap().cursor.row;
@@ -22620,7 +22637,11 @@ fn large_view_layout_offloads_and_publishes_rows_and_targets_together() {
     assert!(host.model().publishes());
     assert_eq!(host.model().rows.row_count(), 0);
     host.draw();
-    assert_eq!(host.model().laid_out_file(), None, "a folder's diff is no file's");
+    assert_eq!(
+        host.model().laid_out_file(),
+        None,
+        "a folder's diff is no file's"
+    );
     assert_eq!(host.model().rows.files.len(), 16);
     assert_eq!(host.model().hunk_rows.len(), 16);
     assert_eq!(host.model().hunk_rows, super::hunk_rows(&host.model().rows));
@@ -23521,23 +23542,25 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
     .unwrap();
 
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    review
-        .save_view_state(
-            crate::folders::FRONT_END,
-            &crate::folders::ViewState {
-                collapsed: Vec::new(),
-                place: Some(crate::folders::Place {
-                    path: "big.rs".to_owned(),
-                    unit: Some("u1-0003".to_owned()),
-                }),
-            },
-        )
-        .unwrap();
-    // The analysis is no longer cached, so the pending view shows before it is read.
-    std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
-    drop(review);
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+        review
+            .save_view_state(
+                crate::folders::FRONT_END,
+                &crate::folders::ViewState {
+                    collapsed: Vec::new(),
+                    place: Some(crate::folders::Place {
+                        path: "big.rs".to_owned(),
+                        unit: Some("u1-0003".to_owned()),
+                    }),
+                },
+            )
+            .unwrap();
+        // The analysis is no longer cached, so the pending view shows before it is read.
+        std::fs::remove_dir_all(review.dir().root().join("analysis")).unwrap();
+    }
 
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
@@ -23577,40 +23600,43 @@ fn verification_keeps_the_cursor_on_its_unit() {
     std::fs::write(repo.join("big.rs"), numbered_lines(60, &changed, "1")).unwrap();
 
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    review
-        .mark(&view, &view.units_of_file("big.rs"), MarkVerdict::Accepted)
-        .unwrap();
-    // Two lines of the approved change change again, apart.
-    std::fs::write(
-        repo.join("big.rs"),
-        numbered_lines(60, &changed, "1")
-            .replace("let v24 = 1;", "let v24 = 2;")
-            .replace("let v34 = 1;", "let v34 = 2;"),
-    )
-    .unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    let [unit] = view.units_of_file("big.rs")[..] else {
-        panic!("one unit in big.rs");
-    };
-    review
-        .save_view_state(
-            crate::folders::FRONT_END,
-            &crate::folders::ViewState {
-                collapsed: Vec::new(),
-                place: Some(crate::folders::Place {
-                    path: "big.rs".to_owned(),
-                    unit: Some(unit.to_string()),
-                }),
-            },
+    let unit = {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        review
+            .mark(&view, &view.units_of_file("big.rs"), MarkVerdict::Accepted)
+            .unwrap();
+        // Two lines of the approved change change again, apart.
+        std::fs::write(
+            repo.join("big.rs"),
+            numbered_lines(60, &changed, "1")
+                .replace("let v24 = 1;", "let v24 = 2;")
+                .replace("let v34 = 1;", "let v34 = 2;"),
         )
         .unwrap();
-    drop(review);
+        review.refresh_for_display(&mut |_| {}).unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let [unit] = view.units_of_file("big.rs")[..] else {
+            panic!("one unit in big.rs");
+        };
+        review
+            .save_view_state(
+                crate::folders::FRONT_END,
+                &crate::folders::ViewState {
+                    collapsed: Vec::new(),
+                    place: Some(crate::folders::Place {
+                        path: "big.rs".to_owned(),
+                        unit: Some(unit.to_string()),
+                    }),
+                },
+            )
+            .unwrap();
+        unit
+    };
 
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
@@ -23650,9 +23676,11 @@ fn verification_without_the_unit_keeps_a_folder_in_place() {
     std::fs::write(repo.join("src/a.rs"), "fn a() { a(); }\n").unwrap();
     std::fs::write(repo.join("src/z.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    drop(review);
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+    }
     std::fs::write(repo.join("src/z.rs"), numbered_lines(60, &[10], "1")).unwrap();
 
     let loaded =
@@ -23686,9 +23714,11 @@ fn verification_leaves_waiting_navigation_alone() {
     git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    drop(review);
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+    }
 
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
@@ -23722,27 +23752,30 @@ fn verification_without_the_unit_lands_on_the_first_to_review() {
     std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10, 40], "1")).unwrap();
 
     let data = dir.path().join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    let history = review.history().unwrap();
-    let view = history.current_view().unwrap();
-    let units = view.units_of_file("big.rs");
-    let [_, second] = units[..] else {
-        panic!("two units in big.rs: {units:?}");
+    let second = {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let units = view.units_of_file("big.rs");
+        let [_, second] = units[..] else {
+            panic!("two units in big.rs: {units:?}");
+        };
+        review
+            .save_view_state(
+                crate::folders::FRONT_END,
+                &crate::folders::ViewState {
+                    collapsed: Vec::new(),
+                    place: Some(crate::folders::Place {
+                        path: "big.rs".to_owned(),
+                        unit: Some(second.to_string()),
+                    }),
+                },
+            )
+            .unwrap();
+        second
     };
-    review
-        .save_view_state(
-            crate::folders::FRONT_END,
-            &crate::folders::ViewState {
-                collapsed: Vec::new(),
-                place: Some(crate::folders::Place {
-                    path: "big.rs".to_owned(),
-                    unit: Some(second.to_string()),
-                }),
-            },
-        )
-        .unwrap();
-    drop(review);
     std::fs::write(repo.join("big.rs"), numbered_lines(60, &[10], "1")).unwrap();
 
     let loaded =
@@ -23769,9 +23802,11 @@ fn cold_checkout_with_pending_move(dir: &Path) -> Host {
     move_block(&repo, MOVE_CODE);
 
     let data = dir.join("data");
-    let review = Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
-    review.refresh_for_display(&mut |_| {}).unwrap();
-    drop(review);
+    {
+        let review =
+            Review::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
+        review.refresh_for_display(&mut |_| {}).unwrap();
+    }
 
     let loaded =
         crate::launch::open_checkout(&data, review_core::Repo::discover(&repo).unwrap()).unwrap();
@@ -23866,4 +23901,31 @@ fn move_status_fits_the_thirty_cell_label_during_startup_and_live_activity() {
     let label = kept_bar(host.model());
     assert!(label.contains("finding moves…"), "{label}");
     host.settle();
+}
+
+mod opening {
+    use super::*;
+
+    /// The opening status names a configuration problem first, as a failure, then how the
+    /// review was found, then its progress.
+    #[test]
+    fn the_opening_status_says_what_matters_first() {
+        assert_eq!(opening_status(None, &[]), (String::new(), false));
+        let found = "reviewing pull request #12 from feature (https://example.com/pull/12)";
+        assert_eq!(
+            opening_status(Some(found), &[]),
+            (
+                "Reviewing pull request #12 from feature (https://example.com/pull/12)".to_owned(),
+                false
+            )
+        );
+        let problems = [r#"there is no theme "x""#.to_owned(), "another".to_owned()];
+        let (status, failed) = opening_status(Some(found), &problems);
+        assert!(failed);
+        assert_eq!(
+            status,
+            "Configuration: there is no theme \"x\" (1 more problem on stderr) · Reviewing pull \
+             request #12 from feature (https://example.com/pull/12)"
+        );
+    }
 }

@@ -48,7 +48,7 @@ pub enum Wheel {
 }
 
 /// A scrolled list the model drives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum List {
     /// The selected file's diff.
     Diff,
@@ -64,13 +64,7 @@ pub enum List {
 
 impl List {
     /// Every list, in the order a frame lays them out.
-    pub const ALL: [Self; 5] = [
-        Self::Diff,
-        Self::Buffer,
-        Self::Tree,
-        Self::Picker,
-        Self::Settings,
-    ];
+    pub const ALL: &[Self] = <Self as strum::VariantArray>::VARIANTS;
 }
 
 /// The part of the model's state that the geometry depends on.

@@ -539,23 +539,24 @@ impl Waiter {
 impl Shared {
     /// Registers the first watches.
     fn watch_all(&self) -> Result<(), WatchError> {
-        let mut watcher = self.watcher.lock();
         let places = &self.places;
-        if !PER_DIRECTORY {
-            watcher.watch(&places.work_tree, RecursiveMode::Recursive)?;
-        }
-        // Inside the working tree, a recursive watch covers the git directory already.
-        if PER_DIRECTORY || !places.git_dir.starts_with(&places.work_tree) {
-            watcher.watch(&places.git_dir, RecursiveMode::NonRecursive)?;
-        }
-        if places.common_dir != places.git_dir
-            && (PER_DIRECTORY || !places.common_dir.starts_with(&places.work_tree))
         {
-            watcher.watch(&places.common_dir, RecursiveMode::NonRecursive)?;
+            let mut watcher = self.watcher.lock();
+            if !PER_DIRECTORY {
+                watcher.watch(&places.work_tree, RecursiveMode::Recursive)?;
+            }
+            // Inside the working tree, a recursive watch covers the git directory already.
+            if PER_DIRECTORY || !places.git_dir.starts_with(&places.work_tree) {
+                watcher.watch(&places.git_dir, RecursiveMode::NonRecursive)?;
+            }
+            if places.common_dir != places.git_dir
+                && (PER_DIRECTORY || !places.common_dir.starts_with(&places.work_tree))
+            {
+                watcher.watch(&places.common_dir, RecursiveMode::NonRecursive)?;
+            }
+            // `refs` itself, so a ref directory made later is seen and watched then.
+            watcher.watch(&places.common_dir.join("refs"), RecursiveMode::NonRecursive)?;
         }
-        // `refs` itself, so a ref directory made later is seen and watched then.
-        watcher.watch(&places.common_dir.join("refs"), RecursiveMode::NonRecursive)?;
-        drop(watcher);
         for directory in REF_DIRECTORIES {
             let path = places.common_dir.join(directory);
             if path.is_dir() {
@@ -1150,6 +1151,8 @@ mod tests {
         let (watch, mut waiter) = tree.watch();
         let waiting = std::thread::spawn(move || waiter.wait());
         std::thread::sleep(Duration::from_millis(100));
+        // Dropping the watch is what this test checks.
+        // ast-grep-ignore: no-explicit-drop
         drop(watch);
         assert_eq!(waiting.join().unwrap(), Waited::Closed);
     }

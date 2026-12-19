@@ -366,6 +366,8 @@ impl Drop for Parts {
         if !servers.is_empty() || watch.is_some() {
             std::thread::spawn(move || {
                 lsp::stop(servers.into_values().map(|server| server.process));
+                // Moves the watch into the thread, which ends it after the servers.
+                // ast-grep-ignore: no-explicit-drop
                 drop(watch);
             });
         }
@@ -461,18 +463,20 @@ impl Parts {
     /// it is dropped here, on the job's thread.
     pub(super) fn install(&self, watch: Watch) {
         let mut slot = self.watch.lock();
-        if matches!(*slot, WatchSlot::Closed) {
-            drop(slot);
-            drop(watch);
-            return;
+        if !matches!(*slot, WatchSlot::Closed) {
+            *slot = WatchSlot::Started(Arc::new(watch));
         }
-        *slot = WatchSlot::Started(Arc::new(watch));
+        // A watch the closed slot refused drops on return, after the lock: parameters drop
+        // after locals.
     }
 
     /// Closes the watch slot for good, as the review ends in the window or the engine stops,
     /// and drops the watch it kept outside the lock, on the job's thread.
     fn close_watch(&self) {
         let watch = self.watch.lock().close();
+        // The watch waits for its thread as it drops, which the statement above left to happen
+        // after the lock.
+        // ast-grep-ignore: no-explicit-drop
         drop(watch);
     }
 }

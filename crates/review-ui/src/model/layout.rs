@@ -122,7 +122,7 @@ impl Model {
         let manual = self.diff_scroll.manually_scrolling();
         let before = self.diff_scroll.offset();
         let mut running = false;
-        for list in List::ALL {
+        for &list in List::ALL {
             let count = self.scroll_rows(list);
             let shown = self.list_shown(list);
             let viewport = grid.viewports.of(list);

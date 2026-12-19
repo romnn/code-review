@@ -352,6 +352,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     if result.is_err() {
         // Leave no temporary behind; a failure to delete it only wastes space.
         if let Err(err) = std::fs::remove_file(&temporary) {
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
     }
@@ -401,27 +402,30 @@ pub(crate) fn make_writable(path: &Path) -> Result<(), Error> {
 }
 
 /// Gives the owner of `path`, whose metadata is `metadata`, the write permission.
-#[cfg(unix)]
 fn set_writable(path: &Path, metadata: &std::fs::Metadata) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let mode = metadata.permissions().mode() | 0o200;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    std::fs::set_permissions(path, writable(metadata))
         .map_err(|source| Error::io("change permissions of", path, source))
 }
 
-/// Clears the read-only attribute of `path`, whose metadata is `metadata`.
-#[cfg(not(unix))]
-fn set_writable(path: &Path, metadata: &std::fs::Metadata) -> Result<(), Error> {
-    let mut permissions = metadata.permissions();
-    #[expect(
-        clippy::permissions_set_readonly_false,
-        reason = "Windows has no mode bits to make world-writable: clearing the attribute only \
-                  lets the file be deleted"
-    )]
-    permissions.set_readonly(false);
-    std::fs::set_permissions(path, permissions)
-        .map_err(|source| Error::io("change permissions of", path, source))
+/// The permissions of `metadata` with the owner's write permission: on Unix the mode's write
+/// bit, elsewhere a cleared read-only attribute.
+fn writable(metadata: &std::fs::Metadata) -> std::fs::Permissions {
+    cfg_select! {
+        unix => {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::Permissions::from_mode(metadata.permissions().mode() | 0o200)
+        }
+        _ => {
+            let mut permissions = metadata.permissions();
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows has no mode bits to make world-writable: clearing the attribute \
+                          only lets the file be deleted"
+            )]
+            permissions.set_readonly(false);
+            permissions
+        }
+    }
 }
 
 /// Reads JSON from `path`, or `None` when it does not exist.

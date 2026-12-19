@@ -84,7 +84,7 @@ mod tests {
     /// The app's options for `cr` run with `args`, which must name no command.
     fn opened(args: &[&str]) -> eyre::Result<review_tui::Options> {
         let cli = parse(args)?;
-        eyre::ensure!(cli.command.is_none(), "{args:?} parsed as a command");
+        assert!(cli.command.is_none(), "{args:?} parsed as a command");
         app_options(&cli.options, cli.app)
     }
 

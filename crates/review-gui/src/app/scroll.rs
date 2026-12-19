@@ -224,8 +224,8 @@ impl Lists {
 
     pub(super) fn scrollbar_requested(&self) -> bool {
         List::ALL
-            .into_iter()
-            .any(|list| self.bar(list).request.get().is_some())
+            .iter()
+            .any(|&list| self.bar(list).request.get().is_some())
             || self.text_bar.request.get().is_some()
             || self.buffer_text_bar.request.get().is_some()
     }
@@ -384,7 +384,7 @@ impl ReviewApp {
     /// What the scrollbars asked for since the last frame, in the model's rows and cells.
     pub(super) fn take_scrollbars(&self) -> Vec<ScrollbarMove> {
         let mut moves = Vec::new();
-        for list in List::ALL {
+        for &list in List::ALL {
             let Some(request) = self.lists.bar(list).take_request() else {
                 continue;
             };
@@ -416,7 +416,7 @@ impl ReviewApp {
 
     /// Mirrors the model's offsets into the lists' gpui handles, which lay out the frame.
     pub(super) fn mirror_lists(&self) {
-        for list in List::ALL {
+        for &list in List::ALL {
             self.lists.mirror(list, self.offset_px(list));
         }
         let cell = f64::from(self.sizes().code_cell());

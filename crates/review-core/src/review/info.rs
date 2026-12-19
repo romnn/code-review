@@ -142,12 +142,12 @@ mod tests {
 
     #[test]
     fn gh_output_and_git_log_parse() {
-        let gh: GhPullRequest = serde_json::from_str(
-            r#"{"number":7,"title":"T","body":"B","author":{"login":"ana"},"state":"OPEN",
-                "baseRefName":"main","headRefName":"f","labels":[{"name":"bug"}],
-                "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z",
-                "url":"https://github.com/o/r/pull/7"}"#,
-        )
+        let gh: GhPullRequest = serde_json::from_str(indoc! {r#"
+            {"number":7,"title":"T","body":"B","author":{"login":"ana"},"state":"OPEN",
+             "baseRefName":"main","headRefName":"f","labels":[{"name":"bug"}],
+             "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z",
+             "url":"https://github.com/o/r/pull/7"}
+        "#})
         .unwrap();
         let pr = PullRequest::from(gh);
         assert_eq!(

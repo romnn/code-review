@@ -70,7 +70,7 @@ fn view_state_round_trips_per_front_end() -> eyre::Result<()> {
 
     // View state is not review state: the event log and the history are untouched.
     assert_that!(std::fs::read(review.dir().events())?, eq(&events));
-    assert_that!(review.history()?.revisions().len(), eq(1));
+    assert_that!(review.history()?.revisions(), len(eq(1)));
     Ok(())
 }
 

@@ -62,6 +62,7 @@ impl Drop for LockGuard {
     fn drop(&mut self) {
         // Closing the file releases the lock as well; an explicit unlock only makes it prompt.
         if let Err(err) = self.file.unlock() {
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
     }
@@ -257,29 +258,36 @@ pub struct LogTail {
 /// How many of the bytes it read last a [`LogTail`] checks are still there.
 const SUFFIX: usize = 64;
 
-/// A file's identity: its device and inode where the platform has them, and else nothing, so
-/// that every file is the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileId {
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-}
+cfg_select! {
+    unix => {
+        /// A file's identity: its device and inode.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct FileId {
+            device: u64,
+            inode: u64,
+        }
 
-impl FileId {
-    #[cfg(unix)]
-    fn of(metadata: &Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt as _;
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
+        impl FileId {
+            fn of(metadata: &Metadata) -> Self {
+                use std::os::unix::fs::MetadataExt as _;
+                Self {
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                }
+            }
         }
     }
+    _ => {
+        /// A file's identity where the platform has no device and inode: nothing, so that every
+        /// file is the same.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct FileId {}
 
-    #[cfg(not(unix))]
-    fn of(_metadata: &Metadata) -> Self {
-        Self {}
+        impl FileId {
+            fn of(_metadata: &Metadata) -> Self {
+                Self {}
+            }
+        }
     }
 }
 
@@ -322,12 +330,10 @@ impl LogTail {
     /// Blocks while a writer holds the lock.
     #[tracing::instrument(name = "read_log", skip_all)]
     pub fn poll(&mut self) -> Result<Vec<Event>, Error> {
-        let Some(lock) = LockGuard::acquire_shared(&self.lock)? else {
+        let Some(_lock) = LockGuard::acquire_shared(&self.lock)? else {
             return Ok(Vec::new());
         };
-        let events = self.read_complete_records();
-        drop(lock);
-        events
+        self.read_complete_records()
     }
 
     /// Reads the complete records appended since the last call under `lock`, a writer's, as

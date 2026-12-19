@@ -1280,7 +1280,7 @@ impl App {
         terminal.flush()?;
         terminal.swap_buffers();
         terminal.backend_mut().flush()?;
-        drop(drawing);
+        drawing.exit();
         let list = if self.buffer_shown() {
             List::Buffer
         } else {
@@ -2327,11 +2327,12 @@ mod tests {
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().overlay, None);
-        for open in [
+        let overlays = [
             Action::ToggleHelp,
             Action::OpenSettings,
             Action::ToggleOverview,
-        ] {
+        ];
+        for open in overlays {
             app.dispatch(open);
             settle(&mut app, &receiver, &mut terminal);
             assert!(app.model().overlay.is_some(), "{open:?} opens an overlay");

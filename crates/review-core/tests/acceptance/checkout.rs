@@ -40,7 +40,7 @@ fn git_at(dir: &Path, args: &[&str]) -> eyre::Result<String> {
         .envs(GIT_ENV)
         .output()
         .wrap_err_with(|| format!("failed to run git {}", args.join(" ")))?;
-    eyre::ensure!(
+    assert!(
         output.status.success(),
         "git {} failed: {}",
         args.join(" "),
@@ -173,6 +173,8 @@ fn returning_to_a_rebased_branch_resumes_its_review() -> eyre::Result<()> {
         ]),
         err(anything())
     );
+    // The review is let go and opened anew, as by another process.
+    // ast-grep-ignore: no-explicit-drop
     drop(review);
     let review = open(&test)?;
     expect_true!(matches!(
@@ -187,6 +189,8 @@ fn returning_to_a_rebased_branch_resumes_its_review() -> eyre::Result<()> {
     test.commit("new hunk")?;
 
     let current = review.refresh_with(None, &mut |_| {})?.number;
+    // The review is let go and opened anew, as by another process.
+    // ast-grep-ignore: no-explicit-drop
     drop(review);
     let history = open(&test)?.history()?;
     let view = history.view(current)?;

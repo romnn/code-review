@@ -534,7 +534,7 @@ fn indistinguishable_reformattings_need_review() -> eyre::Result<()> {
         .filter(|unit| unit.added.contains("compute"))
         .map(|unit| view.standing(unit.id))
         .collect::<Result<_, _>>()?;
-    assert_that!(calls.len(), eq(2));
+    assert_that!(calls, len(eq(2)));
     assert!(
         calls.iter().all(|standing| standing.needs_review()),
         "{calls:?}"

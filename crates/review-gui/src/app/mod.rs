@@ -976,7 +976,7 @@ fn distribution(mut values: Vec<Duration>) -> String {
 }
 
 #[cfg(test)]
-mod frame_tests {
+mod tests {
     use std::time::{Duration, Instant};
 
     use gpui::{AnyWindowHandle, Keystroke, TestAppContext, px, size};

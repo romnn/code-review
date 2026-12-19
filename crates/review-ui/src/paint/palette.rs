@@ -17,7 +17,7 @@ use crate::state::Progress;
 use crate::theme::{self, Theme};
 
 /// What a hunk asks of the reviewer, which colors its header and, while selected, its bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum HunkTone {
     /// Something in it still needs the reviewer: the theme's neutral open color.
     Open,
@@ -1366,12 +1366,7 @@ mod tests {
                 Palette::new(theme, None, None, Background::Bold),
                 Palette::indexed(theme, None, None, Background::Bold),
             ] {
-                for tone in [
-                    HunkTone::Open,
-                    HunkTone::Approved,
-                    HunkTone::Flagged,
-                    HunkTone::Changed,
-                ] {
+                for &tone in <HunkTone as strum::VariantArray>::VARIANTS {
                     let fill = palette.hunk_solid(tone);
                     let ink =
                         contrast(shown(&palette, palette.ink_on(fill)), shown(&palette, fill));

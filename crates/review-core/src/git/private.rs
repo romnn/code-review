@@ -411,7 +411,10 @@ impl BatchCheck {
             permit,
         } = std::mem::replace(&mut self.process, CheckProcess::Closed)
         {
+            // Both pipes close before the reap, so git cannot block on them.
+            // ast-grep-ignore: no-explicit-drop
             drop(stdin);
+            // ast-grep-ignore: no-explicit-drop
             drop(stdout);
             if kill {
                 drop(child.kill());
@@ -567,6 +570,8 @@ impl Drop for ObjectReader {
     fn drop(&mut self) {
         drop(self.stdin.take());
         if let Err(err) = self.child.wait() {
+            // Nothing can be done about a failed reap during drop.
+            // ast-grep-ignore: no-explicit-drop
             drop(err);
         }
     }

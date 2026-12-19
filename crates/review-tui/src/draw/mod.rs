@@ -197,7 +197,8 @@ pub fn frame(
         now,
     );
     bars::hints(&mut painter, model, &palette, panes.hints);
-    let mut shown: Vec<(Pane, DrawnText)> = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars]
+    let framed = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
+    let mut shown: Vec<(Pane, DrawnText)> = framed
         .into_iter()
         .map(|pane| {
             let area = panes.around(pane);

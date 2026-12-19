@@ -23,6 +23,7 @@ serde.workspace = true
 # QA mode's answers keep their keys in the order they are written, as review-gui's always
 # have through gpui, so every front end's answers read alike.
 serde_json = { workspace = true, features = ["preserve_order"] }
+strum.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 toml_edit = { workspace = true, features = ["display"] }

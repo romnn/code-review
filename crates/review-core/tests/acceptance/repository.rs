@@ -530,7 +530,7 @@ fn a_capture_runs_nothing_in_a_submodule() -> eyre::Result<()> {
             .args(args)
             .envs(crate::common::GIT_ENV)
             .status()?;
-        eyre::ensure!(status.success(), "git {} failed in sub", args.join(" "));
+        assert!(status.success(), "git {} failed in sub", args.join(" "));
     }
     test.write("lib.rs", "fn lib() {}\n")?;
     test.commit("base with an embedded repository")?;
@@ -561,7 +561,7 @@ fn dirty_submodule_contents_are_not_uncommitted_work() -> eyre::Result<()> {
             .args(args)
             .envs(crate::common::GIT_ENV)
             .status()?;
-        eyre::ensure!(status.success(), "git {} failed in sub", args.join(" "));
+        assert!(status.success(), "git {} failed in sub", args.join(" "));
     }
     test.commit("base with an embedded repository")?;
     test.git(&["checkout", "--quiet", "-b", "feature"])?;

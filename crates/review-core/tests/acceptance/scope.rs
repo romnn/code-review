@@ -59,6 +59,6 @@ fn units_know_their_scope() -> eyre::Result<()> {
         .into_iter()
         .find(|&id| view.unit(id).is_ok_and(|unit| unit.chunk().is_none()))
         .ok_or_else(|| eyre::eyre!("no file unit"))?;
-    assert_that!(view.scope(rename, &mut reader)?.len(), eq(0));
+    assert_that!(view.scope(rename, &mut reader)?, is_empty());
     Ok(())
 }

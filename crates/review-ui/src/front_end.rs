@@ -133,7 +133,7 @@ mod tests {
                 .any(|&action| action == left_out)
         );
         let terminal = FrontEnd::Terminal.capabilities();
-        for action in [
+        let window_only = [
             Action::ZoomIn,
             Action::ZoomOut,
             Action::ZoomReset,
@@ -141,7 +141,8 @@ mod tests {
             Action::CloseWindow,
             Action::ViewPages,
             Action::FitPages,
-        ] {
+        ];
+        for action in window_only {
             assert!(!terminal.allows(action), "{action:?}");
         }
         assert!(terminal.allows(Action::TogglePages));

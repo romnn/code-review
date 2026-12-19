@@ -2,7 +2,9 @@
 //! and again, as a live working-tree review does on every capture, derives only what is new.
 //! Its evidence cache reuses unchanged per-file diffs and the base tree's move and copy evidence.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, MutexGuard};
 
 use crate::analysis::build::SharedEvidenceCache;
 use crate::analysis::{Analysis, AnalysisDraft, CompletedDiff, DiffKey};
@@ -230,10 +232,10 @@ impl Memo {
             .map(Arc::clone)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
+    fn lock(&self) -> MutexGuard<'_, Kept> {
         // A panic while holding the memo leaves at worst a history read before the latest,
         // which a reader extends by the records it lacks.
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+        self.kept.lock()
     }
 }
 

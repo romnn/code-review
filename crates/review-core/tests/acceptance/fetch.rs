@@ -18,7 +18,7 @@ fn git(directory: &Path, args: &[&str]) -> eyre::Result<String> {
         .args(args)
         .envs(GIT_ENV)
         .output()?;
-    eyre::ensure!(
+    assert!(
         output.status.success(),
         "git {} failed: {}",
         args.join(" "),

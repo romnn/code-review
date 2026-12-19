@@ -4,8 +4,9 @@ use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
+use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
 
 use super::base_index::SharedBaseIndex;
@@ -1166,8 +1167,8 @@ impl SharedEvidenceCache {
         self.lock().hits
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, FileEvidenceCache> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, FileEvidenceCache> {
+        self.inner.lock()
     }
 }
 
@@ -1346,8 +1347,8 @@ impl SharedParseCache {
         parsed
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, ByteLru<ParsedKey, syntax::ParsedFile>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, ByteLru<ParsedKey, syntax::ParsedFile>> {
+        self.inner.lock()
     }
 }
 

@@ -44,6 +44,8 @@ pub(super) fn read<T: DeserializeOwned>(
             if moved(dir.archive().as_path())
                 && let Err(err) = std::fs::remove_file(path)
             {
+                // An entry left behind is only read and refused again.
+                // ast-grep-ignore: no-explicit-drop
                 drop(err);
             }
             None
@@ -83,15 +85,16 @@ pub(super) fn install_if<T: Serialize>(
     if u64::try_from(bytes.len()).is_ok_and(|size| size > BUDGET) {
         return;
     }
-    let installed = locked(dir.data_dir()).and_then(|lock| {
+    let installed = locked(dir.data_dir()).and_then(|_lock| {
         if current() {
             store::write_atomic(path, &bytes)?;
             evict_locked(dir.data_dir(), BUDGET)?;
         }
-        drop(lock);
         Ok(())
     });
     if let Err(err) = installed {
+        // The cache only saves work: an entry not written is computed again.
+        // ast-grep-ignore: no-explicit-drop
         drop(err);
     }
 }
@@ -99,10 +102,8 @@ pub(super) fn install_if<T: Serialize>(
 /// Removes the entries of the reviews' caches in `data_dir` used least recently until they
 /// hold `budget` bytes at most.
 pub(super) fn evict(data_dir: &Path, budget: u64) -> Result<(), Error> {
-    let lock = locked(data_dir)?;
-    evict_locked(data_dir, budget)?;
-    drop(lock);
-    Ok(())
+    let _lock = locked(data_dir)?;
+    evict_locked(data_dir, budget)
 }
 
 /// Blocks until `cache.lock` in `data_dir` is held.
@@ -126,6 +127,8 @@ fn touch(path: &Path) {
         .open(path)
         .and_then(|file| file.set_modified(SystemTime::now()));
     if let Err(err) = touched {
+        // An entry not marked used only looks older to eviction.
+        // ast-grep-ignore: no-explicit-drop
         drop(err);
     }
 }

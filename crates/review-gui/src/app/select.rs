@@ -374,35 +374,36 @@ impl ReviewApp {
         canvas(
             move |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    let mut around = this.around.borrow_mut();
-                    around.retain(|_, row| row.finish());
-                    let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
-                    let shown: Vec<_> = panes
-                        .map(|pane| {
-                            let mut placed: Vec<(&usize, &mut AroundRow)> = around
-                                .iter_mut()
-                                .filter(|((at, _), _)| *at == pane)
-                                .map(|((_, key), row)| (key, row))
-                                .collect();
-                            placed.sort_unstable_by_key(|&(key, _)| *key);
-                            let first = placed.first().map_or(0, |&(key, _)| *key);
-                            let mut rows = Vec::new();
-                            for (index, (key, shown)) in placed.into_iter().enumerate() {
-                                shown.row = if pane == Pane::Diff {
-                                    *key
-                                } else {
-                                    first + index
-                                };
-                                rows.resize(shown.row - first, DrawnRow::default());
-                                rows.push(DrawnRow {
-                                    text: shown.text.clone(),
-                                    value: shown.value(),
-                                });
-                            }
-                            (pane, DrawnText { first, rows })
-                        })
-                        .collect();
-                    drop(around);
+                    let shown: Vec<_> = {
+                        let mut around = this.around.borrow_mut();
+                        around.retain(|_, row| row.finish());
+                        let panes = Pane::AROUND.into_iter().chain([Pane::Diff]);
+                        panes
+                            .map(|pane| {
+                                let mut placed: Vec<(&usize, &mut AroundRow)> = around
+                                    .iter_mut()
+                                    .filter(|((at, _), _)| *at == pane)
+                                    .map(|((_, key), row)| (key, row))
+                                    .collect();
+                                placed.sort_unstable_by_key(|&(key, _)| *key);
+                                let first = placed.first().map_or(0, |&(key, _)| *key);
+                                let mut rows = Vec::new();
+                                for (index, (key, shown)) in placed.into_iter().enumerate() {
+                                    shown.row = if pane == Pane::Diff {
+                                        *key
+                                    } else {
+                                        first + index
+                                    };
+                                    rows.resize(shown.row - first, DrawnRow::default());
+                                    rows.push(DrawnRow {
+                                        text: shown.text.clone(),
+                                        value: shown.value(),
+                                    });
+                                }
+                                (pane, DrawnText { first, rows })
+                            })
+                            .collect()
+                    };
                     let Updated { value, effects } = this.driver.update(|model| {
                         shown.into_iter().fold(false, |dropped, (pane, rows)| {
                             model.show_text(pane, rows) || dropped

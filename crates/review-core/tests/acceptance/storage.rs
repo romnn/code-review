@@ -88,7 +88,7 @@ fn concurrent_processes_get_distinct_revisions() -> eyre::Result<()> {
             })
             .collect::<eyre::Result<Vec<_>>>()?;
         for mut child in children {
-            eyre::ensure!(child.wait()?.success(), "a child process failed");
+            assert!(child.wait()?.success(), "a child process failed");
         }
     }
 
@@ -164,9 +164,10 @@ fn killed_writer_partial_record_is_truncated() -> eyre::Result<()> {
 
     // Simulate a writer that died after writing half a record.
     let partial = serde_json::to_vec(&mark_event(0)?)?;
-    let mut file = std::fs::OpenOptions::new().append(true).open(&log_path)?;
-    file.write_all(partial.get(..partial.len() / 2).unwrap_or_default())?;
-    drop(file);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log_path)?
+        .write_all(partial.get(..partial.len() / 2).unwrap_or_default())?;
 
     // The next writer truncates the partial record before appending its own.
     let history = review.history()?;
@@ -272,6 +273,8 @@ fn reader_waits_while_writer_truncates_and_replaces() -> eyre::Result<()> {
     recovered.extend(encoded(std::slice::from_ref(&replacement))?);
     std::fs::write(dir.events(), &recovered)?;
     lock.unlock()?;
+    // The writer closes the log as well, as one that finished does.
+    // ast-grep-ignore: no-explicit-drop
     drop(lock);
 
     let polled = receiver
@@ -325,8 +328,8 @@ fn crash_after_pinning_recovers() -> eyre::Result<()> {
     assert!(recorded.created);
     assert_that!(recorded.number, eq(RevisionNumber::FIRST));
     let history = review.history()?;
-    assert_that!(history.revisions().len(), eq(1));
-    assert_that!(history.current_view()?.unit_ids().len(), eq(1));
+    assert_that!(history.revisions(), len(eq(1)));
+    assert_that!(history.current_view()?.unit_ids(), len(eq(1)));
     Ok(())
 }
 
@@ -348,16 +351,15 @@ fn mark_with_mismatched_evidence_is_ignored() -> eyre::Result<()> {
     refresh(&review)?;
     let mut record = serde_json::to_vec(&mark_event(0)?)?;
     record.push(b'\n');
-    let mut file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .append(true)
-        .open(review.dir().events())?;
-    file.write_all(&record)?;
-    drop(file);
+        .open(review.dir().events())?
+        .write_all(&record)?;
 
     let history = review.history()?;
     let view = history.current_view()?;
     assert!(!view.state(view.unit_ids()[0])?.is_reviewed());
-    assert_that!(history.warnings().len(), eq(1));
+    assert_that!(history.warnings(), len(eq(1)));
     Ok(())
 }
 
@@ -428,7 +430,7 @@ fn stale_analysis_cache_format_is_replaced() -> eyre::Result<()> {
     std::fs::write(&path, serde_json::to_vec(&cached)?)?;
 
     let history = review.history()?;
-    assert_that!(history.current_view()?.unit_ids().len(), eq(1));
+    assert_that!(history.current_view()?.unit_ids(), len(eq(1)));
     let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
     assert_that!(
         rewritten["format"],

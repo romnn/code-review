@@ -84,6 +84,8 @@ impl BlobReader {
             });
         };
         let Some(stdout) = child.stdout.take().map(BufReader::new) else {
+            // Closing stdin first ends git even where the kill fails.
+            // ast-grep-ignore: no-explicit-drop
             drop(stdin);
             drop(child.kill());
             drop(child.wait());
@@ -158,7 +160,10 @@ impl BlobReader {
             permit,
         } = std::mem::replace(&mut self.process, Process::Closed)
         {
+            // Both pipes close before the kill and the reap, so git cannot block on them.
+            // ast-grep-ignore: no-explicit-drop
             drop(stdin);
+            // ast-grep-ignore: no-explicit-drop
             drop(stdout);
             drop(child.kill());
             drop(child.wait());
@@ -232,10 +237,13 @@ impl Drop for BlobReader {
         } = std::mem::replace(&mut self.process, Process::Closed)
         {
             // Close both pipes before reaping so git exits instead of blocking on unread output.
+            // ast-grep-ignore: no-explicit-drop
             drop(stdin);
+            // ast-grep-ignore: no-explicit-drop
             drop(stdout);
             if let Err(err) = child.wait() {
                 // Nothing can be done about a failed reap during drop.
+                // ast-grep-ignore: no-explicit-drop
                 drop(err);
             }
             #[cfg(test)]
@@ -307,12 +315,13 @@ mod tests {
         let repo = Repo::discover(dir.path())?;
 
         // Write a request whose 256 KiB response exceeds the stdout pipe buffer and drop unread.
-        let mut reader = repo.blob_reader()?;
-        if let Process::Alive { stdin, .. } = &mut reader.process {
-            writeln!(stdin, "{large_oid}")?;
-            stdin.flush()?;
+        {
+            let mut reader = repo.blob_reader()?;
+            if let Process::Alive { stdin, .. } = &mut reader.process {
+                writeln!(stdin, "{large_oid}")?;
+                stdin.flush()?;
+            }
         }
-        drop(reader);
 
         // Repeat with explicit `terminate()`, confirming the process marks itself closed and reaps.
         let mut reader = repo.blob_reader()?;

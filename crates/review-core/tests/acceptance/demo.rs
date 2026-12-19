@@ -136,12 +136,13 @@ fn demo_covers_every_feature() -> eyre::Result<()> {
             UnitKind::Chunk(_) => None,
         })
         .collect();
-    for kind in [
+    let demonstrated = [
         FileUnit::Rename,
         FileUnit::Mode,
         FileUnit::Symlink,
         FileUnit::Binary,
-    ] {
+    ];
+    for kind in demonstrated {
         assert!(
             file_units.contains(&kind),
             "{kind:?} missing from {file_units:?}"
@@ -229,6 +230,6 @@ fn a_demo_with_read_only_copies_rebuilds() -> eyre::Result<()> {
 
     let review = prepare(&paths, &fixture_dir(), DemoRequest::Fresh)?;
     assert!(!copies.exists(), "the copies stay");
-    assert_that!(review.history()?.revisions().len(), eq(1));
+    assert_that!(review.history()?.revisions(), len(eq(1)));
     Ok(())
 }

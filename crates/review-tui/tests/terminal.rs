@@ -196,12 +196,12 @@ impl Session {
     }
 
     /// Waits until the app wrote `text`.
-    fn wait_for(&self, text: &str) -> eyre::Result<()> {
-        self.wait_for_output(text, |written| contains(written, text.as_bytes()))
+    fn wait_for(&self, text: &str) {
+        self.wait_for_output(text, |written| contains(written, text.as_bytes()));
     }
 
     /// Waits until the app ended a synchronized frame containing `text`.
-    fn wait_for_frame_with(&self, text: &str) -> eyre::Result<()> {
+    fn wait_for_frame_with(&self, text: &str) {
         let label = text.as_bytes();
         self.wait_for_output(text, |written| {
             written
@@ -209,16 +209,15 @@ impl Session {
                 .position(|window| window == label)
                 .and_then(|at| written.get(at + label.len()..))
                 .is_some_and(|after| contains(after, b"\x1b[?2026l"))
-        })
+        });
     }
 
-    fn wait_for_output(&self, text: &str, ready: impl Fn(&[u8]) -> bool) -> eyre::Result<()> {
+    fn wait_for_output(&self, text: &str, ready: impl Fn(&[u8]) -> bool) {
         let deadline = Instant::now() + DEADLINE;
         while !ready(&self.written.lock()) {
-            eyre::ensure!(Instant::now() < deadline, "the app never wrote {text:?}");
+            assert!(Instant::now() < deadline, "the app never wrote {text:?}");
             std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(())
     }
 
     /// Sends `bytes` to the app, as the terminal does what is typed and its answers.
@@ -263,7 +262,7 @@ impl Session {
             if let Some(status) = self.app.try_wait()? {
                 break status;
             }
-            eyre::ensure!(Instant::now() < deadline, "the app never ended");
+            assert!(Instant::now() < deadline, "the app never ended");
             std::thread::sleep(Duration::from_millis(10));
         };
         self.closed.recv_timeout(DEADLINE)?;
@@ -326,7 +325,7 @@ fn git(repo: &Path, args: &[&str]) -> eyre::Result<()> {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()?;
-    eyre::ensure!(output.status.success(), "git {args:?}: {output:?}");
+    assert!(output.status.success(), "git {args:?}: {output:?}");
     Ok(())
 }
 
@@ -338,7 +337,7 @@ fn git(repo: &Path, args: &[&str]) -> eyre::Result<()> {
 fn q_quits_whatever_the_terminal_answers() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[])?;
-    session.wait_for("quit")?;
+    session.wait_for("quit");
     session.send(FLAGS_ANSWER)?;
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
@@ -359,7 +358,7 @@ fn a_review_that_cannot_be_opened_ends_in_failure() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     // The directory is no repository.
     let mut session = Session::start(dir.path(), dir.path(), &[], &[])?;
-    session.wait_for("Couldn't open this review")?;
+    session.wait_for("Couldn't open this review");
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
     assert!(!status.success(), "{status}");
@@ -384,7 +383,7 @@ fn quitting_while_the_review_opens_succeeds() -> eyre::Result<()> {
     git(&repo, &["commit", "--quiet", "-m", "base"])?;
     std::fs::write(repo.join(".git/index.lock"), "")?;
     let mut session = Session::start(dir.path(), &repo, &[], &[])?;
-    session.wait_for("quit")?;
+    session.wait_for("quit");
     session.send(b"q")?;
     let Ended { status, .. } = session.end()?;
     assert!(status.success(), "{status}");
@@ -397,7 +396,7 @@ fn quitting_while_the_review_opens_succeeds() -> eyre::Result<()> {
 fn the_linux_console_gets_no_keyboard_protocol() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut session = Session::start(dir.path(), dir.path(), &["--demo"], &[("TERM", "linux")])?;
-    session.wait_for("quit")?;
+    session.wait_for("quit");
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
     assert!(status.success(), "{status}");
@@ -473,7 +472,7 @@ fn no_fetch_prompts_on_the_terminal() -> eyre::Result<()> {
         &["origin/main..origin/feature"],
         &[("GIT_SSH_COMMAND", &command), ("GIT_SSH_VARIANT", "ssh")],
     )?;
-    session.wait_for("Couldn't open this review")?;
+    session.wait_for("Couldn't open this review");
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
     assert!(!status.success(), "{status}");
@@ -520,8 +519,8 @@ fn images_show_without_asking_the_terminal() -> eyre::Result<()> {
         &["main..feature"],
         &[("TERM", "xterm-ghostty")],
     )?;
-    session.wait_for("pixels changed")?;
-    session.wait_for(std::str::from_utf8(TRANSMIT)?)?;
+    session.wait_for("pixels changed");
+    session.wait_for(std::str::from_utf8(TRANSMIT)?);
     session.send(b"q")?;
     let Ended { status, written } = session.end()?;
     assert!(status.success(), "{status}");
@@ -544,10 +543,10 @@ fn wezterm_gets_inline_images_without_asking() -> eyre::Result<()> {
         &["main..feature"],
         &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "WezTerm")],
     )?;
-    session.wait_for("pixels changed")?;
+    session.wait_for("pixels changed");
     let deadline = Instant::now() + DEADLINE;
     while count(&session.written.lock(), INLINE) < 2 {
-        eyre::ensure!(Instant::now() < deadline, "both versions never went out");
+        assert!(Instant::now() < deadline, "both versions never went out");
         std::thread::sleep(Duration::from_millis(10));
     }
     session.send(b"q")?;
@@ -621,12 +620,9 @@ fn only_read(dir: &Path) -> eyre::Result<()> {
     let reading = "display-message -p -t %7 #{session_attached}\t#{client_pid}\t\
                    #{client_termname}\t#{client_termtype}\t#{client_termfeatures}\t\
                    #{allow-passthrough}";
-    eyre::ensure!(called.lines().count() > 0, "tmux was never read");
+    assert!(called.lines().count() > 0, "tmux was never read");
     for line in called.lines() {
-        eyre::ensure!(
-            line == reading,
-            "tmux was called for more than a reading: {line}"
-        );
+        assert_eq!(line, reading, "tmux was called for more than a reading");
     }
     Ok(())
 }
@@ -649,7 +645,7 @@ fn tmux_is_only_read() -> eyre::Result<()> {
     // Both versions of the image show.
     let deadline = Instant::now() + DEADLINE;
     while written(&session, TMUX_TRANSMIT) < 2 {
-        eyre::ensure!(Instant::now() < deadline, "the images never showed");
+        assert!(Instant::now() < deadline, "the images never showed");
         std::thread::sleep(Duration::from_millis(10));
     }
 
@@ -659,7 +655,7 @@ fn tmux_is_only_read() -> eyre::Result<()> {
     std::fs::write(&answer, client(100, "xterm-ghostty", "off"))?;
     session.send(b"\x1b[I")?;
     while written(&session, binary) == shown_binary {
-        eyre::ensure!(
+        assert!(
             Instant::now() < deadline,
             "the images never gave way with passthrough off"
         );
@@ -710,7 +706,7 @@ fn another_tmux_client_gets_the_images_afresh() -> eyre::Result<()> {
     let readings = || readings(dir.path());
     let deadline = Instant::now() + DEADLINE;
     while sent(&session) < 2 {
-        eyre::ensure!(
+        assert!(
             Instant::now() < deadline,
             "the first client never got both images"
         );
@@ -728,7 +724,7 @@ fn another_tmux_client_gets_the_images_afresh() -> eyre::Result<()> {
     assert_eq!(sent(&session), 2);
     session.send(b"\x1b[I")?;
     while sent(&session) < 4 {
-        eyre::ensure!(
+        assert!(
             Instant::now() < deadline,
             "the new client never got the images"
         );
@@ -738,7 +734,7 @@ fn another_tmux_client_gets_the_images_afresh() -> eyre::Result<()> {
     std::fs::write(&answer, client(300, "alacritty", "on"))?;
     session.send(b"\x1b[I")?;
     while readings() < 3 {
-        eyre::ensure!(Instant::now() < deadline, "focus never read tmux again");
+        assert!(Instant::now() < deadline, "focus never read tmux again");
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(500));
@@ -783,11 +779,11 @@ fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
 /// `outputs` says.
 fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File)> {
     let mut session = Session::start_with(dir, dir, &["--demo"], &[], outputs)?;
-    session.wait_for("20/302")?;
+    session.wait_for("20/302");
     let lock = File::open(review_lock(dir)?)?;
     lock.lock()?;
     session.send(b" ")?;
-    session.wait_for("units).")?;
+    session.wait_for("units).");
     Ok((session, lock))
 }
 
@@ -802,7 +798,7 @@ fn wait_for_log(dir: &Path, wanted: impl Fn(&str) -> bool) -> eyre::Result<Strin
         {
             return Ok(text);
         }
-        eyre::ensure!(Instant::now() < deadline, "the log never said it");
+        assert!(Instant::now() < deadline, "the log never said it");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -825,7 +821,7 @@ fn a_terminal_that_goes_away_ends_the_app_as_a_quit_does() -> eyre::Result<()> {
         session.app.try_wait()?.is_none(),
         "the app ended before the approval was saved"
     );
-    drop(lock);
+    lock.unlock()?;
     let Ended { status, .. } = session.end()?;
     assert_eq!(status.code(), Some(0), "{status}");
 
@@ -847,9 +843,9 @@ fn a_terminal_hangup_without_sighup_ends_the_app() -> eyre::Result<()> {
         &[],
         Outputs::default(),
     )?;
-    session.wait_for("20/302")?;
+    session.wait_for("20/302");
     session.send(b"?")?;
-    session.wait_for_frame_with("Keyboard shortcuts")?;
+    session.wait_for_frame_with("Keyboard shortcuts");
     session.hang_up();
 
     let log = wait_for_log(dir.path(), |line| {
@@ -884,7 +880,7 @@ fn fill(writer: &PipeWriter) -> eyre::Result<()> {
         if nix::poll::poll(&mut fds, PollTimeout::ZERO)? == 0 {
             return Ok(());
         }
-        eyre::ensure!(Instant::now() < deadline, "the pipe never filled");
+        assert!(Instant::now() < deadline, "the pipe never filled");
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -937,7 +933,7 @@ fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> 
         "the app ended before the approval was saved"
     );
 
-    drop(lock);
+    lock.unlock()?;
     let Ended { status, written } = session.end()?;
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(
@@ -974,7 +970,7 @@ fn a_second_signal_exits_without_a_save_that_cannot_finish() -> eyre::Result<()>
     );
     assert!(!session.raw()?, "the terminal is left in raw mode");
 
-    drop(lock);
+    lock.unlock()?;
     let counts = recorded_counts(dir.path(), ".github/workflows/ci.yaml")?;
     assert_eq!(counts.approved(), 0, "{counts:?}");
     Ok(())
@@ -1022,10 +1018,10 @@ fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
             stderr: Some(app_errors.into()),
         },
     )?;
-    session.wait_for("20/302")?;
+    session.wait_for("20/302");
     session.signal(Signal::SIGHUP)?;
     // The app quit and gave the terminal back, and stays, held by standard error.
-    session.wait_for("\x1b[?1049l")?;
+    session.wait_for("\x1b[?1049l");
     std::thread::sleep(Duration::from_millis(500));
     assert!(session.app.try_wait()?.is_none(), "the app was not held");
 
@@ -1039,6 +1035,9 @@ fn a_second_signal_ends_an_app_held_by_standard_error() -> eyre::Result<()> {
     assert!(!session.raw()?, "the terminal is left in raw mode");
     // Quitting had finished, so the forced exit lost nothing.
     wait_for_log(dir.path(), |line| line.contains("quitting had finished"))?;
+    // The pipe is read by nobody, yet open, to the end, so the app's writes wait instead of
+    // failing.
+    // ast-grep-ignore: no-explicit-drop
     drop(errors);
     Ok(())
 }
@@ -1065,6 +1064,8 @@ fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     // then left full.
     let output = read_until(output, b"20/302")?;
     fill(&probe)?;
+    // Once the pipe is full, only the app's end writes to it.
+    // ast-grep-ignore: no-explicit-drop
     drop(probe);
     assert!(session.raw()?, "the app never took the terminal over");
     // The keys' sheet, opened and closed, gets frames far larger than what is left of the
@@ -1086,6 +1087,9 @@ fn two_signals_end_an_app_held_by_standard_output() -> eyre::Result<()> {
     assert!(waited >= QUIT_DEADLINE, "{waited:?}");
     assert!(waited < QUIT_DEADLINE + EXIT_MARGIN, "{waited:?}");
     assert!(!session.raw()?, "the terminal is left in raw mode");
+    // The pipe is read by nobody, yet open, to the end, so the app's writes wait instead of
+    // failing.
+    // ast-grep-ignore: no-explicit-drop
     drop(output);
     Ok(())
 }
@@ -1115,7 +1119,7 @@ fn a_resume_after_a_forced_exit_leaves_the_terminal_given_back() -> eyre::Result
     })?;
     let deadline = Instant::now() + DEADLINE;
     while session.raw()? {
-        eyre::ensure!(
+        assert!(
             Instant::now() < deadline,
             "the forced exit never gave raw mode back"
         );
@@ -1125,6 +1129,9 @@ fn a_resume_after_a_forced_exit_leaves_the_terminal_given_back() -> eyre::Result
     let Ended { status, .. } = session.end()?;
     assert_eq!(status.code(), Some(128 + 2), "{status}");
     assert!(!session.raw()?, "the resume took the terminal again");
+    // The pipe is read by nobody, yet open, to the end, so the app's writes wait instead of
+    // failing.
+    // ast-grep-ignore: no-explicit-drop
     drop(errors);
     Ok(())
 }
@@ -1151,6 +1158,7 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
     assert!(session.raw()?, "the app never took the terminal over");
 
     // Closed, standard output fails the next frame.
+    // ast-grep-ignore: no-explicit-drop
     drop(output);
     session.send(b"j")?;
     let Ended { status, .. } = session.end()?;
@@ -1165,6 +1173,8 @@ fn output_that_goes_away_leaves_the_terminal_as_it_was() -> eyre::Result<()> {
 fn a_panic_with_standard_error_gone_does_not_abort() -> eyre::Result<()> {
     let dir = tempfile::tempdir()?;
     let (errors, app_errors) = std::io::pipe()?;
+    // Without a reader, standard error is gone.
+    // ast-grep-ignore: no-explicit-drop
     drop(errors);
     let mut session = Session::start_with(
         dir.path(),

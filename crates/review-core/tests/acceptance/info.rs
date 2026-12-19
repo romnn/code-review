@@ -52,6 +52,6 @@ fn the_demo_is_a_pull_request() -> eyre::Result<()> {
     };
     assert_that!(pr.number, eq(128));
     assert!(pr.body.contains("## Summary"));
-    assert_that!(pr.labels.len(), eq(2));
+    assert_that!(pr.labels, len(eq(2)));
     Ok(())
 }

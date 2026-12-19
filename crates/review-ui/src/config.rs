@@ -550,7 +550,7 @@ impl Background {
 /// folder's diff. A window also makes the lines taller as
 /// the density grows; a terminal's lines cannot grow, so there the blank rows alone tell the
 /// densities apart.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, strum::VariantArray)]
 #[serde(rename_all = "lowercase")]
 pub enum Density {
     /// Tight: no blank rows, each hunk, gap and note right after the code before it, and a
@@ -567,7 +567,7 @@ pub enum Density {
 
 impl Density {
     /// Every density, from the tightest.
-    pub const ALL: [Self; 3] = [Self::Compact, Self::Normal, Self::Comfortable];
+    pub const ALL: &[Self] = <Self as strum::VariantArray>::VARIANTS;
 
     /// The density's name as the configuration file spells it.
     #[must_use]
@@ -816,17 +816,20 @@ fn has_other_names(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// How many hard links a file with `metadata` has.
-#[cfg(unix)]
-fn hard_links(metadata: &std::fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::nlink(metadata)
-}
-
-/// How many hard links a file has: one as far as Rust can count them on this platform, so a
-/// hard-linked configuration is replaced like any other there.
-#[cfg(not(unix))]
-fn hard_links(_: &std::fs::Metadata) -> u64 {
-    1
+cfg_select! {
+    unix => {
+        /// How many hard links a file with `metadata` has.
+        fn hard_links(metadata: &std::fs::Metadata) -> u64 {
+            std::os::unix::fs::MetadataExt::nlink(metadata)
+        }
+    }
+    _ => {
+        /// How many hard links a file has: one as far as Rust can count them on this platform,
+        /// so a hard-linked configuration is replaced like any other there.
+        fn hard_links(_: &std::fs::Metadata) -> u64 {
+            1
+        }
+    }
 }
 
 /// Writes `contents` over the file at `path` in place, keeping it the same file.
@@ -886,6 +889,9 @@ fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
             file.set_permissions(permissions)?;
         }
         file.sync_all()?;
+        // Closes the written file before it takes `path`'s place, so this process keeps no
+        // handle on the old name.
+        // ast-grep-ignore: no-explicit-drop
         drop(file);
         std::fs::rename(&temporary, path)
     })();
@@ -1397,18 +1403,18 @@ mod tests {
     /// settings survive, and several values land in one edit.
     #[test]
     fn commented_headers_keep_one_table_and_every_comment() {
-        let text = "\
-# My review settings.
-[diff] # colors
-style = \"syntax\"  # delta's look
-token_emphasis = false
+        let text = indoc! {r#"
+            # My review settings.
+            [diff] # colors
+            style = "syntax"  # delta's look
+            token_emphasis = false
 
-[styles.mine]
-background = \"muted\" # a calm one
+            [styles.mine]
+            background = "muted" # a calm one
 
-[keys]
-NextHunk = [\"j\"]
-";
+            [keys]
+            NextHunk = ["j"]
+        "#};
         let updated = with_values(
             text,
             &[
