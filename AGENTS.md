@@ -66,7 +66,9 @@ widening a related one.
 ## Building and testing
 
 - Use the `task` commands in `taskfile.yaml`: `task check`, `task test`, `task lint`, and before
-  calling work done `task lint:fc`, `task test:fc`, `task lint:ast-grep` and `task spellcheck`.
+  calling work done `task lint:fc`, `task test:fc` and `task spellcheck`. Every lint task ends
+  with `task lint:ast`, the ast-grep rule packs in `.ast-grep/shared/`, which `mise.lock` pins and
+  mise copies in; commit that copy with the `mise.lock` that moves it, and never edit it by hand.
   Builds use the project's own `target/`.
 - Release binaries are cross-built by `task build:goreleaser` in the cargo-zigbuild image with
   the current stable Rust, which the task installs over the image's older one, so local builds,
@@ -76,7 +78,7 @@ widening a related one.
   runs it on every pull request.
 - Multi-line strings are written out with `indoc!`, `formatdoc!` or `writedoc!`, never with `\n`
   escapes or `concat!`, and a string with quotes or backslashes is a raw string, `r#"…"#`, never
-  `\"` or `\\` escapes; the ast-grep rules in `.ast-grep/rules/` check both.
+  `\"` or `\\` escapes; the shared ast-grep rules check both.
 - Tools come from `mise.toml`; on Linux, `task deps:linux` installs the system libraries gpui
   needs.
 - illumine's build script fetches its grammars and Helix's queries with `git` into `_cache/` in

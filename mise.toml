@@ -26,3 +26,10 @@ zig = "latest"
 "aqua:oxipng/oxipng" = "latest"
 "conda:pngquant" = "latest"
 uv = "latest"
+
+[tools."github:romnn/ast-grep-rules"]
+version = "latest"
+minimum_release_age = "0"
+# Copies the named packs into .ast-grep/shared on every `mise install` and `mise upgrade`.
+postinstall.when = "always"
+postinstall.run = 'sh "$MISE_TOOL_INSTALL_PATH/install" rust'

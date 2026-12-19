@@ -11,6 +11,7 @@
 <p align="center">
   <a href="https://github.com/romnn/code-review/actions/workflows/build.yaml"><img alt="build status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/build.yaml?branch=main&label=build"></a>
   <a href="https://github.com/romnn/code-review/actions/workflows/test.yaml"><img alt="test status" src="https://img.shields.io/github/actions/workflow/status/romnn/code-review/test.yaml?branch=main&label=test"></a>
+  <a href="https://deps.rs/repo/github/romnn/code-review"><img alt="dependency status" src="https://deps.rs/repo/github/romnn/code-review/status.svg"></a>
 </p>
 
 <p align="center">

@@ -1,4 +1,4 @@
-min-age = "14d"
+min-age = "7d"
 
 [global]
 # The demo trees are a fixture's snapshots of an imaginary project, with hand-written lockfiles

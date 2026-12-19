@@ -49,20 +49,29 @@ tasks:
             - cargo test --doc --workspace {{.CLI_ARGS}}
 
     lint:
-        desc: "lint the workspace"
+        desc: "lint the workspace with clippy and ast-grep"
         cmds:
             - cargo lint --workspace --all-features {{.CLI_ARGS}}
+            # The arguments are cargo's, not ast-grep's.
+            - task: lint:ast
+              vars: { CLI_ARGS: "" }
 
     lint:fc:
-        desc: "lint all configured targets and feature combinations"
+        desc: "lint all configured targets and feature combinations with clippy, and with ast-grep"
         cmds:
             - cargo fc lint {{.CLI_ARGS}}
+            # The arguments are cargo's, not ast-grep's.
+            - task: lint:ast
+              vars: { CLI_ARGS: "" }
 
     lint:fix:
-        desc: "apply clippy fixes"
+        desc: "apply clippy fixes, then lint with ast-grep"
         aliases: [fix]
         cmds:
             - cargo fixit --workspace --all-features {{.CLI_ARGS}}
+            # The arguments are cargo's, not ast-grep's.
+            - task: lint:ast
+              vars: { CLI_ARGS: "" }
 
     qa:
         desc: "drive review-gui in headless sway with a QA script, e.g. task qa -- scripts/qa/smoke.qa"
@@ -134,15 +143,32 @@ tasks:
         cmds:
             - cargo +nightly fc udeps --maximal-features --all-targets {{.CLI_ARGS}}
 
-    lint:ast-grep:
-        desc: "check source structure with the ast-grep rules in .ast-grep/rules"
-        aliases: [lint:ast]
+    lint:ast:
+        desc: "check source structure with ast-grep"
+        aliases: [lint:ast-grep]
         cmds:
-            - ast-grep test
             # Without `COLORFGBG`, ast-grep asks the terminal for its background color and stops
             # listening after 20 ms; a terminal that answers later leaves the raw reply in the
             # shell's input. A dark background is assumed when the terminal does not set it.
-            - COLORFGBG="${COLORFGBG:-15;0}" ast-grep scan --error {{.CLI_ARGS}}
+            # The demo trees are the fixture's snapshots of an imaginary project, not this one's
+            # code.
+            - >-
+                COLORFGBG="${COLORFGBG:-15;0}" ast-grep scan --error
+                --globs '!crates/review-core/demo/**' {{.CLI_ARGS}}
+
+    ast-grep:shared:check:
+        desc: "check that .ast-grep/shared holds the rule packs mise.lock pins"
+        cmds:
+            # The tool's postinstall hook rewrites the copy from the locked release.
+            - mise install --locked github:romnn/ast-grep-rules
+            - |
+                set -e
+                status=$(git status --porcelain --untracked-files=all --ignored=matching -- .ast-grep/shared)
+                if [ -n "$status" ]; then
+                    echo "$status"
+                    echo "commit .ast-grep/shared together with the mise.lock that pins it" >&2
+                    exit 1
+                fi
 
     typos:
         desc: "spellcheck"
@@ -171,6 +197,9 @@ tasks:
             # The image ships zig and cargo-zigbuild but not goreleaser, and its Rust lags stable:
             # rustup installs the current stable over it, and goreleaser adds the release targets.
             # safe.directory: the bind-mounted repo is owned by another uid.
+            # fix_perms hands the outputs back to the host user only where the container's root is
+            # the host's root, as `0` in the outer column of `uid_map` says; under rootless Docker
+            # or Podman it already is the host user, and a chown would give them to a sub-uid.
             # illumine's build script fetches its grammars with git into the container's own Cargo
             # home, which goes with the container.
             # The repository's git directory is mounted read-only where it is on the host as well,
@@ -178,10 +207,10 @@ tasks:
             - >-
                 docker run --rm -e GITHUB_TOKEN -e TAP_GITHUB_TOKEN -e "HOST_UID=$(id -u)" -e
                 "HOST_GID=$(id -g)" {{.DOCKER_ENV}} -v "${PWD}:/workspace" -v
-                "{{.GIT_COMMON_DIR}}:{{.GIT_COMMON_DIR}}:ro" -w /workspace {{.ZIGBUILD_IMAGE}} bash -euo pipefail -c ' fix_perms() { for d in target
-                goreleaser-dist; do [ -e "$d" ] && chown -R "${HOST_UID}:${HOST_GID}" "$d" || true;
-                done; }; trap fix_perms EXIT; case "$(uname
-                -m)" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=arm64 ;; *) echo "unsupported
+                "{{.GIT_COMMON_DIR}}:{{.GIT_COMMON_DIR}}:ro" -w /workspace {{.ZIGBUILD_IMAGE}} bash -euo pipefail -c ' fix_perms() { read -r _ outer _
+                </proc/self/uid_map; [ "$outer" = 0 ] || return 0; for d in target goreleaser-dist;
+                do [ -e "$d" ] && chown -R "${HOST_UID}:${HOST_GID}" "$d" || true; done; }; trap
+                fix_perms EXIT; case "$(uname -m)" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=arm64 ;; *) echo "unsupported
                 arch" >&2; exit 1 ;; esac; rustup toolchain install stable --profile minimal
                 --no-self-update; rustup default stable; curl -sSfL
                 "https://github.com/goreleaser/goreleaser/releases/download/v{{.GORELEASER_VERSION}}/goreleaser_Linux_${arch}.tar.gz"
@@ -207,6 +236,34 @@ tasks:
         cmds:
             - task: goreleaser
               vars: { GORELEASER_ARGS: "release --clean" }
+
+    clean:
+        desc: "remove all build output: cargo's target directory and goreleaser's dist"
+        dir: "{{.ROOT_DIR}}"
+        cmds:
+            # A command, unlike a precondition, also runs under `--force`.
+            - >-
+                test -z {{shellQuote .CLI_ARGS}} || { echo "clean takes no arguments: run \`cargo clean
+                …\` for less, or \`task --dry clean\` to preview" >&2; exit 1; }
+            - cargo clean
+            # The `dist` directory `.goreleaser.yaml` names.
+            - rm -rf goreleaser-dist
+            - task: clean:build
+
+    clean:build:
+        desc: "remove zigbuild/cc probe garbage object files"
+        cmds:
+            # prettier-ignore
+            - >-
+              find .
+              -type f
+              \( -name '.intentionally-empty-file.o' -o -name '*_compiler_family.o' \)
+              -delete
+
+    cooldown:check:
+        desc: "fail if any resolved dependency is younger than the cooldown"
+        cmds:
+            - "cooldown check --sync {{.CLI_ARGS}}"
 
     outdated:
         desc: "list outdated deps (incl. new majors): adoptable now vs still in cooldown"
