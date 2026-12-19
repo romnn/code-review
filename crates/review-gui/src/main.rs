@@ -181,14 +181,14 @@ fn main() -> eyre::Result<()> {
                     })
                 },
             );
-            cx.spawn(async move |cx| {
-                if let Err(err) = window.await {
+            cx.spawn(async move |cx| match window.await {
+                Ok(_) => cx.update(|cx| cx.activate(true)),
+                Err(err) => {
                     eprintln!("review-gui: failed to open a window: {err:#}");
                     cx.update(|cx| cx.quit());
                 }
             })
             .detach();
-            cx.activate(true);
         });
     // The process ends once the app quits, which would cut the last diagnostics short; a
     // standard error nobody reads may block, so the wait is bounded.
