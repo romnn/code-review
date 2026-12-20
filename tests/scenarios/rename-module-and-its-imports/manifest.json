@@ -1,0 +1,14 @@
+{
+  "intent": "Move `business_days.py` from the catch-all `shop/utils` package into a new `shop/calendar` package, and point its two importers at the new place.",
+  "edits": [
+    "`shop/utils/business_days.py` is renamed to `shop/calendar/business_days.py`, unchanged",
+    "the import in `shop/orders/delivery.py` changes from `shop.utils.business_days` to `shop.calendar.business_days`",
+    "the same import change in `shop/reports/late_orders.py`"
+  ],
+  "want": "The moved module shows as a rename with nothing in it to review. Each importer shows a single changed import line with only `utils` → `calendar` marked.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Estimate deliveries and list late orders" },
+    { "name": "head-1", "parent": "base-1", "message": "Move business days into a calendar package" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

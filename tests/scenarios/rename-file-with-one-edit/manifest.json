@@ -1,0 +1,13 @@
+{
+  "intent": "Rename the queue's `worker.go` to `consumer.go`, and stop the retry wait as soon as the context ends.",
+  "edits": [
+    "`internal/queue/worker.go` is renamed to `internal/queue/consumer.go`",
+    "in `handle`, `time.Sleep(w.backoff << attempt)` becomes a `select` on `ctx.Done()` and `time.After(w.backoff << attempt)`"
+  ],
+  "want": "One file, shown as renamed from `worker.go`, with the `select` replacing the `time.Sleep` line as its only change. Nothing reads as the whole file deleted and added.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Add a job queue worker" },
+    { "name": "head-1", "parent": "base-1", "message": "Rename the worker to consumer, honor cancellation while backing off" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

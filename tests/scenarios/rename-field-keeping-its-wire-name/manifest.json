@@ -1,0 +1,14 @@
+{
+  "intent": "Rename `Booking::user_id` to `holder_id`, since an agent may hold a seat for a passenger, keeping `user_id` on the wire so stored bookings and clients still read.",
+  "edits": [
+    "`pub user_id: u64` becomes `pub holder_id: u64`, with a new doc comment and `#[serde(rename = \"user_id\")]` above it",
+    "`self.user_id == user` in `editable_by` becomes `self.holder_id == user`",
+    "`booking.user_id == user` in `held_by` becomes `booking.holder_id == user`"
+  ],
+  "want": "The field shows renamed with its new doc comment and the `serde(rename)` attribute as added lines right above it, so the reviewer sees the wire name kept. The two uses show as one-line changes marking only the name.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Hold seats for bookings" },
+    { "name": "head-1", "parent": "base-1", "message": "Call the booking's owner its holder, keep the wire name" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}

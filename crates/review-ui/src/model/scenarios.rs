@@ -68,6 +68,80 @@ const SCENARIOS: &[Scenario] = &[
         }],
     },
     Scenario {
+        name: "rename-field-keeping-its-wire-name",
+        // The field and its uses mark only the name; the kept wire name shows added above it.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/booking.rs",
+                &[
+                    r#"+     #[serde(rename = "user_id")]"#,
+                    "~     pub {user_id}[holder_id]: u64,",
+                    "self.{user_id}[holder_id] == user",
+                    "booking.{user_id}[holder_id] == user",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "rename-file-with-one-edit",
+        // One renamed file whose only change is the wait, the rest folded away.
+        revisions: &[|shown| {
+            let path = "internal/queue/consumer.go";
+            shown.heads(path, "renamed from internal/queue/worker.go");
+            // Go indents with tabs, so the rows are matched past them.
+            shown.shows(
+                path,
+                &[
+                    "time.[Sleep](w.backoff << attempt)",
+                    "[case <-]time.[After](w.backoff << attempt)[:]",
+                    "unchanged lines",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "rename-function-and-its-callers",
+        // Every changed line shows once, marking only the name.
+        revisions: &[|shown| {
+            let path = "src/invoices/api.ts";
+            shown.shows(
+                path,
+                &[
+                    "~ export async function {fetchInvoice}[loadInvoice]",
+                    "~   const invoice = await {fetchInvoice}[loadInvoice](id);",
+                    "=> {fetchInvoice}[loadInvoice](id)",
+                ],
+            );
+            shown.lacks(path, &["- ", "+ "]);
+        }],
+    },
+    Scenario {
+        name: "rename-key-in-a-config",
+        // Each key shows under its parent with only its name marked.
+        revisions: &[|shown| {
+            shown.shows(
+                "deploy/values.yaml",
+                &[
+                    "-   [maxRetries]: 5",
+                    "+   [deliveryAttempts]: 5",
+                    "+   [requestAttempts]: 3",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "rename-module-and-its-imports",
+        // The moved module has nothing to review; each import marks only the package.
+        revisions: &[|shown| {
+            let module = "shop/calendar/business_days.py";
+            shown.heads(module, "renamed from shop/utils/business_days.py");
+            shown.lacks(module, &["- ", "+ ", "~ "]);
+            for importer in ["shop/orders/delivery.py", "shop/reports/late_orders.py"] {
+                shown.shows(importer, &["~ from shop.{utils}[calendar].business_days import"]);
+            }
+        }],
+    },
+    Scenario {
         name: "reopened-step-beside-a-new-one",
         revisions: &[
             // The accepted pin folds.

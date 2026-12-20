@@ -1,0 +1,13 @@
+{
+  "intent": "Rename `fetchInvoice` to `loadInvoice`, since it may answer from the cache, at its definition and every call in the module.",
+  "edits": [
+    "`export async function fetchInvoice` becomes `export async function loadInvoice`",
+    "the four calls to `fetchInvoice` in `invoiceTotal`, `isOverdue`, `markPaid` and `overdueInvoices` become `loadInvoice`"
+  ],
+  "want": "Five one-line changes, each marking only the name as changed, so the reviewer sees at a glance that nothing else in those lines moved. No function shows rewritten whole, and the unchanged bodies around them stay out of the way.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Add the invoice API client" },
+    { "name": "head-1", "parent": "base-1", "message": "Rename fetchInvoice to loadInvoice" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}
