@@ -1,0 +1,27 @@
+{
+  "intent": "Keep syncing the other contacts when one fails: wrap the loop's body in `try`, collect the failed IDs, and report them in the result.",
+  "edits": [
+    "`SyncResult` gains `failed: string[]`, and the initial result `failed: []`",
+    "new `try {` around the loop's body, which is re-indented one level",
+    "new `} catch (error) { result.failed.push(contact.id); }` after it"
+  ],
+  "want": "The re-indented body reads as unchanged, quiet, so the reviewer sees only the new `failed` field, the `try` line and the `catch` block as changes.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Sync contacts from the remote address book"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Collect contacts that fail to sync"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

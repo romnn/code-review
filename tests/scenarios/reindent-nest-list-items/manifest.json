@@ -1,0 +1,26 @@
+{
+  "intent": "Make the two release checks sub-steps of pushing the tag, since they check what the workflow published.",
+  "edits": [
+    "the push step gains `, then check what it published:`",
+    "the archives and Homebrew checks are indented under it as a nested list, their words unchanged"
+  ],
+  "want": "The words added to the push step stand out. The two checks read as nested under it, their words unchanged.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Write the release checklist"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Nest the release checks under the push"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

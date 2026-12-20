@@ -1,0 +1,28 @@
+{
+  "intent": "Always record request metrics, now that they are cheap: drop the `config.enabled` check and the config parameter.",
+  "edits": [
+    "`use crate::config::MetricsConfig;` is removed",
+    "the doc comment drops `, when metrics are on`",
+    "`record_request` loses its `config: &MetricsConfig` parameter",
+    "`if config.enabled {` and its closing brace are removed, and the body is re-indented one level less"
+  ],
+  "want": "The removed `if` and its brace, the removed parameter, import and words stand out. The body's lines read as re-indented only, quiet.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Record request metrics when they are on"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Always record request metrics"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
