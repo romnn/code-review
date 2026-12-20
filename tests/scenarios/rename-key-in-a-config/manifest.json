@@ -1,0 +1,13 @@
+{
+  "intent": "Rename the two `maxRetries` keys in the chart's values to names that say what is counted, without changing their values.",
+  "edits": [
+    "`queue.maxRetries: 5` becomes `queue.deliveryAttempts: 5`",
+    "`storage.maxRetries: 3` becomes `storage.requestAttempts: 3`"
+  ],
+  "want": "Two one-line changes, each under the key it belongs to (`queue`, `storage`), marking only the key's name; the values read as unchanged.",
+  "trees": [
+    { "name": "base-1", "parent": null, "message": "Add the thumbnailer chart values" },
+    { "name": "head-1", "parent": "base-1", "message": "Name the retry settings after what they count" }
+  ],
+  "revisions": [{ "base": "base-1", "head": "head-1" }]
+}
