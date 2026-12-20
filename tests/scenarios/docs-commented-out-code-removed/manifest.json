@@ -1,0 +1,25 @@
+{
+  "intent": "Remove the commented-out loop that `chargeAll` replaced long ago.",
+  "edits": [
+    "the six commented-out lines of the old charging loop are removed; no code changes"
+  ],
+  "want": "Six removed comment lines and nothing else, so the reviewer confirms at a glance that no live code changed.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Charge subscriptions nightly"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Remove the old charging loop"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

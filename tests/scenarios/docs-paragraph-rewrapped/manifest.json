@@ -1,0 +1,26 @@
+{
+  "intent": "Rewrap the README's introduction to a narrower width, and say `harbormaster` instead of `harbor office`.",
+  "edits": [
+    "the introduction's four lines are rewrapped onto five shorter lines",
+    "the one change in words: `harbor office` becomes `harbormaster`"
+  ],
+  "want": "The paragraph reads once, in its new shape, with only `harbor office` → `harbormaster` marked. Nothing asks the reviewer to compare the old and new wrapping.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Describe harborlog"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Rewrap the introduction"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

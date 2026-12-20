@@ -1,0 +1,26 @@
+{
+  "intent": "Rewrap the limiter's doc comment to a narrower width, and say `idle` where it said `quiet`.",
+  "edits": [
+    "the three-line doc comment of `Limiter` is rewrapped onto five shorter lines",
+    "the one word changed: `quiet period` becomes `idle period`"
+  ],
+  "want": "The rewrapped comment reads once, in its new shape, with only `quiet` → `idle` marked. The reviewer never compares the two wrappings line by line.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Rate-limit with a token bucket"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Rewrap the limiter's docs"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
