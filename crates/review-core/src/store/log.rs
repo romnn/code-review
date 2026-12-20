@@ -79,11 +79,14 @@ pub(crate) struct Prefix {
 impl Prefix {
     /// The prefix that is all of `bytes`.
     pub(crate) fn of(bytes: &[u8]) -> Self {
-        #[cfg(test)]
-        tests::DIGESTS.set(tests::DIGESTS.get() + 1);
+        Self::digested(bytes.len(), &Sha256::new_with_prefix(bytes))
+    }
+
+    /// The prefix of `length` bytes, all that `digest` took in.
+    fn digested(length: usize, digest: &Sha256) -> Self {
         Self {
-            length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            digest: Sha256::digest(bytes).into(),
+            length: u64::try_from(length).unwrap_or(u64::MAX),
+            digest: digest.clone().finalize().into(),
         }
     }
 
@@ -96,63 +99,75 @@ impl Prefix {
     pub(crate) fn length(&self) -> u64 {
         self.length
     }
+}
 
-    /// Whether `bytes` start with the bytes this prefix was read from.
-    fn starts(&self, bytes: &[u8]) -> bool {
-        usize::try_from(self.length)
-            .ok()
-            .and_then(|length| bytes.get(..length))
-            .is_some_and(|prefix| Self::of(prefix) == *self)
-    }
+/// The records appended to a log after a prefix of it, and the prefix of its complete records
+/// they end.
+#[derive(Debug)]
+pub(crate) struct Appended {
+    /// The records, in log order.
+    pub events: Vec<Event>,
+    /// The log's complete records, the ones a history extended by `events` has read.
+    pub prefix: Prefix,
 }
 
 /// The log opened for appending, valid only while the lock is held.
 pub(crate) struct LogWriter<'lock> {
     path: PathBuf,
     file: File,
-    events: Vec<Event>,
     _lock: &'lock LockGuard,
 }
 
 impl<'lock> LogWriter<'lock> {
-    /// Opens the log under `lock`, truncates an unacknowledged trailing record, and reads every
-    /// complete record; with `shown`, what a reader read for the caller to act on, only while
-    /// the log still starts with it, and otherwise touches nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::LogReplaced`] when the log no longer starts with `shown`.
-    pub(crate) fn open(
-        path: &Path,
-        lock: &'lock LockGuard,
-        shown: Option<&Prefix>,
-    ) -> Result<Self, Error> {
-        let (writer, _) = Self::read(path, lock, shown)?;
-        Ok(writer)
+    /// Opens the log under `lock`, truncates an unacknowledged trailing record, and returns
+    /// as well the event of every complete record.
+    pub(crate) fn open(path: &Path, lock: &'lock LockGuard) -> Result<(Self, Vec<Event>), Error> {
+        let (mut writer, bytes) = Self::read(path, lock)?;
+        let complete = writer.acknowledged(&bytes)?;
+        let events = parse_records(path, complete, || 0)?;
+        Ok((writer, events))
     }
 
-    /// Opens the log as [`Self::open`] does, and returns as well the prefix of its complete
-    /// records, the one a [`History`](crate::History) read from them has; it digests them.
+    /// Opens the log as [`Self::open`] does, only while it still starts with `shown`, what a
+    /// reader read for the caller to act on, and otherwise touches nothing; returns as well
+    /// what was appended after `shown`, which a history read from `shown` extends to the log
+    /// as it is now.
+    ///
+    /// It digests the log once and parses only what was appended, so what it costs beyond
+    /// reading the log is the check that the log was not replaced.
     ///
     /// # Errors
     ///
     /// Returns [`Error::LogReplaced`] when the log no longer starts with `shown`.
-    pub(crate) fn open_with_prefix(
+    pub(crate) fn open_after(
         path: &Path,
         lock: &'lock LockGuard,
         shown: &Prefix,
-    ) -> Result<(Self, Prefix), Error> {
-        let (writer, records) = Self::read(path, lock, Some(shown))?;
-        Ok((writer, Prefix::of(&records)))
+    ) -> Result<(Self, Appended), Error> {
+        let (mut writer, bytes) = Self::read(path, lock)?;
+        let replaced = || Error::LogReplaced {
+            path: path.to_path_buf(),
+        };
+        let read = usize::try_from(shown.length)
+            .ok()
+            .and_then(|length| bytes.get(..length))
+            .ok_or_else(replaced)?;
+        let mut digest = Sha256::new_with_prefix(read);
+        if Prefix::digested(read.len(), &digest) != *shown {
+            return Err(replaced());
+        }
+        let complete = writer.acknowledged(&bytes)?;
+        let appended = complete.get(read.len()..).unwrap_or_default();
+        digest.update(appended);
+        let appended = Appended {
+            events: parse_records(path, appended, || split_records(read).count())?,
+            prefix: Prefix::digested(complete.len(), &digest),
+        };
+        Ok((writer, appended))
     }
 
-    /// Opens the log as [`Self::open`] does, and returns as well the bytes of its complete
-    /// records, for the caller to digest or drop, so no writer holds them while it writes.
-    fn read(
-        path: &Path,
-        lock: &'lock LockGuard,
-        shown: Option<&Prefix>,
-    ) -> Result<(Self, Vec<u8>), Error> {
+    /// Opens the log's file under `lock` and returns as well everything in it.
+    fn read(path: &Path, lock: &'lock LockGuard) -> Result<(Self, Vec<u8>), Error> {
         let mut file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -163,40 +178,35 @@ impl<'lock> LogWriter<'lock> {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .map_err(|source| Error::io("read", path, source))?;
-        if shown.is_some_and(|shown| !shown.starts(&bytes)) {
-            return Err(Error::LogReplaced {
-                path: path.to_path_buf(),
-            });
-        }
-        let complete = bytes
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .map_or(0, |newline| newline + 1);
-        if complete < bytes.len() {
-            bytes.truncate(complete);
-            file.set_len(u64::try_from(complete).unwrap_or(u64::MAX))
-                .map_err(|source| Error::io("truncate", path, source))?;
-            file.sync_data()
-                .map_err(|source| Error::io("sync", path, source))?;
-        }
-        let events = parse_records(path, &bytes, 0)?;
         let writer = Self {
             path: path.to_path_buf(),
             file,
-            events,
             _lock: lock,
         };
         Ok((writer, bytes))
     }
 
-    /// Returns every event in the log.
-    pub(crate) fn events(&self) -> &[Event] {
-        &self.events
+    /// Truncates the unacknowledged trailing record that `bytes`, everything in the log, may
+    /// end with, and returns the complete records before it.
+    fn acknowledged<'bytes>(&mut self, bytes: &'bytes [u8]) -> Result<&'bytes [u8], Error> {
+        let complete = bytes
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |newline| newline + 1);
+        if complete < bytes.len() {
+            self.file
+                .set_len(u64::try_from(complete).unwrap_or(u64::MAX))
+                .map_err(|source| Error::io("truncate", &self.path, source))?;
+            self.file
+                .sync_data()
+                .map_err(|source| Error::io("sync", &self.path, source))?;
+        }
+        Ok(bytes.get(..complete).unwrap_or_default())
     }
 
     /// Appends one event and syncs it to disk before returning.
-    pub(crate) fn append(&mut self, event: Event) -> Result<(), Error> {
-        let mut record = serde_json::to_vec(&event).map_err(|source| Error::Encode {
+    pub(crate) fn append(&mut self, event: &Event) -> Result<(), Error> {
+        let mut record = serde_json::to_vec(event).map_err(|source| Error::Encode {
             what: "event",
             source,
         })?;
@@ -210,25 +220,32 @@ impl<'lock> LogWriter<'lock> {
         self.file
             .sync_data()
             .map_err(|source| Error::io("sync", &self.path, source))?;
-        self.events.push(event);
         Ok(())
     }
 }
 
-/// Parses complete records; `first_line` is the one-based line number of the first record minus
-/// one, for error messages.
-fn parse_records(path: &Path, bytes: &[u8], first_line: usize) -> Result<Vec<Event>, Error> {
-    bytes
-        .split_inclusive(|&byte| byte == b'\n')
+/// Parses complete records; `before` counts the log's records before them, which only the line
+/// number of an error message asks for.
+fn parse_records(
+    path: &Path,
+    bytes: &[u8],
+    before: impl Fn() -> usize,
+) -> Result<Vec<Event>, Error> {
+    split_records(bytes)
         .enumerate()
         .map(|(offset, record)| {
             serde_json::from_slice(record).map_err(|source| Error::CorruptLog {
                 path: path.to_path_buf(),
-                line: first_line + offset + 1,
+                line: before() + offset + 1,
                 source,
             })
         })
         .collect()
+}
+
+/// The records `bytes` hold, each with its newline.
+fn split_records(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split_inclusive(|&byte| byte == b'\n')
 }
 
 /// A reader that follows a review's log as it grows.
@@ -384,7 +401,7 @@ impl LogTail {
             .rposition(|&byte| byte == b'\n')
             .map_or(0, |newline| newline + 1);
         let records = unread.get(..complete).unwrap_or_default();
-        let events = parse_records(&self.path, records, self.lines)?;
+        let events = parse_records(&self.path, records, || self.lines)?;
         self.digest.update(records);
         let read = bytes
             .get(..self.suffix.len() + complete)
@@ -402,47 +419,33 @@ impl LogTail {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use color_eyre::eyre;
 
     use super::*;
-
-    thread_local! {
-        /// How many digests of log bytes this thread computed.
-        pub(super) static DIGESTS: Cell<usize> = const { Cell::new(0) };
-    }
 
     /// A complete record, spaced as no serializer writes it, so only the bytes on disk digest
     /// to its prefix.
     const RECORD: &str = "{ \"event\" : \"trust\", \"trusted\" : true, \"at\" : 1 }\n";
 
-    /// An ordinary writer digests the log only to check what a caller shows, once; one opened
-    /// for an approval digests its complete records as well.
+    /// A writer opened after what was shown never parses it again: a line that is no record
+    /// stops only a writer that reads the whole log, and one appended since is found at its
+    /// line in the log.
     #[test]
-    fn a_writer_digests_only_what_it_is_asked_for() -> eyre::Result<()> {
+    fn what_was_shown_is_not_parsed_again() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("events.jsonl");
-        std::fs::write(&path, RECORD)?;
+        let shown = "never a record\n";
+        std::fs::write(&path, format!("{shown}{RECORD}"))?;
         let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
-        let shown = Prefix::of(RECORD.as_bytes());
-        let digests = || DIGESTS.get();
 
-        let before = digests();
-        LogWriter::open(&path, &lock, None)?;
-        assert_eq!(digests(), before, "nothing shown, nothing digested");
+        let whole = LogWriter::open(&path, &lock);
+        assert!(matches!(whole, Err(Error::CorruptLog { line: 1, .. })));
+        let (_, after) = LogWriter::open_after(&path, &lock, &Prefix::of(shown.as_bytes()))?;
+        assert!(matches!(after.events.as_slice(), [Event::Trust(_)]));
 
-        let before = digests();
-        LogWriter::open(&path, &lock, Some(&shown))?;
-        assert_eq!(digests(), before + 1, "what shows is digested once");
-
-        let before = digests();
-        LogWriter::open_with_prefix(&path, &lock, &shown)?;
-        assert_eq!(
-            digests(),
-            before + 2,
-            "an approval digests the complete records as well"
-        );
+        std::fs::write(&path, format!("{RECORD}{shown}"))?;
+        let appended = LogWriter::open_after(&path, &lock, &Prefix::of(RECORD.as_bytes()));
+        assert!(matches!(appended, Err(Error::CorruptLog { line: 2, .. })));
         Ok(())
     }
 
@@ -455,19 +458,38 @@ mod tests {
         std::fs::write(&path, format!(r#"{RECORD}{{"event":"#))?;
         let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
 
-        let (writer, opened) = LogWriter::open_with_prefix(&path, &lock, &Prefix::empty())?;
-        let [event] = writer.events() else {
+        let (_, appended) = LogWriter::open_after(&path, &lock, &Prefix::empty())?;
+        let [event] = appended.events.as_slice() else {
             eyre::bail!("one complete record");
         };
         let mut canonical = serde_json::to_vec(event)?;
         canonical.push(b'\n');
-        assert_eq!(opened, Prefix::of(RECORD.as_bytes()));
+        assert_eq!(appended.prefix, Prefix::of(RECORD.as_bytes()));
         assert_ne!(
-            opened,
+            appended.prefix,
             Prefix::of(&canonical),
             "the record as written, not as parsed"
         );
         assert_eq!(std::fs::read_to_string(&path)?, RECORD, "the tail is gone");
+        Ok(())
+    }
+
+    /// A writer opened after what was shown hands back only the records appended since, so
+    /// what derives the log's state from them replays nothing that was read before.
+    #[test]
+    fn a_writer_reads_only_what_was_appended_since_it_showed() -> eyre::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events.jsonl");
+        let appended = r#"{"event":"trust","trusted":false,"at":2}"#;
+        std::fs::write(&path, format!("{RECORD}{appended}\n"))?;
+        let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
+
+        let (_, after) = LogWriter::open_after(&path, &lock, &Prefix::of(RECORD.as_bytes()))?;
+        let [Event::Trust(trust)] = after.events.as_slice() else {
+            eyre::bail!("only the appended record, got {:?}", after.events);
+        };
+        assert!(!trust.trusted);
+        assert_eq!(after.prefix, Prefix::of(std::fs::read(&path)?.as_slice()));
         Ok(())
     }
 
@@ -482,7 +504,7 @@ mod tests {
         let lock = LockGuard::acquire(&dir.path().join("review.lock"))?;
         let shown = Prefix::of(b"{\"event\":\"trust\",\"trusted\":false,\"at\":1}\n");
 
-        let opened = LogWriter::open_with_prefix(&path, &lock, &shown);
+        let opened = LogWriter::open_after(&path, &lock, &shown);
         assert!(matches!(opened, Err(Error::LogReplaced { .. })));
         assert_eq!(std::fs::read_to_string(&path)?, replaced);
         Ok(())

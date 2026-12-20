@@ -791,6 +791,16 @@ impl History {
         self.provisional && self.current() == Some(number)
     }
 
+    /// Returns this history up to its last recorded revision, without a provisional one.
+    pub(crate) fn recorded(&self) -> Self {
+        let mut recorded = self.clone();
+        if recorded.provisional {
+            recorded.revisions.pop();
+            recorded.provisional = false;
+        }
+        recorded
+    }
+
     /// Returns warnings about marks, notes or walkthroughs that could not be applied.
     #[must_use]
     pub fn warnings(&self) -> &[String] {

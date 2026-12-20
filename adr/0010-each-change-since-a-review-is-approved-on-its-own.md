@@ -77,7 +77,8 @@ diff that can align differently whenever either side changes.
 
 - Every partial approval stores the unit's whole text once; replay reads only the latest action
   per unit and never reproduces an old diff.
-- Each approval derives the review's history again under the lock, from the caches.
+- Each approval extends the history it was shown on by the records appended since, under the
+  lock, so it derives only what they change.
 - A run approved in the review buffer is the one under the cursor; on a line the same as
   reviewed between runs, Space approves nothing.
 

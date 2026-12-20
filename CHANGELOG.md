@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Approving a change saves in milliseconds.** Saving the approval of one change, or of what
+  the commits hold with `gA`, extends the history the window shows by the records the review's
+  log gained since, instead of deriving every revision again under the lock, and marks and notes
+  parse only those records. On a review of 142 revisions, approving a change saved in 3 ms
+  instead of 250 ms.
 - **The static Linux builds allocate with mimalloc.** The `cr` binaries in the archives without
   `_gnu` in their names use mimalloc in place of musl's own allocator, which serializes
   allocations across threads.
