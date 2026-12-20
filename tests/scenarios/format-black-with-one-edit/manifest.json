@@ -1,0 +1,26 @@
+{
+  "intent": "Run black over the feed fetcher, and refresh feeds after 15 minutes instead of 30.",
+  "edits": [
+    "black: the long `fetch_feed` signature wraps onto three lines, single quotes become double quotes",
+    "the one real edit: `max_age_minutes: int = 30` becomes `15` in `stale`"
+  ],
+  "want": "The default of `max_age_minutes` stands out as the one real change. The wrapped signature and the quote changes read as formatting, never as rewritten code.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Fetch feeds with conditional requests"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Format with black, refresh feeds every 15 minutes"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

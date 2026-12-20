@@ -1,0 +1,26 @@
+{
+  "intent": "Turn on taplo's key alignment for the manifest, and enable tokio's `signal` feature for graceful shutdown.",
+  "edits": [
+    "taplo aligns the `=` of every key in `[package]` and `[dependencies]`",
+    "the one real edit: tokio's features gain `\"signal\"`"
+  ],
+  "want": "tokio's new feature stands out as the only real change. The aligned keys read as whitespace only.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Describe the tidewatch crate"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Align manifest keys, handle signals"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

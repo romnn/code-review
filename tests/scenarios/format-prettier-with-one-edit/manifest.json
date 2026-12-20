@@ -1,0 +1,26 @@
+{
+  "intent": "Run prettier over the cart module for the first time, and raise the free-shipping threshold from 50 to 60 euros in the same commit.",
+  "edits": [
+    "prettier: double quotes, semicolons, the long `filter` and `?:` expressions wrapped, parentheses around `base * coupon.value`",
+    "the one real edit: `FREE_SHIPPING_CENTS = 5000` becomes `6000`"
+  ],
+  "want": "The threshold change stands out on its own line. Everything prettier did reads as formatting, folded or quiet, so the reviewer does not hunt through quote and semicolon changes to find it.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Price the cart"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Format with prettier, raise the free-shipping threshold"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

@@ -28,11 +28,72 @@ struct Scenario {
 /// Every scenario.
 const SCENARIOS: &[Scenario] = &[
     Scenario {
+        name: "format-black-with-one-edit",
+        // The new default stands out; black's quotes and wrap still show as edits (#297).
+        revisions: &[|shown| {
+            shown.shows(
+                "feeds/fetch.py",
+                &["~ def stale(fetched_at: datetime, max_age_minutes: int = {30}[15]) -> bool:"],
+            );
+        }],
+    },
+    Scenario {
+        name: "format-gofmt-realigns-a-struct",
+        // The new field and its default stand out; the re-aligned lines still show as edits
+        // (#296).
+        revisions: &[|shown| {
+            shown.shows(
+                "config/settings.go",
+                &["MaxRecipientsPerMail int", "MaxRecipientsPerMail: 100,"],
+            );
+        }],
+    },
+    Scenario {
+        name: "format-json-reindented-with-one-edit",
+        // The tier stands out; every re-indented line shows quiet.
+        revisions: &[|shown| {
+            shown.shows(
+                "tests/fixtures/order.json",
+                &[
+                    r#"-     "tier": "[standard]""#,
+                    r#"+         "tier": "[gold]""#,
+                    r#"≈     "customer": {"#,
+                    r#"≈         { "sku": "TEA-ASSAM-250", "quantity": 2, "unitCents": 899 },"#,
+                ],
+            );
+        }],
+    },
+    Scenario {
         name: "format-line-width",
         // The real edit shows; the re-wraps fold to rules that say what they hide.
         revisions: &[|shown| {
             shown.shows("rustfmt.toml", &["~ max_width = {100}[80]"]);
             shown.folds("src/report.rs", "reformatted only · auto-approved");
+        }],
+    },
+    Scenario {
+        name: "format-prettier-with-one-edit",
+        // The threshold stands out; prettier's quotes, semicolons and parentheses still show
+        // as edits (#297).
+        revisions: &[|shown| {
+            shown.shows(
+                "src/cart/pricing.ts",
+                &["~ export const FREE_SHIPPING_CENTS = {5000}[6000;]"],
+            );
+        }],
+    },
+    Scenario {
+        name: "format-taplo-aligns-keys",
+        // tokio's new feature stands out; every aligned key shows quiet.
+        revisions: &[|shown| {
+            shown.shows(
+                "Cargo.toml",
+                &[
+                    r#""time"[, "signal"]] }"#,
+                    r#"≈ name        = "tidewatch""#,
+                    r#"≈ chrono    = { version = "0.4""#,
+                ],
+            );
         }],
     },
     Scenario {
@@ -137,7 +198,10 @@ const SCENARIOS: &[Scenario] = &[
             shown.heads(module, "renamed from shop/utils/business_days.py");
             shown.lacks(module, &["- ", "+ ", "~ "]);
             for importer in ["shop/orders/delivery.py", "shop/reports/late_orders.py"] {
-                shown.shows(importer, &["~ from shop.{utils}[calendar].business_days import"]);
+                shown.shows(
+                    importer,
+                    &["~ from shop.{utils}[calendar].business_days import"],
+                );
             }
         }],
     },
