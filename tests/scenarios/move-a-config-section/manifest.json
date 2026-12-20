@@ -1,0 +1,25 @@
+{
+  "intent": "Move the `logging` section of the service configuration from the top to the end, unchanged, so the file starts with what operators change most.",
+  "edits": [
+    "the `logging` section moves from before `http` to after `database`, unchanged"
+  ],
+  "want": "The section reads as one move with nothing to review, marked at the place it left and the place it arrived. Nothing reads as removed and added.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Configure the ledger service"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Put logging last"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

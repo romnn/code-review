@@ -50,6 +50,99 @@ const SCENARIOS: &[Scenario] = &[
         ],
     },
     Scenario {
+        name: "move-a-config-section",
+        // One move, a note at each end, and nothing in it to review.
+        revisions: &[|shown| {
+            let path = "config/ledger.yaml";
+            shown.shows(
+                path,
+                &[
+                    "moved to lines 17–22 of this file",
+                    "moved from lines 1–6 of this file",
+                ],
+            );
+            shown.lacks(path, &["- logging", "+ logging"]);
+        }],
+    },
+    Scenario {
+        name: "move-a-function-into-a-class",
+        // The body moves into the class with its one edit; the new signature shows apart.
+        revisions: &[|shown| {
+            shown.shows(
+                "money/rates.py",
+                &[
+                    "moved with edits to lines 24–29 of this file",
+                    "moved with edits from lines 8–13 of this file",
+                    "converted = amount * [self.]rate[(currency)]",
+                    "+     def convert(self, amount: Decimal, currency: str) -> Decimal:",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "move-a-section-with-an-edit",
+        // The section moves with its one edit marked where it arrives.
+        revisions: &[|shown| {
+            let path = "docs/importer.md";
+            shown.shows(
+                path,
+                &[
+                    "moved with edits from lines 24–30 of this file",
+                    "carries its reference[ or its amount differs].",
+                    "moved with edits to lines 16–22 of this file",
+                ],
+            );
+            shown.lacks(path, &["- ## Troubleshooting", "+ ## Troubleshooting"]);
+        }],
+    },
+    Scenario {
+        name: "move-an-entry-between-objects",
+        // The entry leaves one object and arrives in the other with the same text.
+        revisions: &[|shown| {
+            shown.shows(
+                "package.json",
+                &[
+                    r#"-     "vitest": "^3.0.4","#,
+                    r#"~     "vite": "^6.0.7"[,]"#,
+                    r#"+     "vitest": "^3.0.4""#,
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "move-function-to-another-file",
+        // The function moves between the files with nothing to review; the new `use` and
+        // `mod` show.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/config.rs",
+                &[
+                    "+ use crate::units::parse_duration;",
+                    "moved to src/units.rs:4–18",
+                ],
+            );
+            shown.shows("src/units.rs", &["moved from src/config.rs:40–54"]);
+            shown.lacks("src/units.rs", &["+ pub fn parse_duration"]);
+            shown.shows("src/lib.rs", &["+ pub mod units;"]);
+        }],
+    },
+    Scenario {
+        name: "move-lines-into-a-new-helper",
+        // The loop's body moves into the helper; the call and the signature show.
+        revisions: &[|shown| {
+            let path = "src/reports/tally.ts";
+            shown.shows(
+                path,
+                &[
+                    "moved to lines 34–40 of this file",
+                    "moved from lines 20–26 of this file",
+                    "+ function addLine(tally: DailyTally",
+                ],
+            );
+            shown.lacks(path, &["- "]);
+        }],
+    },
+    Scenario {
         name: "move-swap-two-functions",
         // One move, a note at each end, with its one edit where it arrives.
         revisions: &[|shown| {
@@ -137,7 +230,10 @@ const SCENARIOS: &[Scenario] = &[
             shown.heads(module, "renamed from shop/utils/business_days.py");
             shown.lacks(module, &["- ", "+ ", "~ "]);
             for importer in ["shop/orders/delivery.py", "shop/reports/late_orders.py"] {
-                shown.shows(importer, &["~ from shop.{utils}[calendar].business_days import"]);
+                shown.shows(
+                    importer,
+                    &["~ from shop.{utils}[calendar].business_days import"],
+                );
             }
         }],
     },

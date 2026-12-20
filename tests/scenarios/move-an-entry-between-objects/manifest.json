@@ -1,0 +1,25 @@
+{
+  "intent": "Move `vitest` from `dependencies` to `devDependencies`, where test tools belong, without changing its version.",
+  "edits": [
+    "`\"vitest\": \"^3.0.4\"` moves from `dependencies` to the end of `devDependencies`"
+  ],
+  "want": "The entry reads as leaving `dependencies` and arriving at the end of `devDependencies` with the same text, so the reviewer sees at once that its version did not change. The comma `vite` gains is the only other change, and nothing else in either object asks for review.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Set up the storefront package"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "vitest is a dev dependency"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

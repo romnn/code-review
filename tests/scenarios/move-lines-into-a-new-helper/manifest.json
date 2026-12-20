@@ -1,0 +1,26 @@
+{
+  "intent": "Extract the body of `tallyDay`'s inner loop into a helper `addLine`, unchanged, and call it from the loop.",
+  "edits": [
+    "the six lines of the inner loop's body move into a new function `addLine` at the end of the file, one level less indented",
+    "the loop's body becomes the single call `addLine(tally, unitsBySku, line);`"
+  ],
+  "want": "The extracted lines read as moved from the loop into `addLine`, their indentation change shown as nothing to review. The reviewer sees the new call and the new function's signature as the changes.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Tally a day of orders"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Extract adding an order line"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
