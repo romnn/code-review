@@ -66,12 +66,16 @@ impl Review {
                 "only the review of a checkout holds trust".to_owned(),
             ));
         }
-        self.append(vec![Event::Trust(TrustEvent {
+        self.append(&Event::Trust(TrustEvent {
             trusted,
             at: store::now_seconds(),
             scope: Some(TrustScope::InCheckout),
-            directory: if trusted { self.directory.clone() } else { None },
-        })])
+            directory: if trusted {
+                self.directory.clone()
+            } else {
+                None
+            },
+        }))
     }
 
     /// Returns the review that holds the trust in this review's checkout: this review for a

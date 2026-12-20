@@ -352,13 +352,13 @@ processes left behind.
   On a generated review of 70 revisions and 3,654 records, a capture of nothing new spends
   under 0.2 ms of its 35–45 ms on the log and the history and the rest on git, one after a mark
   from another window under 1 ms, and one of an edit 8–14 ms on its link besides its analysis.
-- Opening reads the whole log once and decodes every revision's analysis and correspondence,
-  and a partial approval derives the history from the start under the lock.
+- Opening reads the whole log once and decodes every revision's analysis and correspondence.
 - Reading trust after each capture reads the whole log.
-- A mark, an approval or a note digests the log up to what its history was read from, under
-  the lock, besides reading the whole log as it did.
-  A partial approval digests the log's complete records once more, for the history it derives
-  from them; no writer keeps the log's bytes past opening it.
+- A mark, an approval or a note reads the whole log under the lock and digests it once, to
+  check that it still starts with what its history was read from, and parses only the records
+  appended since.
+  A partial approval extends that history by those records for the comparison it approves
+  against, deriving only what they change; no writer keeps the log's bytes past opening it.
 - A log replaced in place by one as long, ending in the same 64 bytes, on a platform that does
   not tell files apart, still shows until a mark is attempted on it.
 - Go to definition runs a language server in the checkout itself, which outlives the captures
@@ -368,8 +368,8 @@ processes left behind.
 - A storage path whose `..` climbs out of a directory that does not exist yet is refused before
   anything is made, since where it leads cannot be checked.
 - Approving what is committed analyzes the capture's base against `HEAD` and links it to the
-  capture, caching neither, and derives the history from the start under the lock, as a
-  partial approval does.
+  capture, caching neither, and extends the history it was shown on by the records appended
+  since under the lock, as a partial approval does.
 - Changes the watch cannot see show within 30 seconds: a ref moving without the index changing,
   a submodule's commit, `info/exclude` and `core.excludesFile`.
 - Captures keep the copied index's modification time.

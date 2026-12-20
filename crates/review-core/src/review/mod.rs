@@ -51,7 +51,7 @@ use crate::store::events::{
     AlignedEvent, CloneDirectory, Event, MarkEvent, MarkVerdict, NoteEvent, PartialApprovalEvent,
     RevisionEvent,
 };
-use crate::store::log::{LockGuard, LogTail, LogWriter, Prefix};
+use crate::store::log::{Appended, LockGuard, LogTail, LogWriter, Prefix};
 use crate::store::{self, ReviewDir};
 use crate::view::{FileStatus, RevisionView, ShownRun, SinceReviewed};
 use crate::walkthrough;
@@ -1154,8 +1154,8 @@ impl Review {
             preparation,
         )?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
-        let mut log = self.open_log(&lock, None)?;
-        let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
+        let (mut log, events) = self.open_log(&lock)?;
+        let revisions = revision_events(&self.dir.events(), &events, 0)?;
         if let Some(existing) = revisions.last().filter(|revision| {
             revision.base == input.base
                 && revision.head == input.head
@@ -1258,7 +1258,7 @@ impl Review {
             .map(|oid| (self.pin_ref(oid), oid.clone()))
             .collect();
         self.archive.update_refs(&pins)?;
-        log.append(Event::Revision(revision))
+        log.append(&Event::Revision(revision))
     }
 
     /// Publishes `analysis`, of a revision just recorded, to the cache unless it holds one,
@@ -1649,19 +1649,33 @@ impl Review {
     }
 
     /// Opens the log under `lock` to append to it, unless this review or a clone of it found
-    /// the log replaced; with `shown`, the history what is appended was made on, only while
-    /// the log still starts with what `shown` was read from, so nothing lands in another log.
+    /// the log replaced, and returns as well every event it holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::LogReplaced`] when the log was found replaced, and an error when it
+    /// cannot be read.
+    fn open_log<'lock>(
+        &self,
+        lock: &'lock LockGuard,
+    ) -> Result<(LogWriter<'lock>, Vec<Event>), Error> {
+        self.guard_log(|path| LogWriter::open(path, lock))
+    }
+
+    /// Opens the log under `lock` to append what was made on the history `shown`, only while
+    /// the log still starts with what `shown` was read from, so nothing lands in another log,
+    /// and returns as well what was appended since.
     ///
     /// # Errors
     ///
     /// Returns [`Error::LogReplaced`] when the log was found replaced or does not start with
     /// what `shown` was read from, and an error when it cannot be read.
-    fn open_log<'lock>(
+    fn open_log_after<'lock>(
         &self,
         lock: &'lock LockGuard,
-        shown: Option<&History>,
-    ) -> Result<LogWriter<'lock>, Error> {
-        self.guard_log(|path| LogWriter::open(path, lock, shown.map(History::prefix)))
+        shown: &History,
+    ) -> Result<(LogWriter<'lock>, Appended), Error> {
+        self.guard_log(|path| LogWriter::open_after(path, lock, shown.prefix()))
     }
 
     /// Opens the log at its path with `open`, a [`LogWriter`] constructor, unless this review
@@ -1871,14 +1885,11 @@ impl Review {
         )))
     }
 
-    /// Appends events under the lock.
-    fn append(&self, events: Vec<Event>) -> Result<(), Error> {
+    /// Appends `event` under the lock.
+    fn append(&self, event: &Event) -> Result<(), Error> {
         let lock = LockGuard::acquire(&self.dir.lock())?;
-        let mut log = self.open_log(&lock, None)?;
-        for event in events {
-            log.append(event)?;
-        }
-        Ok(())
+        let (mut log, _) = self.open_log(&lock)?;
+        log.append(event)
     }
 
     /// Marks units of `view`'s revision, which must be the current revision.
@@ -1914,9 +1925,9 @@ impl Review {
             .collect::<Result<Vec<_>, Error>>()?;
         let recorded = {
             let lock = LockGuard::acquire(&self.dir.lock())?;
-            let mut log = self.open_log(&lock, Some(view.history()))?;
-            let recorded = self.settle(&mut log, view, true)?;
-            for event in events {
+            let (mut log, appended) = self.open_log_after(&lock, view.history())?;
+            let recorded = self.settle(&mut log, &appended.events, view, true)?;
+            for event in &events {
                 log.append(event)?;
             }
             recorded
@@ -1951,19 +1962,11 @@ impl Review {
         let changed = || Error::ChangedSinceShown { unit };
         let evidence = view.evidence_digest(unit)?;
         let lock = LockGuard::acquire(&self.dir.lock())?;
-        let (mut log, opened) = self
-            .guard_log(|path| LogWriter::open_with_prefix(path, &lock, view.history().prefix()))?;
+        let (mut log, appended) = self.open_log_after(&lock, view.history())?;
         // The comparison is derived from the log and, for a capture not recorded yet, the
         // capture itself, so a refused approval records nothing, not even the capture.
-        let capture = self.unsettled(&log, view, true)?;
-        let history = self.extend_history(
-            &History::empty(self.history_order()),
-            log.events().to_vec(),
-            opened,
-            capture.clone(),
-            &|_| {},
-            Preparation::Display,
-        )?;
+        let capture = self.unsettled(&appended.events, view, true)?;
+        let history = self.history_now(view, appended, capture.clone())?;
         let now = history.view(view.number())?;
         if now.evidence_digest(unit)? != evidence {
             return Err(changed());
@@ -1999,7 +2002,7 @@ impl Review {
                 text: approved,
             })
         };
-        log.append(event)?;
+        log.append(&event)?;
         // The log closes and the review's lock goes before the analysis is published, which
         // needs neither.
         // ast-grep-ignore: no-explicit-drop
@@ -2008,6 +2011,29 @@ impl Review {
         drop(lock);
         self.published(view, recorded);
         Ok(())
+    }
+
+    /// Returns the history as the log has it under the lock: the one `view` was read from,
+    /// extended by the records `appended` since and, for a capture the log does not have yet,
+    /// by `capture`, so only what changed since `view` was read is derived again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::history`] for deriving the records.
+    fn history_now(
+        &self,
+        view: &RevisionView<'_>,
+        appended: Appended,
+        capture: Option<RevisionEvent>,
+    ) -> Result<History, Error> {
+        self.extend_history(
+            &view.history().recorded(),
+            appended.events,
+            appended.prefix,
+            capture,
+            &|_| {},
+            Preparation::Display,
+        )
     }
 
     /// Marks every unit of the files at `paths` (or below them, for directories) in `view`'s
@@ -2071,9 +2097,9 @@ impl Review {
         });
         let recorded = {
             let lock = LockGuard::acquire(&self.dir.lock())?;
-            let mut log = self.open_log(&lock, Some(view.history()))?;
-            let recorded = self.settle(&mut log, view, false)?;
-            log.append(event)?;
+            let (mut log, appended) = self.open_log_after(&lock, view.history())?;
+            let recorded = self.settle(&mut log, &appended.events, view, false)?;
+            log.append(&event)?;
             recorded
         };
         self.published(view, recorded);
@@ -2113,7 +2139,7 @@ impl Review {
         let event = walkthrough::validate(history, self.key(), json)?;
         self.admit()?;
         let revision = event.revision;
-        self.append(vec![Event::Walkthrough(event)])?;
+        self.append(&Event::Walkthrough(event))?;
         Ok(revision)
     }
 }
@@ -2155,7 +2181,8 @@ fn recorded_alignment(events: &[Event]) -> Alignment {
 ///
 /// Returns an error when the log cannot be written.
 fn record_alignment(dir: &ReviewDir, lock: &LockGuard) -> Result<(), Error> {
-    LogWriter::open(&dir.events(), lock, None)?.append(Event::Aligned(AlignedEvent {
+    let (mut log, _) = LogWriter::open(&dir.events(), lock)?;
+    log.append(&Event::Aligned(AlignedEvent {
         alignment: Alignment::Code,
         at: store::now_seconds(),
     }))

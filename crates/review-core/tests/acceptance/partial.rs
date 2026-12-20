@@ -364,6 +364,26 @@ fn a_refused_approval_records_no_capture() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Presses made on one capture before any of them saved all land: the first records the
+/// capture, and the second, still shown on the capture as it was before it was recorded,
+/// finds it in the log with the first approval and takes the unit's last change.
+#[test]
+fn approvals_made_on_one_unrecorded_capture_all_land() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    let (review, captured) = captured_edits(&repo)?;
+    let view = captured.current_view()?;
+    assert!(view.is_provisional());
+    let unit = view.unit_ids()[0];
+
+    review.approve_run(&view, &shown(&captured, unit, 0)?)?;
+    assert_that!(review.history()?.revisions(), len(eq(2)));
+    assert!(!reviewed(&review, unit)?);
+    review.approve_run(&view, &shown(&captured, unit, 1)?)?;
+    assert_that!(review.history()?.revisions(), len(eq(2)));
+    assert!(reviewed(&review, unit)?);
+    Ok(())
+}
+
 /// A partial approval carries along an unchanged link with what is still open; a later edit of
 /// the approved place compares with the approved text, and a head that returns to it after a
 /// changed link stays open until a mark.

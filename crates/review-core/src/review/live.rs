@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::git::Busy;
 use crate::history::{History, RevisionRecord};
 use crate::store;
-use crate::store::events::RevisionEvent;
+use crate::store::events::{Event, RevisionEvent};
 use crate::store::log::LogWriter;
 use crate::view::RevisionView;
 
@@ -289,7 +289,8 @@ impl Review {
     }
 
     /// Makes sure `view`'s revision is recorded before events that refer to it are appended to
-    /// `log`, under its lock; with `tip`, it must also be the last revision recorded.
+    /// `log`, under its lock, given the events `appended` to it since `view` was read; with
+    /// `tip`, it must also be the last revision recorded.
     /// Returns whether it recorded it, so its analysis is published once the lock goes.
     ///
     /// See [`Self::unsettled`] for what it records.
@@ -301,24 +302,26 @@ impl Review {
     pub(super) fn settle(
         &self,
         log: &mut LogWriter<'_>,
+        appended: &[Event],
         view: &RevisionView<'_>,
         tip: bool,
     ) -> Result<bool, Error> {
-        let Some(revision) = self.unsettled(log, view, tip)? else {
+        let Some(revision) = self.unsettled(appended, view, tip)? else {
             return Ok(false);
         };
         self.append_revision(log, revision)?;
         Ok(true)
     }
 
-    /// Returns the revision event [`Self::settle`] would record for `view` in `log`, under its
-    /// lock, without recording it; with `tip`, `view`'s revision must be the last one.
+    /// Returns the revision event [`Self::settle`] would record for `view` in the log, under
+    /// its lock, without recording it, given the events `appended` to the log since `view`
+    /// was read; with `tip`, `view`'s revision must be the last one.
     ///
     /// A recorded revision needs no event.
-    /// A provisional one needs one when the log still ends at the revision before it, exactly
-    /// as `view`'s history has it, and none when the log already ends at it, as when an
-    /// earlier mark recorded it; anything else means the review moved on since `view` was
-    /// read.
+    /// A provisional one needs one when no revision was appended, so the log still ends at
+    /// the revision before it, exactly as `view`'s history has it, and none when the revision
+    /// appended last is the same one, as when an earlier mark recorded it; anything else means
+    /// the review moved on since `view` was read.
     /// Nothing is saved for a checkout that is another clone now, nor while the data directory
     /// retains more than its limit, which a revision the log has already never meets.
     ///
@@ -329,51 +332,45 @@ impl Review {
     /// [`Error::StorageFull`] when the data directory retains more than its limit.
     pub(super) fn unsettled(
         &self,
-        log: &LogWriter<'_>,
+        appended: &[Event],
         view: &RevisionView<'_>,
         tip: bool,
     ) -> Result<Option<RevisionEvent>, Error> {
         if !self.verify_clone()? {
             return Err(Error::CloneReplaced);
         }
-        let revisions = revision_events(&self.dir.events(), log.events(), 0)?;
+        let recorded = view.history().recorded();
+        let revisions = revision_events(&self.dir.events(), appended, recorded.revisions().len())?;
         let last = revisions.last();
+        let current = last.map(|last| last.number).or(recorded.current());
         let moved_on = || Error::NotCurrentRevision {
             revision: view.number(),
-            current: last.map(|revision| revision.number),
+            current,
         };
         if !view.is_provisional() {
-            if tip && last.map(|revision| revision.number) != Some(view.number()) {
+            if tip && current != Some(view.number()) {
                 return Err(moved_on());
             }
             return Ok(None);
         }
         let record = view.record().ok_or(Error::UnknownRevision(view.number()))?;
-        let same = |event: &RevisionEvent, record: &RevisionRecord| {
-            self.history_order()
-                .same_revision(&RevisionRecord::from(event), record)
-        };
-        if last.is_some_and(|last| same(last, record)) {
-            return Ok(None);
+        match last {
+            None => {
+                self.admit()?;
+                Ok(Some(RevisionEvent {
+                    recorded_at: store::now_seconds(),
+                    ..RevisionEvent::from(record)
+                }))
+            }
+            Some(last)
+                if self
+                    .history_order()
+                    .same_revision(&RevisionRecord::from(last), record) =>
+            {
+                Ok(None)
+            }
+            Some(_) => Err(moved_on()),
         }
-        let predecessor = view
-            .number()
-            .previous()
-            .and_then(|number| view.history().revision(number))
-            .map(|data| &data.record);
-        let follows = match (last, predecessor) {
-            (Some(last), Some(predecessor)) => same(last, predecessor),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if !follows {
-            return Err(moved_on());
-        }
-        self.admit()?;
-        Ok(Some(RevisionEvent {
-            recorded_at: store::now_seconds(),
-            ..RevisionEvent::from(record)
-        }))
     }
 }
 

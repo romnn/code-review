@@ -10,11 +10,11 @@ use super::{BaseRef, Publish, Review, ReviewTarget, Subject};
 use crate::analysis::Diff;
 use crate::correspond::LinkKind;
 use crate::error::Error;
-use crate::history::{History, UnitState};
+use crate::history::UnitState;
 use crate::ids::{UnitId, UnitIndex};
 use crate::store;
 use crate::store::events::{Event, MarkEvent, MarkVerdict};
-use crate::store::log::{LockGuard, LogWriter};
+use crate::store::log::LockGuard;
 use crate::view::RevisionView;
 
 impl Review {
@@ -55,19 +55,11 @@ impl Review {
             return Ok(Vec::new());
         }
         let lock = LockGuard::acquire(&self.dir.lock())?;
-        let (mut log, opened) = self
-            .guard_log(|path| LogWriter::open_with_prefix(path, &lock, view.history().prefix()))?;
+        let (mut log, appended) = self.open_log_after(&lock, view.history())?;
         // The states come from the log as it is now and, for a capture not recorded yet, the
         // capture itself, so a mark saved since the view was read stays.
-        let capture = self.unsettled(&log, view, true)?;
-        let history = self.extend_history(
-            &History::empty(self.history_order()),
-            log.events().to_vec(),
-            opened,
-            capture.clone(),
-            &|_| {},
-            super::Preparation::Display,
-        )?;
+        let capture = self.unsettled(&appended.events, view, true)?;
+        let history = self.history_now(view, appended, capture.clone())?;
         let now = history.view(view.number())?;
         let at = store::now_seconds();
         let mut marks = Vec::new();
@@ -92,7 +84,7 @@ impl Review {
         }
         let approved = marks.iter().map(|mark| view.id(mark.unit)).collect();
         for mark in marks {
-            log.append(Event::Mark(mark))?;
+            log.append(&Event::Mark(mark))?;
         }
         // The log closes and the review's lock goes before the analysis is published, which
         // needs neither.
