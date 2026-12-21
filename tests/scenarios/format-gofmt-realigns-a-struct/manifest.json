@@ -1,0 +1,27 @@
+{
+  "intent": "Limit recipients per message with a new `MaxRecipientsPerMail` setting, defaulting to 100; gofmt re-aligns the other fields to its longer name.",
+  "edits": [
+    "new field `MaxRecipientsPerMail int` in `Settings`",
+    "new `MaxRecipientsPerMail: 100,` in `Defaults`",
+    "gofmt re-aligns the types of the five other fields and the values of the four other defaults"
+  ],
+  "want": "The new field and its default stand out as the only additions. The re-aligned lines read as whitespace only, quiet, never as edited fields.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Configure the mail relay"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Limit recipients per message"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

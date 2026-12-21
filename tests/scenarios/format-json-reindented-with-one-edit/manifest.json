@@ -1,0 +1,26 @@
+{
+  "intent": "Re-indent a test fixture from two spaces to four, as the repository's editorconfig asks, and make its customer a gold-tier one for a new test.",
+  "edits": [
+    "every line of the fixture is re-indented from two spaces per level to four",
+    "the one real edit: `\"tier\": \"standard\"` becomes `\"tier\": \"gold\"`"
+  ],
+  "want": "The tier change stands out as the only real edit. The re-indent of every other line reads as whitespace only, without asking the reviewer to read the fixture again.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Add an order fixture"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Indent fixtures by four, use a gold customer"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+    "customer": {
+        "id": "c_1042",
+        "name": "Ada Ostrowski",
+        "email": "ada@example.org",
+        "tier": "gold"
+    },
+    "items": [
+        { "sku": "TEA-ASSAM-250", "quantity": 2, "unitCents": 899 },
+        { "sku": "MUG-STONE-BLUE", "quantity": 1, "unitCents": 1450 }
+    ],
+    "shipping": {
+        "method": "parcel",
+        "country": "PL",
+        "cents": 1290
+    }
+}
