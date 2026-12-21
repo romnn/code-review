@@ -697,6 +697,16 @@ This keeps the overriding safety rule:
   `{@link target label}`), a doc renderer's reading of a margin or indentation (Go's code
   blocks), and Go's line-anchored markers (`// Output:` in examples, `// Code generated … DO NOT
   EDIT.`).
+- How a rewrap shows does not depend on the level. A chunk that holds one paragraph of such a
+  group of line comments on each side, the group's text read as Markdown, with the same line
+  endings, marker and margin on every line, compares the two word by word, so a word that only
+  moved across a line break is no change: the comment reads once in its new wrapping, with only
+  its changed words marked, signed `~`, never the quiet `≈` of proven formatting
+  ([ADR 6](adr/0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A Markdown
+  paragraph outside a list or a quote, rewrapped with words changed, reads once the same way,
+  its soft breaks layout by the Markdown proof's rule. Block comments, Go's comments, whose
+  directives tools read line by line, and doc comments inside a Rust macro, which reads them
+  line by line, keep their lines and show both versions.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, the status line counts them (`Up to date. 6
   auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
@@ -1827,7 +1837,8 @@ it, muted, so it never reads as code.
   `~` (`≈` where its unit is proven formatting-only or its lines changed only their layout) and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
   re-indented or rewrapped or not, and marks the tokens it inserted in green and the ones it
   deleted marked in red where they stood, struck out only with `[view] strikethrough`; copying
-  and find skip the deleted text. Elsewhere
+  and find skip the deleted text. A paragraph of comments or of Markdown rewrapped with a few
+  words changed reads once the same way, its words compared across line breaks. Elsewhere
   a hunk shows its old lines above its new ones, and a line that keeps some of its code marks
   the words it changed, unless `[diff] token_emphasis` is off, while a line deleted or added
   whole marks nothing, since its color says so. A mark is the line's red or green one step of

@@ -5,6 +5,9 @@
 //!   same text, or layout when the language's formatting proof gives the two gaps the same key
 //!   and no line ending changes, or else a whitespace change of its own. A move's two ends
 //!   follow different code, so the gaps before their first tokens are judged by the caller.
+//!   Between the words of a paragraph of prose paired with one on the other side, a space and a
+//!   soft line break put for each other are layout in Markdown and a rewrap in a comment, whose
+//!   other gaps are its text.
 //! - Where one side inserts or deletes tokens, it has one gap more than the other. A run of
 //!   whole lines is one change from its first line's indentation through its last line's break,
 //!   when the line break before it and the indentation after it make up the other side's gap.
@@ -12,29 +15,59 @@
 //!   text, and else with the one after it.
 //! - A gap only one side has, beside or inside a run of changed tokens, belongs to the change
 //!   unless it breaks a line. A line break there is layout where the proof shows that it means
-//!   nothing, and a whitespace change otherwise, as between Python statements. Only the new
-//!   side's gap shows: one only the old side had shows as nothing, the tokens around it
-//!   touching, so it is layout only where they may touch, as next to a bracket.
+//!   nothing, and a whitespace change otherwise, as between Python statements or the words of
+//!   a comment.
+//!   Only the new side's gap shows: one only the old side had shows as nothing, the tokens
+//!   around it touching, so it is layout only where they may touch, as next to a bracket.
 
 use std::ops::Range;
 
 use super::{Edit, EditKind};
 use crate::syntax::{breaks_free, may_vanish};
-use crate::text::diff_tokens;
+use crate::text::{diff_tokens, generic_tokens};
 
-/// One side of a chunk: its text, its tokens, and for each token the formatting proof's key of
-/// the gap before it, where the proof has one.
+/// One side of a chunk: its text and its tokens.
 pub(super) struct ScriptSide<'a> {
     pub text: &'a str,
-    pub tokens: &'a [Range<usize>],
-    pub keys: &'a [Option<&'a [u8]>],
+    pub tokens: &'a [Token<'a>],
+}
+
+/// A token of one side: its bytes, and the key of the gap before it, where something tells what
+/// the gap means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Token<'a> {
+    pub bytes: Range<usize>,
+    pub key: Option<Key<'a>>,
+}
+
+/// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
+pub(super) fn plain_tokens(text: &str) -> Vec<Token<'static>> {
+    generic_tokens(text)
+        .into_iter()
+        .map(|bytes| Token { bytes, key: None })
+        .collect()
+}
+
+/// What tells what the gap before a token means, which the other side's gap may be put for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Key<'a> {
+    /// The formatting proof's key: whitespace with the same key as the other side's is layout.
+    Proof(&'a [u8]),
+    /// Between two words of a paragraph of comments paired with one on the other side: the
+    /// comment's text, so a change of it changes the comment, but for a `soft` separator, a
+    /// space or a line break with the comment's margin, put for another, which is a rewrap.
+    Comment { soft: bool },
+    /// A space or a soft line break between two words of a Markdown paragraph paired with one on
+    /// the other side, which the proof's soft-break rule takes for a space, so another put for
+    /// it is layout.
+    SoftBreak,
 }
 
 impl ScriptSide<'_> {
     fn token(&self, index: usize) -> &str {
         self.tokens
             .get(index)
-            .and_then(|token| self.text.get(token.clone()))
+            .and_then(|token| self.text.get(token.bytes.clone()))
             .unwrap_or_default()
     }
 
@@ -42,16 +75,16 @@ impl ScriptSide<'_> {
     fn start(&self, index: usize) -> usize {
         self.tokens
             .get(index)
-            .map_or(self.text.len(), |token| token.start)
+            .map_or(self.text.len(), |token| token.bytes.start)
     }
 
     /// Where token `index` ends.
     fn end(&self, index: usize) -> usize {
-        self.tokens.get(index).map_or(0, |token| token.end)
+        self.tokens.get(index).map_or(0, |token| token.bytes.end)
     }
 
-    fn key(&self, index: usize) -> Option<&[u8]> {
-        self.keys.get(index).copied().flatten()
+    fn key(&self, index: usize) -> Option<Key<'_>> {
+        self.tokens.get(index).and_then(|token| token.key)
     }
 
     fn get(&self, range: &Range<usize>) -> &str {
@@ -204,7 +237,7 @@ impl<'a> Script<'a> {
     /// before each.
     fn keep(&mut self, i: usize, j: usize) {
         let (old, new) = (self.old, self.new);
-        self.both_gap(old.start(i), new.start(j), self.equivalent(i, j));
+        self.both_gap(i, j);
         self.push(
             EditKind::Same,
             old.start(i)..old.end(i),
@@ -212,32 +245,40 @@ impl<'a> Script<'a> {
         );
     }
 
-    /// Whether the gap before old token `i` and the one before new token `j` are equivalent:
-    /// the proof gives them equal keys, or, for the gaps before both first tokens, `first`
-    /// says so.
-    fn equivalent(&self, i: usize, j: usize) -> bool {
-        match self.first {
-            FirstGap::Equivalent(equivalent) if i == 0 && j == 0 => equivalent,
-            FirstGap::Keys | FirstGap::Equivalent(_) => {
-                matches!((self.old.key(i), self.new.key(j)), (Some(old), Some(new)) if old == new)
+    /// The gap both sides have before old token `i` and new token `j`, judged by their keys:
+    /// the same text; for soft separators of paired prose put for each other, layout in
+    /// Markdown and a rewrap in a comment; a change where either is a comment's text or holds
+    /// more than whitespace, since bytes no token holds are never whitespace to judge; layout
+    /// where the proof's equal keys, or `first` for the gaps before both first tokens, make two
+    /// gaps of whitespace equivalent and no line ending changes kind; and otherwise a
+    /// whitespace change.
+    fn both_gap(&mut self, i: usize, j: usize) {
+        let (removed, added) = (
+            self.old_at..self.old.start(i),
+            self.new_at..self.new.start(j),
+        );
+        let (old, new) = (self.old.get(&removed), self.new.get(&added));
+        let first = match self.first {
+            FirstGap::Equivalent(equivalent) if i == 0 && j == 0 => Some(equivalent),
+            _ => None,
+        };
+        let keys = match first {
+            Some(_) => (None, None),
+            None => (self.old.key(i), self.new.key(j)),
+        };
+        let proven = first.unwrap_or_else(
+            || matches!(keys, (Some(Key::Proof(old)), Some(Key::Proof(new))) if old == new),
+        );
+        let kind = match keys {
+            _ if old == new => EditKind::Same,
+            (Some(Key::Comment { soft: true }), Some(Key::Comment { soft: true })) => {
+                EditKind::Rewrap
             }
-        }
-    }
-
-    /// The gap both sides have, up to `old_end` and `new_end`: the same text, layout when the
-    /// two are `equivalent` and no line ending changes, or a whitespace change.
-    fn both_gap(&mut self, old_end: usize, new_end: usize, equivalent: bool) {
-        let (removed, added) = (self.old_at..old_end, self.new_at..new_end);
-        let (old_gap, new_gap) = (self.old.get(&removed), self.new.get(&added));
-        let kind = if old_gap == new_gap {
-            EditKind::Same
-        } else if !old_gap.trim().is_empty() || !new_gap.trim().is_empty() {
-            // Bytes no token holds are never whitespace to judge.
-            EditKind::Changed
-        } else if equivalent && same_endings(old_gap, new_gap) {
-            EditKind::Layout
-        } else {
-            EditKind::Whitespace
+            (Some(Key::SoftBreak), Some(Key::SoftBreak)) => EditKind::Layout,
+            (Some(Key::Comment { .. }), _) | (_, Some(Key::Comment { .. })) => EditKind::Changed,
+            _ if !old.trim().is_empty() || !new.trim().is_empty() => EditKind::Changed,
+            _ if proven && same_endings(old, new) => EditKind::Layout,
+            _ => EditKind::Whitespace,
         };
         self.push(kind, removed, added);
     }
@@ -245,15 +286,19 @@ impl<'a> Script<'a> {
     /// The gap only `side` has, up to `end`, before the token whose gap key is `key`: part of
     /// the change beside it unless it breaks a line, which is layout only where the code means
     /// the same as it shows: the new side's gap as it is, the old side's as nothing.
-    fn one_gap(&mut self, side: Side, end: usize, key: Option<&[u8]>) {
+    /// A line break between words of prose that only one side has moves none the other has, so
+    /// it is never a rewrap or layout.
+    fn one_gap(&mut self, side: Side, end: usize, key: Option<Key<'_>>) {
         let gap = self.side(side).get(&(self.at(side)..end));
-        let free = match side {
-            Side::Old => may_vanish,
-            Side::New => breaks_free,
+        let free = |key: &[u8]| match side {
+            Side::Old => may_vanish(key),
+            Side::New => breaks_free(key),
         };
         let kind = if !gap.contains('\n') {
             EditKind::Changed
-        } else if key.is_some_and(free) {
+        } else if let Some(Key::Proof(key)) = key
+            && free(key)
+        {
             EditKind::Layout
         } else {
             EditKind::Whitespace
@@ -287,8 +332,7 @@ impl<'a> Script<'a> {
         let (side, pieces, other_next) = match (old_pieces.split_first(), new_pieces.split_first())
         {
             (Some(((old_first, _), old_rest)), Some(((new_first, _), new_rest))) => {
-                let equivalent = self.equivalent(old_run.start, new_run.start);
-                self.both_gap(old_first.start, new_first.start, equivalent);
+                self.both_gap(old_run.start, new_run.start);
                 self.push(EditKind::Changed, old_first.clone(), new_first.clone());
                 self.pieces(Side::Old, old_rest);
                 self.pieces(Side::New, new_rest);

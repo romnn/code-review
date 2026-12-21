@@ -410,6 +410,8 @@ pub(crate) struct ParsedFile {
     /// The keys of the gaps on both sides of each omitted comma, as they would be with the
     /// comma kept: `canonical` records one gap across the comma instead, which neither is.
     aside: Vec<u8>,
+    /// The paragraphs of prose whose line breaks a rewrap may move, in order.
+    pub paragraphs: Vec<Paragraph>,
 }
 
 /// Whether a gap with key `key` may break lines or not without changing anything: a wrap site
@@ -539,6 +541,11 @@ impl ParsedFile {
         self.gaps.shrink_to_fit();
         self.omitted.shrink_to_fit();
         self.aside.shrink_to_fit();
+        self.paragraphs.shrink_to_fit();
+        for paragraph in &mut self.paragraphs {
+            paragraph.separator.shrink_to_fit();
+            paragraph.words.shrink_to_fit();
+        }
     }
 
     /// Minimum bytes this parsed file needs even after shrinking, counting used buffer lengths.
@@ -548,6 +555,15 @@ impl ParsedFile {
             + (self.tokens.len() + self.gaps.len()) * size_of::<Range<usize>>()
             + self.omitted.len() * size_of::<usize>()
             + self.aside.len()
+            + self
+                .paragraphs
+                .iter()
+                .map(|paragraph| {
+                    size_of::<Paragraph>()
+                        + paragraph.separator.len()
+                        + paragraph.words.len() * size_of::<Word>()
+                })
+                .sum::<usize>()
     }
 
     /// Actual bytes held by this parsed file, counting allocated buffer capacities.
@@ -557,6 +573,14 @@ impl ParsedFile {
             + (self.tokens.capacity() + self.gaps.capacity()) * size_of::<Range<usize>>()
             + self.omitted.capacity() * size_of::<usize>()
             + self.aside.capacity()
+            + self.paragraphs.capacity() * size_of::<Paragraph>()
+            + self
+                .paragraphs
+                .iter()
+                .map(|paragraph| {
+                    paragraph.separator.capacity() + paragraph.words.capacity() * size_of::<Word>()
+                })
+                .sum::<usize>()
     }
 }
 
@@ -599,7 +623,7 @@ pub(crate) fn splice_is_formatting_only(
 /// formatting too, which the per-chunk proof, whose results analyses keep, does not take it for.
 pub(crate) fn since_review_canonical(language: Language, source: &str) -> Option<Vec<u8>> {
     if language != Language::Markdown {
-        return parse(language, source)?.canonical;
+        return canonical(language, source);
     }
     let tree = tree(language, source)?;
     crate::markdown::canonical(
@@ -616,25 +640,47 @@ fn tree(language: Language, source: &str) -> Option<Tree> {
     parser.parse(source, None)
 }
 
-/// Parses `source` as `language`.
+/// Parses `source` as `language`: its canonical form, its leaf tokens with the keys of their
+/// gaps, and its paragraphs of prose.
 ///
 /// Returns `None` when the parser fails entirely.
 pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
     let tree = tree(language, source)?;
     if language == Language::Markdown {
+        let read = crate::markdown::read(source, &tree);
+        let (canonical, paragraphs) = read.map_or((None, Vec::new()), |(canonical, paragraphs)| {
+            let paragraphs = paragraphs
+                .into_iter()
+                .filter_map(|words| {
+                    let lines = physical_lines(source, &words);
+                    paragraph(source, words, &lines)
+                })
+                .collect();
+            (Some(canonical), paragraphs)
+        });
         return Some(ParsedFile {
-            canonical: crate::markdown::canonical(
-                source,
-                &tree,
-                crate::markdown::Breaks::BeforeWords,
-            ),
+            canonical,
             tokens: crate::text::generic_tokens(source),
             gaps: Vec::new(),
             omitted: Vec::new(),
             aside: Vec::new(),
+            paragraphs,
         });
     }
-    Some(serialize(language, &tree, source, HashMap::new()))
+    let mut parsed = serialize(language, &tree, source, HashMap::new());
+    if parsed.canonical.is_some() {
+        parsed.paragraphs = comment_paragraphs(language, &tree, source);
+    }
+    Some(parsed)
+}
+
+/// The canonical form of `source` as [`parse`] gives it, for a proof that compares forms alone.
+pub(crate) fn canonical(language: Language, source: &str) -> Option<Vec<u8>> {
+    let tree = tree(language, source)?;
+    if language == Language::Markdown {
+        return crate::markdown::canonical(source, &tree, crate::markdown::Breaks::BeforeWords);
+    }
+    serialize(language, &tree, source, HashMap::new()).canonical
 }
 
 /// The canonical form of `source` that takes a rewrap of comments for formatting, as
@@ -773,6 +819,7 @@ fn serialize<'a>(
         gaps: serializer.gaps,
         omitted: serializer.omitted,
         aside: serializer.aside,
+        paragraphs: Vec::new(),
     }
 }
 
@@ -1307,8 +1354,33 @@ impl<'a> Serializer<'a> {
 
 /// The comments of `tree` that compare as prose in [`prose_canonical`], by node: the first of
 /// each group that [`prose_group`] reads as prose with the group's canonical form, and the others
-/// as its members. A group is every comment on the line after the one before.
+/// as its members.
 fn prose_groups(language: Language, tree: &Tree, source: &str) -> HashMap<usize, Grouped> {
+    let mut groups = HashMap::new();
+    each_comment_group(language, tree, source, |group| {
+        if let Some(first) = group.first()
+            && let Some(canonical) = prose_group(language, source, group)
+        {
+            groups.insert(first.id(), Grouped::Head(canonical));
+            groups.extend(
+                group
+                    .iter()
+                    .skip(1)
+                    .map(|member| (member.id(), Grouped::Member)),
+            );
+        }
+    });
+    groups
+}
+
+/// Calls `visit` with each group of the comments of `tree`, in order: a group is every comment
+/// on the line after the one before.
+fn each_comment_group(
+    language: Language,
+    tree: &Tree,
+    source: &str,
+    mut visit: impl FnMut(&[Node<'_>]),
+) {
     let mut comments = Vec::new();
     let mut cursor = tree.walk();
     'walk: loop {
@@ -1331,7 +1403,6 @@ fn prose_groups(language: Language, tree: &Tree, source: &str) -> HashMap<usize,
         let gap = source.get(end..after.start_byte()).unwrap_or("");
         gap.chars().all(|character| language.is_trivia(character)) && language.breaks(gap) == 1
     };
-    let mut groups = HashMap::new();
     let mut rest = comments.as_slice();
     while let Some(first) = rest.first() {
         let mut length = 1;
@@ -1341,32 +1412,71 @@ fn prose_groups(language: Language, tree: &Tree, source: &str) -> HashMap<usize,
             length += 1;
         }
         let (group, after) = rest.split_at(length);
-        if let Some(canonical) = prose_group(language, source, group) {
-            groups.insert(first.id(), Grouped::Head(canonical));
-            groups.extend(
-                group
-                    .iter()
-                    .skip(1)
-                    .map(|member| (member.id(), Grouped::Member)),
-            );
-        }
+        visit(group);
         rest = after;
     }
-    groups
 }
 
-/// The canonical form of comment `group` when it reads as prose: line comments with one marker,
-/// or one block comment, alone on their lines, whose every line is blank or reads as prose, with
-/// no `<`, which may open raw HTML that keeps its line breaks. It records the marker or opener,
-/// each paragraph's lines joined by a space, and a line break for each blank line, so only a
-/// line break that takes a space's place within a paragraph changes nothing.
+/// The canonical form of comment `group` when [`prose_lines`] reads it as prose.
+/// It records the marker or opener, each paragraph's lines joined by a space, and a line break
+/// for each blank line, so only a line break that takes a space's place within a paragraph
+/// changes nothing.
+///
+/// Go takes a paragraph of one line for a heading, so whether a paragraph is one line is kept.
+fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<Vec<u8>> {
+    let Prose { marker, lines, .. } = prose_lines(language, source, group)?;
+    let lines: Vec<&str> = lines
+        .iter()
+        .map(|line| source.get(line.clone()).unwrap_or_default())
+        .collect();
+    // A blank line keeps its bytes, a block comment's margin with them; only a paragraph's
+    // breaks may move.
+    let blanks: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| is_blank(line))
+        .collect();
+    let paragraphs: Vec<String> = lines
+        .split(|line| is_blank(line))
+        .map(|paragraph| {
+            let words = paragraph.join(" ");
+            if language == Language::Go && paragraph.len() == 1 {
+                format!("\u{1}{words}")
+            } else {
+                words
+            }
+        })
+        .collect();
+    let mut canonical = Vec::new();
+    push_field(&mut canonical, b'm', marker.as_bytes());
+    push_field(&mut canonical, b'r', paragraphs.join("\n").as_bytes());
+    push_field(&mut canonical, b'b', blanks.join("\n").as_bytes());
+    Some(canonical)
+}
+
+/// Whether a line a group of comments says is blank: spaces, tabs and a block comment's stars.
+fn is_blank(line: &str) -> bool {
+    line.chars()
+        .all(|character| matches!(character, ' ' | '\t' | '*'))
+}
+
+/// A group of comments that reads as prose: its line comments' marker, or its block comment's
+/// opener with the margin its lines after the first share, and what each of its lines says, as
+/// bytes of the file, a blank line's margin included.
+struct Prose {
+    marker: String,
+    lines: Vec<Range<usize>>,
+}
+
+/// What comment `group` says when it reads as prose: line comments with one marker, or one block
+/// comment, alone on their lines, whose every line is blank or reads as prose, with no `<`, which
+/// may open raw HTML that keeps its line breaks.
 ///
 /// Some places keep more:
 /// - Python reads an encoding declaration in a comment on the first two lines, so a group
 ///   there reads as no prose.
 /// - A Go comment right before `import "C"` is C code, cgo's preamble, so it is no prose.
-/// - Go takes a paragraph of one line for a heading, so whether a paragraph is one line is kept.
-fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<Vec<u8>> {
+fn prose_lines(language: Language, source: &str, group: &[Node<'_>]) -> Option<Prose> {
     let text = |node: &Node<'_>| source.get(node.byte_range()).unwrap_or("");
     let alone = |range: Range<usize>| {
         source
@@ -1394,7 +1504,11 @@ fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<V
     if group.iter().any(|node| text(node).contains('<')) {
         return None;
     }
-    let (marker, lines) = match group {
+    // Bytes of a comment's text as bytes of the file.
+    let in_file = |node: &Node<'_>, line: Range<usize>| {
+        node.start_byte() + line.start..node.start_byte() + line.end
+    };
+    match group {
         [only] if text(only).starts_with("/*") => {
             let line_end = source
                 .get(only.end_byte()..)?
@@ -1403,46 +1517,30 @@ fn prose_group(language: Language, source: &str, group: &[Node<'_>]) -> Option<V
             if !alone(only.end_byte()..line_end) {
                 return None;
             }
-            prose_block(language, text(only))?
+            let (opener, lines) = prose_block(language, text(only))?;
+            Some(Prose {
+                marker: opener,
+                lines: lines.into_iter().map(|line| in_file(only, line)).collect(),
+            })
         }
         _ => {
-            let lines: Vec<(&str, &str)> = group
+            let lines: Vec<(&str, Range<usize>)> = group
                 .iter()
-                .map(|node| prose_line(language, text(node)))
+                .map(|node| {
+                    let (marker, line) = prose_line(language, text(node))?;
+                    Some((marker, in_file(node, line)))
+                })
                 .collect::<Option<_>>()?;
             let marker = lines.first()?.0;
             if lines.iter().any(|&(other, _)| other != marker) {
                 return None;
             }
-            (
-                marker.to_owned(),
-                lines.into_iter().map(|(_, content)| content).collect(),
-            )
+            Some(Prose {
+                marker: marker.to_owned(),
+                lines: lines.into_iter().map(|(_, line)| line).collect(),
+            })
         }
-    };
-    // A blank line keeps its bytes, a block comment's margin with them; only a paragraph's
-    // breaks may move.
-    let blank = |line: &&str| {
-        line.chars()
-            .all(|character| matches!(character, ' ' | '\t' | '*'))
-    };
-    let blanks: Vec<&str> = lines.iter().copied().filter(blank).collect();
-    let paragraphs: Vec<String> = lines
-        .split(blank)
-        .map(|paragraph| {
-            let words = paragraph.join(" ");
-            if language == Language::Go && paragraph.len() == 1 {
-                format!("\u{1}{words}")
-            } else {
-                words
-            }
-        })
-        .collect();
-    let mut canonical = Vec::new();
-    push_field(&mut canonical, b'm', marker.as_bytes());
-    push_field(&mut canonical, b'r', paragraphs.join("\n").as_bytes());
-    push_field(&mut canonical, b'b', blanks.join("\n").as_bytes());
-    Some(canonical)
+    }
 }
 
 /// Words that open a comment a tool reads as an instruction rather than prose, where only its
@@ -1459,10 +1557,10 @@ const DIRECTIVE_WORDS: [&str; 7] = [
     "endregion",
 ];
 
-/// The marker and what line comment `text` says, when it reads as prose: a blank line, or a
-/// space after the marker and a line that [`reads_as_prose`].
-fn prose_line(language: Language, text: &str) -> Option<(&str, &str)> {
-    let markers: &[&str] = match language {
+/// The marker of line comment `text` and the bytes of `text` it says, when it reads as prose: a
+/// blank line, or a space after the marker and a line that [`reads_as_prose`].
+fn prose_line(language: Language, text: &str) -> Option<(&'static str, Range<usize>)> {
+    let markers: &[&'static str] = match language {
         Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => {
             &["///", "//!", "//"]
         }
@@ -1477,12 +1575,13 @@ fn prose_line(language: Language, text: &str) -> Option<(&str, &str)> {
         Some(line) => line.strip_suffix('\r').unwrap_or(line),
         None => rest,
     };
+    let end = marker.len() + rest.len();
     if rest.is_empty() {
-        return Some((marker, rest));
+        return Some((marker, end..end));
     }
     // No space after the marker: a directive such as `//go:generate` or `//nolint`.
     let content = rest.strip_prefix(' ')?;
-    reads_as_prose(content).then_some((marker, content))
+    reads_as_prose(content).then_some((marker, end - content.len()..end))
 }
 
 /// Whether Go comment `comment` stands in an import declaration or right before one, where cgo
@@ -1495,12 +1594,13 @@ fn in_or_before_import(comment: &Node<'_>) -> bool {
 }
 
 /// The opener of block comment `text` with the prefix each of its lines after the first opens
-/// with, and what each of its lines says, when every line reads as prose or is blank: its
-/// opener, one space after it and its closer aside, and the prefix, its indentation and in Rust,
-/// JavaScript and TypeScript one `*`, which every such line but a blank one shares byte for
-/// byte, as tools strip a margin only where it is the same. Go reads a `*` as the line's own,
-/// such as a list item's. Only a CRLF terminator's `\r` goes; any other byte stays.
-fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
+/// with, and the bytes of `text` each of its lines says, when every line reads as prose or is
+/// blank: its opener, one space after it and its closer aside, and the prefix, its indentation
+/// and in Rust, JavaScript and TypeScript one `*`, which every such line but a blank one shares
+/// byte for byte, as tools strip a margin only where it is the same.
+/// Only a CRLF terminator's `\r` goes; any other byte stays.
+/// Go reads a `*` as the line's own, such as a list item's.
+fn prose_block(language: Language, text: &str) -> Option<(String, Vec<Range<usize>>)> {
     let starred = match language {
         Language::Rust | Language::JavaScript | Language::TypeScript | Language::Tsx => true,
         Language::Go => false,
@@ -1510,15 +1610,29 @@ fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
     let (opener, inner) = ["/**", "/*!", "/*"]
         .iter()
         .find_map(|opener| Some((*opener, inner.strip_prefix(opener)?)))?;
-    let mut lines: Vec<&str> = inner.split('\n').collect();
+    let line = |range: &Range<usize>| text.get(range.clone()).unwrap_or_default();
+    let mut start = opener.len();
+    let mut lines: Vec<Range<usize>> = inner
+        .split('\n')
+        .map(|line| {
+            let range = start..start + line.len();
+            start = range.end + 1;
+            range
+        })
+        .collect();
     let ended = lines.len().saturating_sub(1);
-    for line in lines.iter_mut().take(ended) {
-        *line = line.strip_suffix('\r').unwrap_or(line);
+    for range in lines.iter_mut().take(ended) {
+        if line(range).ends_with('\r') {
+            range.end -= 1;
+        }
     }
     let (first, rest) = lines.split_first_mut()?;
     // A directive such as Go's `/*line` touches the opener.
-    if !first.is_empty() {
-        *first = first.strip_prefix(' ')?;
+    if first.start < first.end {
+        if !line(first).starts_with(' ') {
+            return None;
+        }
+        first.start += 1;
     }
     // Indentation, one `*` where tools strip it, and the spaces after it.
     let margin = |line: &str| {
@@ -1532,15 +1646,23 @@ fn prose_block(language: Language, text: &str) -> Option<(String, Vec<&str>)> {
     let blank = |line: &str| margin(line) == line.len();
     let prefix = rest
         .iter()
+        .map(line)
         .find(|line| !blank(line))
         .and_then(|line| line.get(..margin(line)))
         .unwrap_or_default();
     // A line with a wider margin opens with what is left of it, which reads as no prose.
-    for line in rest.iter_mut().filter(|line| !blank(line)) {
-        *line = line.strip_prefix(prefix)?;
+    for range in rest.iter_mut() {
+        if blank(line(range)) {
+            continue;
+        }
+        if !line(range).starts_with(prefix) {
+            return None;
+        }
+        range.start += prefix.len();
     }
     lines
         .iter()
+        .map(line)
         .all(|line| blank(line) || reads_as_prose(line))
         .then(|| (format!("{opener}{prefix}"), lines))
 }
@@ -1567,6 +1689,157 @@ fn reads_as_prose(content: &str) -> bool {
                 .next()
                 .is_some_and(|letters| letters.eq_ignore_ascii_case(directive))
         })
+}
+
+/// A word of a paragraph of prose: its bytes in the file, and whether the gap before it is a
+/// soft separator, a space or a line break that the proof's soft-break rule takes for one, which
+/// a rewrap may put another for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub bytes: Range<usize>,
+    pub soft: bool,
+}
+
+/// A paragraph of prose whose line breaks a rewrap may move: a Markdown paragraph that stands
+/// alone, or one of a group of line comments that reads as prose, its text read as Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paragraph {
+    /// What stands at each of its line breaks: the line ending, of one kind on every line, the
+    /// last one's included, and the margin before the next line's words, the same on every
+    /// line, a comment's indentation, marker and the space after it.
+    pub separator: String,
+    /// Its words, in order: its prose's words and punctuation, each inline construct, such as a
+    /// link or a code span, one word.
+    pub words: Vec<Word>,
+}
+
+/// The paragraphs of the groups of line comments of `tree` that read as prose, each group's
+/// text read as Markdown.
+///
+/// Comments whose lines something reads have none: doc comments in a Rust macro's tokens, which
+/// the macro reads line by line, and Go's comments, whose directives, such as `// Code
+/// generated … DO NOT EDIT.`, read as prose to a person and as lines to a tool.
+/// Block comments have none either.
+fn comment_paragraphs(language: Language, tree: &Tree, source: &str) -> Vec<Paragraph> {
+    if language == Language::Go {
+        return Vec::new();
+    }
+    let mut paragraphs = Vec::new();
+    each_comment_group(language, tree, source, |group| {
+        let block = group
+            .first()
+            .and_then(|first| source.get(first.byte_range()))
+            .is_some_and(|text| text.starts_with("/*"));
+        if block || (language == Language::Rust && group.iter().any(in_macro)) {
+            return;
+        }
+        if let Some(prose) = prose_lines(language, source, group) {
+            paragraphs.extend(read_as_markdown(source, &prose.lines));
+        }
+    });
+    paragraphs
+}
+
+/// Whether Rust comment `comment` stands in the tokens of a macro, invoked or defined.
+fn in_macro(comment: &Node<'_>) -> bool {
+    std::iter::successors(comment.parent(), Node::parent).any(|node| is_macro_tokens(node.kind()))
+}
+
+/// The paragraphs of the comment lines that say `lines` of `source`, their text read as a
+/// Markdown document.
+fn read_as_markdown(source: &str, lines: &[Range<usize>]) -> Vec<Paragraph> {
+    // Each line's text, without the carriage return of a CRLF ending a comment node may hold,
+    // and where it starts in the document.
+    let lines: Vec<Range<usize>> = lines
+        .iter()
+        .map(|line| {
+            let text = source.get(line.clone()).unwrap_or_default();
+            line.start..line.start + text.trim_end_matches('\r').len()
+        })
+        .collect();
+    let mut document = String::new();
+    let mut starts = Vec::with_capacity(lines.len());
+    for line in &lines {
+        starts.push(document.len());
+        document.push_str(source.get(line.clone()).unwrap_or_default());
+        document.push('\n');
+    }
+    let Some(paragraphs) = tree(Language::Markdown, &document)
+        .and_then(|tree| crate::markdown::paragraphs(&document, &tree))
+    else {
+        return Vec::new();
+    };
+    let line_of = |at: usize| {
+        starts
+            .partition_point(|&start| start <= at)
+            .saturating_sub(1)
+    };
+    let in_source = |at: usize| {
+        let line = line_of(at);
+        let (start, line) = (starts.get(line).copied(), lines.get(line));
+        start
+            .zip(line)
+            .map_or(at, |(start, line)| line.start + at - start)
+    };
+    paragraphs
+        .into_iter()
+        .filter_map(|words| {
+            let (first, last) = (words.first()?, words.last()?);
+            let held = lines.get(line_of(first.bytes.start)..=line_of(last.bytes.end - 1))?;
+            let words = words
+                .iter()
+                .map(|word| Word {
+                    bytes: in_source(word.bytes.start)..in_source(word.bytes.end - 1) + 1,
+                    soft: word.soft,
+                })
+                .collect();
+            paragraph(source, words, held)
+        })
+        .collect()
+}
+
+/// The lines of `source` that `words` stand on, each from its start up to its line ending.
+fn physical_lines(source: &str, words: &[Word]) -> Vec<Range<usize>> {
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return Vec::new();
+    };
+    let mut at = source
+        .get(..first.bytes.start)
+        .and_then(|before| before.rfind('\n'))
+        .map_or(0, |newline| newline + 1);
+    let mut lines = Vec::new();
+    while at < last.bytes.end {
+        let end = source
+            .get(at..)
+            .and_then(|rest| rest.find('\n'))
+            .map_or(source.len(), |newline| at + newline);
+        let text = source.get(at..end).unwrap_or_default();
+        lines.push(at..at + text.trim_end_matches('\r').len());
+        at = end + 1;
+    }
+    lines
+}
+
+/// The paragraph of `words` on the lines that say `lines` of `source`, where every line ends in a
+/// line ending of one kind, the last one included, and has the same margin before what it says.
+fn paragraph(source: &str, words: Vec<Word>, lines: &[Range<usize>]) -> Option<Paragraph> {
+    let separators: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let start = source
+                .get(..line.start)?
+                .rfind('\n')
+                .map_or(0, |newline| newline + 1);
+            let (ending, margin) = (source.get(line.end..)?, source.get(start..line.start)?);
+            let ending = ending.get(..=ending.find('\n')?)?;
+            matches!(ending, "\n" | "\r\n").then(|| [ending, margin].concat())
+        })
+        .collect::<Option<_>>()?;
+    let separator = separators.first()?.clone();
+    separators
+        .iter()
+        .all(|other| *other == separator)
+        .then_some(Paragraph { separator, words })
 }
 
 /// Whether a Rust token is punctuation that a procedural macro sees with its spacing: any
@@ -2476,6 +2749,94 @@ mod tests {
             "},
         ),
     ];
+
+    /// A paragraph of prose holds its words, each with whether a rewrap may put another
+    /// separator for the gap before it, and what stands at its line breaks: in a group of line
+    /// comments read as Markdown, between blank lines, and in a Markdown paragraph that stands
+    /// alone, an inline construct one word.
+    /// A paragraph in a list, or whose line endings differ, is none.
+    #[test]
+    fn paragraphs_hold_their_words_and_separators() {
+        /// Each paragraph's words, each with whether it follows a soft separator, and its
+        /// separator.
+        type Read<'s> = Vec<(Vec<(&'s str, bool)>, String)>;
+        fn read(language: Language, source: &str) -> Read<'_> {
+            parse(language, source)
+                .unwrap()
+                .paragraphs
+                .into_iter()
+                .map(|paragraph| {
+                    let words = paragraph
+                        .words
+                        .iter()
+                        .map(|word| (&source[word.bytes.clone()], word.soft))
+                        .collect();
+                    (words, paragraph.separator)
+                })
+                .collect()
+        }
+        assert_eq!(
+            read(
+                Language::Rust,
+                indoc! {"
+                    /// Waits for the lock,  giving up
+                    /// after a minute.
+                    ///
+                    /// Never blocks.
+                    fn wait() {}
+                "},
+            ),
+            [
+                (
+                    vec![
+                        ("Waits", false),
+                        ("for", true),
+                        ("the", true),
+                        ("lock", true),
+                        (",", false),
+                        ("giving", false),
+                        ("up", true),
+                        ("after", true),
+                        ("a", true),
+                        ("minute", true),
+                        (".", false),
+                    ],
+                    "\n/// ".to_owned()
+                ),
+                (
+                    vec![("Never", false), ("blocks", true), (".", false)],
+                    "\n/// ".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            read(
+                Language::Markdown,
+                indoc! {r#"
+                    The `max requests` bucket
+                    refills [here](/a "b c").
+                "#},
+            ),
+            [(
+                vec![
+                    ("The", false),
+                    ("`max requests`", true),
+                    ("bucket", true),
+                    ("refills", true),
+                    (r#"[here](/a "b c")"#, true),
+                    (".", false),
+                ],
+                "\n".to_owned()
+            )]
+        );
+        let listed = indoc! {"
+            - The bucket
+              refills.
+        "};
+        assert_eq!(read(Language::Markdown, listed), []);
+        let mixed = ["The bucket\r\n", "refills.\n"].concat();
+        assert_eq!(read(Language::Markdown, &mixed), []);
+    }
 
     /// Only a rewrap of prose is one.
     #[test]

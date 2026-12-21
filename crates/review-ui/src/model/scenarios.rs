@@ -95,12 +95,20 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "docs-doc-comment-rewrapped",
-        // The rewrapped comment shows in both wrappings, its changed word unmarked (#300).
+        // The rewrapped comment shows once, in its new wrapping, only its changed words marked.
         revisions: &[|shown| {
-            shown.shows(
-                "src/limiter.rs",
-                &["+ /// while one that sends a burst after an idle period gets"],
+            let path = "src/limiter.rs";
+            shown.shows_rows(
+                path,
+                &[
+                    "~ /// A token bucket that allows bursts of up to `capacity`",
+                    "~ /// requests and refills at `rate` tokens per second, so a",
+                    "~ /// client that stays under its rate is never throttled,",
+                    "~ /// while one that sends a burst after {a quiet}[an idle] period gets",
+                    "~ /// as many requests through as it saved up.",
+                ],
             );
+            shown.lacks(path, &["- ", "+ "]);
         }],
     },
     Scenario {
@@ -120,15 +128,22 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "docs-paragraph-rewrapped",
-        // The changed words are marked; the paragraph still shows in both wrappings (#300).
+        // The rewrapped paragraph shows once, in its new wrapping, only its changed words
+        // marked, though one stood at a line break.
         revisions: &[|shown| {
-            shown.shows(
-                "README.md",
+            let path = "README.md";
+            shown.shows_rows(
+                path,
                 &[
-                    "- [harbor office] can back it up by copying one file.",
-                    "SQLite file, so a [harbormaster] can back it up",
+                    "~ harborlog keeps a log of every vessel that enters or leaves a",
+                    "~ harbor, from the AIS messages the harbor's receiver picks up, and",
+                    "~ answers questions such as which vessels were moored on a given",
+                    "~ night or how long a vessel stayed. It stores the log in a single",
+                    "~ SQLite file, so a {harbor office}[harbormaster] can back it up by \
+                     copying one file.",
                 ],
             );
+            shown.lacks(path, &["- ", "+ "]);
         }],
     },
     Scenario {
@@ -871,6 +886,26 @@ impl Shown {
                 row.text.contains(text)
             });
         }
+    }
+
+    /// Expects consecutive rows of `path` that read `wanted`, each whole.
+    fn shows_rows(&mut self, path: &str, wanted: &[&str]) {
+        let failure = match self.files.get(path) {
+            Some(rows)
+                if rows.windows(wanted.len()).any(|run| {
+                    run.iter()
+                        .map(|row| row.text.as_str())
+                        .eq(wanted.iter().copied())
+                }) =>
+            {
+                return;
+            }
+            Some(rows) => formatdoc! {"
+                {path} shows no rows reading {wanted:#?}:
+                {}", numbered(rows)},
+            None => format!("{path} is not among the changed files"),
+        };
+        self.fail(&failure);
     }
 
     /// Expects a folded unit's rule in `path` whose label holds `label`.

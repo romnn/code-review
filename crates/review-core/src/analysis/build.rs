@@ -10,11 +10,11 @@ use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
 
 use super::base_index::SharedBaseIndex;
-use super::edits::{self, FirstGap, ScriptSide};
+use super::edits::{self, FirstGap, Key, ScriptSide, Token, plain_tokens};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
     FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Proof, Unit, UnitKind, copies,
-    hex_digest, json_digest, moves, noise,
+    hex_digest, json_digest, moves, noise, prose,
 };
 use crate::error::Error;
 use crate::git::{
@@ -22,7 +22,7 @@ use crate::git::{
 };
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::{self, Language};
-use crate::text::{self, generic_tokens, split_lines};
+use crate::text::{self, split_lines};
 
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
@@ -1557,7 +1557,7 @@ fn move_is_formatting_only(
     else {
         return Ok(false);
     };
-    let canonical = |text: &str| syntax::parse(language, text).and_then(|parsed| parsed.canonical);
+    let canonical = |text: &str| syntax::canonical(language, text);
     Ok(
         canonical(&forward).as_deref() == Some(new_canonical.as_slice())
             && canonical(&backward).as_deref() == Some(old_canonical.as_slice()),
@@ -1710,30 +1710,12 @@ impl LineStarts {
     }
 }
 
-/// The tokens of one end of a move, relative to its lines, and the gap key of each.
-struct EndTokens<'a> {
-    tokens: Vec<Range<usize>>,
-    keys: Vec<Option<&'a [u8]>>,
-}
-
-impl EndTokens<'_> {
-    /// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
-    fn generic(text: &str) -> Self {
-        let tokens = generic_tokens(text);
-        let keys = vec![None; tokens.len()];
-        Self { tokens, keys }
-    }
-}
-
 impl ParsedText {
-    /// The tokens of `end`'s lines and the keys of their gaps, as [`clip_tokens`] gives them;
-    /// `None` when the lines are not this file's.
-    fn clip(&self, end: &ScriptEnd<'_>) -> Option<EndTokens<'_>> {
+    /// The tokens of `end`'s lines, relative to them, as [`clip_tokens`] gives them; `None` when
+    /// the lines are not this file's.
+    fn clip(&self, end: &ScriptEnd<'_>) -> Option<Vec<Token<'_>>> {
         let bytes = self.lines.bytes(end.lines.clone())?;
-        (self.text.get(bytes.clone())? == end.text).then(|| {
-            let (tokens, keys) = clip_tokens(&self.parsed, &bytes);
-            EndTokens { tokens, keys }
-        })
+        (self.text.get(bytes.clone())? == end.text).then(|| clip_tokens(&self.parsed, &bytes))
     }
 }
 
@@ -1816,35 +1798,29 @@ fn move_edits(
     } else {
         None
     };
-    // The tokens of each end within its file, and their keys; `None` where the lines are not
-    // the file's.
+    // The tokens of each end within its file; `None` where the lines are not the file's.
     let clipped = parsed
         .as_ref()
         .and_then(|(old, new)| Some((old.clip(&source)?, new.clip(&target)?)));
     let proven = parsed
         .as_ref()
         .is_some_and(|(old, new)| old.parsed.canonical.is_some() && new.parsed.canonical.is_some());
-    let (mut old, mut new) = clipped.unwrap_or_else(|| {
-        (
-            EndTokens::generic(source.text),
-            EndTokens::generic(target.text),
-        )
-    });
+    let (mut old, mut new) =
+        clipped.unwrap_or_else(|| (plain_tokens(source.text), plain_tokens(target.text)));
     if !proven {
-        old.keys.fill(None);
-        new.keys.fill(None);
+        for token in old.iter_mut().chain(&mut new) {
+            token.key = None;
+        }
     }
     let first = first_gaps_equivalent((source.text, &old), (target.text, &new));
     Ok(edits::edit_script(
         &ScriptSide {
             text: source.text,
-            tokens: &old.tokens,
-            keys: &old.keys,
+            tokens: &old,
         },
         &ScriptSide {
             text: target.text,
-            tokens: &new.tokens,
-            keys: &new.keys,
+            tokens: &new,
         },
         FirstGap::Equivalent(first),
     ))
@@ -1866,20 +1842,23 @@ fn move_edits(
 /// proof keeps byte for byte, so a move that starts there shows its first line's indentation
 /// changed.
 fn first_gaps_equivalent(
-    (source, old): (&str, &EndTokens<'_>),
-    (target, new): (&str, &EndTokens<'_>),
+    (source, old): (&str, &[Token<'_>]),
+    (target, new): (&str, &[Token<'_>]),
 ) -> bool {
-    let leading = |text: &str, tokens: &[Range<usize>]| {
-        let first = tokens.first().map_or(text.len(), |token| token.start);
+    let leading = |text: &str, tokens: &[Token<'_>]| {
+        let first = tokens.first().map_or(text.len(), |token| token.bytes.start);
         text.get(..first).unwrap_or_default().matches('\n').count()
     };
-    let (Some(Some(old_key)), Some(Some(new_key))) = (old.keys.first(), new.keys.first()) else {
+    let (Some(Key::Proof(old_key)), Some(Key::Proof(new_key))) = (
+        old.first().and_then(|token| token.key),
+        new.first().and_then(|token| token.key),
+    ) else {
         return false;
     };
     let indentation = syntax::gap_indentation(old_key);
     indentation.is_some()
         && indentation == syntax::gap_indentation(new_key)
-        && leading(source, &old.tokens) == leading(target, &new.tokens)
+        && leading(source, old) == leading(target, new)
 }
 
 /// The bytes of `text` that its zero-based `lines` span, each with its line ending.
@@ -2119,6 +2098,29 @@ struct FileParse<'a> {
     prose: OnceCell<Option<(Vec<u8>, Vec<u8>)>>,
 }
 
+impl FileParse<'_> {
+    /// Puts the words of the paragraph of prose each side of `hunk` holds in place of the tokens
+    /// of `old` and `new` they lie in, where the two pair ([`prose::pair_words`]).
+    fn pair_words(&self, hunk: &text::Hunk, old: &mut Vec<Token<'_>>, new: &mut Vec<Token<'_>>) {
+        let (Some(language), Some((old_parsed, new_parsed))) = (self.language, self.parsed) else {
+            return;
+        };
+        prose::pair_words(
+            prose::Side {
+                lines: self.old.byte_range(&hunk.before),
+                paragraphs: &old_parsed.paragraphs,
+                tokens: old,
+            },
+            prose::Side {
+                lines: self.new.byte_range(&hunk.after),
+                paragraphs: &new_parsed.paragraphs,
+                tokens: new,
+            },
+            language != Language::Markdown,
+        );
+    }
+}
+
 /// What the per-chunk proofs of one file may still parse, in bytes.
 struct Budgets {
     formatting: usize,
@@ -2156,24 +2158,21 @@ fn prove_chunk(
             }],
         };
     }
-    let ((removed_tokens, removed_keys), (added_tokens, added_keys)) =
+    let (mut removed_tokens, mut added_tokens) =
         if let Some((old_parsed, new_parsed)) = context.parsed {
             (
                 clip_tokens(old_parsed, &context.old.byte_range(&hunk.before)),
                 clip_tokens(new_parsed, &context.new.byte_range(&hunk.after)),
             )
         } else {
-            let (removed_tokens, added_tokens) = (generic_tokens(removed), generic_tokens(added));
-            let (removed_keys, added_keys) = (
-                vec![None; removed_tokens.len()],
-                vec![None; added_tokens.len()],
-            );
-            ((removed_tokens, removed_keys), (added_tokens, added_keys))
+            (plain_tokens(removed), plain_tokens(added))
         };
     let whitespace_only = removed_tokens
         .iter()
-        .map(|range| removed.get(range.clone()))
-        .eq(added_tokens.iter().map(|range| added.get(range.clone())));
+        .map(|token| removed.get(token.bytes.clone()))
+        .eq(added_tokens
+            .iter()
+            .map(|token| added.get(token.bytes.clone())));
     // Tokens that differ only by trailing commas the canonical form leaves out may still be
     // formatting, which only the proof can tell.
     let same_kept_tokens = whitespace_only
@@ -2205,16 +2204,15 @@ fn prove_chunk(
     } else {
         Proof::Unproven
     };
+    context.pair_words(hunk, &mut removed_tokens, &mut added_tokens);
     let edits = edits::edit_script(
         &ScriptSide {
             text: removed,
             tokens: &removed_tokens,
-            keys: &removed_keys,
         },
         &ScriptSide {
             text: added,
             tokens: &added_tokens,
-            keys: &added_keys,
         },
         FirstGap::Keys,
     );
@@ -2286,7 +2284,7 @@ fn chunk_is_formatting_only(
         return false;
     };
     splice_proof(
-        |text| syntax::parse(language, text)?.canonical,
+        |text| syntax::canonical(language, text),
         (old, old_canonical),
         (new, new_canonical),
         hunk,
@@ -2356,11 +2354,8 @@ pub(crate) fn same_words(removed: &str, added: &str) -> bool {
 }
 
 /// Returns the tokens of `parsed` overlapping `range`, clipped to it and made relative to its
-/// start, each with the key of the gap before it when it lies wholly inside `range`.
-fn clip_tokens<'a>(
-    parsed: &'a syntax::ParsedFile,
-    range: &Range<usize>,
-) -> (Vec<Range<usize>>, Vec<Option<&'a [u8]>>) {
+/// start, each with the proof's key of the gap before it when it lies wholly inside `range`.
+fn clip_tokens<'a>(parsed: &'a syntax::ParsedFile, range: &Range<usize>) -> Vec<Token<'a>> {
     let first = parsed
         .tokens
         .partition_point(|token| token.end <= range.start);
@@ -2372,13 +2367,16 @@ fn clip_tokens<'a>(
         .enumerate()
         .take_while(|(_, token)| token.start < range.end)
         .filter_map(|(offset, token)| {
-            let clipped =
+            let bytes =
                 token.start.max(range.start) - range.start..token.end.min(range.end) - range.start;
             let whole = token.start >= range.start && token.end <= range.end;
-            let key = whole.then(|| parsed.gap_key(first + offset)).flatten();
-            (!clipped.is_empty()).then_some((clipped, key))
+            let key = whole
+                .then(|| parsed.gap_key(first + offset))
+                .flatten()
+                .map(Key::Proof);
+            (!bytes.is_empty()).then_some(Token { bytes, key })
         })
-        .unzip()
+        .collect()
 }
 
 #[cfg(test)]
@@ -2391,7 +2389,7 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::{
-        Budgets, Chunk, FileParse, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof,
+        Budgets, FileChunk, FileParse, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof,
         MoveSources, OriginalCanonical, SharedBaseIndex, SharedEvidenceCache, SharedParseCache,
         Side, TextSide, analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks,
         escape_bytes, fetch_blob, move_is_formatting_only, prove_chunk,
@@ -3349,13 +3347,14 @@ mod tests {
         assert_eq!(regions("});"), [0, 0]);
     }
 
-    /// The edit script of the one chunk a byte-exact alignment cuts between `old` and `new`,
-    /// checked to cover both texts in order, byte for byte, with layout only between whitespace.
+    /// The one chunk a byte-exact alignment cuts between `old` and `new`, with its proof, and
+    /// its edit script, checked to cover both texts in order, byte for byte, with layout and
+    /// whitespace changes only between whitespace.
     fn script(
         language: Option<Language>,
         old: &str,
         new: &str,
-    ) -> (Chunk, Vec<(EditKind, String, String)>) {
+    ) -> (FileChunk, Vec<(EditKind, String, String)>) {
         let file = chunks(
             language,
             Alignment::Bytes,
@@ -3364,12 +3363,8 @@ mod tests {
             None,
         );
         assert_eq!(file.chunks.len(), 1, "one chunk");
-        let chunk = file
-            .chunks
-            .into_iter()
-            .next()
-            .map(|chunk| chunk.chunk)
-            .unwrap();
+        let file_chunk = file.chunks.into_iter().next().unwrap();
+        let chunk = &file_chunk.chunk;
         let (mut removed_at, mut added_at) = (0, 0);
         let mut steps = Vec::new();
         for edit in &chunk.edits {
@@ -3384,7 +3379,8 @@ mod tests {
                 EditKind::Layout | EditKind::Whitespace => {
                     assert!(removed.trim().is_empty() && added.trim().is_empty());
                 }
-                EditKind::Changed => {}
+                // A rewrap holds a comment's margin; the tests state its steps exactly.
+                EditKind::Changed | EditKind::Rewrap => {}
             }
             steps.push((edit.kind, removed.to_owned(), added.to_owned()));
             (removed_at, added_at) = (edit.removed.end, edit.added.end);
@@ -3393,7 +3389,7 @@ mod tests {
             (removed_at, added_at),
             (chunk.removed.len(), chunk.added.len())
         );
-        (chunk, steps)
+        (file_chunk, steps)
     }
 
     /// The changes of an edit script, as removed and added text.
@@ -3427,7 +3423,7 @@ mod tests {
                 )))
             }
         "};
-        let (chunk, steps) = script(Some(Language::Rust), old, new);
+        let (FileChunk { chunk, .. }, steps) = script(Some(Language::Rust), old, new);
         // The comma and one of the three closing parentheses are inserted as one run, broken
         // inside the brackets, where a line break means nothing.
         assert_eq!(
@@ -3726,6 +3722,137 @@ mod tests {
             steps.iter().all(|(kind, _, _)| *kind != EditKind::Layout),
             "{steps:?}"
         );
+    }
+
+    /// A byte no token holds is changed text, never whitespace, even in a gap that breaks a
+    /// line: a byte order mark the parser skips, removed beside a rename.
+    #[test]
+    fn a_byte_no_token_holds_is_a_change() {
+        let old = formatdoc! {"
+            {bom}
+            fn foo() {{}}
+        ", bom = '\u{feff}'};
+        let (_, steps) = script(Some(Language::Rust), &old, "\nfn bar() {}\n");
+        assert_eq!(
+            changes(&steps),
+            [
+                (old.trim_end_matches("fn foo() {}\n"), "\n"),
+                ("foo", "bar")
+            ]
+        );
+    }
+
+    /// The steps of an edit script that put one gap for another without a change: layout and
+    /// rewraps.
+    fn exempt(steps: &[(EditKind, String, String)]) -> Vec<(EditKind, &str, &str)> {
+        steps
+            .iter()
+            .filter(|(kind, _, _)| matches!(kind, EditKind::Layout | EditKind::Rewrap))
+            .map(|(kind, removed, added)| (*kind, removed.as_str(), added.as_str()))
+            .collect()
+    }
+
+    /// A doc comment rewrapped with one word changed compares word by word: the words that only
+    /// moved across a line break are kept, each line break put for a space and each space put
+    /// for one is a rewrap, and the changed words alone are a change.
+    /// Its proof stays unproven, and a rewrap alone stays one.
+    #[test]
+    fn a_rewrapped_comment_changes_only_its_words() {
+        let old = indoc! {"
+            /// A token bucket that allows bursts of up to `capacity` requests and refills at `rate`
+            /// tokens per second, so a client that stays under its rate is never throttled, while
+            /// one that sends a burst after a quiet period gets as many requests through as it had.
+            pub struct Limiter;
+        "};
+        let new = indoc! {"
+            /// A token bucket that allows bursts of up to `capacity`
+            /// requests and refills at `rate` tokens per second, so a
+            /// client that stays under its rate is never throttled,
+            /// while one that sends a burst after an idle period gets
+            /// as many requests through as it had.
+            pub struct Limiter;
+        "};
+        let rewraps = [
+            (EditKind::Rewrap, " ", "\n/// "),
+            (EditKind::Rewrap, "\n/// ", " "),
+            (EditKind::Rewrap, " ", "\n/// "),
+            (EditKind::Rewrap, " ", "\n/// "),
+            (EditKind::Rewrap, "\n/// ", " "),
+            (EditKind::Rewrap, " ", "\n/// "),
+        ];
+        let (chunk, steps) = script(Some(Language::Rust), old, new);
+        assert_eq!(changes(&steps), [("a quiet", "an idle")]);
+        assert_eq!(exempt(&steps), rewraps);
+        assert!(
+            steps
+                .iter()
+                .all(|(kind, _, _)| *kind != EditKind::Whitespace),
+            "{steps:?}"
+        );
+        assert_eq!(chunk.proof, Proof::Unproven);
+
+        let new = new.replace("an idle", "a quiet");
+        let (chunk, steps) = script(Some(Language::Rust), old, &new);
+        assert_eq!(changes(&steps), []);
+        assert_eq!(exempt(&steps), rewraps);
+        assert_eq!(chunk.proof, Proof::Rewrap);
+    }
+
+    /// A Markdown paragraph rewrapped with words changed where a line broke compares word by
+    /// word: a soft break put for a space, or a space for one, is layout, even right before the
+    /// changed words, and an inline construct is one word, so a line break moved inside a code
+    /// span changes it.
+    #[test]
+    fn a_rewrapped_paragraph_changes_only_its_words() {
+        let (_, steps) = script(
+            Some(Language::Markdown),
+            indoc! {"
+                It stores the log in a single SQLite file, so a
+                harbor office can back it up by copying one file.
+            "},
+            indoc! {"
+                It stores the log in a single
+                SQLite file, so a harbormaster can back it up by copying
+                one file.
+            "},
+        );
+        assert_eq!(changes(&steps), [("harbor office", "harbormaster")]);
+        assert_eq!(
+            exempt(&steps),
+            [
+                (EditKind::Layout, " ", "\n"),
+                (EditKind::Layout, "\n", " "),
+                (EditKind::Layout, " ", "\n"),
+            ]
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|(kind, _, _)| *kind != EditKind::Whitespace),
+            "{steps:?}"
+        );
+
+        let (_, steps) = script(
+            Some(Language::Markdown),
+            indoc! {"
+                The bucket holds `max requests` at most, and refills
+                every second.
+            "},
+            indoc! {"
+                The bucket holds `max
+                requests` at most, and refills every second.
+            "},
+        );
+        assert_eq!(
+            changes(&steps),
+            [(
+                "`max requests`",
+                indoc! {"
+                    `max
+                    requests`"}
+            )]
+        );
+        assert_eq!(exempt(&steps), [(EditKind::Layout, "\n", " ")]);
     }
 
     /// Each chunk's proof, and the whole file's.

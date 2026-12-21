@@ -6,6 +6,8 @@
 //! Lines go together when kept code joins them, an old line with the new line its kept tokens
 //! went to, when a blank line is kept whole, and when one change or whitespace change touches
 //! them: each group is a stretch of old lines and a stretch of new ones that no edit crosses.
+//! A rewrap of a comment, a space and a line break put for each other, ties no lines, since the
+//! words around it do, but changes them, so a rewrapped comment shows once, never quietly.
 //! A line no kept code joins is a removed or an added line of its own.
 //!
 //! A removed or an added line marks the words it changed only when it keeps some code beside
@@ -531,7 +533,8 @@ impl<'a> Shape<'a> {
         let spaces = script.edits.iter().filter(|edit| match edit.kind {
             EditKind::Whitespace => indent(script, edit).is_none(),
             EditKind::Changed => !keeps_endings(script, edit),
-            EditKind::Same | EditKind::Layout => false,
+            // A rewrap moves the soft line breaks of prose, and its lines read as changed.
+            EditKind::Same | EditKind::Layout | EditKind::Rewrap => false,
         });
         let Grouped { groups, links } = groups(script, &old, &new);
         let mut anchors: Vec<Pair> = links
@@ -765,7 +768,7 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
     let offset = old.count();
     let mut links = HashSet::new();
     let mut blanks = HashSet::new();
-    // The lines a change of code, or of whitespace the proof cannot vouch for, touches.
+    // The lines a change of code, a rewrap, or whitespace the proof cannot vouch for touches.
     let mut changed = vec![false; old.count() + new.count()];
     for edit in script.edits {
         // A blank line kept whole joins its old line and its new line, as kept code does: one
@@ -806,7 +809,7 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     }
                 }
             }
-            EditKind::Changed | EditKind::Whitespace => {
+            EditKind::Changed | EditKind::Whitespace | EditKind::Rewrap => {
                 let touched: Vec<usize> = old
                     .span(&edit.removed)
                     .chain(new.span(&edit.added).map(|line| offset + line))
@@ -815,6 +818,10 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     if let Some(changed) = changed.get_mut(line) {
                         *changed = true;
                     }
+                }
+                // A rewrap ties no lines: the words it kept on both sides do.
+                if edit.kind == EditKind::Rewrap {
+                    continue;
                 }
                 for pair in touched.windows(2) {
                     if let &[first, second] = pair {
@@ -991,11 +998,13 @@ enum Indent {
 }
 
 /// Whether `edit` keeps the line endings it touches, so the lines shown once in its place end as
-/// the old lines did. It touches them when it removes a line feed, when it replaces code with
-/// text that breaks a line on either side, or when it ends in the carriage return of a line's
-/// ending, whose line feed is the next step's. It keeps them when it touches none, as a pure
-/// insertion does, or when both sides hold the same endings between the same blank and non-blank
-/// lines.
+/// the old lines did.
+/// It touches them when it removes a line feed, when it replaces code with text that breaks a
+/// line on either side, when it inserts a line break after code on its line, which then ends
+/// where the old line went on, or when it ends in the carriage return of a line's ending, whose
+/// line feed is the next step's.
+/// It keeps them when it touches none, as an insertion after a line's indentation does, or when
+/// both sides hold the same endings between the same blank and non-blank lines.
 fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
     let ends_crlf = |text: &str, range: &Range<usize>| {
         text.get(range.clone())
@@ -1008,8 +1017,16 @@ fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
         script.removed.get(edit.removed.clone()).unwrap_or_default(),
         script.added.get(edit.added.clone()).unwrap_or_default(),
     );
+    // Only an insertion that breaks a line looks back along its first line.
+    let after_code = || {
+        script
+            .added
+            .get(..edit.added.start)
+            .and_then(|before| before.rsplit('\n').next())
+            .is_some_and(|line| !line.trim().is_empty())
+    };
     let touches = removed.contains('\n')
-        || (!removed.is_empty() && added.contains('\n'))
+        || (added.contains('\n') && (!removed.is_empty() || after_code()))
         || ends_crlf(script.removed, &edit.removed)
         || ends_crlf(script.added, &edit.added);
     !touches || line_shape(removed).eq(line_shape(added))
@@ -1415,15 +1432,16 @@ pub(super) mod tests {
     }
 
     /// Checks that the rows of `script` read back as its old version and its new one, each
-    /// without the layout the proof showed means nothing: a line shown once gives the old
-    /// version all but what it inserted, and the new version all but what it deleted. Returns how
-    /// many lines shown once inserted and deleted something.
+    /// without the layout the proof showed means nothing and a comment's rewrap: a line shown
+    /// once gives the old version all but what it inserted, and the new version all but what it
+    /// deleted.
+    /// Returns how many lines shown once inserted and deleted something.
     pub(in crate::rows) fn read_back(script: Script<'_>) -> (usize, usize) {
         let layout = |side: fn(&Edit) -> &Range<usize>| -> Vec<Range<usize>> {
             script
                 .edits
                 .iter()
-                .filter(|edit| edit.kind == Layout)
+                .filter(|edit| matches!(edit.kind, Layout | EditKind::Rewrap))
                 .map(|edit| side(edit).clone())
                 .collect()
         };
