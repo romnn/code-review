@@ -2379,6 +2379,9 @@ fn section_rows(
     // With a folded hunk or the file's end after them as well, they are context without a
     // change, and show nothing: no lines, no gap.
     let mut bare = true;
+    // Whether a fold row or the file's start comes right before `line`, so that the next hunk
+    // starts a block of its own; a generated hunk's stand-in row leaves the code's flow whole.
+    let mut after_fold = true;
     for (position, hunk) in hunks.iter().enumerate() {
         let unit = hunk.unit;
         let Range { start, end } = head_span(view, hunk);
@@ -2391,10 +2394,8 @@ fn section_rows(
         // does a generated file's hunk that hides its code behind one row: unchanged lines
         // around that row would read as the change it stands for.
         let folded = layout.is_folded(unit);
-        let stands_in = matches!(
-            BodyPlan::of(view, unit, folds),
-            Some(BodyPlan::Noise(_, None))
-        );
+        let stands_in = matches!(view.collapse(unit), Ok(Some(Collapse::Noise(_))))
+            && !folds.expanded.contains(&unit);
         let hidden = (folded || stands_in) && bare;
         let context_before = if folded || stands_in {
             revealed
@@ -2415,8 +2416,9 @@ fn section_rows(
         };
         // A block starts here at the file's top, after a fold row, or after the gap laid out
         // next; anywhere else the lines before this hunk run on into it.
-        let opens_block = bare || from > line;
+        let opens_block = after_fold || from > line;
         bare = folded || stands_in;
+        after_fold = folded;
         if from > line && !hidden {
             // The gap already breaks the code's flow, so it names the scopes of the hunk after
             // it, where a header row would break it once more.

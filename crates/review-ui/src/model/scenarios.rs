@@ -262,10 +262,8 @@ const SCENARIOS: &[Scenario] = &[
                 ],
             );
             shown.heads("src/generated/shipments.ts", "(generated)");
-            shown.lacks(
-                "src/generated/shipments.ts",
-                &["+ ", "- ", "~ ", "  export interface Shipment"],
-            );
+            shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
+            shown.shows_no_context("src/generated/shipments.ts");
         }],
     },
     Scenario {
@@ -287,10 +285,8 @@ const SCENARIOS: &[Scenario] = &[
                 &[r#"+     writeln!(out, "{:<20} {:>19}", "Due", invoice.due)"#],
             );
             shown.heads("src/snapshots/render__invoice.snap", "(snapshot)");
-            shown.lacks(
-                "src/snapshots/render__invoice.snap",
-                &["+ ", "- ", "~ ", "  Subtotal"],
-            );
+            shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
+            shown.shows_no_context("src/snapshots/render__invoice.snap");
         }],
     },
     Scenario {
@@ -928,6 +924,18 @@ impl Shown {
         self.expect(path, &format!("header saying {text:?}"), |row| {
             row.kind == RowKind::Header && row.text.contains(text)
         });
+    }
+
+    /// Expects no unchanged line of `path` to show.
+    fn shows_no_context(&mut self, path: &str) {
+        if let Some(rows) = self.files.get(path)
+            && rows.iter().any(|row| row.kind == RowKind::Context)
+        {
+            let failure = formatdoc! {"
+                {path} shows unchanged lines:
+                {}", numbered(rows)};
+            self.fail(&failure);
+        }
     }
 
     /// Expects no row of `path` to start with any of `unwanted`.
