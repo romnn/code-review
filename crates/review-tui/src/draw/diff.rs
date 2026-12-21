@@ -202,7 +202,7 @@ pub fn note_text_at(model: &Model, row: &Row, area: Rect) -> Option<u16> {
 /// starts as [`annotation::gap_indent`] places it, its lead and `label` left room after it.
 fn gap_at(label: &Piece, indent: usize, at: RowAt) -> u16 {
     let code_at = at.area.x + FRAME + GUTTER + SIGN;
-    let needed = GAP_LEAD + 2 + width(&label.text);
+    let needed = (GAP_LEAD + 2).saturating_add(width(&label.text));
     let room = at
         .area
         .right()

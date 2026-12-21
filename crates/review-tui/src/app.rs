@@ -2884,7 +2884,10 @@ mod tests {
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         // A wide character's second cell reads as a blank.
-        assert!(line.contains(&format!("{place}    漢 字 …  {notice}")), "{line}");
+        assert!(
+            line.contains(&format!("{place}    漢 字 …  {notice}")),
+            "{line}"
+        );
         assert!(line.ends_with(&format!("{notice} ")), "{line}");
 
         // With room for all of it, the refusal and the newer revision both show.

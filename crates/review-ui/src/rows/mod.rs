@@ -1641,10 +1641,11 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
         None => format!("{what} · {kind}"),
     };
     // A unit without lines says what it changes, which names it already.
+    // Its lines lead, since they tell folds in one scope apart and a narrow pane cuts the end.
     let text = match (chunk, &header.scope) {
         (None, _) => text,
-        (Some(_), Some(scope)) => format!("{text} · {scope} · {}", header.text),
-        (Some(_), None) => format!("{text} · {}", header.text),
+        (Some(_), Some(scope)) => format!("{} · {text} · {scope}", header.text),
+        (Some(_), None) => format!("{} · {text}", header.text),
     };
     Note {
         kind: RowKind::Fold,
@@ -2969,7 +2970,7 @@ mod tests {
         // Folded, it is a rule standing for its lines, not a header over what follows.
         assert_eq!(
             row_of(&automatic, RowKind::Fold).as_deref(),
-            Some("1 line → 3 lines reformatted only · auto-approved · L27–29")
+            Some("L27–29 · 1 line → 3 lines reformatted only · auto-approved")
         );
         assert_eq!(row_of(&automatic, RowKind::Header), None);
 
@@ -3959,7 +3960,7 @@ mod tests {
         let fold = rows[at].note().unwrap();
         assert_eq!(
             fold.text,
-            "1 line → 4 lines reformatted only · auto-approved · L13–16"
+            "L13–16 · 1 line → 4 lines reformatted only · auto-approved"
         );
         assert_eq!(fold.indent, 4);
         // The nearest lines of code around it, by their zero-based head line.
@@ -3999,7 +4000,7 @@ mod tests {
             .filter(|row| row.kind() == RowKind::Fold)
             .filter_map(|row| Some(row.note()?.text.clone()))
             .collect();
-        assert_eq!(folds, ["40 lines → 1 line to review · L1"]);
+        assert_eq!(folds, ["L1 · 40 lines → 1 line to review"]);
     }
 
     /// A unit approved automatically that the reviewer folds and marks reads as the mark still
