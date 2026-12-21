@@ -1,0 +1,28 @@
+{
+  "intent": "Turn the module function `convert` into a `RateTable` method that looks the rate up itself.",
+  "edits": [
+    "`def convert` moves from module level, before `class RateTable`, to the end of the class, indented one level",
+    "its parameters become `(self, amount, currency)` instead of `(amount, rate)`",
+    "its docstring says `into currency` instead of `at rate`",
+    "`converted = amount * rate` becomes `converted = amount * self.rate(currency)`; the two checks and the `return` are unchanged"
+  ],
+  "want": "The function reads as moved into the class with edits: its new indentation shown as nothing to review, the unchanged checks and `return` quiet, and only the signature, the docstring's words and `self.rate(currency)` marked.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Convert amounts with daily rates"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Convert through the rate table"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

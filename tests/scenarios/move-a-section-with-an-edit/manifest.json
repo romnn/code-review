@@ -1,0 +1,26 @@
+{
+  "intent": "Put the guide's Troubleshooting section before the FAQ, and say that an amount mismatch also leaves a payment unmatched.",
+  "edits": [
+    "`## Troubleshooting` and its two paragraphs move from after `## FAQ` to before it",
+    "its first paragraph gains `or its amount differs` at the end of its second sentence"
+  ],
+  "want": "The section reads as moved with one edit, the added words marked where the section arrives. The FAQ reads as unchanged.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Document the importer"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Troubleshooting before the FAQ"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

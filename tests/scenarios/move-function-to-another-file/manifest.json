@@ -1,0 +1,27 @@
+{
+  "intent": "Move `parse_duration` out of the config module into a new `units` module, unchanged, so the server can use it too.",
+  "edits": [
+    "`parse_duration` and its doc comment move from `src/config.rs` to the new file `src/units.rs`, unchanged",
+    "`src/config.rs` gains `use crate::units::parse_duration;`",
+    "`src/lib.rs` gains `pub mod units;`"
+  ],
+  "want": "The function reads as moved from `src/config.rs` to `src/units.rs`, at both ends, with nothing in it to review. The only lines that need the reviewer are the new `use` and the new `mod`.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Parse the service's settings"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Move duration parsing into a units module"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
