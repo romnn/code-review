@@ -1,0 +1,26 @@
+{
+  "intent": "Update the VAT table for Ireland's new date and Sweden's lower reduced rate.",
+  "edits": [
+    "`IE`'s `updated` becomes `2025-01-01`",
+    "`SE`'s `reduced` goes from `12` to `6`, and its `updated` becomes `2025-04-01`"
+  ],
+  "want": "Two changed rows, each marking only the fields that changed, so the reviewer can check the new rate without comparing whole rows by eye.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Add the VAT rates"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Update Irish and Swedish VAT"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

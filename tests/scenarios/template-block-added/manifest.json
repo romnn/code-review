@@ -1,0 +1,25 @@
+{
+  "intent": "Show a line's discount on the order page when it has one.",
+  "edits": [
+    "new `{% if line.discount %}` block with a discount cell after the price cell"
+  ],
+  "want": "The three new template lines read as added inside the loop's row, highlighted as template and HTML, with the rest of the page unchanged around them.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Render the order page"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Show line discounts"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

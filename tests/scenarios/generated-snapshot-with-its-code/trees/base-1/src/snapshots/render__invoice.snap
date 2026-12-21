@@ -1,0 +1,13 @@
+---
+source: src/render.rs
+expression: render(&invoice)
+---
+INVOICE 2026-0042
+Bill to: Ostrowski Tea Supplies
+----------------------------------------
+Assam 250 g             2 x  8.99   17.98
+Stoneware mug, blue     1 x 14.50   14.50
+----------------------------------------
+Subtotal                            32.48
+VAT 23 %                             7.47
+Total                               39.95

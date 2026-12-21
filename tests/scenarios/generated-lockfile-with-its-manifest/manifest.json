@@ -1,0 +1,26 @@
+{
+  "intent": "Raise the minimum `serde_json` to 1.0.135 for its new number parsing; `cargo update` also moves `serde` in the lockfile.",
+  "edits": [
+    "`Cargo.toml`: `serde_json = \"1.0.133\"` becomes `\"1.0.135\"`",
+    "`Cargo.lock`: `serde_json` and `serde` move to new versions with new checksums"
+  ],
+  "want": "The manifest's one changed line asks for review. The lockfile reads as a lockfile, set apart from the code, so the reviewer sees which versions moved without reading checksums.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the lighthouse service"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Require serde_json 1.0.135"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

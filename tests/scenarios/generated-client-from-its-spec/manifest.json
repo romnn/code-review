@@ -1,0 +1,26 @@
+{
+  "intent": "Add a `returned` shipment status with its time to the API spec, and regenerate the TypeScript client from it.",
+  "edits": [
+    "`api/shipments.yaml`: the version goes to 1.3.0, `status` gains `returned`, and a new `returnedAt` property",
+    "`src/generated/shipments.ts`, generated: `status` gains `| \"returned\"`, and a new optional `returnedAt`"
+  ],
+  "want": "The spec's changes ask for review. The generated client reads as generated, set apart from the code, since it follows from the spec.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Describe the shipments API"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Add the returned status"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

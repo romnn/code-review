@@ -1,0 +1,26 @@
+{
+  "intent": "Rewrite the refund paragraph of the returns guide for the new policy: refund on the carrier's scan, and charge again for a damaged return.",
+  "edits": [
+    "the second paragraph's two sentences are replaced by two new ones",
+    "the first and last paragraphs are unchanged"
+  ],
+  "want": "The old paragraph and the new one read as whole sentences, one above the other, never interleaved word by word, so the reviewer can read the new policy as prose.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Explain returns"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Refund on the carrier's scan"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
