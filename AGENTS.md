@@ -128,8 +128,8 @@ widening a related one.
   change looks. To judge a sweep, `python3 scripts/qa/judge/folders.py <out>` renders its review-tui
   captures into five blind folders, with the canaries in `scripts/qa/judge/canaries/` mixed in,
   and writes each folder's brief beside it. Give each folder to a fresh judge that has never read
-  this code, give a fresh judge the folder of any judge that scores a canary above 4, and file
-  the findings as one issue per cause. A full sweep is judged before each release.
+  this code. When a judge scores a canary above 4, move its report out of `<out>/reports/` and
+  give its brief to a fresh judge. File the findings as one issue per cause. A full sweep is judged before each release.
 - Any front-end change is QA'd interactively: review-gui with the `gui-qa` skill
   (`.agents/skills/gui-qa`, driven by `scripts/qa/session.sh`), review-tui with the `tui-qa` skill
   (`.agents/skills/tui-qa`, off screen and under tmux). Drive the app, read the screens, and fix

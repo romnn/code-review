@@ -2,14 +2,16 @@
 
 Usage: python3 scripts/qa/judge/folders.py <out>
 
-<out> must not exist yet. Each folder <out>/j<n>/ holds items/<id>/r<revision>/<file path>.png,
-review-tui's full-height hunks view of each changed file, and manifests/<id>.md, the scenario's
-intent, edits and want. The scenarios are dealt among the five judges, each a share, and each judge
+<out> must not exist yet. Each folder <out>/j<n>/ holds items/<id>/r<revision>/<file path>/,
+review-tui's full-height hunks view of each changed file as pages 1.png, 2.png and on, each at
+most PAGE_ROWS rows so that it stays readable, and manifests/<id>.md, the scenario's intent,
+edits and want. The scenarios are dealt among the five judges, each a share, and each judge
 also gets the canaries whose scenario it does not judge, under ids of their own, so that no judge
 sees one scenario twice. Every capture is cropped of its two-row status bar, which differs between
 the tool's versions, and rendered with ghost-shot, so a canary looks like any other item.
-<out>/key.json maps every folder's ids back to scenarios and is never shown to a judge. A judge's
-brief is brief.md beside this script with `{FOLDER}` set to its folder.
+<out>/key.json maps every folder's ids back to scenarios and is never shown to a judge.
+<out>/brief-j<n>.md is brief.md beside this script for judge n, who writes its report to
+<out>/reports/j<n>.md, outside every folder a judge reads.
 """
 
 import json
@@ -17,18 +19,22 @@ import random
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 JUDGES = 5
 CAPTURE = "hunks-folded-full.ansi"
 # The status bar's rows at the bottom of every capture.
 STATUS_ROWS = 2
+# The most rows on one page, so that an image stays within what a judge can read.
+PAGE_ROWS = 80
 
 here = Path(__file__).resolve().parent
 repo = here.parents[2]
 sweep = repo / "target/sweep"
 scenarios = repo / "tests/scenarios"
+# The revisions the sweep captured, each built as a repository whose feature branch changes the
+# files it captures.
+built = repo / "target/scenarios"
 # The #264 examples as review-tui showed them before their fix, captured as the sweep captures:
 # a judge that scores one above 4 is discarded.
 canaries = here / "canaries"
@@ -49,32 +55,39 @@ def manifest_md(name):
 
 
 def captures(root, name):
-    """Each revision's captures of scenario `name` under `root`, as (revision, file path, capture);
-    exits when a revision the manifest lists has none."""
+    """Each revision's capture of every file scenario `name` changes, under `root`, as
+    (revision, file path, capture); exits when one is missing."""
     found = []
     for revision in range(1, len(manifest(name)["revisions"]) + 1):
-        shots = sorted((root / name / str(revision)).rglob(CAPTURE))
-        if not shots:
-            sys.exit(f"folders: {root / name / str(revision)} holds no {CAPTURE}")
-        base = root / name / str(revision)
-        found += [(revision, shot.parent.relative_to(base), shot) for shot in shots]
+        changed = subprocess.run(
+            ["git", "-C", str(built / name / str(revision) / "repo"), "diff", "--name-only",
+             "main...feature"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        for path in changed:
+            shot = root / name / str(revision) / path / CAPTURE
+            if not shot.is_file():
+                sys.exit(f"folders: {shot} is missing")
+            found.append((revision, path, shot))
     return found
 
 
-def render(capture, png):
-    text = capture.read_text(encoding="utf-8")
-    rows = text.splitlines()[:-STATUS_ROWS]
+def render(capture, into):
+    """Renders `capture` without its status bar into pages under `into`."""
+    rows = capture.read_text(encoding="utf-8").splitlines()[:-STATUS_ROWS]
     background = re.search(r"48;2;(\d+);(\d+);(\d+)", rows[0])
     color = "#{:02x}{:02x}{:02x}".format(*map(int, background.groups())) if background else "#000000"
-    png.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", suffix=".ansi", encoding="utf-8") as cropped:
-        cropped.write("\n".join(rows) + "\n")
-        cropped.flush()
+    into.mkdir(parents=True)
+    for page, start in enumerate(range(0, len(rows), PAGE_ROWS), start=1):
         subprocess.run(
-            ["ghost-shot", "--font", "jetbrains-mono", cropped.name,
-             "--background", color, "--output", str(png)],
+            ["ghost-shot", "--font", "jetbrains-mono", "-", "--background", color,
+             "--output", str(into / f"{page}.png")],
+            input="\n".join(rows[start : start + PAGE_ROWS]) + "\n",
+            text=True,
             check=True,
-            capture_output=True,
+            stdout=subprocess.DEVNULL,
         )
 
 
@@ -85,23 +98,29 @@ random.shuffle(names)
 # The scenarios the canaries copy go first, to different judges, so each judge gets a canary.
 names = copied + [name for name in names if name not in copied]
 groups = [names[index::JUDGES] for index in range(JUDGES)]
+# Every capture is checked before anything is written.
+packets = [
+    [(name, captures(sweep, name), False) for name in group]
+    + [(name, captures(canaries, name), True) for name in copied if name not in group]
+    for group in groups
+]
 out.mkdir(parents=True)
 key = {}
-for number, group in enumerate(groups, start=1):
+for number, entries in enumerate(packets, start=1):
     folder = out / f"j{number}"
-    entries = [(name, captures(sweep, name), False) for name in group]
-    entries += [(name, captures(canaries, name), True) for name in copied if name not in group]
     random.shuffle(entries)
     key[folder.name] = {}
     for index, (name, shots, canary) in enumerate(entries, start=1):
         item = f"{index:02d}"
         key[folder.name][item] = {"scenario": name, "canary": canary}
         for revision, path, shot in shots:
-            render(shot, folder / "items" / item / f"r{revision}" / f"{path}.png")
+            render(shot, folder / "items" / item / f"r{revision}" / path)
         (folder / "manifests").mkdir(parents=True, exist_ok=True)
         (folder / "manifests" / f"{item}.md").write_text(manifest_md(name))
     brief = (here / "brief.md").read_text().replace("{FOLDER}", str(folder.resolve()))
+    brief = brief.replace("{REPORT}", str((out / "reports" / f"{folder.name}.md").resolve()))
     (out / f"brief-{folder.name}.md").write_text(brief)
+(out / "reports").mkdir()
 (out / "key.json").write_text(json.dumps(key, indent=2))
 for folder, items in key.items():
     marked = [item for item, entry in items.items() if entry["canary"]]

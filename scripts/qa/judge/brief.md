@@ -5,9 +5,10 @@ Only the files named below.
 
 Folder: {FOLDER}
 
-- `items/<id>/` holds one item's captures: `r<revision>/<file path>.png`, one image per changed
-  file and revision, such as `r2/src/summary.rs.png`, each the terminal screen of the tool,
-  tall enough for the whole diff, showing that file in its default "hunks" view. Read each image.
+- `items/<id>/` holds one item's captures: `r<revision>/<file path>/`, one folder per changed file
+  and revision, such as `r2/src/summary.rs/`, holding the terminal screen of the tool, tall
+  enough for the whole diff, showing that file in its default "hunks" view, as images `1.png`,
+  `2.png` and on, one below the other. Read every image.
 - `manifests/<id>.md` holds what the author of that item did: its intent, the exact edits, and
   how a careful reviewer would want it shown.
 
@@ -47,7 +48,7 @@ would want differ, say so; your own judgment wins.
 
 ## Report
 
-Write your report to `{FOLDER}/report.md`, and return the same text. One section per item:
+Write your report to `{REPORT}`, and return the same text. One section per item:
 
 ```
 ## <id>
