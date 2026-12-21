@@ -990,17 +990,26 @@ enum Indent {
     Lost { word: Word, at: usize },
 }
 
-/// Whether `edit` keeps the line endings it removes: it removes none, or it adds the same ones
-/// between the same blank and non-blank stretches, so the line shown once in their place ends
-/// as the old line did. A carriage return that ends the edit counts as an ending, since the line
-/// feed after it is the next step's.
+/// Whether `edit` keeps the line endings it touches: it removes none and changes no carriage
+/// return of an ending, or it adds the same endings between the same blank and non-blank
+/// stretches, so the line shown once in their place ends as the old line did. A carriage return
+/// that ends the edit before the next step's line feed belongs to that line's ending.
 fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
+    let ends_crlf = |text: &str, range: &Range<usize>| {
+        text.get(range.clone())
+            .is_some_and(|piece| piece.ends_with('\r'))
+            && text
+                .get(range.end..)
+                .is_some_and(|rest| rest.starts_with('\n'))
+    };
     let (removed, added) = (
         script.removed.get(edit.removed.clone()).unwrap_or_default(),
         script.added.get(edit.added.clone()).unwrap_or_default(),
     );
-    !(removed.contains('\n') || removed.ends_with('\r'))
-        || line_shape(removed).eq(line_shape(added))
+    let touches = removed.contains('\n')
+        || ends_crlf(script.removed, &edit.removed)
+        || ends_crlf(script.added, &edit.added);
+    !touches || line_shape(removed).eq(line_shape(added))
 }
 
 /// Each line of `text`: whether it is blank, and its ending.

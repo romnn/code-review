@@ -884,17 +884,25 @@ fn a_string_that_lost_line_endings_shows_both_versions() {
     assert_eq!(rows, ["- ", "- payload", "+ payload"], "{rows:#?}");
 }
 
-/// A line comment that lost its carriage return changed only the line's ending, which no mark
-/// holds, so both versions show, the old one with its carriage return.
+/// A line comment that lost or gained a carriage return changed only the line's ending, which
+/// no mark holds, so both versions show, the carriage return on the version that has it.
 #[test]
-fn a_line_that_lost_its_carriage_return_shows_both_versions() {
-    let head = indoc! {"
+fn a_line_that_changed_its_carriage_return_shows_both_versions() {
+    let lf = indoc! {"
         fn first() {}
         fn ready() {} // ready
         fn last() {}
     "};
-    let base = head.replace("// ready\n", "// ready\r\n");
-    let (_dir, review) = review(&[("a.rs", &base)], &[("a.rs", head)]);
+    let crlf = lf.replace("// ready\n", "// ready\r\n");
+    for (base, head, old_cr) in [(crlf.as_str(), lf, true), (lf, crlf.as_str(), false)] {
+        ends_shown(base, head, old_cr);
+    }
+}
+
+/// Checks that the one line `base` and `head` differ in shows in both versions, the carriage
+/// return on the old row when `old_cr` holds and on the new one otherwise.
+fn ends_shown(base: &str, head: &str, old_cr: bool) {
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
     let shown = shown(view, "a.rs", DiffLayout::Unified);
@@ -912,8 +920,8 @@ fn a_line_that_lost_its_carriage_return_shows_both_versions() {
         ["- fn ready() {} // ready", "+ fn ready() {} // ready"],
         "{texts:?}"
     );
-    assert!(texts[0].ends_with('␍'), "{texts:?}");
-    assert!(!texts[1].ends_with('␍'), "{texts:?}");
+    assert_eq!(texts[0].ends_with('␍'), old_cr, "{texts:?}");
+    assert_eq!(texts[1].ends_with('␍'), !old_cr, "{texts:?}");
 }
 
 /// A comment inserted before a call, breaking its line, keeps the call shown once: the old
