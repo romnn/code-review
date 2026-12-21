@@ -1,0 +1,13 @@
+{
+  "marks": [
+    {
+      "path": "src/format.ts",
+      "verdict": "accepted"
+    },
+    {
+      "path": "src/player.ts",
+      "verdict": "accepted"
+    }
+  ],
+  "notes": []
+}

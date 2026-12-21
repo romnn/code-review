@@ -1,0 +1,9 @@
+{
+  "marks": [
+    {
+      "path": "sensors/alerts.py",
+      "verdict": "accepted"
+    }
+  ],
+  "notes": []
+}

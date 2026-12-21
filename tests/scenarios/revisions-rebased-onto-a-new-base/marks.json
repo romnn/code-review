@@ -1,0 +1,9 @@
+{
+  "marks": [
+    {
+      "path": "health/check.go",
+      "verdict": "accepted"
+    }
+  ],
+  "notes": []
+}

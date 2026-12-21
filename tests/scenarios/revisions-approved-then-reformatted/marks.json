@@ -1,0 +1,9 @@
+{
+  "marks": [
+    {
+      "path": "src/quota.rs",
+      "verdict": "accepted"
+    }
+  ],
+  "notes": []
+}

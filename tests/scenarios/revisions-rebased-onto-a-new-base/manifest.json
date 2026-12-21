@@ -1,0 +1,41 @@
+{
+  "intent": "Revision 1 adds a health check, which the reviewer accepts; revision 2 is the same change rebased onto a main branch that changed `main.go` meanwhile.",
+  "edits": [
+    "revision 1: `health/check.go` is new",
+    "revision 2: the base moved: `cmd/server/main.go` changed on the main branch, not in this change",
+    "revision 2: `health/check.go` is unchanged"
+  ],
+  "want": "At revision 2, the health check still reads as reviewed, and the main branch's change to `main.go` is not part of the review at all.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the server"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Add a health check"
+    },
+    {
+      "name": "base-2",
+      "parent": "base-1",
+      "message": "Exit with status 1 on errors"
+    },
+    {
+      "name": "head-2",
+      "parent": "base-2",
+      "message": "Add a health check"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    },
+    {
+      "base": "base-2",
+      "head": "head-2"
+    }
+  ]
+}
