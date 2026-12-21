@@ -1,0 +1,26 @@
+{
+  "intent": "Publish tile manifest 4.2.1, in which one tile was re-rendered.",
+  "edits": [
+    "the one-line JSON manifest's `version` goes from `4.2.0` to `4.2.1`",
+    "tile `z 12, x 2, y 3` gets the new etag `12002003b`"
+  ],
+  "want": "The long line shows the two changed values marked, so the reviewer finds them without reading the whole line by eye.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Publish tile manifest 4.2.0"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Publish tile manifest 4.2.1"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

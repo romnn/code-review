@@ -1,0 +1,25 @@
+{
+  "intent": "Add a table of 300 countries' calling codes and a lookup.",
+  "edits": [
+    "new file `phone/countries.py`: a 300-entry dict and `calling_code`"
+  ],
+  "want": "The new file shows as added, whole and readable, and the reviewer can scroll it; nothing in it is marked as a move or a copy.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the phone package"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Add country calling codes"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
