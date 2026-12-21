@@ -1,0 +1,59 @@
+ main..feature          │ M  src/catalogue.rs                                                                                     56 lines  +18  −18  ━━━━━ 3/8
+ files ━━━━━━━ 0/1   0% │    impl CatalogueClient
+ hunks ━━━━━━━ 3/8  37% │
+────────────────────────│    1   use std::time::Duration;
+ ▼ src               ◐  │    2
+▌  M catalogue.rs    ◐  │    3   use url::Url;
+                        │    4
+                        │    5   use crate::http::{ClientPool, HttpClient, RequestId, Response};
+                        │    6   use crate::isbn::Isbn;
+                        │    7   use crate::records::{BookRecord, CatalogueError, CatalogueRequest};
+                        │    8
+                        │    9   /// How many records a search returns at most.
+                        │   10   const RESULT_LIMIT: usize = 5;
+                        │   11
+                        │   12   /// Looks books up in the national library catalogue.
+                        │   13   pub struct CatalogueClient {
+                        │   14       base_url: Url,
+                        │   15       language: String,
+                        │   16       timeout: Duration,
+                        │   17       pool: ClientPool,
+                        │   18   }
+                        │   19
+                        │   20   impl CatalogueClient {
+                        │   21       /// Finds the catalogue's record of the book with `isbn`, `None` when it has none.
+                        │█  22 ~     pub async fn find_by_isbn(
+                        │█  23 ~         &self,
+                        │█  24 +         http: &HttpClient,
+                        │█  25 ~         isbn: Isbn,
+                        │█  26 ~     ) -> Result<Option<BookRecord>, CatalogueError> {
+                        │   27           let edition = isbn.to_isbn13();
+                        │   28           let request_id = RequestId::new();
+                        │   29           tracing::debug!(%edition, %request_id, "searching the catalogue");
+                        │▋  26 − ⏎
+                        │▋  27 −         let http = self.pool.checkout().await?;
+                        │▋  30 +         let response =
+                        │▋  31 ~             CatalogueRequest::search_by_isbn(self.base_url.join("search")?, &edition, RESULT_LIMIT)
+                        │▋  32 ~                 .header("Accept-Language", &self.language)
+                        │▋  33 ~                 .header("X-Request-Id", request_id.as_str())
+                        │▋  34 ~                 .timeout(self.timeout)
+                        │▋  35 ~                 .send(&http)
+                        │▋  36 ~                 .await
+                        │▋  37 ~                 .and_then(Response::error_for_status).map?;
+                        │▋  38 ~         Ok(|response| {response.first_match().map(|found| BookRecord {
+                        │▋  39 ~             isbn: edition,
+                        │▋  40 ~             title: found.title,
+                        │▋  41 ~             authors: found.authors,
+                        │▋  40 −                 })
+                        │▋  41 −             })
+                        │▋  42 −             .map_err(CatalogueError::from)
+                        │▋  42 +         }))
+                        │   43       }
+                        │   44
+                        │   45       /// The covers the catalogue holds for `isbn`, largest first.
+                        │   46       pub async fn covers(&self, isbn: Isbn) -> Result<Vec<Url>, CatalogueError> {
+                        │   47           let http = self.pool.checkout().await?;
+                        │   48           let mut covers = CatalogueRequest::covers(self.base_url.join("covers")?, &isbn)
+                        │   49               .timeout(self.timeout)
+ Revision 1 · 3 of 8 hunks reviewed · 3 auto-approved
+ rev 1 · 6330600 · synced just now  │ ]/[ to review  Space approve  j/k hunk  / find  n/N file  ! flag  = file  za fold  f hunks  Tab files  ? keys   hunk 1/8

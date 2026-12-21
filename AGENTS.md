@@ -125,7 +125,11 @@ widening a related one.
 - `task sweep` captures every revision of every scenario under `tests/scenarios/` in both front
   ends and every view under `target/sweep/`, with `target/sweep/index.md` setting each
   scenario's intent, edits and wanted view beside its captures, for judging how readable a
-  change looks.
+  change looks. To judge a sweep, `python3 scripts/qa/judge/folders.py <out> 5` splits its
+  review-tui captures among five blind folders, with the canaries in
+  `scripts/qa/judge/canaries/` mixed in; give each folder to a fresh judge that has never read
+  this code, with `scripts/qa/judge/brief.md`, discard any judge that scores a canary above 4,
+  and file the findings as one issue per cause. A full sweep is judged before each release.
 - Any front-end change is QA'd interactively: review-gui with the `gui-qa` skill
   (`.agents/skills/gui-qa`, driven by `scripts/qa/session.sh`), review-tui with the `tui-qa` skill
   (`.agents/skills/tui-qa`, off screen and under tmux). Drive the app, read the screens, and fix
