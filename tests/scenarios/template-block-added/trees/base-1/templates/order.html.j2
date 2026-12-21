@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h1>Order {{ order.number }}</h1>
+<table class="lines">
+  {% for line in order.lines %}
+  <tr>
+    <td>{{ line.name }}</td>
+    <td class="quantity">{{ line.quantity }}</td>
+    <td class="price">{{ line.total | money }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="total">Total: {{ order.total | money }}</p>
+{% endblock %}

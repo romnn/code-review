@@ -28,6 +28,20 @@ struct Scenario {
 /// Every scenario.
 const SCENARIOS: &[Scenario] = &[
     Scenario {
+        name: "data-csv-rows-updated",
+        // Each changed row marks only its changed fields.
+        revisions: &[|shown| {
+            shown.shows(
+                "data/vat_rates.csv",
+                &[
+                    "~ IE,23,13.5,4.8,{2024}[2025]-01-01",
+                    "- SE,25,[12],6,",
+                    "+ SE,25,[6],6,",
+                ],
+            );
+        }],
+    },
+    Scenario {
         name: "docs-comment-corrected",
         // One comment line with its number marked.
         revisions: &[|shown| {
@@ -181,6 +195,43 @@ const SCENARIOS: &[Scenario] = &[
         ],
     },
     Scenario {
+        name: "generated-client-from-its-spec",
+        // The spec's changes show; the generated client is set apart.
+        revisions: &[|shown| {
+            shown.shows(
+                "api/shipments.yaml",
+                &[
+                    "~   version: 1.{2}[3].0",
+                    "delivered[, returned]]",
+                    "+         returnedAt:",
+                ],
+            );
+            shown.heads("src/generated/shipments.ts", "(generated)");
+            shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "generated-lockfile-with-its-manifest",
+        // The manifest's change shows; the lockfile is set apart, its versions hidden (#302).
+        revisions: &[|shown| {
+            shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
+            shown.shows("Cargo.lock", &["lockfile file"]);
+            shown.lacks("Cargo.lock", &["+ ", "- ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "generated-snapshot-with-its-code",
+        // The new `writeln!` shows; the snapshot is set apart.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/render.rs",
+                &[r#"+     writeln!(out, "{:<20} {:>19}", "Due", invoice.due)"#],
+            );
+            shown.heads("src/snapshots/render__invoice.snap", "(snapshot)");
+            shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
+        }],
+    },
+    Scenario {
         name: "move-a-config-section",
         // One move, a note at each end, and nothing in it to review.
         revisions: &[|shown| {
@@ -282,6 +333,21 @@ const SCENARIOS: &[Scenario] = &[
                 &["moved with edits from", "moved with edits to", "fh.flush()"],
             );
             shown.lacks("billing/store.py", &["- def save", "+ def save"]);
+        }],
+    },
+    Scenario {
+        name: "prose-paragraph-rewritten",
+        // The old paragraph shows above the new one, sentences whole.
+        revisions: &[|shown| {
+            let path = "docs/returns.md";
+            shown.shows(
+                path,
+                &[
+                    "- [Refunds go back] to the card",
+                    "+ [We refund you as soon as the carrier",
+                ],
+            );
+            shown.lacks(path, &["~ "]);
         }],
     },
     Scenario {
@@ -519,6 +585,20 @@ const SCENARIOS: &[Scenario] = &[
         // The rewritten statement reads as re-indented and edited lines.
         revisions: &[|shown| {
             shown.shows("src/catalogue.rs", &["let [response] =", "≈ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "template-block-added",
+        // The new block's three lines show inside the row; the page around is unchanged.
+        revisions: &[|shown| {
+            shown.shows(
+                "templates/order.html.j2",
+                &[
+                    "+     {% if line.discount %}",
+                    r#"+     <td class="discount">"#,
+                    "+     {% endif %}",
+                ],
+            );
         }],
     },
     Scenario {
