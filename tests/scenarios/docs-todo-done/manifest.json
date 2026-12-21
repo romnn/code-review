@@ -1,0 +1,26 @@
+{
+  "intent": "Do what the TODO in `withRetry` asked: add full jitter to the backoff, and remove the TODO.",
+  "edits": [
+    "the `// TODO: add jitter …` line is removed",
+    "the `sleep` call multiplies the delay by `Math.random()`"
+  ],
+  "want": "The removed TODO and the changed `sleep` line read together, so the reviewer sees the TODO answered by the line below it, with `Math.random() * ` marked.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Retry with exponential backoff"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Add jitter to retries"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

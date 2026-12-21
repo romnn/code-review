@@ -28,6 +28,76 @@ struct Scenario {
 /// Every scenario.
 const SCENARIOS: &[Scenario] = &[
     Scenario {
+        name: "docs-comment-corrected",
+        // One comment line with its number marked.
+        revisions: &[|shown| {
+            shown.shows(
+                "billing/schedule.py",
+                &["~ # Invoices fall due {30}[14] days after they are issued"],
+            );
+        }],
+    },
+    Scenario {
+        name: "docs-commented-out-code-removed",
+        // Only removed comment lines; no live code changes.
+        revisions: &[|shown| {
+            let path = "billing/nightly.go";
+            shown.shows(path, &["- \t\t// for _, subscription := range due {"]);
+            shown.lacks(path, &["+ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "docs-doc-comment-rewrapped",
+        // The rewrapped comment shows in both wrappings, its changed word unmarked (#300).
+        revisions: &[|shown| {
+            shown.shows(
+                "src/limiter.rs",
+                &["+ /// while one that sends a burst after an idle period gets"],
+            );
+        }],
+    },
+    Scenario {
+        name: "docs-jsdoc-for-a-new-parameter",
+        // The new `@param`, the added words, the parameter and its use stand out.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/format/price.js",
+                &[
+                    r#"+  * @param {string} [locale="en-GB"]"#,
+                    "`€12.50`[ or `12,50 €`].",
+                    r#"currency[, locale = "en-GB"]) {"#,
+                    r#"Intl.NumberFormat({"en-GB"}[locale],"#,
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "docs-paragraph-rewrapped",
+        // The changed words are marked; the paragraph still shows in both wrappings (#300).
+        revisions: &[|shown| {
+            shown.shows(
+                "README.md",
+                &[
+                    "- [harbor office] can back it up by copying one file.",
+                    "SQLite file, so a [harbormaster] can back it up",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "docs-todo-done",
+        // The removed TODO sits right above the line that answers it.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/net/retry.ts",
+                &[
+                    "-       // TODO: add jitter",
+                    "~       await sleep([Math.random() * ]options.baseDelayMs",
+                ],
+            );
+        }],
+    },
+    Scenario {
         name: "format-black-with-one-edit",
         // The new default stands out; black's quotes and wrap still show as edits (#297).
         revisions: &[|shown| {

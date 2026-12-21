@@ -1,0 +1,27 @@
+{
+  "intent": "Let callers choose the locale of `formatPrice`, documenting the new parameter.",
+  "edits": [
+    "new `@param {string} [locale=\"en-GB\"]` line in the JSDoc",
+    "`@returns` gains `` or `12,50 €` ``",
+    "the signature gains `locale = \"en-GB\"`, and `Intl.NumberFormat` takes `locale` instead of `\"en-GB\"`"
+  ],
+  "want": "The new `@param` line, the words added to `@returns`, the new parameter and `locale` in the call stand out, each marked within its line.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Format prices"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Format prices in a chosen locale"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "intent": "Correct a comment that still said invoices fall due after 30 days, when the code has used 14 for a while.",
+  "edits": [
+    "the comment above `TERMS_DAYS` says `14 days` instead of `30 days`; no code changes"
+  ],
+  "want": "One changed comment line with `30` → `14` marked, and nothing else to review.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Compute invoice due dates"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Fix the due date comment"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
