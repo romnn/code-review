@@ -1017,13 +1017,16 @@ fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
         script.removed.get(edit.removed.clone()).unwrap_or_default(),
         script.added.get(edit.added.clone()).unwrap_or_default(),
     );
-    let after_code = script
-        .added
-        .get(..edit.added.start)
-        .and_then(|before| before.rsplit('\n').next())
-        .is_some_and(|line| !line.trim().is_empty());
+    // Only an insertion that breaks a line looks back along its first line.
+    let after_code = || {
+        script
+            .added
+            .get(..edit.added.start)
+            .and_then(|before| before.rsplit('\n').next())
+            .is_some_and(|line| !line.trim().is_empty())
+    };
     let touches = removed.contains('\n')
-        || (added.contains('\n') && (!removed.is_empty() || after_code))
+        || (added.contains('\n') && (!removed.is_empty() || after_code()))
         || ends_crlf(script.removed, &edit.removed)
         || ends_crlf(script.added, &edit.added);
     !touches || line_shape(removed).eq(line_shape(added))

@@ -159,7 +159,7 @@ impl Inline<'_> {
             .is_some_and(|parent| matches!(parent.kind(), "section" | "document"))
             && self.source.get(self.node.byte_range()) == Some(self.body);
         let at = self.node.start_byte();
-        let words = words(self.body, self.root).filter(|_| alone)?;
+        let words = alone.then(|| words(self.body, self.root)).flatten()?;
         Some(
             words
                 .into_iter()
