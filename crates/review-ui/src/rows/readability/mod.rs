@@ -883,3 +883,59 @@ fn a_string_that_lost_line_endings_shows_both_versions() {
     let rows = rows(view, "a.rs", DiffLayout::Unified);
     assert_eq!(rows, ["- ", "- payload", "+ payload"], "{rows:#?}");
 }
+
+/// A line comment that lost its carriage return changed only the line's ending, which no mark
+/// holds, so both versions show, the old one with its carriage return.
+#[test]
+fn a_line_that_lost_its_carriage_return_shows_both_versions() {
+    let head = indoc! {"
+        fn first() {}
+        fn ready() {} // ready
+        fn last() {}
+    "};
+    let base = head.replace("// ready\n", "// ready\r\n");
+    let (_dir, review) = review(&[("a.rs", &base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let shown = shown(view, "a.rs", DiffLayout::Unified);
+    let rows = shown.all_rows();
+    let cells: Vec<&Cell> = rows
+        .iter()
+        .filter_map(|row| match &row.body {
+            Body::Code(cell) if cell.kind != RowKind::Context => Some(cell),
+            _ => None,
+        })
+        .collect();
+    let texts: Vec<String> = cells.iter().map(|cell| cell.text.to_string()).collect();
+    assert_eq!(
+        cells.iter().map(|cell| cell_text(cell)).collect::<Vec<_>>(),
+        ["- fn ready() {} // ready", "+ fn ready() {} // ready"],
+        "{texts:?}"
+    );
+    assert!(texts[0].ends_with('␍'), "{texts:?}");
+    assert!(!texts[1].ends_with('␍'), "{texts:?}");
+}
+
+/// A comment inserted before a call, breaking its line, keeps the call shown once: the old
+/// line's ending is the new one's, and the line the comment starts shows as added.
+#[test]
+fn an_inserted_comment_that_breaks_a_line_shows_once() {
+    let base = indoc! {"
+        fn main() {
+            ready();
+        }
+    "};
+    let head = indoc! {"
+        fn main() {
+            /* Wait until
+               ready. */ ready();
+        }
+    "};
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        rows(view, "a.rs", DiffLayout::Unified),
+        ["+     /* Wait until", "~ [       ready. */ ]ready();"]
+    );
+}

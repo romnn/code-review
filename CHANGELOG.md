@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **A line break removed inside a string shows.** A change inside a multi-line string or
-  comment that adds, removes or alters a line break shows the old lines above the new ones, as
-  no mark on a single line could show it; before, a blank line deleted from a raw string left no
+- **A line break or line ending removed inside a string or comment shows.** A change that
+  removes a line break or changes a line's ending, as a blank line deleted from a raw string or
+  a comment whose CRLF became LF, shows the old lines above the new ones; before, it left no
   trace.
 - **Lines that only changed their layout read quiet beside a real edit.** Lines the diff shows
   once whose every change is layout the proof shows means nothing, such as the fields gofmt

@@ -142,7 +142,7 @@ fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown>
                 shown.extend(pairing.with_slots(lines));
             }
             lines => {
-                let unchanged = lines.is_some() && group.touch == Touch::Layout;
+                let unchanged = lines.is_some() && group.layout;
                 block.add(pairing.place(&group.old, &group.new, &pairs, unchanged));
                 if !once {
                     block.end(&mut shown);
@@ -526,10 +526,13 @@ impl<'a> Shape<'a> {
     fn of(script: Script<'a>) -> Self {
         let (old, new) = (Lines::new(script.removed), Lines::new(script.added));
         let marks = Marks::of(script, &old, &new);
-        let spaces = script
-            .edits
-            .iter()
-            .filter(|edit| edit.kind == EditKind::Whitespace && indent(script, edit).is_none());
+        // Marks hold no line endings, so a change that does not keep its lines' endings shows
+        // both versions, as a whitespace change the proof cannot vouch for does.
+        let spaces = script.edits.iter().filter(|edit| match edit.kind {
+            EditKind::Whitespace => indent(script, edit).is_none(),
+            EditKind::Changed => !keeps_endings(script, edit),
+            EditKind::Same | EditKind::Layout => false,
+        });
         let Grouped { groups, links } = groups(script, &old, &new);
         let mut anchors: Vec<Pair> = links
             .iter()
@@ -586,10 +589,7 @@ impl<'a> Shape<'a> {
     /// each pairs with its old line of `pairs`.
     fn once_lines(&self, group: &Group, pairs: &[Pair]) -> Option<Vec<Shown>> {
         let (old, new) = (&self.old, &self.new);
-        if group.touch == Touch::Breaks
-            || old.spaced(group.old.clone())
-            || new.spaced(group.new.clone())
-        {
+        if old.spaced(group.old.clone()) || new.spaced(group.new.clone()) {
             return None;
         }
         let first = self
@@ -649,7 +649,7 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
-        let unchanged = group.touch == Touch::Layout;
+        let unchanged = group.layout;
         let mut shown = Vec::with_capacity(group.new.len());
         for line in group.new.clone() {
             let ghosts: Vec<(usize, &str)> = on(line)
@@ -740,26 +740,13 @@ impl<'a> Shape<'a> {
 }
 
 /// A stretch of old lines and the stretch of new lines that go together, whether they are only
-/// one blank line kept whole, and the most a change does to any of them.
+/// one blank line kept whole, and whether no change but layout touches them.
 #[derive(Debug, Clone)]
 struct Group {
     old: Range<usize>,
     new: Range<usize>,
     blank: bool,
-    touch: Touch,
-}
-
-/// What the edit script does to a line, from least to most.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Touch {
-    /// Nothing but layout the proof shows means nothing.
-    #[default]
-    Layout,
-    /// A change of code, or of whitespace the proof cannot vouch for.
-    Changed,
-    /// A change that adds, removes or alters a line break inside what it changed, such as in a
-    /// multi-line string, which no mark on a line can show.
-    Breaks,
+    layout: bool,
 }
 
 /// The old lines and the new lines a set of lines spans, where it has any.
@@ -778,8 +765,8 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
     let offset = old.count();
     let mut links = HashSet::new();
     let mut blanks = HashSet::new();
-    // What the script does to each line.
-    let mut touches = vec![Touch::Layout; old.count() + new.count()];
+    // The lines a change of code, or of whitespace the proof cannot vouch for, touches.
+    let mut changed = vec![false; old.count() + new.count()];
     for edit in script.edits {
         // A blank line kept whole joins its old line and its new line, as kept code does: one
         // the same text holds on both sides, or one between line breaks that stay where they
@@ -814,27 +801,22 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                 let tied = [old.of(edit.removed.end), offset + new.of(edit.added.end)];
                 sets.union(tied[0], tied[1]);
                 for line in tied {
-                    if let Some(touch) = touches.get_mut(line) {
-                        *touch = (*touch).max(Touch::Changed);
+                    if let Some(changed) = changed.get_mut(line) {
+                        *changed = true;
                     }
                 }
             }
             EditKind::Changed | EditKind::Whitespace => {
-                let spanned: Vec<usize> = old
+                let touched: Vec<usize> = old
                     .span(&edit.removed)
                     .chain(new.span(&edit.added).map(|line| offset + line))
                     .collect();
-                let touch = if edit.kind == EditKind::Changed && moves_breaks(script, edit) {
-                    Touch::Breaks
-                } else {
-                    Touch::Changed
-                };
-                for &line in &spanned {
-                    if let Some(slot) = touches.get_mut(line) {
-                        *slot = (*slot).max(touch);
+                for &line in &touched {
+                    if let Some(changed) = changed.get_mut(line) {
+                        *changed = true;
                     }
                 }
-                for pair in spanned.windows(2) {
+                for pair in touched.windows(2) {
                     if let &[first, second] = pair {
                         sets.union(first, second);
                     }
@@ -873,20 +855,20 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                 old,
                 new,
                 blank,
-                touch: Touch::Layout,
+                layout: false,
             })
         })
         .collect();
     Grouped {
-        groups: merged(groups, &touches, offset),
+        groups: merged(groups, &changed, offset),
         links,
     }
 }
 
 /// `groups` in order, those that overlap or cross on either side made one, so no edit or line
-/// falls between two of them, each with the most `touches` holds for its lines: an old line `i`
-/// at `touches[i]`, a new line `j` at `touches[offset + j]`.
-fn merged(mut groups: Vec<Group>, touches: &[Touch], offset: usize) -> Vec<Group> {
+/// falls between two of them, each telling whether no line of it is `changed`: an old line `i`
+/// at `changed[i]`, a new line `j` at `changed[offset + j]`.
+fn merged(mut groups: Vec<Group>, changed: &[bool], offset: usize) -> Vec<Group> {
     groups.sort_by_key(|group| (group.old.start, group.new.start));
     let mut merged: Vec<Group> = Vec::new();
     for group in groups {
@@ -899,34 +881,16 @@ fn merged(mut groups: Vec<Group>, touches: &[Touch], offset: usize) -> Vec<Group
             _ => merged.push(group),
         }
     }
-    let most = |lines: Range<usize>| {
-        touches
+    let touched = |lines: Range<usize>| {
+        changed
             .get(lines)
-            .and_then(|lines| lines.iter().max().copied())
-            .unwrap_or_default()
+            .is_some_and(|lines| lines.contains(&true))
     };
     for group in &mut merged {
-        group.touch =
-            most(group.old.clone()).max(most(offset + group.new.start..offset + group.new.end));
+        group.layout = !touched(group.old.clone())
+            && !touched(offset + group.new.start..offset + group.new.end);
     }
     merged
-}
-
-/// Whether `edit`'s two stretches break lines differently: a line break one has and the other
-/// does not, or a line ending that changed, which marking words on each line cannot show.
-fn moves_breaks(script: Script<'_>, edit: &Edit) -> bool {
-    let endings = |text: Option<&str>| -> Vec<bool> {
-        text.unwrap_or_default()
-            .match_indices('\n')
-            .map(|(at, _)| {
-                text.unwrap_or_default()
-                    .get(..at)
-                    .is_some_and(|before| before.ends_with('\r'))
-            })
-            .collect()
-    };
-    endings(script.removed.get(edit.removed.clone()))
-        != endings(script.added.get(edit.added.clone()))
 }
 
 /// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
@@ -1024,6 +988,30 @@ enum Indent {
     /// The indentation the line lost, in the old text, and where it stands in the new text:
     /// after the indentation the line kept.
     Lost { word: Word, at: usize },
+}
+
+/// Whether `edit` keeps the line endings it removes: it removes none, or it adds the same ones
+/// between the same blank and non-blank stretches, so the line shown once in their place ends
+/// as the old line did. A carriage return that ends the edit counts as an ending, since the line
+/// feed after it is the next step's.
+fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
+    let (removed, added) = (
+        script.removed.get(edit.removed.clone()).unwrap_or_default(),
+        script.added.get(edit.added.clone()).unwrap_or_default(),
+    );
+    !(removed.contains('\n') || removed.ends_with('\r'))
+        || line_shape(removed).eq(line_shape(added))
+}
+
+/// Each line of `text`: whether it is blank, and its ending.
+fn line_shape(text: &str) -> impl Iterator<Item = (bool, &str)> {
+    text.split_inclusive('\n').map(|piece| {
+        let content = piece.trim_end_matches('\n').trim_end_matches('\r');
+        (
+            content.is_empty(),
+            piece.get(content.len()..).unwrap_or_default(),
+        )
+    })
 }
 
 /// The re-indent `edit` makes, if it is one: the line breaks it spans are the same text on both
