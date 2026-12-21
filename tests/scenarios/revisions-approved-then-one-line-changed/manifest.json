@@ -1,0 +1,35 @@
+{
+  "intent": "Revision 1 adds sensor alerts, which the reviewer accepts; revision 2 alerts at the humidity limit itself, not only above it.",
+  "edits": [
+    "revision 1: `Reading` and `alerts` are new",
+    "revision 2: `reading.humidity > max_humidity` becomes `>=`"
+  ],
+  "want": "At revision 2, only the humidity condition asks for review, against what was accepted, with `>` → `>=` marked. The rest of `alerts` reads as reviewed.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the sensor service"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Alert on hot or humid readings"
+    },
+    {
+      "name": "head-2",
+      "parent": "base-1",
+      "message": "Alert at the humidity limit"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    },
+    {
+      "base": "base-1",
+      "head": "head-2"
+    }
+  ]
+}

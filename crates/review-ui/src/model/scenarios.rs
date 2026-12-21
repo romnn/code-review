@@ -401,6 +401,50 @@ const SCENARIOS: &[Scenario] = &[
         ],
     },
     Scenario {
+        name: "revisions-approved-then-moved",
+        revisions: &[
+            // Both new files were accepted.
+            |shown| shown.folds("src/format.ts", "accepted"),
+            // The changed import shows; the moved file is reviewed again (#305).
+            |shown| {
+                shown.shows(
+                    "src/player.ts",
+                    &[r#"~ import { formatDuration } from "./{format}[time/duration]";"#],
+                );
+                shown.heads("src/time/duration.ts", "no sure match to revision 1");
+            },
+        ],
+    },
+    Scenario {
+        name: "revisions-approved-then-one-line-changed",
+        revisions: &[
+            |shown| shown.folds("sensors/alerts.py", "accepted"),
+            // Only the changed condition shows, against what was accepted.
+            |shown| {
+                shown.shows(
+                    "sensors/alerts.py",
+                    &["~         if reading.humidity >[=] max_humidity:"],
+                );
+            },
+        ],
+    },
+    Scenario {
+        name: "revisions-approved-then-reformatted",
+        revisions: &[
+            |shown| shown.folds("src/quota.rs", "accepted"),
+            // The reformatted method still reads as accepted.
+            |shown| shown.folds("src/quota.rs", "reformatted since revision 1 · accepted"),
+        ],
+    },
+    Scenario {
+        name: "revisions-rebased-onto-a-new-base",
+        revisions: &[
+            |shown| shown.folds("health/check.go", "accepted"),
+            // The rebase keeps the check accepted, and the base's own change is no part of it.
+            |shown| shown.folds("health/check.go", "accepted"),
+        ],
+    },
+    Scenario {
         name: "rewritten-chain-under-new-binding",
         // The rewritten statement reads as re-indented and edited lines.
         revisions: &[|shown| {

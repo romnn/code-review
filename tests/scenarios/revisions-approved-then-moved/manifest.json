@@ -1,0 +1,36 @@
+{
+  "intent": "Revision 1 adds `formatDuration`, which the reviewer accepts; revision 2 moves it, unchanged, into a `time` folder and updates its import.",
+  "edits": [
+    "revision 1: `src/format.ts` with `formatDuration` and `src/player.ts` using it are new",
+    "revision 2: `src/format.ts` is renamed to `src/time/duration.ts`, unchanged",
+    "revision 2: the import in `src/player.ts` points at `./time/duration`"
+  ],
+  "want": "At revision 2, the moved function still reads as reviewed in its new file, and only the changed import asks for review.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the player"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Label tracks with their duration"
+    },
+    {
+      "name": "head-2",
+      "parent": "base-1",
+      "message": "Label tracks with their duration, from the time folder"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    },
+    {
+      "base": "base-1",
+      "head": "head-2"
+    }
+  ]
+}

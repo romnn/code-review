@@ -1,0 +1,35 @@
+{
+  "intent": "Revision 1 adds tenant quotas, which the reviewer accepts; revision 2 only runs rustfmt over the file.",
+  "edits": [
+    "revision 1: `Quotas` and its `reserve` method are new",
+    "revision 2: rustfmt wraps the long `limit` chain and the `Exceeded` error onto several lines; nothing else changes"
+  ],
+  "want": "At revision 2, `reserve` still reads as reviewed, the reformatting shown as formatting only, so the reviewer has nothing new to read.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the storage service"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Enforce tenant quotas"
+    },
+    {
+      "name": "head-2",
+      "parent": "base-1",
+      "message": "Enforce tenant quotas, formatted"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    },
+    {
+      "base": "base-1",
+      "head": "head-2"
+    }
+  ]
+}
