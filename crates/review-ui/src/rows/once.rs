@@ -533,7 +533,8 @@ impl<'a> Shape<'a> {
         let spaces = script.edits.iter().filter(|edit| match edit.kind {
             EditKind::Whitespace => indent(script, edit).is_none(),
             EditKind::Changed => !keeps_endings(script, edit),
-            EditKind::Same | EditKind::Layout => false,
+            // A rewrap moves the soft line breaks of prose, and its lines read as changed.
+            EditKind::Same | EditKind::Layout | EditKind::Rewrap => false,
         });
         let Grouped { groups, links } = groups(script, &old, &new);
         let mut anchors: Vec<Pair> = links
