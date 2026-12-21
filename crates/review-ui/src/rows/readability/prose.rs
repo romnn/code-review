@@ -185,31 +185,46 @@ fn words_replaced_across_a_line_break_show_both_versions() {
 }
 
 /// A comment whose shape matters shows both versions, no line break put for a space: one whose
-/// code changed between its fences, which reads once on its own line, one whose list item was
+/// code moved a line break inside a literal between its fences, one whose list item was
 /// rewrapped, and Markdown in a list or a quote, whose margins a rewrap may change.
 #[test]
 fn prose_with_a_shape_shows_both_versions() {
-    let exempt = both_versions(
+    let Shown { rows, exempt, .. } = shown(
         "lock.rs",
-        indoc! {"
+        indoc! {r#"
             /// Waits for the lock, giving up after a minute so a stuck holder never blocks
             /// the caller for good.
             ///
             /// ```
-            /// wait(1);
+            /// let reason = "a stuck holder never
+            /// blocks";
             /// ```
             fn wait() {}
-        "},
-        indoc! {"
+        "#},
+        indoc! {r#"
             /// Waits for the lock, giving up after a minute so a
             /// stuck holder never blocks the caller for good.
             ///
             /// ```
-            /// wait(2);
+            /// let reason = "a stuck holder
+            /// never blocks";
             /// ```
             fn wait() {}
-        "},
+        "#},
     );
+    // Each version of the literal shows whole, its line break where that version has it.
+    let unmarked: Vec<String> = rows
+        .iter()
+        .map(|row| row.replace(['[', ']', '{', '}'], ""))
+        .collect();
+    for line in [
+        r#"- /// let reason = "a stuck holder never"#,
+        r#"- /// blocks";"#,
+        r#"+ /// let reason = "a stuck holder"#,
+        r#"+ /// never blocks";"#,
+    ] {
+        assert!(unmarked.iter().any(|row| row == line), "{line}: {rows:#?}");
+    }
     assert_eq!(exempt, []);
     let exempt = both_versions(
         "lock.rs",
@@ -373,6 +388,25 @@ fn breaks_that_are_no_space_show_both_versions() {
         "#},
     );
     assert_eq!(exempt, [rewrap("\n/// ", " ")]);
+}
+
+/// A line break put between two words that touched shows both versions: the line it breaks
+/// keeps its words, so shown once it would end where the old line went on.
+#[test]
+fn a_break_between_touching_words_shows_both_versions() {
+    let exempt = both_versions(
+        "timer.rs",
+        indoc! {"
+            /// The timer is fast.Then it stops.
+            fn timer() {}
+        "},
+        indoc! {"
+            /// The timer is fast.
+            /// Then it stops.
+            fn timer() {}
+        "},
+    );
+    assert_eq!(exempt, []);
 }
 
 /// A rewrap that changes a line ending shows both versions, no line break put for a space: the

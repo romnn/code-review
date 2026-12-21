@@ -120,8 +120,9 @@ and the front ends paint it.
   rewrap, like layout, ties no lines, but it is no layout), and the
   line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
   when nothing that changed in it would hide: no change in it removes a line ending it does not put
-  back between the same blank and non-blank lines, as inside a multi-line string, since no mark
-  on a line can show one; it has no whitespace change but a re-indent; and each
+  back between the same blank and non-blank lines, as inside a multi-line string, or inserts one
+  after code on its line, which then ends where the old line went on, since no mark on a line
+  can show one; it has no whitespace change but a re-indent; and each
   deletion was made by one change on one old line that kept some of its code, has a place on one
   of the group's new lines, is at most 32 characters, and takes no more of its line than the code
   the line keeps; each new line holds deleted text at one place at most, apart from lost
@@ -370,7 +371,7 @@ and the front ends paint it.
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
 - `crates/review-core/src/analysis/prose.rs` (a chunk's paragraphs compared word by word)
 - `crates/review-core/src/syntax/mod.rs` and `crates/review-core/src/markdown.rs`
-  (`ParsedFile::paragraphs` and `markdown::read`, the paragraphs of prose of a file)
+  (`ParsedFile::paragraphs` and `markdown::paragraphs`, the paragraphs of prose of a file)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
 - `crates/review-core/src/syntax/mod.rs` (leaf tokens, gap keys, wrap sites, the touching check)

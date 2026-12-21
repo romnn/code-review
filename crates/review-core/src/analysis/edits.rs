@@ -24,14 +24,28 @@ use std::ops::Range;
 
 use super::{Edit, EditKind};
 use crate::syntax::{breaks_free, may_vanish};
-use crate::text::diff_tokens;
+use crate::text::{diff_tokens, generic_tokens};
 
-/// One side of a chunk: its text, its tokens, and for each token the key of the gap before it,
-/// where something tells what the gap means.
+/// One side of a chunk: its text and its tokens.
 pub(super) struct ScriptSide<'a> {
     pub text: &'a str,
-    pub tokens: &'a [Range<usize>],
-    pub keys: &'a [Option<Key<'a>>],
+    pub tokens: &'a [Token<'a>],
+}
+
+/// A token of one side: its bytes, and the key of the gap before it, where something tells what
+/// the gap means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Token<'a> {
+    pub bytes: Range<usize>,
+    pub key: Option<Key<'a>>,
+}
+
+/// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
+pub(super) fn plain_tokens(text: &str) -> Vec<Token<'static>> {
+    generic_tokens(text)
+        .into_iter()
+        .map(|bytes| Token { bytes, key: None })
+        .collect()
 }
 
 /// What tells what the gap before a token means, which the other side's gap may be put for.
@@ -53,7 +67,7 @@ impl ScriptSide<'_> {
     fn token(&self, index: usize) -> &str {
         self.tokens
             .get(index)
-            .and_then(|token| self.text.get(token.clone()))
+            .and_then(|token| self.text.get(token.bytes.clone()))
             .unwrap_or_default()
     }
 
@@ -61,16 +75,16 @@ impl ScriptSide<'_> {
     fn start(&self, index: usize) -> usize {
         self.tokens
             .get(index)
-            .map_or(self.text.len(), |token| token.start)
+            .map_or(self.text.len(), |token| token.bytes.start)
     }
 
     /// Where token `index` ends.
     fn end(&self, index: usize) -> usize {
-        self.tokens.get(index).map_or(0, |token| token.end)
+        self.tokens.get(index).map_or(0, |token| token.bytes.end)
     }
 
     fn key(&self, index: usize) -> Option<Key<'_>> {
-        self.keys.get(index).copied().flatten()
+        self.tokens.get(index).and_then(|token| token.key)
     }
 
     fn get(&self, range: &Range<usize>) -> &str {
@@ -223,7 +237,7 @@ impl<'a> Script<'a> {
     /// before each.
     fn keep(&mut self, i: usize, j: usize) {
         let (old, new) = (self.old, self.new);
-        self.both_gap(old.start(i), new.start(j), self.equivalence(i, j));
+        self.both_gap(i, j);
         self.push(
             EditKind::Same,
             old.start(i)..old.end(i),
@@ -231,35 +245,41 @@ impl<'a> Script<'a> {
         );
     }
 
-    /// What makes the gap before old token `i` and the one before new token `j` equivalent: the
-    /// proof's equal keys, or, for the gaps before both first tokens, `first`; or the two being
-    /// soft separators of paired prose, or the text of a comment.
-    fn equivalence(&self, i: usize, j: usize) -> Equivalence {
-        if let FirstGap::Equivalent(equivalent) = self.first
-            && i == 0
-            && j == 0
-        {
-            return if equivalent {
-                Equivalence::Proven
-            } else {
-                Equivalence::None
-            };
-        }
-        match (self.old.key(i), self.new.key(j)) {
+    /// The gap both sides have before old token `i` and new token `j`, judged by their keys:
+    /// the same text; for soft separators of paired prose put for each other, layout in
+    /// Markdown and a rewrap in a comment; a change where either is a comment's text or holds
+    /// more than whitespace, since bytes no token holds are never whitespace to judge; layout
+    /// where the proof's equal keys, or `first` for the gaps before both first tokens, make two
+    /// gaps of whitespace equivalent and no line ending changes kind; and otherwise a
+    /// whitespace change.
+    fn both_gap(&mut self, i: usize, j: usize) {
+        let (removed, added) = (
+            self.old_at..self.old.start(i),
+            self.new_at..self.new.start(j),
+        );
+        let (old, new) = (self.old.get(&removed), self.new.get(&added));
+        let first = match self.first {
+            FirstGap::Equivalent(equivalent) if i == 0 && j == 0 => Some(equivalent),
+            _ => None,
+        };
+        let keys = match first {
+            Some(_) => (None, None),
+            None => (self.old.key(i), self.new.key(j)),
+        };
+        let proven = first.unwrap_or_else(
+            || matches!(keys, (Some(Key::Proof(old)), Some(Key::Proof(new))) if old == new),
+        );
+        let kind = match keys {
+            _ if old == new => EditKind::Same,
             (Some(Key::Comment { soft: true }), Some(Key::Comment { soft: true })) => {
-                Equivalence::Soft(EditKind::Rewrap)
+                EditKind::Rewrap
             }
-            (Some(Key::SoftBreak), Some(Key::SoftBreak)) => Equivalence::Soft(EditKind::Layout),
-            (Some(Key::Comment { .. }), _) | (_, Some(Key::Comment { .. })) => Equivalence::Text,
-            (Some(Key::Proof(old)), Some(Key::Proof(new))) if old == new => Equivalence::Proven,
-            _ => Equivalence::None,
-        }
-    }
-
-    /// The gap both sides have, up to `old_end` and `new_end`, as [`judged`] by `equivalence`.
-    fn both_gap(&mut self, old_end: usize, new_end: usize, equivalence: Equivalence) {
-        let (removed, added) = (self.old_at..old_end, self.new_at..new_end);
-        let kind = judged(self.old.get(&removed), self.new.get(&added), equivalence);
+            (Some(Key::SoftBreak), Some(Key::SoftBreak)) => EditKind::Layout,
+            (Some(Key::Comment { .. }), _) | (_, Some(Key::Comment { .. })) => EditKind::Changed,
+            _ if !old.trim().is_empty() || !new.trim().is_empty() => EditKind::Changed,
+            _ if proven && same_endings(old, new) => EditKind::Layout,
+            _ => EditKind::Whitespace,
+        };
         self.push(kind, removed, added);
     }
 
@@ -312,8 +332,7 @@ impl<'a> Script<'a> {
         let (side, pieces, other_next) = match (old_pieces.split_first(), new_pieces.split_first())
         {
             (Some(((old_first, _), old_rest)), Some(((new_first, _), new_rest))) => {
-                let equivalence = self.equivalence(old_run.start, new_run.start);
-                self.both_gap(old_first.start, new_first.start, equivalence);
+                self.both_gap(old_run.start, new_run.start);
                 self.push(EditKind::Changed, old_first.clone(), new_first.clone());
                 self.pieces(Side::Old, old_rest);
                 self.pieces(Side::New, new_rest);
@@ -370,36 +389,6 @@ impl<'a> Script<'a> {
         } else {
             self.pieces(side, &pieces);
         }
-    }
-}
-
-/// What makes two gaps equivalent, so that putting one for the other keeps the code.
-#[derive(Clone, Copy)]
-enum Equivalence {
-    /// Nothing.
-    None,
-    /// The formatting proof, for gaps of whitespace: layout.
-    Proven,
-    /// Being both soft separators of paired paragraphs of prose, a comment's margin included: a
-    /// step of this kind, layout in Markdown and a rewrap in a comment.
-    Soft(EditKind),
-    /// One of them being a comment's text, which no gap stands for but itself.
-    Text,
-}
-
-/// How gap `old` became gap `new`, which `equivalence` relates: the same text; a step of the
-/// equivalence's kind where both are soft separators, whose paragraphs end their lines alike;
-/// a change where either is a comment's text or holds more than whitespace, since bytes no
-/// token holds are never whitespace to judge; layout where the proof shows two gaps of
-/// whitespace equivalent and no line ending changes kind; and otherwise a whitespace change.
-fn judged(old: &str, new: &str, equivalence: Equivalence) -> EditKind {
-    match equivalence {
-        _ if old == new => EditKind::Same,
-        Equivalence::Soft(kind) => kind,
-        Equivalence::Text => EditKind::Changed,
-        _ if !old.trim().is_empty() || !new.trim().is_empty() => EditKind::Changed,
-        Equivalence::Proven if same_endings(old, new) => EditKind::Layout,
-        Equivalence::Proven | Equivalence::None => EditKind::Whitespace,
     }
 }
 

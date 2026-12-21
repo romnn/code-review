@@ -12,16 +12,15 @@
 
 use std::ops::Range;
 
-use super::edits::Key;
+use super::edits::{Key, Token};
 use crate::syntax::{Paragraph, Word};
 
 /// One side of a chunk: where its lines are in its file, the file's paragraphs, and the tokens of
-/// its edit script, as bytes of its lines, with the key of the gap before each.
+/// its edit script, as bytes of its lines.
 pub(super) struct Side<'s, 'k> {
     pub lines: Range<usize>,
     pub paragraphs: &'s [Paragraph],
-    pub tokens: &'s mut Vec<Range<usize>>,
-    pub keys: &'s mut Vec<Option<Key<'k>>>,
+    pub tokens: &'s mut Vec<Token<'k>>,
 }
 
 /// Puts the words of the paragraph each side of a chunk holds in place of the tokens they lie
@@ -87,25 +86,20 @@ impl Side<'_, '_> {
         };
         let at = self.lines.start;
         let span = first.bytes.start - at..last.bytes.end - at;
-        let from = self.tokens.partition_point(|token| token.end <= span.start);
-        let to = self.tokens.partition_point(|token| token.start < span.end);
-        let key = |index: usize, word: &Word| match (index, comments) {
-            (0, _) => None,
-            (_, true) => Some(Key::Comment { soft: word.soft }),
-            (_, false) => word.soft.then_some(Key::SoftBreak),
-        };
-        self.tokens.splice(
-            from..to,
-            words
-                .iter()
-                .map(|word| word.bytes.start - at..word.bytes.end - at),
-        );
-        self.keys.splice(
-            from..to,
-            words
-                .iter()
-                .enumerate()
-                .map(|(index, word)| key(index, word)),
-        );
+        let from = self
+            .tokens
+            .partition_point(|token| token.bytes.end <= span.start);
+        let to = self
+            .tokens
+            .partition_point(|token| token.bytes.start < span.end);
+        let words = words.iter().enumerate().map(|(index, word)| Token {
+            bytes: word.bytes.start - at..word.bytes.end - at,
+            key: match (index, comments) {
+                (0, _) => None,
+                (_, true) => Some(Key::Comment { soft: word.soft }),
+                (_, false) => word.soft.then_some(Key::SoftBreak),
+            },
+        });
+        self.tokens.splice(from..to, words);
     }
 }

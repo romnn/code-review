@@ -998,11 +998,13 @@ enum Indent {
 }
 
 /// Whether `edit` keeps the line endings it touches, so the lines shown once in its place end as
-/// the old lines did. It touches them when it removes a line feed, when it replaces code with
-/// text that breaks a line on either side, or when it ends in the carriage return of a line's
-/// ending, whose line feed is the next step's. It keeps them when it touches none, as a pure
-/// insertion does, or when both sides hold the same endings between the same blank and non-blank
-/// lines.
+/// the old lines did.
+/// It touches them when it removes a line feed, when it replaces code with text that breaks a
+/// line on either side, when it inserts a line break after code on its line, which then ends
+/// where the old line went on, or when it ends in the carriage return of a line's ending, whose
+/// line feed is the next step's.
+/// It keeps them when it touches none, as an insertion after a line's indentation does, or when
+/// both sides hold the same endings between the same blank and non-blank lines.
 fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
     let ends_crlf = |text: &str, range: &Range<usize>| {
         text.get(range.clone())
@@ -1015,8 +1017,13 @@ fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
         script.removed.get(edit.removed.clone()).unwrap_or_default(),
         script.added.get(edit.added.clone()).unwrap_or_default(),
     );
+    let after_code = script
+        .added
+        .get(..edit.added.start)
+        .and_then(|before| before.rsplit('\n').next())
+        .is_some_and(|line| !line.trim().is_empty());
     let touches = removed.contains('\n')
-        || (!removed.is_empty() && added.contains('\n'))
+        || (added.contains('\n') && (!removed.is_empty() || after_code))
         || ends_crlf(script.removed, &edit.removed)
         || ends_crlf(script.added, &edit.added);
     !touches || line_shape(removed).eq(line_shape(added))

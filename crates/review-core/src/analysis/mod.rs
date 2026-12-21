@@ -351,24 +351,24 @@ impl Chunk {
     /// punctuation: no language proves a whitespace change means nothing, so every one shows.
     #[must_use]
     pub(crate) fn of_lines(old: LineRange, new: LineRange, removed: String, added: String) -> Self {
-        let removed_tokens = crate::text::generic_tokens(&removed);
-        let added_tokens = crate::text::generic_tokens(&added);
+        let removed_tokens = edits::plain_tokens(&removed);
+        let added_tokens = edits::plain_tokens(&added);
         let whitespace_only = !removed.is_empty()
             && !added.is_empty()
             && removed_tokens
                 .iter()
-                .map(|range| removed.get(range.clone()))
-                .eq(added_tokens.iter().map(|range| added.get(range.clone())));
+                .map(|token| removed.get(token.bytes.clone()))
+                .eq(added_tokens
+                    .iter()
+                    .map(|token| added.get(token.bytes.clone())));
         let edits = edits::edit_script(
             &edits::ScriptSide {
                 text: &removed,
                 tokens: &removed_tokens,
-                keys: &vec![None; removed_tokens.len()],
             },
             &edits::ScriptSide {
                 text: &added,
                 tokens: &added_tokens,
-                keys: &vec![None; added_tokens.len()],
             },
             edits::FirstGap::Keys,
         );

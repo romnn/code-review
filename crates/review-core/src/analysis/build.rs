@@ -10,7 +10,7 @@ use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
 
 use super::base_index::SharedBaseIndex;
-use super::edits::{self, FirstGap, Key, ScriptSide};
+use super::edits::{self, FirstGap, Key, ScriptSide, Token, plain_tokens};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
     FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Proof, Unit, UnitKind, copies,
@@ -22,7 +22,7 @@ use crate::git::{
 };
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::{self, Language};
-use crate::text::{self, generic_tokens, split_lines};
+use crate::text::{self, split_lines};
 
 /// Git's binary detection window: a NUL byte in the first 8000 bytes means binary.
 const BINARY_PROBE_BYTES: usize = 8000;
@@ -1710,30 +1710,12 @@ impl LineStarts {
     }
 }
 
-/// The tokens of one end of a move, relative to its lines, and the gap key of each.
-struct EndTokens<'a> {
-    tokens: Vec<Range<usize>>,
-    keys: Vec<Option<Key<'a>>>,
-}
-
-impl EndTokens<'_> {
-    /// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
-    fn generic(text: &str) -> Self {
-        let tokens = generic_tokens(text);
-        let keys = vec![None; tokens.len()];
-        Self { tokens, keys }
-    }
-}
-
 impl ParsedText {
-    /// The tokens of `end`'s lines and the keys of their gaps, as [`clip_tokens`] gives them;
-    /// `None` when the lines are not this file's.
-    fn clip(&self, end: &ScriptEnd<'_>) -> Option<EndTokens<'_>> {
+    /// The tokens of `end`'s lines, relative to them, as [`clip_tokens`] gives them; `None` when
+    /// the lines are not this file's.
+    fn clip(&self, end: &ScriptEnd<'_>) -> Option<Vec<Token<'_>>> {
         let bytes = self.lines.bytes(end.lines.clone())?;
-        (self.text.get(bytes.clone())? == end.text).then(|| {
-            let (tokens, keys) = clip_tokens(&self.parsed, &bytes);
-            EndTokens { tokens, keys }
-        })
+        (self.text.get(bytes.clone())? == end.text).then(|| clip_tokens(&self.parsed, &bytes))
     }
 }
 
@@ -1816,35 +1798,29 @@ fn move_edits(
     } else {
         None
     };
-    // The tokens of each end within its file, and their keys; `None` where the lines are not
-    // the file's.
+    // The tokens of each end within its file; `None` where the lines are not the file's.
     let clipped = parsed
         .as_ref()
         .and_then(|(old, new)| Some((old.clip(&source)?, new.clip(&target)?)));
     let proven = parsed
         .as_ref()
         .is_some_and(|(old, new)| old.parsed.canonical.is_some() && new.parsed.canonical.is_some());
-    let (mut old, mut new) = clipped.unwrap_or_else(|| {
-        (
-            EndTokens::generic(source.text),
-            EndTokens::generic(target.text),
-        )
-    });
+    let (mut old, mut new) =
+        clipped.unwrap_or_else(|| (plain_tokens(source.text), plain_tokens(target.text)));
     if !proven {
-        old.keys.fill(None);
-        new.keys.fill(None);
+        for token in old.iter_mut().chain(&mut new) {
+            token.key = None;
+        }
     }
     let first = first_gaps_equivalent((source.text, &old), (target.text, &new));
     Ok(edits::edit_script(
         &ScriptSide {
             text: source.text,
-            tokens: &old.tokens,
-            keys: &old.keys,
+            tokens: &old,
         },
         &ScriptSide {
             text: target.text,
-            tokens: &new.tokens,
-            keys: &new.keys,
+            tokens: &new,
         },
         FirstGap::Equivalent(first),
     ))
@@ -1866,22 +1842,23 @@ fn move_edits(
 /// proof keeps byte for byte, so a move that starts there shows its first line's indentation
 /// changed.
 fn first_gaps_equivalent(
-    (source, old): (&str, &EndTokens<'_>),
-    (target, new): (&str, &EndTokens<'_>),
+    (source, old): (&str, &[Token<'_>]),
+    (target, new): (&str, &[Token<'_>]),
 ) -> bool {
-    let leading = |text: &str, tokens: &[Range<usize>]| {
-        let first = tokens.first().map_or(text.len(), |token| token.start);
+    let leading = |text: &str, tokens: &[Token<'_>]| {
+        let first = tokens.first().map_or(text.len(), |token| token.bytes.start);
         text.get(..first).unwrap_or_default().matches('\n').count()
     };
-    let (Some(Some(Key::Proof(old_key))), Some(Some(Key::Proof(new_key)))) =
-        (old.keys.first(), new.keys.first())
-    else {
+    let (Some(Key::Proof(old_key)), Some(Key::Proof(new_key))) = (
+        old.first().and_then(|token| token.key),
+        new.first().and_then(|token| token.key),
+    ) else {
         return false;
     };
     let indentation = syntax::gap_indentation(old_key);
     indentation.is_some()
         && indentation == syntax::gap_indentation(new_key)
-        && leading(source, &old.tokens) == leading(target, &new.tokens)
+        && leading(source, old) == leading(target, new)
 }
 
 /// The bytes of `text` that its zero-based `lines` span, each with its line ending.
@@ -2124,12 +2101,7 @@ struct FileParse<'a> {
 impl FileParse<'_> {
     /// Puts the words of the paragraph of prose each side of `hunk` holds in place of the tokens
     /// of `old` and `new` they lie in, where the two pair ([`prose::pair_words`]).
-    fn pair_words<'k>(
-        &self,
-        hunk: &text::Hunk,
-        (old_tokens, old_keys): (&mut Vec<Range<usize>>, &mut Vec<Option<Key<'k>>>),
-        (new_tokens, new_keys): (&mut Vec<Range<usize>>, &mut Vec<Option<Key<'k>>>),
-    ) {
+    fn pair_words(&self, hunk: &text::Hunk, old: &mut Vec<Token<'_>>, new: &mut Vec<Token<'_>>) {
         let (Some(language), Some((old_parsed, new_parsed))) = (self.language, self.parsed) else {
             return;
         };
@@ -2137,14 +2109,12 @@ impl FileParse<'_> {
             prose::Side {
                 lines: self.old.byte_range(&hunk.before),
                 paragraphs: &old_parsed.paragraphs,
-                tokens: old_tokens,
-                keys: old_keys,
+                tokens: old,
             },
             prose::Side {
                 lines: self.new.byte_range(&hunk.after),
                 paragraphs: &new_parsed.paragraphs,
-                tokens: new_tokens,
-                keys: new_keys,
+                tokens: new,
             },
             language != Language::Markdown,
         );
@@ -2188,24 +2158,21 @@ fn prove_chunk(
             }],
         };
     }
-    let ((mut removed_tokens, mut removed_keys), (mut added_tokens, mut added_keys)) =
+    let (mut removed_tokens, mut added_tokens) =
         if let Some((old_parsed, new_parsed)) = context.parsed {
             (
                 clip_tokens(old_parsed, &context.old.byte_range(&hunk.before)),
                 clip_tokens(new_parsed, &context.new.byte_range(&hunk.after)),
             )
         } else {
-            let (removed_tokens, added_tokens) = (generic_tokens(removed), generic_tokens(added));
-            let (removed_keys, added_keys) = (
-                vec![None; removed_tokens.len()],
-                vec![None; added_tokens.len()],
-            );
-            ((removed_tokens, removed_keys), (added_tokens, added_keys))
+            (plain_tokens(removed), plain_tokens(added))
         };
     let whitespace_only = removed_tokens
         .iter()
-        .map(|range| removed.get(range.clone()))
-        .eq(added_tokens.iter().map(|range| added.get(range.clone())));
+        .map(|token| removed.get(token.bytes.clone()))
+        .eq(added_tokens
+            .iter()
+            .map(|token| added.get(token.bytes.clone())));
     // Tokens that differ only by trailing commas the canonical form leaves out may still be
     // formatting, which only the proof can tell.
     let same_kept_tokens = whitespace_only
@@ -2237,21 +2204,15 @@ fn prove_chunk(
     } else {
         Proof::Unproven
     };
-    context.pair_words(
-        hunk,
-        (&mut removed_tokens, &mut removed_keys),
-        (&mut added_tokens, &mut added_keys),
-    );
+    context.pair_words(hunk, &mut removed_tokens, &mut added_tokens);
     let edits = edits::edit_script(
         &ScriptSide {
             text: removed,
             tokens: &removed_tokens,
-            keys: &removed_keys,
         },
         &ScriptSide {
             text: added,
             tokens: &added_tokens,
-            keys: &added_keys,
         },
         FirstGap::Keys,
     );
@@ -2394,10 +2355,7 @@ pub(crate) fn same_words(removed: &str, added: &str) -> bool {
 
 /// Returns the tokens of `parsed` overlapping `range`, clipped to it and made relative to its
 /// start, each with the proof's key of the gap before it when it lies wholly inside `range`.
-fn clip_tokens<'a>(
-    parsed: &'a syntax::ParsedFile,
-    range: &Range<usize>,
-) -> (Vec<Range<usize>>, Vec<Option<Key<'a>>>) {
+fn clip_tokens<'a>(parsed: &'a syntax::ParsedFile, range: &Range<usize>) -> Vec<Token<'a>> {
     let first = parsed
         .tokens
         .partition_point(|token| token.end <= range.start);
@@ -2409,16 +2367,16 @@ fn clip_tokens<'a>(
         .enumerate()
         .take_while(|(_, token)| token.start < range.end)
         .filter_map(|(offset, token)| {
-            let clipped =
+            let bytes =
                 token.start.max(range.start) - range.start..token.end.min(range.end) - range.start;
             let whole = token.start >= range.start && token.end <= range.end;
             let key = whole
                 .then(|| parsed.gap_key(first + offset))
                 .flatten()
                 .map(Key::Proof);
-            (!clipped.is_empty()).then_some((clipped, key))
+            (!bytes.is_empty()).then_some(Token { bytes, key })
         })
-        .unzip()
+        .collect()
 }
 
 #[cfg(test)]

@@ -647,7 +647,7 @@ fn tree(language: Language, source: &str) -> Option<Tree> {
 pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
     let tree = tree(language, source)?;
     if language == Language::Markdown {
-        let read = crate::markdown::read(source, &tree, crate::markdown::Breaks::BeforeWords);
+        let read = crate::markdown::read(source, &tree);
         let (canonical, paragraphs) = read.map_or((None, Vec::new()), |(canonical, paragraphs)| {
             let paragraphs = paragraphs
                 .into_iter()
@@ -1764,9 +1764,9 @@ fn read_as_markdown(source: &str, lines: &[Range<usize>]) -> Vec<Paragraph> {
         document.push_str(source.get(line.clone()).unwrap_or_default());
         document.push('\n');
     }
-    let Some((_, paragraphs)) = tree(Language::Markdown, &document).and_then(|tree| {
-        crate::markdown::read(&document, &tree, crate::markdown::Breaks::BeforeWords)
-    }) else {
+    let Some(paragraphs) = tree(Language::Markdown, &document)
+        .and_then(|tree| crate::markdown::paragraphs(&document, &tree))
+    else {
         return Vec::new();
     };
     let line_of = |at: usize| {
