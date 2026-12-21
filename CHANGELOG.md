@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A line break or line ending removed inside a string or comment shows.** A change that
+  removes a line break or changes a line's ending, as a blank line deleted from a raw string or
+  a comment whose CRLF became LF, shows the old lines above the new ones; before, it left no
+  trace.
 - **Lines that only changed their layout read quiet beside a real edit.** Lines the diff shows
   once whose every change is layout the proof shows means nothing, such as the fields gofmt
   re-aligns around a new one, are signed `≈` and drawn quietly, as a proven reformatting is, so

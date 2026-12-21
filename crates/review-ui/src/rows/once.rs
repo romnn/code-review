@@ -526,10 +526,13 @@ impl<'a> Shape<'a> {
     fn of(script: Script<'a>) -> Self {
         let (old, new) = (Lines::new(script.removed), Lines::new(script.added));
         let marks = Marks::of(script, &old, &new);
-        let spaces = script
-            .edits
-            .iter()
-            .filter(|edit| edit.kind == EditKind::Whitespace && indent(script, edit).is_none());
+        // Marks hold no line endings, so a change that does not keep its lines' endings shows
+        // both versions, as a whitespace change the proof cannot vouch for does.
+        let spaces = script.edits.iter().filter(|edit| match edit.kind {
+            EditKind::Whitespace => indent(script, edit).is_none(),
+            EditKind::Changed => !keeps_endings(script, edit),
+            EditKind::Same | EditKind::Layout => false,
+        });
         let Grouped { groups, links } = groups(script, &old, &new);
         let mut anchors: Vec<Pair> = links
             .iter()
@@ -985,6 +988,42 @@ enum Indent {
     /// The indentation the line lost, in the old text, and where it stands in the new text:
     /// after the indentation the line kept.
     Lost { word: Word, at: usize },
+}
+
+/// Whether `edit` keeps the line endings it touches, so the lines shown once in its place end as
+/// the old lines did. It touches them when it removes a line feed, when it replaces code with
+/// text that breaks a line on either side, or when it ends in the carriage return of a line's
+/// ending, whose line feed is the next step's. It keeps them when it touches none, as a pure
+/// insertion does, or when both sides hold the same endings between the same blank and non-blank
+/// lines.
+fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
+    let ends_crlf = |text: &str, range: &Range<usize>| {
+        text.get(range.clone())
+            .is_some_and(|piece| piece.ends_with('\r'))
+            && text
+                .get(range.end..)
+                .is_some_and(|rest| rest.starts_with('\n'))
+    };
+    let (removed, added) = (
+        script.removed.get(edit.removed.clone()).unwrap_or_default(),
+        script.added.get(edit.added.clone()).unwrap_or_default(),
+    );
+    let touches = removed.contains('\n')
+        || (!removed.is_empty() && added.contains('\n'))
+        || ends_crlf(script.removed, &edit.removed)
+        || ends_crlf(script.added, &edit.added);
+    !touches || line_shape(removed).eq(line_shape(added))
+}
+
+/// Each line of `text`: whether it is blank, and its ending.
+fn line_shape(text: &str) -> impl Iterator<Item = (bool, &str)> {
+    text.split_inclusive('\n').map(|piece| {
+        let content = piece.trim_end_matches('\n').trim_end_matches('\r');
+        (
+            content.is_empty(),
+            piece.get(content.len()..).unwrap_or_default(),
+        )
+    })
 }
 
 /// The re-indent `edit` makes, if it is one: the line breaks it spans are the same text on both

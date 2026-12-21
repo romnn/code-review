@@ -855,11 +855,11 @@ fn an_oversized_block_keeps_its_anchors_and_shifts_nothing() {
     assert_eq!(rows.len(), 3 + 1200 * 2 + 1201 * 2);
 }
 
-/// A raw string that lost a blank line and a carriage return changed its value, though the line
-/// shown once marks nothing: what the change removed was line endings, which no mark holds. It
-/// never reads as a reformatting.
+/// A raw string that lost a blank line and a carriage return changed its value in line endings,
+/// which no mark on a line holds, so its old lines show above its new ones, the lost blank line
+/// among them, and nothing reads as a reformatting.
 #[test]
-fn a_string_that_lost_line_endings_is_never_quiet() {
+fn a_string_that_lost_line_endings_shows_both_versions() {
     let base = formatdoc! {r#"
         fn main() {{
             const S: &str = r"start
@@ -881,5 +881,93 @@ fn a_string_that_lost_line_endings_is_never_quiet() {
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
     let rows = rows(view, "a.rs", DiffLayout::Unified);
-    assert!(rows.iter().all(|row| !row.starts_with('≈')), "{rows:#?}");
+    assert_eq!(rows, ["- ", "- payload", "+ payload"], "{rows:#?}");
+}
+
+/// A line comment that lost or gained a carriage return changed only the line's ending, which
+/// no mark holds, so both versions show, the carriage return on the version that has it.
+#[test]
+fn a_line_that_changed_its_carriage_return_shows_both_versions() {
+    let lf = indoc! {"
+        fn first() {}
+        fn ready() {} // ready
+        fn last() {}
+    "};
+    let crlf = lf.replace("// ready\n", "// ready\r\n");
+    for (base, head, old_cr) in [(crlf.as_str(), lf, true), (lf, crlf.as_str(), false)] {
+        ends_shown(base, head, old_cr);
+    }
+}
+
+/// Checks that the one line `base` and `head` differ in shows in both versions, the carriage
+/// return on the old row when `old_cr` holds and on the new one otherwise.
+fn ends_shown(base: &str, head: &str, old_cr: bool) {
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let shown = shown(view, "a.rs", DiffLayout::Unified);
+    let rows = shown.all_rows();
+    let cells: Vec<&Cell> = rows
+        .iter()
+        .filter_map(|row| match &row.body {
+            Body::Code(cell) if cell.kind != RowKind::Context => Some(cell),
+            _ => None,
+        })
+        .collect();
+    let texts: Vec<String> = cells.iter().map(|cell| cell.text.to_string()).collect();
+    assert_eq!(
+        cells.iter().map(|cell| cell_text(cell)).collect::<Vec<_>>(),
+        ["- fn ready() {} // ready", "+ fn ready() {} // ready"],
+        "{texts:?}"
+    );
+    assert_eq!(texts[0].ends_with('␍'), old_cr, "{texts:?}");
+    assert_eq!(texts[1].ends_with('␍'), !old_cr, "{texts:?}");
+}
+
+/// A comment inserted before a call, breaking its line, keeps the call shown once: the old
+/// line's ending is the new one's, and the line the comment starts shows as added.
+#[test]
+fn an_inserted_comment_that_breaks_a_line_shows_once() {
+    let base = indoc! {"
+        fn main() {
+            ready();
+        }
+    "};
+    let head = indoc! {"
+        fn main() {
+            /* Wait until
+               ready. */ ready();
+        }
+    "};
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        rows(view, "a.rs", DiffLayout::Unified),
+        ["+     /* Wait until", "~ [       ready. */ ]ready();"]
+    );
+}
+
+/// A comment at the end of a file without a final newline, replaced by one that breaks a line,
+/// shows both versions: the old line ends the file, which the first new line does not.
+#[test]
+fn a_replacement_that_breaks_the_last_line_shows_both_versions() {
+    let base = indoc! {"
+        fn first() {}
+        fn ready() {} // note"};
+    let head = indoc! {"
+        fn first() {}
+        fn ready() {} /* wait
+           for ready */"};
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        rows(view, "a.rs", DiffLayout::Unified),
+        [
+            "- fn ready() {} /[/ note]",
+            "+ fn ready() {} /[* wait]",
+            "+    for ready */"
+        ]
+    );
 }
