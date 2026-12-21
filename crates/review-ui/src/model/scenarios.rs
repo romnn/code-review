@@ -250,7 +250,8 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "generated-client-from-its-spec",
-        // The spec's changes show; the generated client is set apart.
+        // The spec's changes show; the generated client is set apart, its hunk with no context
+        // that would read as its change (#313).
         revisions: &[|shown| {
             shown.shows(
                 "api/shipments.yaml",
@@ -261,7 +262,10 @@ const SCENARIOS: &[Scenario] = &[
                 ],
             );
             shown.heads("src/generated/shipments.ts", "(generated)");
-            shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
+            shown.lacks(
+                "src/generated/shipments.ts",
+                &["+ ", "- ", "~ ", "  export interface Shipment"],
+            );
         }],
     },
     Scenario {
@@ -275,14 +279,18 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "generated-snapshot-with-its-code",
-        // The new `writeln!` shows; the snapshot is set apart.
+        // The new `writeln!` shows; the snapshot is set apart, its hunk with no context that would
+        // read as its change (#313).
         revisions: &[|shown| {
             shown.shows(
                 "src/render.rs",
                 &[r#"+     writeln!(out, "{:<20} {:>19}", "Due", invoice.due)"#],
             );
             shown.heads("src/snapshots/render__invoice.snap", "(snapshot)");
-            shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
+            shown.lacks(
+                "src/snapshots/render__invoice.snap",
+                &["+ ", "- ", "~ ", "  Subtotal"],
+            );
         }],
     },
     Scenario {

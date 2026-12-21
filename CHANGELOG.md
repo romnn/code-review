@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A generated file's hunk shows no unchanged lines.** A hunk of a generated or snapshot file
+  that hides its code behind one row now shows that row alone, without the unchanged lines
+  around it, which read as the change it stood for.
 - **A rewrapped paragraph reads once, only its changed words marked.** A line comment, such as a
   doc comment, or a Markdown paragraph outside a list or a quote, rewrapped with a few words
   changed shows once, in its new wrapping, with only those words marked, rather than both

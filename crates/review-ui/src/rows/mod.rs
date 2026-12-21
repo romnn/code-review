@@ -2387,10 +2387,16 @@ fn section_rows(
             .get(position + 1)
             .map_or(lines, |next| head_span(view, next).start);
         let revealed = folds.gaps.get(&(path.clone(), start)).copied().unwrap_or(0);
-        // A folded hunk is its fold row alone; its lines count toward the gaps around it.
+        // A folded hunk is its fold row alone; its lines count toward the gaps around it. So
+        // does a generated file's hunk that hides its code behind one row: unchanged lines
+        // around that row would read as the change it stands for.
         let folded = layout.is_folded(unit);
-        let hidden = folded && bare;
-        let context_before = if folded {
+        let stands_in = matches!(
+            BodyPlan::of(view, unit, folds),
+            Some(BodyPlan::Noise(_, None))
+        );
+        let hidden = (folded || stands_in) && bare;
+        let context_before = if folded || stands_in {
             revealed
         } else {
             context.saturating_add(revealed)
@@ -2410,7 +2416,7 @@ fn section_rows(
         // A block starts here at the file's top, after a fold row, or after the gap laid out
         // next; anywhere else the lines before this hunk run on into it.
         let opens_block = bare || from > line;
-        bare = folded;
+        bare = folded || stands_in;
         if from > line && !hidden {
             // The gap already breaks the code's flow, so it names the scopes of the hunk after
             // it, where a header row would break it once more.
@@ -2435,6 +2441,10 @@ fn section_rows(
         emitter.lines(layout, unit, from..start);
         layout.unit_rows.entry(unit).or_insert(layout.rows.len());
         hunk_rows(layout, view, file, index, hunk, folds, &extras);
+        if stands_in {
+            line = end.max(start);
+            continue;
+        }
         let until = end
             .saturating_add(context)
             .min(lines)
