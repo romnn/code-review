@@ -1,0 +1,25 @@
+{
+  "intent": "Mark the package as typed for type checkers, with an empty `py.typed`.",
+  "edits": [
+    "new empty file `shop/py.typed`"
+  ],
+  "want": "The new file shows as added and empty, so the reviewer sees there is nothing in it to review.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Start the shop package"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Ship type information"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "intent": "Mark account 6900 as closed in the 600-account chart.",
+  "edits": [
+    "one row near the end, account 6900, gains ` (closed)` in its name"
+  ],
+  "want": "The one changed row shows, with its neighbors for context, and the rest of the long file is a fold that says how many lines it hides.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Import the chart of accounts"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Close account 6900"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

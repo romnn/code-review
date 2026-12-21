@@ -42,6 +42,39 @@ const SCENARIOS: &[Scenario] = &[
         }],
     },
     Scenario {
+        name: "delete-a-whole-file",
+        // The deleted file shows whole beside the two changed lines of its importer.
+        revisions: &[|shown| {
+            shown.shows(
+                "shop/orders/__init__.py",
+                &[
+                    "- from shop.orders.legacy import import_legacy",
+                    r#"__all__ = ["Order", "OrderLine"{, "import_legacy"}]"#,
+                ],
+            );
+            shown.shows(
+                "shop/orders/legacy.py",
+                &["- def import_legacy(path: str) -> list[Order]:"],
+            );
+            shown.lacks("shop/orders/legacy.py", &["+ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "delete-an-unused-function",
+        // One function removed whole, nothing else changed.
+        revisions: &[|shown| {
+            let path = "src/parser.rs";
+            shown.shows(
+                path,
+                &[
+                    "- #[allow(dead_code)]",
+                    "- fn expression_left_to_right(tokens: &mut Tokens)",
+                ],
+            );
+            shown.lacks(path, &["+ ", "~ "]);
+        }],
+    },
+    Scenario {
         name: "docs-comment-corrected",
         // One comment line with its number marked.
         revisions: &[|shown| {
@@ -591,6 +624,52 @@ const SCENARIOS: &[Scenario] = &[
         // The rewritten statement reads as re-indented and edited lines.
         revisions: &[|shown| {
             shown.shows("src/catalogue.rs", &["let [response] =", "≈ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "size-empty-file-added",
+        // The new file says it is empty.
+        revisions: &[|shown| shown.heads("shop/py.typed", "empty file added")],
+    },
+    Scenario {
+        name: "size-new-long-file",
+        // The new file shows whole, added.
+        revisions: &[|shown| {
+            let path = "phone/countries.py";
+            shown.shows(
+                path,
+                &[
+                    r#"+     "C000": ("Country C000", "+100"),"#,
+                    "+ def calling_code(code: str) -> str:",
+                ],
+            );
+            shown.lacks(path, &["- ", "~ ", "≈ "]);
+        }],
+    },
+    Scenario {
+        name: "size-one-change-in-a-long-file",
+        // The one row shows with its neighbors; the rest folds.
+        revisions: &[|shown| {
+            shown.shows(
+                "data/accounts.csv",
+                &[
+                    "── 589 unchanged lines",
+                    "~ 6900,Account 6900[ (closed)],asset,6800",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "size-one-long-line",
+        // Both changed values are marked on the long line.
+        revisions: &[|shown| {
+            shown.shows(
+                "public/tiles/manifest.json",
+                &[
+                    r#"+ {"name":"atlas-tiles","version":"4.2.[1]""#,
+                    r#""etag":"[12002003b]""#,
+                ],
+            );
         }],
     },
     Scenario {

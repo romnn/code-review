@@ -1,0 +1,25 @@
+{
+  "intent": "Delete the left-to-right expression parser that precedence climbing replaced.",
+  "edits": [
+    "`expression_left_to_right`, its doc comment and its `#[allow(dead_code)]` are removed"
+  ],
+  "want": "One removed function, whole, under the name of the function it was, and nothing else changed.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Parse expressions"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Remove the old expression parser"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

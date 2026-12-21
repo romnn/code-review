@@ -1,0 +1,26 @@
+{
+  "intent": "Remove the importer for the old shop's CSV export, which nobody has used since the migration, and stop exporting it.",
+  "edits": [
+    "`shop/orders/legacy.py` is deleted",
+    "`shop/orders/__init__.py` drops its import and its `__all__` entry"
+  ],
+  "want": "The deleted file reads as one deletion the reviewer can see whole or fold, and the two changed lines of `__init__.py` show beside it.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Import orders from the old shop"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Remove the legacy order importer"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
