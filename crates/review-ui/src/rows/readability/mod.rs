@@ -855,11 +855,11 @@ fn an_oversized_block_keeps_its_anchors_and_shifts_nothing() {
     assert_eq!(rows.len(), 3 + 1200 * 2 + 1201 * 2);
 }
 
-/// A raw string that lost a blank line and a carriage return changed its value, though the line
-/// shown once marks nothing: what the change removed was line endings, which no mark holds. It
-/// never reads as a reformatting.
+/// A raw string that lost a blank line and a carriage return changed its value in line endings,
+/// which no mark on a line holds, so its old lines show above its new ones, the lost blank line
+/// among them, and nothing reads as a reformatting.
 #[test]
-fn a_string_that_lost_line_endings_is_never_quiet() {
+fn a_string_that_lost_line_endings_shows_both_versions() {
     let base = formatdoc! {r#"
         fn main() {{
             const S: &str = r"start
@@ -881,5 +881,5 @@ fn a_string_that_lost_line_endings_is_never_quiet() {
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
     let rows = rows(view, "a.rs", DiffLayout::Unified);
-    assert!(rows.iter().all(|row| !row.starts_with('≈')), "{rows:#?}");
+    assert_eq!(rows, ["- ", "- payload", "+ payload"], "{rows:#?}");
 }

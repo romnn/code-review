@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A line break removed inside a string shows.** A change inside a multi-line string or
+  comment that adds, removes or alters a line break shows the old lines above the new ones, as
+  no mark on a single line could show it; before, a blank line deleted from a raw string left no
+  trace.
 - **Lines that only changed their layout read quiet beside a real edit.** Lines the diff shows
   once whose every change is layout the proof shows means nothing, such as the fields gofmt
   re-aligns around a new one, are signed `≈` and drawn quietly, as a proven reformatting is, so
