@@ -947,3 +947,27 @@ fn an_inserted_comment_that_breaks_a_line_shows_once() {
         ["+     /* Wait until", "~ [       ready. */ ]ready();"]
     );
 }
+
+/// A comment at the end of a file without a final newline, replaced by one that breaks a line,
+/// shows both versions: the old line ends the file, which the first new line does not.
+#[test]
+fn a_replacement_that_breaks_the_last_line_shows_both_versions() {
+    let base = indoc! {"
+        fn first() {}
+        fn ready() {} // note"};
+    let head = indoc! {"
+        fn first() {}
+        fn ready() {} /* wait
+           for ready */"};
+    let (_dir, review) = review(&[("a.rs", base)], &[("a.rs", head)]);
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    assert_eq!(
+        rows(view, "a.rs", DiffLayout::Unified),
+        [
+            "- fn ready() {} /[/ note]",
+            "+ fn ready() {} /[* wait]",
+            "+    for ready */"
+        ]
+    );
+}

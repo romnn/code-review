@@ -990,9 +990,10 @@ enum Indent {
     Lost { word: Word, at: usize },
 }
 
-/// Whether `edit` keeps the line endings it touches: it removes none and changes no carriage
-/// return of an ending, or it adds the same endings between the same blank and non-blank
-/// stretches, so the line shown once in their place ends as the old line did. A carriage return
+/// Whether `edit` keeps the line endings it touches: it only inserts, or it replaces code and
+/// breaks no line on either side or changes no carriage return of an ending, or it adds the same
+/// endings between the same blank and non-blank stretches, so the line shown once in their place
+/// ends as the old line did. A carriage return
 /// that ends the edit before the next step's line feed belongs to that line's ending.
 fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
     let ends_crlf = |text: &str, range: &Range<usize>| {
@@ -1007,6 +1008,7 @@ fn keeps_endings(script: Script<'_>, edit: &Edit) -> bool {
         script.added.get(edit.added.clone()).unwrap_or_default(),
     );
     let touches = removed.contains('\n')
+        || (!removed.is_empty() && added.contains('\n'))
         || ends_crlf(script.removed, &edit.removed)
         || ends_crlf(script.added, &edit.added);
     !touches || line_shape(removed).eq(line_shape(added))
