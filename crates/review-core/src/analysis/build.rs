@@ -10,11 +10,11 @@ use parking_lot::{Mutex, MutexGuard};
 use serde::Serialize;
 
 use super::base_index::SharedBaseIndex;
-use super::edits::{self, FirstGap, ScriptSide};
+use super::edits::{self, FirstGap, Key, ScriptSide};
 use super::{
     ANALYSIS_FORMAT, Alignment, Analysis, Chunk, Copied, Edit, EditKind, EntrySide, FileChange,
     FileUnit, LineRange, Move, MoveKind, MoveSide, NoiseCategory, Proof, Unit, UnitKind, copies,
-    hex_digest, json_digest, moves, noise,
+    hex_digest, json_digest, moves, noise, prose,
 };
 use crate::error::Error;
 use crate::git::{
@@ -1713,7 +1713,7 @@ impl LineStarts {
 /// The tokens of one end of a move, relative to its lines, and the gap key of each.
 struct EndTokens<'a> {
     tokens: Vec<Range<usize>>,
-    keys: Vec<Option<&'a [u8]>>,
+    keys: Vec<Option<Key<'a>>>,
 }
 
 impl EndTokens<'_> {
@@ -1873,7 +1873,9 @@ fn first_gaps_equivalent(
         let first = tokens.first().map_or(text.len(), |token| token.start);
         text.get(..first).unwrap_or_default().matches('\n').count()
     };
-    let (Some(Some(old_key)), Some(Some(new_key))) = (old.keys.first(), new.keys.first()) else {
+    let (Some(Some(Key::Proof(old_key))), Some(Some(Key::Proof(new_key)))) =
+        (old.keys.first(), new.keys.first())
+    else {
         return false;
     };
     let indentation = syntax::gap_indentation(old_key);
@@ -2059,6 +2061,7 @@ fn chunks_with_pair(
             .as_ref()
             .map(|(old_parsed, new_parsed)| (old_parsed.as_ref(), new_parsed.as_ref())),
         prose: OnceCell::new(),
+        paragraphs: OnceCell::new(),
     };
     // Rewraps pay from a budget of their own, so they never starve the strict proofs.
     let mut budgets = Budgets {
@@ -2117,6 +2120,58 @@ struct FileParse<'a> {
     /// The canonical forms of the two whole files that take a rewrap of comments for
     /// formatting, computed for the first chunk that could be one.
     prose: OnceCell<Option<(Vec<u8>, Vec<u8>)>>,
+    /// The paragraphs of prose of the two whole files, found for the first chunk that may hold
+    /// one on both sides.
+    paragraphs: OnceCell<(Vec<syntax::Paragraph>, Vec<syntax::Paragraph>)>,
+}
+
+impl FileParse<'_> {
+    /// Puts the words of the paragraph of prose each side of `hunk` holds in place of the tokens
+    /// of `old` and `new` they lie in, where the two pair ([`prose::pair_words`]); the files'
+    /// paragraphs are found for the first chunk whose lines touch a leaf on both sides that may
+    /// hold one.
+    fn pair_words(
+        &self,
+        hunk: &text::Hunk,
+        old: &mut prose::Tokens<'_>,
+        new: &mut prose::Tokens<'_>,
+    ) {
+        let (Some(language), Some((old_parsed, new_parsed))) = (self.language, self.parsed) else {
+            return;
+        };
+        let (old_bytes, new_bytes) = (
+            self.old.byte_range(&hunk.before),
+            self.new.byte_range(&hunk.after),
+        );
+        if !prose::touch_prose(language, self.old.text, &old_parsed.tokens, &old_bytes)
+            || !prose::touch_prose(language, self.new.text, &new_parsed.tokens, &new_bytes)
+        {
+            return;
+        }
+        let (old_paragraphs, new_paragraphs) = self.paragraphs.get_or_init(|| {
+            (
+                syntax::paragraphs(language, self.old.text),
+                syntax::paragraphs(language, self.new.text),
+            )
+        });
+        prose::pair_words(
+            (
+                old,
+                &prose::Lines {
+                    bytes: old_bytes,
+                    paragraphs: old_paragraphs,
+                },
+            ),
+            (
+                new,
+                &prose::Lines {
+                    bytes: new_bytes,
+                    paragraphs: new_paragraphs,
+                },
+            ),
+            language != Language::Markdown,
+        );
+    }
 }
 
 /// What the per-chunk proofs of one file may still parse, in bytes.
@@ -2205,16 +2260,27 @@ fn prove_chunk(
     } else {
         Proof::Unproven
     };
+    let (mut old, mut new) = (
+        prose::Tokens {
+            tokens: removed_tokens,
+            keys: removed_keys,
+        },
+        prose::Tokens {
+            tokens: added_tokens,
+            keys: added_keys,
+        },
+    );
+    context.pair_words(hunk, &mut old, &mut new);
     let edits = edits::edit_script(
         &ScriptSide {
             text: removed,
-            tokens: &removed_tokens,
-            keys: &removed_keys,
+            tokens: &old.tokens,
+            keys: &old.keys,
         },
         &ScriptSide {
             text: added,
-            tokens: &added_tokens,
-            keys: &added_keys,
+            tokens: &new.tokens,
+            keys: &new.keys,
         },
         FirstGap::Keys,
     );
@@ -2356,11 +2422,11 @@ pub(crate) fn same_words(removed: &str, added: &str) -> bool {
 }
 
 /// Returns the tokens of `parsed` overlapping `range`, clipped to it and made relative to its
-/// start, each with the key of the gap before it when it lies wholly inside `range`.
+/// start, each with the proof's key of the gap before it when it lies wholly inside `range`.
 fn clip_tokens<'a>(
     parsed: &'a syntax::ParsedFile,
     range: &Range<usize>,
-) -> (Vec<Range<usize>>, Vec<Option<&'a [u8]>>) {
+) -> (Vec<Range<usize>>, Vec<Option<Key<'a>>>) {
     let first = parsed
         .tokens
         .partition_point(|token| token.end <= range.start);
@@ -2375,7 +2441,10 @@ fn clip_tokens<'a>(
             let clipped =
                 token.start.max(range.start) - range.start..token.end.min(range.end) - range.start;
             let whole = token.start >= range.start && token.end <= range.end;
-            let key = whole.then(|| parsed.gap_key(first + offset)).flatten();
+            let key = whole
+                .then(|| parsed.gap_key(first + offset))
+                .flatten()
+                .map(Key::Proof);
             (!clipped.is_empty()).then_some((clipped, key))
         })
         .unzip()
@@ -3350,7 +3419,7 @@ mod tests {
     }
 
     /// The edit script of the one chunk a byte-exact alignment cuts between `old` and `new`,
-    /// checked to cover both texts in order, byte for byte, with layout only between whitespace.
+    /// checked to cover both texts in order, byte for byte, with no word in a gap.
     fn script(
         language: Option<Language>,
         old: &str,
@@ -3379,10 +3448,12 @@ mod tests {
             );
             let removed = &chunk.removed[edit.removed.clone()];
             let added = &chunk.added[edit.added.clone()];
+            // A gap holds no word, though one between words of prose holds their margin.
+            let wordless = |text: &str| !text.chars().any(char::is_alphanumeric);
             match edit.kind {
                 EditKind::Same => assert_eq!(removed, added),
-                EditKind::Layout | EditKind::Whitespace => {
-                    assert!(removed.trim().is_empty() && added.trim().is_empty());
+                EditKind::Layout | EditKind::Whitespace | EditKind::Rewrap => {
+                    assert!(wordless(removed) && wordless(added), "{edit:?}");
                 }
                 EditKind::Changed => {}
             }
@@ -3725,6 +3796,120 @@ mod tests {
         assert!(
             steps.iter().all(|(kind, _, _)| *kind != EditKind::Layout),
             "{steps:?}"
+        );
+    }
+
+    /// The proof of the one chunk a byte-exact alignment cuts between `old` and `new`.
+    fn proof(language: Language, old: &str, new: &str) -> Proof {
+        let file = chunks(
+            Some(language),
+            Alignment::Bytes,
+            Some(TextSide::unkeyed(old)),
+            Some(TextSide::unkeyed(new)),
+            None,
+        );
+        let [chunk] = file.chunks.as_slice() else {
+            panic!("one chunk");
+        };
+        chunk.proof
+    }
+
+    /// A doc comment rewrapped with one word changed compares word by word: the words that only
+    /// moved across a line break are kept, the line breaks put for spaces are a rewrap, and the
+    /// changed words alone are a change.
+    /// Its proof stays unproven, and a rewrap alone stays one.
+    #[test]
+    fn a_rewrapped_comment_changes_only_its_words() {
+        let old = indoc! {"
+            /// A token bucket that allows bursts of up to `capacity` requests and refills at `rate`
+            /// tokens per second, so a client that stays under its rate is never throttled, while
+            /// one that sends a burst after a quiet period gets as many requests through as it had.
+            pub struct Limiter;
+        "};
+        let new = indoc! {"
+            /// A token bucket that allows bursts of up to `capacity`
+            /// requests and refills at `rate` tokens per second, so a
+            /// client that stays under its rate is never throttled,
+            /// while one that sends a burst after an idle period gets
+            /// as many requests through as it had.
+            pub struct Limiter;
+        "};
+        let (_, steps) = script(Some(Language::Rust), old, new);
+        assert_eq!(changes(&steps), [("a quiet", "an idle")]);
+        assert!(
+            steps
+                .iter()
+                .any(|(kind, removed, added)| *kind == EditKind::Rewrap
+                    && removed == " "
+                    && added == "\n/// "),
+            "{steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|(kind, _, _)| !matches!(kind, EditKind::Layout | EditKind::Whitespace)),
+            "{steps:?}"
+        );
+        assert_eq!(proof(Language::Rust, old, new), Proof::Unproven);
+
+        let new = new.replace("an idle", "a quiet");
+        let (_, steps) = script(Some(Language::Rust), old, &new);
+        assert_eq!(changes(&steps), []);
+        assert_eq!(proof(Language::Rust, old, &new), Proof::Rewrap);
+    }
+
+    /// A Markdown paragraph rewrapped with words changed where a line broke compares word by
+    /// word: a soft break put for a space is layout, even right before the changed words, and an
+    /// inline construct is one word, so a line break moved inside a code span changes it.
+    #[test]
+    fn a_rewrapped_paragraph_changes_only_its_words() {
+        let (_, steps) = script(
+            Some(Language::Markdown),
+            indoc! {"
+                It stores the log in a single SQLite file, so a
+                harbor office can back it up by copying one file.
+            "},
+            indoc! {"
+                It stores the log in a single
+                SQLite file, so a harbormaster can back it up by copying
+                one file.
+            "},
+        );
+        assert_eq!(changes(&steps), [("harbor office", "harbormaster")]);
+        assert!(
+            steps
+                .iter()
+                .any(|(kind, removed, added)| *kind == EditKind::Layout
+                    && removed == "\n"
+                    && added == " "),
+            "{steps:?}"
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|(kind, _, _)| *kind != EditKind::Whitespace),
+            "{steps:?}"
+        );
+
+        let (_, steps) = script(
+            Some(Language::Markdown),
+            indoc! {"
+                The bucket holds `max requests` at most, and refills
+                every second.
+            "},
+            indoc! {"
+                The bucket holds `max
+                requests` at most, and refills every second.
+            "},
+        );
+        assert_eq!(
+            changes(&steps),
+            [(
+                "`max requests`",
+                indoc! {"
+                `max
+                requests`"}
+            )]
         );
     }
 
@@ -4122,6 +4307,7 @@ mod tests {
             new: &new_side,
             parsed: parsed.as_ref().map(|(old, new)| (old, new)),
             prose: OnceCell::new(),
+            paragraphs: OnceCell::new(),
         };
         let proofs: Vec<Proof> = text::diff_lines(&old_side.lines, &new_side.lines)
             .iter()

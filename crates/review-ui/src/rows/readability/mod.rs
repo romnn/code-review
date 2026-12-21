@@ -24,6 +24,7 @@ use super::{
 
 pub(crate) mod laws;
 mod moves;
+mod prose;
 use crate::config::{DiffLayout, DiffView};
 
 /// A review changing `base` to `head`, in a temporary directory that lives as long as the

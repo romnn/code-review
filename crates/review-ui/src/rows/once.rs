@@ -6,6 +6,8 @@
 //! Lines go together when kept code joins them, an old line with the new line its kept tokens
 //! went to, when a blank line is kept whole, and when one change or whitespace change touches
 //! them: each group is a stretch of old lines and a stretch of new ones that no edit crosses.
+//! A rewrap of a comment, a space and a line break put for each other, ties no lines, since the
+//! words around it do, but changes them, so a rewrapped comment shows once, never quietly.
 //! A line no kept code joins is a removed or an added line of its own.
 //!
 //! A removed or an added line marks the words it changed only when it keeps some code beside
@@ -765,7 +767,7 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
     let offset = old.count();
     let mut links = HashSet::new();
     let mut blanks = HashSet::new();
-    // The lines a change of code, or of whitespace the proof cannot vouch for, touches.
+    // The lines a change of code, a rewrap, or whitespace the proof cannot vouch for touches.
     let mut changed = vec![false; old.count() + new.count()];
     for edit in script.edits {
         // A blank line kept whole joins its old line and its new line, as kept code does: one
@@ -806,7 +808,7 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     }
                 }
             }
-            EditKind::Changed | EditKind::Whitespace => {
+            EditKind::Changed | EditKind::Whitespace | EditKind::Rewrap => {
                 let touched: Vec<usize> = old
                     .span(&edit.removed)
                     .chain(new.span(&edit.added).map(|line| offset + line))
@@ -815,6 +817,10 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     if let Some(changed) = changed.get_mut(line) {
                         *changed = true;
                     }
+                }
+                // A rewrap ties no lines: the words it kept on both sides do.
+                if edit.kind == EditKind::Rewrap {
+                    continue;
                 }
                 for pair in touched.windows(2) {
                     if let &[first, second] = pair {
@@ -1415,15 +1421,16 @@ pub(super) mod tests {
     }
 
     /// Checks that the rows of `script` read back as its old version and its new one, each
-    /// without the layout the proof showed means nothing: a line shown once gives the old
-    /// version all but what it inserted, and the new version all but what it deleted. Returns how
-    /// many lines shown once inserted and deleted something.
+    /// without the layout the proof showed means nothing and a comment's rewrap: a line shown
+    /// once gives the old version all but what it inserted, and the new version all but what it
+    /// deleted.
+    /// Returns how many lines shown once inserted and deleted something.
     pub(in crate::rows) fn read_back(script: Script<'_>) -> (usize, usize) {
         let layout = |side: fn(&Edit) -> &Range<usize>| -> Vec<Range<usize>> {
             script
                 .edits
                 .iter()
-                .filter(|edit| edit.kind == Layout)
+                .filter(|edit| matches!(edit.kind, Layout | EditKind::Rewrap))
                 .map(|edit| side(edit).clone())
                 .collect()
         };

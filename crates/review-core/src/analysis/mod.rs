@@ -9,6 +9,7 @@ mod copies;
 mod edits;
 mod moves;
 mod noise;
+mod prose;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -72,7 +73,9 @@ impl<'a> Checkpoints<'a> {
 /// every eligible path when checking whether a copy has one origin. Version 22 records each
 /// unit's [`Proof`], a rewrap of comments included. Version 23 proves optional trailing commas
 /// formatting.
-pub const ANALYSIS_FORMAT: u32 = 23;
+/// Version 24 compares a paragraph of prose a chunk rewrapped word by word in its edit script,
+/// with [`EditKind::Rewrap`] in comments.
+pub const ANALYSIS_FORMAT: u32 = 24;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
@@ -472,15 +475,22 @@ pub enum EditKind {
     /// They are the same text.
     Same,
     /// They are whitespace that the language's formatting proof shows equivalent, such as a line
-    /// broken anew inside brackets, so changing one into the other changes nothing.
+    /// broken anew inside brackets, or a space and a soft line break put for each other between
+    /// two words of a Markdown paragraph, with the paragraph's continuation, so changing one into
+    /// the other changes nothing.
     Layout,
     /// Tokens that changed, with the whitespace between them; either side may be empty, for an
     /// insertion or a deletion.
     Changed,
     /// Whitespace that changed where the proof cannot show it means nothing: indentation that
-    /// Python reads, a line broken or joined where the language minds, a changed line ending, or
-    /// any whitespace in a language the proof does not support.
+    /// Python reads, a line broken or joined where the language minds, a changed line ending,
+    /// with a comment's margin beside it, or any whitespace in a language the proof does not
+    /// support.
     Whitespace,
+    /// A space and a line break put for each other between two words of a comment that reads as
+    /// prose, the comment's marker and margin with the line break: the comment rewrapped, its
+    /// words kept but not its lines, which is no proven formatting, since a tool may read them.
+    Rewrap,
 }
 
 /// A change that is not a line change.

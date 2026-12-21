@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A rewrapped paragraph reads once, only its changed words marked.** A doc comment, a comment
+  or a Markdown paragraph rewrapped with a few words changed shows once, in its new wrapping,
+  with only those words marked, rather than both wrappings in full; a word that only moved to
+  another line is no change. A comment only rewrapped shows once as changed lines, never as a
+  reformatting. Comments whose shape a tool may read, such as code blocks, lists, a doc comment
+  inside a Rust macro or Go's generated-code marker, still show both versions.
 - **A line break or line ending removed inside a string or comment shows.** A change that
   removes a line break or changes a line's ending, as a blank line deleted from a raw string or
   a comment whose CRLF became LF, shows the old lines above the new ones; before, it left no

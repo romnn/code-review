@@ -68,8 +68,8 @@ and the front ends paint it.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
   token diff as an edit script (`Chunk::edits`): steps that are the same text, layout, changed
-  tokens or a whitespace change, each with its byte spans on both sides, so every byte of both
-  sides is accounted for in order. A whitespace change is a step of its own, never folded into
+  tokens, a whitespace change or a comment's rewrap, each with its byte spans on both sides, so
+  every byte of both sides is accounted for in order. A whitespace change is a step of its own, never folded into
   the tokens beside it, so a Python dedent beside a rename is never read as the rename alone.
   The highlighted ranges kept before derive from it. Replacing one word by another stays a
   replacement in the script; review-ui marks only what differs, a word's added or lost part
@@ -89,13 +89,39 @@ and the front ends paint it.
   nothing, the tokens around it touching, so it is layout only where the proof shows they may
   touch too. Every other whitespace change is an edit and shows, as do a changed line ending and
   a missing final newline. In a language the proof does not support or a file with a parse
-  error, no gap is layout.
+  error, no gap is layout. A change never holds a line break but in a run of whole lines, so a
+  line shown once has the line ending both versions have.
+- **Prose compares word by word.** A comment is one token, and a Markdown paragraph's gaps
+  have no keys, so a paragraph rewrapped with one word changed would be one change, or a
+  whitespace change at every line break it moved, and show both wrappings in full. A chunk
+  that holds words of one paragraph of prose on each side and of no other, cutting none, the
+  two with the same margin or one of them a single line, compares them word by word in its
+  script (`analysis/prose.rs`); its proofs, whether it changes only whitespace, the moves and
+  the correspondence read the file's tokens as before. A paragraph is found in its whole file
+  (`syntax::paragraphs`), never in the chunk's lines: a Markdown paragraph as the Markdown proof
+  reads it, its words and punctuation with each inline construct, such as a code span, one
+  word, or a paragraph between the blank lines of a group of comments that the rewrap proof
+  reads as prose, its words the runs of its lines' text between whitespace. Between two words
+  both versions keep, or before words they replace, a space and a line break with the
+  paragraph's margin put for each other are layout in Markdown, whose soft-break rule makes
+  them equivalent, and a rewrap in a comment (`EditKind::Rewrap`), which is no proven
+  formatting: a comment only rewrapped stays `Proof::Rewrap`, and one with a word changed
+  stays unproven. Any other change of the text between a comment's words is a change, or a
+  whitespace change where it breaks a line, and a line break only one version has, among words
+  it inserted or deleted, is never a rewrap. A paragraph whose lines a tool may read keeps them,
+  and shows both versions as before: a group of comments with a code block or a list item reads
+  as no prose, doc comments inside a Rust macro's tokens, which the macro reads line by line, a
+  Go paragraph of one line, a heading, and a Markdown paragraph with a hard line break, or whose
+  lines' margins differ, are no paragraphs; a marker or margin that changes leaves two
+  paragraphs unpaired, as does a paragraph break that comes or goes; and a changed line ending
+  or final newline is a whitespace change.
 - **What shows once, and what shows twice.** Lines go together where kept code joins an old line
   to a new one, where a blank line is kept whole, equal byte for byte at the same place among
   the line breaks of a step that changes no code, or where one change or whitespace change
   touches them, in groups no edit crosses. A
   group shows once, each new line in its new layout, numbered in the head file, with a `~`, or a
-  quiet `≈` where its unit is proven formatting-only or its group changed only its layout, and the
+  quiet `≈` where its unit is proven formatting-only or its group changed only its layout (a
+  rewrap, like layout, ties no lines, but it is no layout), and the
   line color of its review state ([ADR 7](0007-a-hunk-shows-its-review-state-in-its-bar.md)),
   when nothing that changed in it would hide: no change in it removes a line ending it does not put
   back between the same blank and non-blank lines, as inside a multi-line string, since no mark
@@ -171,9 +197,9 @@ and the front ends paint it.
   that would not, such as a dim comment, lighter or darker, its hue kept, until it does. Deleted text stands on a removed line's mark.
 - **Nothing changed is hidden.** Two checks hold: the edit script accounts for every byte of both
   sides in order, and, for every chunk of every demo revision, reading its rows back gives both
-  sides byte for byte but the proven layout (leaving out what a line shown once inserted gives
-  the old side, and leaving out what it deleted the new), while every whitespace change but a
-  re-indent shows both versions.
+  sides byte for byte but the proven layout and a comment's rewraps (leaving out what a line
+  shown once inserted gives the old side, and leaving out what it deleted the new), while every
+  whitespace change but a re-indent shows both versions.
 - **A move pairs a line of its own.** A witness is a line of code whose trimmed text occurs
   exactly once in each tree's eligible blobs, those up to 8 MiB with no NUL byte in their first
   8,000 bytes. Every move, plain or with edits, pairs at least one. Within those blobs a block
@@ -303,10 +329,17 @@ and the front ends paint it.
 - Deleted code is read in its mark inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
 - The analysis format changes (13, 16 for the alignment, 17 for the moves' scripts, 18 for
-  moves chosen together, their evidence and the copies, 19 for witnesses, and 20 for witnessed
-  chain selection and copy origins counted at every path), and cached analyses and the
-  correspondences between them are recomputed, each with the alignment its review recorded. The
-  edit script is larger than the highlighted ranges it replaces.
+  moves chosen together, their evidence and the copies, 19 for witnesses, 20 for witnessed
+  chain selection and copy origins counted at every path, and 24 for prose compared word by
+  word), and cached analyses and the correspondences between them are recomputed, each with the
+  alignment its review recorded. The edit script is larger than the highlighted ranges it
+  replaces.
+- A paragraph rewrapped with a few words changed reads once, those words marked, and a comment
+  only rewrapped reads once with nothing marked, signed as changed lines. Finding a file's
+  paragraphs parses its two versions once more, for a file with a chunk that touches a comment
+  on both sides, or Markdown. A paragraph two chunks share, cut by a line both versions keep,
+  compares within each, and two words replaced across a line break, which no line shows once,
+  show both versions.
 - A moved block with an entry inserted into it is one move with edits, the entry shown once as
   new. The edit script aligns tokens without regard to lines, so the inserted entry's first
   brackets can stand with the entry after it, as any hunk's can.
@@ -339,6 +372,9 @@ and the front ends paint it.
 - `crates/review-core/src/text.rs` (`align_lines`, the alignment chunks are cut from)
 - `crates/review-core/src/review/mod.rs` (`aligned`, the alignment a review keeps for its life)
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
+- `crates/review-core/src/analysis/prose.rs` (a chunk's paragraphs compared word by word)
+- `crates/review-core/src/syntax/mod.rs` and `crates/review-core/src/markdown.rs`
+  (`paragraphs`, the paragraphs of prose of a file)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
 - `crates/review-core/src/syntax/mod.rs` (leaf tokens, gap keys, wrap sites, the touching check)
