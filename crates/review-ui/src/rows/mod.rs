@@ -1588,8 +1588,9 @@ fn hunk_header(layout: &mut Layout, view: &Source<'_>, file: usize, hunk: usize,
 }
 
 /// The row of folded unit `unit`, whose hunk's header says `header`: a rule like a gap's at the
-/// indentation of the first line it hides, naming how many lines it hides and what they are,
-/// so it claims nothing about the code after it, as a header would.
+/// indentation of the first line it hides, naming how many lines it hides, what they are and
+/// where they are, the scopes around them and their lines, so it claims nothing about the code
+/// after it, as a header would.
 ///
 /// Its lines are all the unit replaces, such as `40 lines → 1 line`, or the new ones it adds
 /// or the removed ones of a unit that only removes; a unit without lines, such as a rename, says
@@ -1638,6 +1639,12 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
         _ if kind.is_empty() => what,
         Some(_) => format!("{what} {kind}"),
         None => format!("{what} · {kind}"),
+    };
+    // A unit without lines says what it changes, which names it already.
+    let text = match (chunk, &header.scope) {
+        (None, _) => text,
+        (Some(_), Some(scope)) => format!("{text} · {scope} · {}", header.text),
+        (Some(_), None) => format!("{text} · {}", header.text),
     };
     Note {
         kind: RowKind::Fold,
@@ -2962,7 +2969,7 @@ mod tests {
         // Folded, it is a rule standing for its lines, not a header over what follows.
         assert_eq!(
             row_of(&automatic, RowKind::Fold).as_deref(),
-            Some("1 line → 3 lines reformatted only · auto-approved")
+            Some("1 line → 3 lines reformatted only · auto-approved · L27–29")
         );
         assert_eq!(row_of(&automatic, RowKind::Header), None);
 
@@ -3952,7 +3959,7 @@ mod tests {
         let fold = rows[at].note().unwrap();
         assert_eq!(
             fold.text,
-            "1 line → 4 lines reformatted only · auto-approved"
+            "1 line → 4 lines reformatted only · auto-approved · L13–16"
         );
         assert_eq!(fold.indent, 4);
         // The nearest lines of code around it, by their zero-based head line.
@@ -3992,7 +3999,7 @@ mod tests {
             .filter(|row| row.kind() == RowKind::Fold)
             .filter_map(|row| Some(row.note()?.text.clone()))
             .collect();
-        assert_eq!(folds, ["40 lines → 1 line to review"]);
+        assert_eq!(folds, ["40 lines → 1 line to review · L1"]);
     }
 
     /// A unit approved automatically that the reviewer folds and marks reads as the mark still
@@ -4026,11 +4033,11 @@ mod tests {
                 .find_map(|row| Some(row.note()?.text.clone()))
                 .unwrap()
         };
-        assert!(fold_of(HashMap::new()).ends_with("reformatted only · auto-approved"));
+        assert!(fold_of(HashMap::new()).contains("reformatted only · auto-approved"));
         let unseen = fold_of(HashMap::from([(auto, review_core::MarkVerdict::Unseen)]));
-        assert!(unseen.ends_with("reformatted only · to review"), "{unseen}");
+        assert!(unseen.contains("reformatted only · to review"), "{unseen}");
         let seen = fold_of(HashMap::from([(auto, review_core::MarkVerdict::Seen)]));
-        assert!(seen.ends_with("reformatted only · seen"), "{seen}");
+        assert!(seen.contains("reformatted only · seen"), "{seen}");
     }
 
     /// A fold row starts at the indentation of the first line it hides, tabs expanded as the
