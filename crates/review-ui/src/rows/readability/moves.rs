@@ -411,7 +411,7 @@ fn issue_164_reads_as_its_real_edits_and_no_move() {
             "+         },",
             r#"-         "en": "Entry 7 [does] a [thing]","#,
             r#"+             "en": "Entry 7 [got] a [clearer title]","#,
-            "≈       ]",
+            "~       ]",
             "~     [}],",
             r#"-   "releases": ["#,
         ]
@@ -440,7 +440,7 @@ fn adr_6_wrap_shows_once_in_seven_rows() {
         rows(view, "item.rs", DiffLayout::Unified),
         [
             "~     [item(]ThreadItem[Variant]::Reasoning(Box::new(",
-            "≈         ReasoningThreadItem {",
+            "~         ReasoningThreadItem {",
             "≈             content: Some(Vec::new()),",
             "≈             id: id.to_owned(),",
             "≈             summary: Some(summary.iter().map(|&line| line.to_owned()).collect()),",

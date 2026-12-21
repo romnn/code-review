@@ -77,13 +77,15 @@ pub(super) enum Shown {
     },
     /// Added line `line` shown once: `text` is its content with the deleted words spliced in at
     /// `deleted`, and `inserted` the words it inserted, both in `text`'s bytes.
-    /// `old` is the old line it pairs with, where it pairs with one.
+    /// `old` is the old line it pairs with, where it pairs with one, and `unchanged` whether its
+    /// group changed nothing but layout.
     Once {
         line: usize,
         old: Option<usize>,
         text: String,
         inserted: Vec<Range<usize>>,
         deleted: Vec<Range<usize>>,
+        unchanged: bool,
     },
 }
 
@@ -140,7 +142,7 @@ fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown>
                 shown.extend(pairing.with_slots(lines));
             }
             lines => {
-                let unchanged = lines.is_some_and(|lines| lines.iter().all(Shown::unmarked));
+                let unchanged = lines.is_some() && shape.only_layout(group);
                 block.add(pairing.place(&group.old, &group.new, &pairs, unchanged));
                 if !once {
                     block.end(&mut shown);
@@ -156,18 +158,6 @@ fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown>
     ));
     block.end(&mut shown);
     shown
-}
-
-impl Shown {
-    /// Whether the line shows once and marks nothing: kept, but for its layout.
-    fn unmarked(&self) -> bool {
-        match self {
-            Self::Once {
-                inserted, deleted, ..
-            } => inserted.is_empty() && deleted.is_empty(),
-            Self::Removed { .. } | Self::Added { .. } => false,
-        }
-    }
 }
 
 /// Lines shown in two versions so far: the old ones, which show first, and the new ones.
@@ -594,6 +584,27 @@ impl<'a> Shape<'a> {
 
     /// The new lines of `group` shown once, or `None` when the group must show both versions;
     /// each pairs with its old line of `pairs`.
+    /// Whether `group` changed nothing but layout: no step of the script that changes code or
+    /// whitespace the proof cannot vouch for touches its lines, by the lines each step ties as
+    /// [`groups`] ties them, a re-indent the line it indents.
+    fn only_layout(&self, group: &Group) -> bool {
+        let (old, new) = (&self.old.lines, &self.new.lines);
+        let meets = |lines: Range<usize>, group: &Range<usize>| {
+            lines.start < group.end && group.start < lines.end
+        };
+        self.script.edits.iter().all(|edit| match edit.kind {
+            EditKind::Same | EditKind::Layout => true,
+            EditKind::Whitespace if indent(self.script, edit).is_some() => {
+                let (old_line, new_line) = (old.of(edit.removed.end), new.of(edit.added.end));
+                !group.old.contains(&old_line) && !group.new.contains(&new_line)
+            }
+            EditKind::Changed | EditKind::Whitespace => {
+                !meets(old.span(&edit.removed), &group.old)
+                    && !meets(new.span(&edit.added), &group.new)
+            }
+        })
+    }
+
     fn once_lines(&self, group: &Group, pairs: &[Pair]) -> Option<Vec<Shown>> {
         let (old, new) = (&self.old, &self.new);
         if old.spaced(group.old.clone()) || new.spaced(group.new.clone()) {
@@ -656,6 +667,7 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
+        let unchanged = self.only_layout(group);
         let mut shown = Vec::with_capacity(group.new.len());
         for line in group.new.clone() {
             let ghosts: Vec<(usize, &str)> = on(line)
@@ -689,7 +701,7 @@ impl<'a> Shape<'a> {
                 .added
                 .get(new.lines.content(line))
                 .unwrap_or_default();
-            let once = splice(line, old_line, content, new.marks(line), &ghosts);
+            let once = splice(line, old_line, content, new.marks(line), &ghosts, unchanged);
             if !whole_characters(&once) {
                 return None;
             }
@@ -1205,6 +1217,7 @@ fn splice(
     content: &str,
     inserted: &[Range<usize>],
     ghosts: &[(usize, &str)],
+    unchanged: bool,
 ) -> Shown {
     let mut text = String::with_capacity(content.len());
     let mut deleted = Vec::new();
@@ -1233,6 +1246,7 @@ fn splice(
         text,
         inserted,
         deleted,
+        unchanged,
     }
 }
 
