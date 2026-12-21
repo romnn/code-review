@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Lines that only changed their layout read quiet beside a real edit.** A line the diff
+  shows once with nothing inserted or deleted, such as the fields gofmt re-aligns around a new
+  one, is signed `≈` and drawn quietly, as a proven reformatting is, so the real edit stands out.
 - **Approving a change saves in milliseconds.** Saving the approval of one change, or of what
   the commits hold with `gA`, extends the history the window shows by the records the review's
   log gained since, instead of deriving every revision again under the lock, and marks and notes

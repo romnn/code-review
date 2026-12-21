@@ -1239,12 +1239,17 @@ impl Pusher<'_> {
                     ..
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
+                    // A line shown once never holds whitespace the proof could not show means
+                    // nothing, so one that inserts and deletes nothing only changed its layout.
+                    let layout_only = inserted.is_empty() && deleted.is_empty();
+                    let cell = self.cell(RowKind::Edited, with_ending(&text, split.ending));
                     StoredCell {
                         content_len: text.len(),
                         highlights: inserted,
                         deleted,
                         head: head(line),
-                        ..self.cell(RowKind::Edited, with_ending(&text, split.ending))
+                        quiet: cell.quiet || layout_only,
+                        ..cell
                     }
                 }
             };

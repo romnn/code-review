@@ -39,13 +39,19 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "format-gofmt-realigns-a-struct",
-        // The new field and its default stand out; the re-aligned lines still show as edits
-        // (#296).
+        // The new field and its default stand out; the re-aligned lines read quiet.
         revisions: &[|shown| {
+            let path = "config/settings.go";
             shown.shows(
-                "config/settings.go",
-                &["MaxRecipientsPerMail int", "MaxRecipientsPerMail: 100,"],
+                path,
+                &[
+                    "+ \tMaxRecipientsPerMail int",
+                    "+ \t\tMaxRecipientsPerMail: 100,",
+                    "≈ \tListen               string",
+                    "≈ \t\tReadTimeout:          time.Minute,",
+                ],
             );
+            shown.lacks(path, &["~ "]);
         }],
     },
     Scenario {

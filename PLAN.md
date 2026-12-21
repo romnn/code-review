@@ -1824,7 +1824,7 @@ it, muted, so it never reads as code.
   that changed would hide, as [ADR 6](adr/0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)
   describes, with the line colors of
   [ADR 7](adr/0007-a-hunk-shows-its-review-state-in-its-bar.md): a line changed in place has a
-  `~` (`≈` where its unit is proven formatting-only) and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
+  `~` (`≈` where its unit is proven formatting-only or the line changed only its layout) and, until approved, only a soft line color of the modified kind, neither red nor green, so what stayed the same reads as unchanged code,
   re-indented or rewrapped or not, and marks the tokens it inserted in green and the ones it
   deleted marked in red where they stood, struck out only with `[view] strikethrough`; copying
   and find skip the deleted text. Elsewhere
