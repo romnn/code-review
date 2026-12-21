@@ -1236,15 +1236,19 @@ impl Pusher<'_> {
                     text,
                     inserted,
                     deleted,
+                    unchanged,
                     ..
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
+                    let cell = self.cell(RowKind::Edited, with_ending(&text, split.ending));
                     StoredCell {
                         content_len: text.len(),
                         highlights: inserted,
                         deleted,
                         head: head(line),
-                        ..self.cell(RowKind::Edited, with_ending(&text, split.ending))
+                        // A line whose group changed only its layout reads as a reformatting.
+                        quiet: cell.quiet || unchanged,
+                        ..cell
                     }
                 }
             };
@@ -1381,6 +1385,7 @@ impl Pusher<'_> {
                     text,
                     inserted,
                     deleted,
+                    ..
                 } => StoredCell {
                     content_len: text.len(),
                     highlights: inserted,

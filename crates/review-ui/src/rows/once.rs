@@ -77,13 +77,15 @@ pub(super) enum Shown {
     },
     /// Added line `line` shown once: `text` is its content with the deleted words spliced in at
     /// `deleted`, and `inserted` the words it inserted, both in `text`'s bytes.
-    /// `old` is the old line it pairs with, where it pairs with one.
+    /// `old` is the old line it pairs with, where it pairs with one, and `unchanged` whether its
+    /// group changed nothing but layout.
     Once {
         line: usize,
         old: Option<usize>,
         text: String,
         inserted: Vec<Range<usize>>,
         deleted: Vec<Range<usize>>,
+        unchanged: bool,
     },
 }
 
@@ -140,7 +142,7 @@ fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown>
                 shown.extend(pairing.with_slots(lines));
             }
             lines => {
-                let unchanged = lines.is_some_and(|lines| lines.iter().all(Shown::unmarked));
+                let unchanged = lines.is_some() && group.layout;
                 block.add(pairing.place(&group.old, &group.new, &pairs, unchanged));
                 if !once {
                     block.end(&mut shown);
@@ -156,18 +158,6 @@ fn lines_within(script: Script<'_>, once: bool, word_cells: usize) -> Vec<Shown>
     ));
     block.end(&mut shown);
     shown
-}
-
-impl Shown {
-    /// Whether the line shows once and marks nothing: kept, but for its layout.
-    fn unmarked(&self) -> bool {
-        match self {
-            Self::Once {
-                inserted, deleted, ..
-            } => inserted.is_empty() && deleted.is_empty(),
-            Self::Removed { .. } | Self::Added { .. } => false,
-        }
-    }
 }
 
 /// Lines shown in two versions so far: the old ones, which show first, and the new ones.
@@ -656,6 +646,7 @@ impl<'a> Shape<'a> {
         {
             return None;
         }
+        let unchanged = group.layout;
         let mut shown = Vec::with_capacity(group.new.len());
         for line in group.new.clone() {
             let ghosts: Vec<(usize, &str)> = on(line)
@@ -689,7 +680,7 @@ impl<'a> Shape<'a> {
                 .added
                 .get(new.lines.content(line))
                 .unwrap_or_default();
-            let once = splice(line, old_line, content, new.marks(line), &ghosts);
+            let once = splice(line, old_line, content, new.marks(line), &ghosts, unchanged);
             if !whole_characters(&once) {
                 return None;
             }
@@ -745,13 +736,14 @@ impl<'a> Shape<'a> {
     }
 }
 
-/// A stretch of old lines and the stretch of new lines that go together, and whether they are
-/// only one blank line kept whole.
+/// A stretch of old lines and the stretch of new lines that go together, whether they are only
+/// one blank line kept whole, and whether no change but layout touches them.
 #[derive(Debug, Clone)]
 struct Group {
     old: Range<usize>,
     new: Range<usize>,
     blank: bool,
+    layout: bool,
 }
 
 /// The old lines and the new lines a set of lines spans, where it has any.
@@ -770,6 +762,8 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
     let offset = old.count();
     let mut links = HashSet::new();
     let mut blanks = HashSet::new();
+    // The lines a change of code, or of whitespace the proof cannot vouch for, touches.
+    let mut changed = vec![false; old.count() + new.count()];
     for edit in script.edits {
         // A blank line kept whole joins its old line and its new line, as kept code does: one
         // the same text holds on both sides, or one between line breaks that stay where they
@@ -801,13 +795,24 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
             }
             // A re-indent ties the line it indents, not the line whose break comes before it.
             EditKind::Whitespace if indent(script, edit).is_some() => {
-                sets.union(old.of(edit.removed.end), offset + new.of(edit.added.end));
+                let tied = [old.of(edit.removed.end), offset + new.of(edit.added.end)];
+                sets.union(tied[0], tied[1]);
+                for line in tied {
+                    if let Some(changed) = changed.get_mut(line) {
+                        *changed = true;
+                    }
+                }
             }
             EditKind::Changed | EditKind::Whitespace => {
                 let touched: Vec<usize> = old
                     .span(&edit.removed)
                     .chain(new.span(&edit.added).map(|line| offset + line))
                     .collect();
+                for &line in &touched {
+                    if let Some(changed) = changed.get_mut(line) {
+                        *changed = true;
+                    }
+                }
                 for pair in touched.windows(2) {
                     if let &[first, second] = pair {
                         sets.union(first, second);
@@ -833,7 +838,7 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
             span.start.min(line)..span.end.max(line + 1)
         }));
     }
-    let mut groups: Vec<Group> = spans
+    let groups: Vec<Group> = spans
         .into_iter()
         .filter_map(|(old, new)| {
             let (old, new) = (old?, new?);
@@ -843,12 +848,25 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     old: old.start,
                     new: new.start,
                 });
-            Some(Group { old, new, blank })
+            Some(Group {
+                old,
+                new,
+                blank,
+                layout: false,
+            })
         })
         .collect();
+    Grouped {
+        groups: merged(groups, &changed, offset),
+        links,
+    }
+}
+
+/// `groups` in order, those that overlap or cross on either side made one, so no edit or line
+/// falls between two of them, each telling whether no line of it is `changed`: an old line `i`
+/// at `changed[i]`, a new line `j` at `changed[offset + j]`.
+fn merged(mut groups: Vec<Group>, changed: &[bool], offset: usize) -> Vec<Group> {
     groups.sort_by_key(|group| (group.old.start, group.new.start));
-    // Groups that overlap or cross on either side become one, so no edit or line falls between
-    // two of them.
     let mut merged: Vec<Group> = Vec::new();
     for group in groups {
         match merged.last_mut() {
@@ -860,10 +878,16 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
             _ => merged.push(group),
         }
     }
-    Grouped {
-        groups: merged,
-        links,
+    let touched = |lines: Range<usize>| {
+        changed
+            .get(lines)
+            .is_some_and(|lines| lines.contains(&true))
+    };
+    for group in &mut merged {
+        group.layout = !touched(group.old.clone())
+            && !touched(offset + group.new.start..offset + group.new.end);
     }
+    merged
 }
 
 /// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
@@ -1205,6 +1229,7 @@ fn splice(
     content: &str,
     inserted: &[Range<usize>],
     ghosts: &[(usize, &str)],
+    unchanged: bool,
 ) -> Shown {
     let mut text = String::with_capacity(content.len());
     let mut deleted = Vec::new();
@@ -1233,6 +1258,7 @@ fn splice(
         text,
         inserted,
         deleted,
+        unchanged,
     }
 }
 
